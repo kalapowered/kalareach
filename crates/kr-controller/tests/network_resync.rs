@@ -43,7 +43,7 @@ use kr_protocol::recovery::{
 };
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{DurationMs, Nullable, U64};
-use kr_protocol::session::{ClosureReason, Dimensions};
+use kr_protocol::session::Dimensions;
 use tokio::sync::broadcast::Receiver;
 
 use net_support::worker::Worker;
@@ -524,10 +524,5 @@ async fn a_paired_device_behind_the_bounded_history_is_told_of_the_gap_and_sent_
     );
 
     session.close();
-    worker
-        .runtime()
-        .close(ClosureReason::CloseRequested)
-        .1
-        .release();
-    host.stop().await;
+    net_support::worker::stop_with_workers(host, [worker]).await;
 }

@@ -36,7 +36,6 @@ use kr_controller::backup::store::{Publication, Step};
 use kr_controller::describe::DescribeModule;
 use kr_controller::privacy::{EnvironmentPrivacy, PRIVACY_RECORD};
 use kr_controller::push::DeliveryModule;
-use kr_controller::registry::{Registry, WorkerRecord};
 use kr_controller::service::Controller;
 use kr_controller::service::net::devices::DeviceRecord;
 use kr_crypto::backup::{
@@ -46,7 +45,7 @@ use kr_crypto::backup::{
 use kr_crypto::keys::{
     AuthorisationKeyPair, DeviceKeys, NotificationPreviewKeyPair, StoredEnvelopeKeyPair,
 };
-use kr_crypto::store::{MemoryStore, open_store_in};
+use kr_crypto::store::MemoryStore;
 use kr_delivery::destination::{
     DeliveryRule, Destination, DestinationId, DestinationKind, DestinationRecord,
     ExternalDestination, Idempotency, PreviewKeys, PushDestination,
@@ -65,8 +64,6 @@ use kr_describe::output::{GeneratedDescription, ProducedUnder};
 use kr_describe::profile::ProfileRevision;
 use kr_describe::store::DescriptionStore;
 use kr_ipc::client::LocalClient;
-use kr_ipc::endpoint::Listener;
-use kr_ipc::verify::{ControllerIdentity, WorkerIdentity};
 use kr_protocol::agent::{AgentApprovalRespondParams, AgentMutationTarget};
 use kr_protocol::attention::{
     AttentionItem, AttentionReadParams, AttentionReadResult, AttentionRule,
@@ -79,18 +76,16 @@ use kr_protocol::describe::{
 use kr_protocol::envelope::{ActionTarget, ParamsValue};
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::grant::SessionSelector;
-use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::hostinfo::{HostInfoResult, HostPrivacyState};
 use kr_protocol::identity::{
     DesktopBinding, ProcessStartIdentity, ProcessStartSource, WorkerProfile,
 };
 use kr_protocol::ids::{
-    ActionId, AgentBindingRevision, ApplicationInstanceId, ArchiveId, AuthorityRevision,
-    BackupGeneration, BackupObjectId, BrokerBindingId, BuildId, CapabilityId, CapabilityRevision,
-    ConnectionId, ControllerGeneration, DeviceId, EnvironmentId, InstallationId, NotificationId,
-    PluginId, PublisherId, PushSenderRecordId, SessionEpoch, SessionId,
+    ActionId, AgentBindingRevision, ApplicationInstanceId, ArchiveId, BackupGeneration,
+    BackupObjectId, BrokerBindingId, CapabilityId, CapabilityRevision, ConnectionId, DeviceId,
+    EnvironmentId, InstallationId, NotificationId, PluginId, PublisherId, PushSenderRecordId,
+    SessionEpoch, SessionId,
 };
-use kr_protocol::local::LocalClientKind;
 use kr_protocol::method::Method;
 use kr_protocol::privacy::{
     PrivacyCompletion, PrivacyDisabled, PrivacyReport, PrivacySessionStanding, PrivacySetParams,
@@ -110,7 +105,6 @@ use kr_protocol::scalars::{
     Digest256, DurationMs, Nullable, SecretBytes32, TimestampMs, U64, Uuid,
 };
 use kr_protocol::session::{Dimensions, DisplayNumber, SessionState, ShellMode};
-use kr_protocol::worker::WorkerDescriptor;
 use kr_worker::broker::{
     BrokerError, BrokerTransport, Credential, ManagedProcess, PendingTransmission, TransportHandle,
     UpstreamDispatch, UpstreamOutcome, UpstreamRequest, subject,
@@ -118,9 +112,7 @@ use kr_worker::broker::{
 use kr_worker::history_filter::ViewerScope;
 use kr_worker::privacy::PrivacyGeneration;
 use kr_worker::pty::ShellCommand;
-use kr_worker::runtime::SessionRuntime;
-use kr_worker::service::{ServiceBinding, WorkerService};
-use kr_worker::session::{Session, SessionConfig};
+use kr_worker::session::SessionConfig;
 
 use net_support::{Device, Host, RawDevice, connect, pair_with, proposal};
 
@@ -139,10 +131,6 @@ const PROJECT: &str = "privacy-project";
 /// the file `pass`, so that a test can tell when the worker has read everything the shell printed.
 const MARKING: &str = "i=0; while [ $i -lt 12000 ]; do cat mark 2>/dev/null | tee -a said; \
                        i=$((i + 1)); echo $i > pass.tmp; mv pass.tmp pass; sleep 0.05; done";
-
-fn build() -> BuildId {
-    BuildId::new("kr-test/0").expect("a build identifier")
-}
 
 fn now() -> TimestampMs {
     kr_ipc::now_ms()
@@ -170,11 +158,8 @@ async fn until(what: &str, mut holds: impl FnMut() -> bool) {
 
 /// A worker for one session, in this process, on an environment tree a daemon of it serves.
 struct Worker {
-    runtime: Arc<SessionRuntime>,
-    service: Arc<WorkerService>,
-    _serving: kr_ipc::testing::Serving,
+    owned: net_support::worker::Worker,
     session_id: SessionId,
-    endpoint: kr_ipc::paths::Endpoint,
     project: PathBuf,
 }
 
@@ -185,33 +170,10 @@ impl Worker {
     async fn start(tree: &kr_ipc::testing::TempHost, display: u64) -> Self {
         let environment = tree.environment();
         let environment_id = tree.environment_id();
-        let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
-        let controller_key = {
-            let store = open_store_in(&environment.secrets_dir()).expect("a secret store");
-            *ControllerIdentity::open(store.store.as_ref(), environment_id, false)
-                .expect("the daemon's identity")
-                .public_key()
-        };
         let session_id = SessionId::new(kr_ipc::new_uuid());
         let display_number = DisplayNumber::new(display);
-        let process =
-            kr_ipc::identity::current_process_start_identity().expect("a process identity");
-        let identity = Arc::new(
-            WorkerIdentity::generate(
-                session_id,
-                SessionEpoch::V1,
-                boot.clone(),
-                process.clone(),
-                PROTOCOL_VERSION,
-            )
-            .expect("a session key"),
-        );
         let project = tree.root().join(PROJECT);
         std::fs::create_dir_all(&project).expect("the project directory");
-        let journal_path = environment.journal_database(session_id);
-        if let Some(parent) = journal_path.parent() {
-            std::fs::create_dir_all(parent).expect("the journal directory");
-        }
         let config = SessionConfig {
             session_id,
             session_epoch: SessionEpoch::V1,
@@ -225,7 +187,7 @@ impl Worker {
             worker_profile: WorkerProfile::HeadlessUser,
             desktop: DesktopBinding::none(),
             dimensions: Dimensions::new(80, 24),
-            journal_path: Some(journal_path.clone()),
+            journal_path: Some(environment.journal_database(session_id)),
             spool_directory: Some(environment.session_spool(session_id)),
             worker_endpoint: None,
             send_queue_bytes: 1024 * 1024,
@@ -233,94 +195,35 @@ impl Worker {
             time: kr_worker::action::time::TimeSources::system(),
             launch_profile: kr_protocol::session::LaunchProfile::default(),
         };
-        let mut session = Session::open(config).expect("opens the session");
-        session.launch().expect("launches the shell");
-        let runtime = Arc::new(
-            SessionRuntime::start(session, Arc::new(kr_ipc::clock::SystemSharedClock))
-                .expect("starts the runtime"),
-        );
-        let endpoint = environment
-            .worker_endpoint(display_number)
-            .expect("an endpoint");
-        let listener = Listener::bind(&endpoint).expect("binds the endpoint");
-        let public_key = *identity.public_key();
-        let service = Arc::new(
-            WorkerService::new(
-                Arc::clone(&runtime),
-                identity,
-                endpoint.clone(),
-                ServiceBinding {
-                    environment_id,
-                    boot_identity: boot.clone(),
-                    controller_public_key: controller_key,
-                    controller_generation: ControllerGeneration::new(1),
-                    journal_path: Some(journal_path),
-                    build_id: build(),
-                },
-            )
-            .expect("a worker service"),
-        );
-        let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
-        let mut registry =
-            Registry::open(environment.registry_database(), environment_id).expect("the registry");
-        registry
-            .adopt_worker(
-                &WorkerRecord {
-                    session_id,
-                    display_number,
-                    public_key,
-                    process_identity: process.clone(),
-                    endpoint: endpoint.as_text(),
-                    profile: WorkerProfile::HeadlessUser,
-                    state: SessionState::Live,
-                    acknowledged_revision: AuthorityRevision::new(0),
-                },
-                // A headless worker is bound to no desktop.
-                Some(&kr_protocol::identity::DesktopBinding::none()),
-            )
-            .expect("the worker is recorded");
-        drop(registry);
-        kr_ipc::descriptor::publish(
-            &environment,
-            &WorkerDescriptor {
-                session_id,
-                session_epoch: SessionEpoch::V1,
-                environment_id,
-                display_number,
-                boot_identity: boot,
-                process_start_identity: process,
-                protocol_version: PROTOCOL_VERSION,
-                endpoint: endpoint.as_text(),
-                worker_public_key: public_key,
-                worker_profile: WorkerProfile::HeadlessUser,
-                published_at_ms: now(),
-            },
+        let (owned, ()) = net_support::worker::Worker::start_configured(
+            tree,
+            config,
+            None,
+            Arc::new(kr_ipc::clock::SystemSharedClock),
+            |_| (),
         )
-        .expect("the worker's descriptor is published");
+        .await;
         Self {
-            runtime,
-            service,
-            _serving: serving,
+            owned,
             session_id,
-            endpoint,
             project,
         }
     }
 
     /// The privacy generation the session holds, and whether privacy mode is on in it.
     fn privacy(&self) -> (u64, bool) {
-        let privacy = self.runtime.session().privacy();
+        let privacy = self.owned.runtime().session().privacy();
         (privacy.generation().get(), privacy.is_enabled())
     }
 
     /// How many bytes of output the session retains.
     fn retained(&self) -> u64 {
-        self.runtime.session().retained_output_bytes()
+        self.owned.runtime().session().retained_output_bytes()
     }
 
     /// Everything the session retains of its output, from the oldest byte it still holds.
     fn history(&self) -> String {
-        let session = self.runtime.session();
+        let session = self.owned.runtime().session();
         let page = session
             .history_page(0, 1024 * 1024)
             .expect("the history reads");
@@ -366,7 +269,7 @@ impl Worker {
         .await;
         let written = self.said().len() as u64;
         until("the worker reading all that the shell wrote", || {
-            self.runtime.session().output_cursor() == written
+            self.owned.runtime().session().output_cursor() == written
         })
         .await;
     }
@@ -383,19 +286,20 @@ impl Worker {
     #[cfg(windows)]
     async fn has_read_all_that_was_said(&self, since: u64) {
         until("the worker reading output that arrived", || {
-            self.runtime.session().output_cursor() > since
+            self.owned.runtime().session().output_cursor() > since
         })
         .await;
     }
 
     /// The worker's output cursor: how many bytes of output it has read.
     fn output_cursor(&self) -> u64 {
-        self.runtime.session().output_cursor()
+        self.owned.runtime().session().output_cursor()
     }
 
     /// The cursor the output the session retains starts at, after any range it gave up.
     fn retained_from(&self) -> u64 {
-        self.runtime
+        self.owned
+            .runtime()
             .session()
             .history_page(0, 1024 * 1024)
             .expect("the history reads")
@@ -416,7 +320,8 @@ impl Worker {
 
     /// Asks a question from inside the session, as a verified source bound to it does.
     fn ask(&self, request: &str, question: &str) -> Question {
-        self.service
+        self.owned
+            .service
             .questions()
             .create(
                 &kr_worker::questions::VerifiedSource {
@@ -452,9 +357,7 @@ impl Worker {
 
     /// The owner's own client on this worker's socket, as a terminal on this machine reaches it.
     async fn client(&self) -> LocalClient {
-        LocalClient::connect(&self.endpoint, LocalClientKind::Cli, build())
-            .await
-            .expect("connects to the worker")
+        self.owned.client().await
     }
 }
 
@@ -511,7 +414,7 @@ impl Environment {
     }
 
     async fn stop(self) {
-        self.host.stop().await;
+        net_support::worker::stop_with_workers(self.host, [self.worker.owned]).await;
     }
 
     fn controller(&self) -> &Arc<Controller> {
@@ -1187,6 +1090,7 @@ async fn kr_req_24_27_turning_privacy_on_records_the_generation_and_takes_every_
         }
     );
     environment.delivery_answered(delivery);
+    drop(store);
     environment.stop().await;
 }
 
@@ -2244,6 +2148,7 @@ async fn kr_req_23_34_the_session_name_is_a_filtered_read_and_a_pinned_write_at_
         (local.title.as_str(), local.source),
         ("Release prep", LabelSource::Pinned)
     );
+    drop(store);
     environment.stop().await;
 }
 
@@ -2316,6 +2221,7 @@ async fn kr_req_24_14_a_pin_outlives_the_session_closing() {
     assert_eq!(cleared.source, LabelSource::Metadata);
     assert!(!cleared.pinned);
     reader.close();
+    drop(client);
     environment.stop().await;
 }
 
@@ -2532,6 +2438,7 @@ async fn kr_req_24_28_a_repeated_clearing_is_answered_from_its_record_without_ge
     holds_no_generated_text(&again_owner, &first_owner);
     holds_no_generated_text(&again_device, &first_device);
     connection.close();
+    drop(store);
     environment.stop().await;
 }
 
@@ -2629,6 +2536,7 @@ async fn a_rename_a_device_made_is_answered_as_applied_when_its_receipt_cannot_b
     assert_eq!(title_now().await, "Later", "the retry renamed nothing");
 
     device.connection.close();
+    drop(registry);
     environment.stop().await;
 }
 
@@ -3685,7 +3593,7 @@ impl UpstreamDispatch for CountingUpstream {
 /// Registers an agent instance in the session, with the evidence that it can answer approvals,
 /// and binds the transport an answer goes out on.
 fn register_agent(worker: &Worker, upstream: Arc<CountingUpstream>) {
-    let broker = worker.service.broker();
+    let broker = worker.owned.service.broker();
     let process = ProcessStartIdentity::new(41, ProcessStartSource::MacosProcBsdInfo, 900);
     broker
         .register_instance(
@@ -3742,7 +3650,7 @@ fn approval_table() -> kr_protocol::gateway::DeclarativeTable {
 /// the instance answers approvals, the qualified table, the authenticated connection and the
 /// transport an answer goes out on.
 fn open_gateway(worker: &Worker, upstream: Arc<CountingUpstream>) {
-    let broker = worker.service.broker();
+    let broker = worker.owned.service.broker();
     broker
         .bind_descriptor(
             binding(),
@@ -3828,7 +3736,7 @@ fn open_gateway(worker: &Worker, upstream: Arc<CountingUpstream>) {
 /// Offers one approval on the gateway, under the agent's own request identifier `native`, as a
 /// decoder has given it meaning.
 fn pending_approval(worker: &Worker, native: u64) -> kr_protocol::ids::PendingResourceId {
-    let broker = worker.service.broker();
+    let broker = worker.owned.service.broker();
     let request = format!(r#"{{"id":{native},"method":"session/request_permission"}}"#);
     let opaque = broker
         .forward_native(
@@ -3907,7 +3815,7 @@ fn receipt_body(
     actor_id: &kr_protocol::ids::ActorId,
     action_id: ActionId,
 ) -> (bool, bool) {
-    let mut session = worker.runtime.session();
+    let mut session = worker.owned.runtime().session();
     let journal = session.journal_mut().expect("the session's journal");
     (
         journal

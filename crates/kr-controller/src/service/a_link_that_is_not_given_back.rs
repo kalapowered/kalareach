@@ -585,7 +585,7 @@ pub(super) struct Served {
     pub(super) worker: crate::directory::KnownWorker,
     pub(super) session_id: SessionId,
     /// Declared last, so the tree is removed after the fixture's own handles to it are gone.
-    _temp: Arc<kr_ipc::testing::TempHost>,
+    _temp: kr_ipc::testing::TempHost,
 }
 
 /// What is left of a [`Served`] once its daemon is taken from it ([`Served::into_daemon`]): the
@@ -594,7 +594,7 @@ pub(super) struct Standing {
     /// Declared first, so the worker is stopped before anything else is let go.
     _stopping: Stopping,
     /// Declared last, so the tree is removed after the worker's handles to it are gone.
-    _temp: Arc<kr_ipc::testing::TempHost>,
+    _temp: kr_ipc::testing::TempHost,
 }
 
 /// What stops the worker of a [`Served`] when the fixture goes.
@@ -812,8 +812,7 @@ impl Served {
                 .await
                 .expect("the worker is started")
         };
-        let temp = Arc::new(temp);
-        let shutdown = shutdown::Shutdown::new(service.runtime(), Some(serving)).with_tree(&temp);
+        let shutdown = shutdown::Shutdown::new(&temp, service.runtime(), Some(serving));
         let stopping = Stopping {
             service,
             worker: Some((worker_runtime, shutdown)),

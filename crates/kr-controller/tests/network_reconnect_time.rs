@@ -349,12 +349,7 @@ async fn a_paired_device_that_comes_back_has_a_painted_screen_inside_the_reconne
     }
 
     session.close();
-    worker
-        .runtime()
-        .close(kr_protocol::session::ClosureReason::CloseRequested)
-        .1
-        .release();
-    host.stop().await;
+    net_support::worker::stop_with_workers(host, [worker]).await;
 }
 
 /// Asks `check` until it answers, or the liveness bound runs out. The bound covers each call of

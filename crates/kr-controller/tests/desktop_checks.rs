@@ -662,6 +662,7 @@ async fn an_answer_that_cannot_be_written_down_refuses_the_start_and_starts_no_r
     record
         .execute_batch("DROP TRIGGER no_room")
         .expect("clears the fault");
+    drop(record);
     let asked = send(&mut client, &request).await.expect("asked");
     assert!(
         matches!(
@@ -671,6 +672,8 @@ async fn an_answer_that_cannot_be_written_down_refuses_the_start_and_starts_no_r
         "the same request, now that it can be recorded, starts the run: {asked:?}"
     );
     until(host, CapabilityChecksState::Current).await;
+    drop(client);
+    adopted.stop().await;
 }
 
 /// KR-REQ-03.29, KR-REQ-09.14: two connections that ask under one action identifier, each in a
@@ -713,6 +716,8 @@ async fn two_connections_asking_under_one_identifier_start_one_run_and_the_later
         done.checks.started_at_ms, asked.started_at_ms,
         "one run: the findings are those of the request that was answered"
     );
+    drop(answered_first);
+    adopted.stop().await;
 }
 
 /// KR-REQ-03.29: with no session to perform them in, nothing is started and the answer says why,

@@ -138,7 +138,7 @@ async fn host_started(
     let shutdown = (cfg!(unix)
         && tokio::runtime::Handle::current().runtime_flavor()
             == tokio::runtime::RuntimeFlavor::MultiThread)
-        .then(|| shutdown::Shutdown::new(&runtime, serving.take()));
+        .then(|| shutdown::Shutdown::new(&temp, &runtime, serving.take()));
     Host {
         _shutdown: shutdown,
         _serving: serving,

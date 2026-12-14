@@ -100,7 +100,7 @@ struct Wired {
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
     // Declared last: the directory is removed after every field above has let go of its files.
-    _temp: Arc<kr_ipc::testing::TempHost>,
+    _temp: kr_ipc::testing::TempHost,
 }
 
 impl Wired {
@@ -200,7 +200,7 @@ impl Wired {
 }
 
 async fn wired(script: &str) -> Wired {
-    let temp = Arc::new(kr_ipc::testing::TempHost::create());
+    let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let session_id = SessionId::new(kr_ipc::new_uuid());
@@ -271,7 +271,7 @@ async fn wired(script: &str) -> Wired {
     tokio::spawn(Arc::clone(&service).serve(listener));
     Wired {
         #[cfg(unix)]
-        _shutdown: shutdown::Shutdown::new(&runtime, Some(serving)).with_tree(&temp),
+        _shutdown: shutdown::Shutdown::new(&temp, &runtime, Some(serving)),
         _temp: temp,
         _service: service,
         runtime,

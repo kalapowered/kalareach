@@ -821,8 +821,7 @@ async fn a_phone_registers_with_a_gateway_and_is_delivered_to_through_it() {
         report.insert("later_phases_ran".to_owned(), json!(false));
         run.write("report.json", &Value::Object(report).to_string());
         run.appears("finish", run.left()).await;
-        let _ = (Path::new(""), worker);
-        host.stop().await;
+        net_support::worker::stop_with_workers(host, [worker]).await;
         return;
     };
     report.insert("later_phases_ran".to_owned(), json!(true));
@@ -1490,6 +1489,7 @@ async fn a_phone_registers_with_a_gateway_and_is_delivered_to_through_it() {
         &kr_protocol::sharing::DeviceRevokeParams { device_id },
     )
     .await;
+    drop(client);
     report.insert("unpaired".to_owned(), json!(revoked.is_ok()));
     report.insert(
         "bearer_was_in_the_secret_store".to_owned(),
@@ -1558,8 +1558,7 @@ async fn a_phone_registers_with_a_gateway_and_is_delivered_to_through_it() {
     report.insert("provider_tokens_minted".to_owned(), json!(fcm.minted()));
     run.write("report.json", &Value::Object(report).to_string());
     run.appears("finish", run.left()).await;
-    let _ = (Path::new(""), worker);
-    host.stop().await;
+    net_support::worker::stop_with_workers(host, [worker]).await;
 }
 
 /// KR-REQ-16.06: runs the host for one phone that registers through a gateway whose sender account

@@ -144,7 +144,7 @@ async fn a_restart_in_the_boot_after_a_deferred_recovery_leaves_the_boots_own_se
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     drop(recovery);
-    host.stop().await;
+    net_support::worker::stop_with_workers(host, [worker]).await;
 }
 
 /// Records a session whose worker has ended, as it is left in the boot the daemon runs in, with a
@@ -564,8 +564,9 @@ async fn start_with_no_usable_boot_record(
     let host = stopped.start(settings).await;
     restore_settled(&host).await;
     let after = restore_list(&environment);
-    host.stop().await;
-    (after, gone, worker.session_id)
+    let running = worker.session_id;
+    net_support::worker::stop_with_workers(host, [worker]).await;
+    (after, gone, running)
 }
 
 /// A start whose boot file is missing still offers the sessions of the earlier boot.

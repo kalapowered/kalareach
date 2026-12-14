@@ -220,7 +220,7 @@ async fn the_first_eligible_claim_owns_the_size_and_a_conversation_view_never_cl
         )
         .expect("starts"),
     );
-    let _shutdown = shutdown::Shutdown::new(&runtime, None);
+    let _shutdown = shutdown::Shutdown::new(&host, &runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -290,7 +290,7 @@ async fn a_claim_is_added_or_withdrawn_without_displacing_the_owner() {
         )
         .expect("starts"),
     );
-    let _shutdown = shutdown::Shutdown::new(&runtime, None);
+    let _shutdown = shutdown::Shutdown::new(&host, &runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -318,7 +318,7 @@ async fn only_the_owners_resize_moves_the_pseudo_terminal() {
         )
         .expect("starts"),
     );
-    let _shutdown = shutdown::Shutdown::new(&runtime, None);
+    let _shutdown = shutdown::Shutdown::new(&host, &runtime, None);
     produced(&runtime, b"kr-ready.").await;
 
     // The watcher reports the size it is looking at. It is a report, not an insistence.
@@ -451,7 +451,7 @@ async fn all_three_dimension_limits_apply_at_once_and_a_refusal_changes_nothing(
         )
         .expect("starts"),
     );
-    let _shutdown = shutdown::Shutdown::new(&runtime, None);
+    let _shutdown = shutdown::Shutdown::new(&host, &runtime, None);
 }
 
 /// KR-REQ-08.72: the invisible default, the page bounds and the semantic-snapshot bounds.
@@ -517,7 +517,7 @@ async fn the_invisible_default_and_every_page_bound_are_what_section_eight_state
         )
         .expect("starts"),
     );
-    let _shutdown = shutdown::Shutdown::new(&runtime, None);
+    let _shutdown = shutdown::Shutdown::new(&host, &runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -548,7 +548,7 @@ async fn the_oldest_remaining_claim_succeeds_and_the_application_is_resized_to_i
         )
         .expect("starts"),
     );
-    let _shutdown = shutdown::Shutdown::new(&runtime, None);
+    let _shutdown = shutdown::Shutdown::new(&host, &runtime, None);
     produced(&runtime, b"kr-ready.").await;
 
     {
@@ -718,7 +718,7 @@ async fn a_keyboard_takeover_leaves_the_size_exactly_where_it_was() {
         )
         .expect("starts"),
     );
-    let _shutdown = shutdown::Shutdown::new(&runtime, None);
+    let _shutdown = shutdown::Shutdown::new(&host, &runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1629,7 +1629,7 @@ async fn a_claim_the_session_budget_cannot_admit_is_refused_at_attach_and_owns_n
         )
         .expect("starts"),
     );
-    let _shutdown = shutdown::Shutdown::new(&runtime, None);
+    let _shutdown = shutdown::Shutdown::new(&host, &runtime, None);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1714,7 +1714,7 @@ async fn wired(script: &str, dimensions: Dimensions) -> Wired {
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Wired {
-        _shutdown: shutdown::Shutdown::new(&runtime, Some(serving)),
+        _shutdown: shutdown::Shutdown::new(&temp, &runtime, Some(serving)),
         _temp: temp,
         _service: service,
         runtime,

@@ -8,6 +8,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use kr_protocol::ids::EnvironmentId;
 
@@ -95,7 +96,7 @@ pub fn descriptor_far_up(like: &std::fs::File) -> std::os::fd::OwnedFd {
 /// in this crate, which names the address.
 pub const UNANSWERED: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 1);
 
-/// A host tree that removes itself when it is dropped.
+/// A host tree that removes itself when its last owner releases it.
 ///
 /// Its root is a [`PrivateTempDir`] with a shorter name, so it is a directory this tree made and
 /// nothing else did.
@@ -104,7 +105,7 @@ pub struct TempHost {
     paths: HostPaths,
     environment_id: EnvironmentId,
     // Declared last: the directory is removed after every field above has let go of its files.
-    root: PrivateTempDir,
+    root: Arc<PrivateTempDir>,
 }
 
 impl TempHost {
@@ -156,10 +157,16 @@ impl TempHost {
             .create()
             .expect("environment directories");
         Self {
-            root,
+            root: Arc::new(root),
             paths,
             environment_id,
         }
+    }
+
+    /// Keeps the directory alive while a worker finishes after its host stops.
+    #[must_use]
+    pub fn retain_root(&self) -> Arc<PrivateTempDir> {
+        Arc::clone(&self.root)
     }
 
     /// Returns the roots.
@@ -904,7 +911,21 @@ mod tests {
     use std::net::TcpStream;
     use std::time::Duration;
 
-    use super::{PrivateTempDir, UNANSWERED};
+    use super::{PrivateTempDir, TempHost, UNANSWERED};
+
+    #[test]
+    fn the_last_worker_releases_the_host_directory() {
+        let host = TempHost::create();
+        let path = host.root().to_owned();
+        let first = host.retain_root();
+        let second = host.retain_root();
+        drop(host);
+        assert!(path.is_dir());
+        drop(first);
+        assert!(path.is_dir());
+        drop(second);
+        assert!(!path.try_exists().expect("check host directory"));
+    }
 
     /// How long the connection is given to end: a watchdog, never a claim. A closed port refuses
     /// at once on Linux and macOS, and on Windows after the system's own retries, about two

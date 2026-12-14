@@ -78,6 +78,11 @@ struct Rig {
 }
 
 impl Rig {
+    async fn stop(self) {
+        drop(self.agent);
+        self.adopted.stop().await;
+    }
+
     async fn start() -> Self {
         Self::start_on(None).await
     }
@@ -380,6 +385,7 @@ async fn a_turn_that_ends_in_the_hold_keeps_the_count_until_the_hold_ends() {
     rig.counts_stay(BUSY, "after the turn ended").await;
     let _ = release.send(());
     rig.counts_become(IDLE, "after the hold ended").await;
+    rig.stop().await;
 }
 
 /// A turn that the scan counted ends and a new one starts inside one hold. The host counts the
@@ -400,6 +406,7 @@ async fn a_turn_that_ends_and_a_new_one_that_starts_in_one_hold_keep_the_count()
     rig.counts_stay(BUSY, "under the second turn").await;
     let _ = release.send(());
     rig.counts_become(BUSY, "after the hold ended").await;
+    rig.stop().await;
 }
 
 /// The scan counted nothing, and a turn starts inside a hold: a held answer RAISES the count,
@@ -416,6 +423,7 @@ async fn a_turn_that_starts_in_a_hold_after_a_scan_that_saw_no_demand_raises_the
     rig.counts_stay(BUSY, "while the hold stands").await;
     let _ = release.send(());
     rig.counts_become(BUSY, "after the hold ended").await;
+    rig.stop().await;
 }
 
 /// A turn that the scan counted ends inside a hold, and a broker commit then stands before the
@@ -466,6 +474,7 @@ async fn a_turn_that_starts_behind_a_stalled_broker_commit_keeps_the_count() {
     let _ = release.send(());
     rig.counts_become(BUSY, "after the commit and the hold ended")
         .await;
+    rig.stop().await;
 }
 
 /// Waits until the evidence loop waits on its stream and every ask that it queued for the ledger's
@@ -633,4 +642,5 @@ async fn a_question_whose_expiry_write_fails_beside_one_that_stays_open_keeps_th
         .expect("the maintenance pass ended");
     rig.counts_become(ASKED, "after the hold ended: the long question is open")
         .await;
+    rig.stop().await;
 }

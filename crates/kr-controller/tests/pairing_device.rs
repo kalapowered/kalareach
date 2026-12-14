@@ -2085,7 +2085,10 @@ async fn a_phone_scans_pairs_and_confirms_against_a_real_host() {
     );
     accepting.abort();
     run.second_host.stop().await;
-    if let Some(host) = run.host.write().await.take() {
-        host.stop().await;
+    if let Some(host) = run.host.into_inner() {
+        net_support::worker::stop_with_workers(host, run.workers).await;
+    } else {
+        // The last phase left the daemon down. Its stopped tree stays in the run.
+        net_support::worker::stop_without_host(run.workers).await;
     }
 }

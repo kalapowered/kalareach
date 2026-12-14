@@ -115,18 +115,11 @@ struct Rig {
     drain_ended: std::sync::mpsc::Receiver<Instant>,
 }
 
-impl Drop for Rig {
-    /// Stops the shell this fixture started, however the case ended: a close that was lost leaves
-    /// a shell that only a force ends.
-    fn drop(&mut self) {
-        let runtime = Arc::clone(self.adopted.workers[0].runtime());
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = runtime.session().force_close();
-        }));
-    }
-}
-
 impl Rig {
+    async fn stop(self) {
+        self.adopted.stop().await;
+    }
+
     async fn start() -> Self {
         Self::start_with(stubborn).await
     }
@@ -134,7 +127,8 @@ impl Rig {
     /// A rig whose shell is the one `shell` makes for the folder of its marks.
     async fn start_with(shell: fn(&std::path::Path) -> String) -> Self {
         let marks = tempfile::tempdir().expect("a directory on the internal disk");
-        let adopted = Adopted::start_running(&shell(marks.path())).await;
+        let mut adopted = Adopted::start_running(&shell(marks.path())).await;
+        adopted.workers[0].force_on_stop();
         let started = Instant::now();
         while !marks.path().join("ready").exists() {
             assert!(
@@ -549,6 +543,7 @@ async fn a_close_at_the_daemon_with_nothing_standing_still_stops_within_its_time
         "control: the authorised stop did not happen within its times while nothing stood still: \
          {shortfalls:?}"
     );
+    rig.stop().await;
 }
 
 /// `kr close` while the worker's dispatch marker stands still: the daemon's seven seconds, what
@@ -561,6 +556,7 @@ async fn a_close_at_the_daemon_stops_the_session_while_a_marker_write_stands_sti
     let started = Instant::now();
     let first = close_at_the_daemon(&rig).await;
     the_stop_is_watched("daemon", &rig, started, &first, WINDOW, Some(release)).await;
+    rig.stop().await;
 }
 
 /// The same from a paired device that holds the right to close.
@@ -589,6 +585,7 @@ async fn a_close_from_a_paired_device_stops_the_session_while_a_marker_write_sta
         Some(release),
     )
     .await;
+    rig.stop().await;
 }
 
 /// How long a case that has let a stall go waits for the write that stood in it to finish.
@@ -712,6 +709,7 @@ async fn a_repeated_close_is_answered_and_recorded_durably_when_the_registry_tak
     );
     assert_eq!(shortfalls_of_a_repeat(&answer), Vec::<String>::new());
     assert_eq!(recorded_durability(&recorded), Some(Durability::Durable));
+    rig.stop().await;
 }
 
 /// The daemon's write of the closure fails: the registry refuses a closure. The repeat of the close
@@ -735,6 +733,7 @@ async fn a_repeated_close_is_answered_while_the_registry_refuses_the_closure() {
     registry
         .execute_batch("DROP TRIGGER the_closure_is_not_kept;")
         .expect("the registry takes a closure again");
+    drop(registry);
     // Asked again, the daemon writes the closure it answered with.
     let mut later = Vec::new();
     let asked_again = Instant::now();
@@ -764,6 +763,7 @@ async fn a_repeated_close_is_answered_while_the_registry_refuses_the_closure() {
     );
     assert_eq!(later, Vec::<String>::new());
     assert_eq!(recorded_durability(&recorded), Some(Durability::Durable));
+    rig.stop().await;
 }
 
 /// The daemon's write of the closure stands: the disk does not answer. The repeat of the close is
@@ -795,6 +795,7 @@ async fn a_repeated_close_is_answered_while_the_registry_write_stands() {
         "the registry took the closure before the let-go"
     );
     assert_eq!(recorded_durability(&recorded), Some(Durability::Durable));
+    rig.stop().await;
 }
 
 /// A close on a client that was opened before the stall, while the write of the closure stands: it
@@ -825,6 +826,7 @@ async fn a_close_on_a_client_opened_before_the_stall_is_answered_while_the_regis
     assert!(reached, "the closure's write never reached the stall");
     assert_eq!(shortfalls_of_a_repeat(&second_answer), Vec::<String>::new());
     assert_eq!(recorded_durability(&recorded), Some(Durability::Durable));
+    rig.stop().await;
 }
 
 // What the daemon says of a session while its worker's close stands still: the listing and the show
@@ -1049,6 +1051,7 @@ async fn a_list_while_the_workers_close_stands_still_says_closing_and_does_not_w
         proxy_presentations(&rig) >= 1,
         "the daemon reads over a link that presents as a proxy"
     );
+    rig.stop().await;
 }
 
 /// N6: the same for a show, which also says that the worker answered it while it held its session.
@@ -1105,6 +1108,7 @@ async fn a_show_while_the_workers_close_stands_still_says_closing_and_does_not_w
         during.after,
         during.said()
     );
+    rig.stop().await;
 }
 
 /// N5, for a list whose link opens during the stall: the worker decides a presentation at its
@@ -1134,6 +1138,7 @@ async fn a_list_whose_link_opens_during_the_stall_gives_the_link_up_at_its_bound
         during.after,
         during.said()
     );
+    rig.stop().await;
 }
 
 /// N6, for a show whose link opens during the stall: it is refused or answered at the same bound,
@@ -1160,4 +1165,5 @@ async fn a_show_whose_link_opens_during_the_stall_gives_the_link_up_at_its_bound
         during.after,
         during.said()
     );
+    rig.stop().await;
 }
