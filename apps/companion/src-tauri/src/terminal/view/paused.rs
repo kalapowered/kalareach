@@ -1203,7 +1203,7 @@ async fn release_behind_unanswered_typing_stops_the_pending_launch() {
     );
     assert!(writer.bytes.lock().unwrap().is_empty());
     // This fixture has no grid. Continue at the ordered input writer after key encoding.
-    for expected in [b'a', b'b'] {
+    for expected in *b"ab" {
         let Command::Input(Input::Text { take, text }, ack) = commands.try_recv().unwrap() else {
             panic!("text must precede release");
         };
