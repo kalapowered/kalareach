@@ -253,6 +253,26 @@ describe('a key reaches the program named, and inserts nothing (KR-REQ-13.17, 08
     expect(record.sent.slice(2)).toEqual([key('x', 'press'), key('x', 'repeat'), key('x', 'release')])
   })
 
+  it('forgets pressed keys when the page hides, even when the field keeps focus', () => {
+    const record = recorder()
+    render(<Harness record={record} />)
+    const element = field()
+    element.focus()
+    const space = { key: ' ', code: 'Space' }
+    fireEvent.keyDown(element, space)
+    const previous = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    } finally {
+      if (previous) Object.defineProperty(document, 'visibilityState', previous)
+      else Reflect.deleteProperty(document, 'visibilityState')
+    }
+    fireEvent.keyDown(element, { ...space, repeat: true })
+    fireEvent.keyUp(element, space)
+    expect(record.sent).toEqual([key(' ', 'press')])
+  })
+
   it('does not forward untracked repeats when the press map is full', () => {
     const record = recorder()
     render(<Harness record={record} />)
