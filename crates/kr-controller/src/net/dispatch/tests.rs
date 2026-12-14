@@ -1043,10 +1043,7 @@ async fn every_write_the_method_table_admits_for_a_device_is_served_or_refused_b
 async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
     use std::sync::Arc;
 
-    use kr_protocol::envelope::{ControlFrame, Outcome, Request, Response};
     use kr_protocol::error::ErrorCode;
-    use kr_protocol::ids::{OfferId, TransferId};
-    use kr_protocol::offer::{OfferAcknowledgeParams, OfferBeginParams};
 
     use super::routes::{DeviceRead, Unserved};
     use super::writes::DeviceWrite;
@@ -1070,6 +1067,92 @@ async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
     let device = paired_with_every_right(controller, 9);
     let connection = super::RemoteConnection::for_test(controller, device);
 
+    for (answer, method) in offer_answers(&world, &connection).await {
+        let error = error_of(&answer);
+        assert_eq!(error.code, ErrorCode::UnsupportedCapability);
+        assert!(error.message.starts_with(method.as_str()), "{error:?}");
+    }
+    assert_no_offer_forwarded(&recorded);
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_guest_with_view_and_file_read_is_refused_both_offer_methods_for_missing_host_manage() {
+    use std::sync::Arc;
+
+    use kr_protocol::error::ErrorCode;
+    use kr_protocol::grant::{Grant, SessionSelector};
+    use kr_protocol::ids::GrantId;
+    use kr_protocol::rights::ActionRight;
+
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let recorded: fake::Recorded = Arc::default();
+    let world = fake::fake_worker(Some(Arc::clone(&recorded))).await;
+    let controller = &world.controller;
+    fake::acknowledged(controller, world.session_id);
+    // Only the share admits the worker's session.
+    let device = paired(controller, 10, |grant| {
+        grant.session_selector = SessionSelector::These {
+            session_ids: [SessionId::new(kr_ipc::new_uuid())].into_iter().collect(),
+        };
+    });
+    let grant_id = GrantId::new(kr_ipc::new_uuid());
+    let share = Grant {
+        grant_id,
+        issuer_device_id: controller.sharing().host_device_id(),
+        session_selector: SessionSelector::These {
+            session_ids: [world.session_id].into_iter().collect(),
+        },
+        actions: [ActionRight::SessionView, ActionRight::FilesRead]
+            .into_iter()
+            .collect(),
+        ..device.grant.clone()
+    };
+    controller
+        .sharing()
+        .grants()
+        .issue(
+            &crate::grants::GrantRecord {
+                grant: share,
+                session_id: Some(world.session_id),
+                issued_at_ms: 1,
+                activated_at_ms: Some(1),
+                revoked_at_ms: None,
+                revoked_by_parent: None,
+            },
+            || Ok(()),
+        )
+        .expect("the guest holds a share");
+    let connection = super::RemoteConnection::for_test(controller, device);
+    let acting = connection
+        .acting_for(Some(world.session_id), None)
+        .expect("the share admits this session");
+    assert_eq!(acting.grant.grant_id, grant_id);
+    let missing = crate::grants::Refusal::MissingRight {
+        right: ActionRight::HostManage,
+    };
+    for (answer, method) in offer_answers(&world, &connection).await {
+        let error = error_of(&answer);
+        assert_eq!(
+            error.code,
+            ErrorCode::PermissionDenied,
+            "{method}: {error:?}"
+        );
+        assert_eq!(error.message, missing.detail(), "{method}");
+    }
+    assert_no_offer_forwarded(&recorded);
+    world.serving.abort();
+}
+
+async fn offer_answers(
+    world: &crate::service::a_close_a_worker_never_answers::Silent,
+    connection: &super::RemoteConnection,
+) -> [(kr_protocol::envelope::ControlFrame, Method); 2] {
+    use kr_protocol::envelope::Request;
+    use kr_protocol::ids::{OfferId, TransferId};
+    use kr_protocol::offer::{OfferAcknowledgeParams, OfferBeginParams};
+
     // Parameters that read as the method's own, so that only the refusal stops either call.
     let begin_params = OfferBeginParams {
         environment_id: world.environment_id,
@@ -1091,27 +1174,22 @@ async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
         .await;
     let acknowledged = connection
         .mutate(&device_mutation(
-            &world,
-            &connection,
+            world,
+            connection,
             Method::OfferAcknowledge,
             2,
             ParamsValue::from_typed(&acknowledge_params).expect("encodes"),
         ))
         .await;
-    for (answer, method) in [
+    [
         (begun, Method::OfferBegin),
         (acknowledged, Method::OfferAcknowledge),
-    ] {
-        let ControlFrame::Response(Response {
-            outcome: Outcome::Error(error),
-            ..
-        }) = answer
-        else {
-            panic!("{} is answered with a refusal", method.as_str());
-        };
-        assert_eq!(error.code, ErrorCode::UnsupportedCapability);
-        assert!(error.message.starts_with(method.as_str()), "{error:?}");
-    }
+    ]
+}
+
+fn assert_no_offer_forwarded(recorded: &crate::service::a_close_a_worker_never_answers::Recorded) {
+    use kr_protocol::envelope::ControlFrame;
+
     let reached = recorded
         .lock()
         .expect("the worker's record")
@@ -1128,7 +1206,6 @@ async fn both_offer_methods_are_refused_by_name_and_reach_no_worker() {
             matches!(method, Some(Method::OfferBegin | Method::OfferAcknowledge))
         });
     assert!(!reached, "an offer method reached a worker");
-    world.serving.abort();
 }
 
 /// The daemon's three questions to a worker about an offered file are refused to a device by name,
