@@ -138,10 +138,9 @@ describe('the desktop raw view says how the host presents it, and why (KR-REQ-08
   })
 })
 
-describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
+describe("the phone's raw view keeps the full explanation in the tray (KR-REQ-08.02)", () => {
   /**
-   * Opens the phone on the main session's terminal, with the tray shut: a viewport's statement
-   * stands on the thin line, in the page before anything is typed, and a direct view's in the tray.
+   * A viewport has a short label from the start. A direct view reports its mode only in the tray.
    */
   async function openTerminal(port: HostPort): Promise<ReturnType<typeof userEvent.setup>> {
     const person = userEvent.setup()
@@ -159,12 +158,31 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
     return person
   }
 
+  const labels: Record<PresentationReason, string> = {
+    no_terminal_profile: 'No profile',
+    unqualified_terminal_profile: 'Compatibility',
+    size_mismatch: 'Size differs',
+    history_window: 'Earlier lines',
+    stream_not_carryable: 'Output type',
+    restoration_incomplete: 'Partial view',
+    awaiting_parser_boundary: 'Waiting'
+  }
+
+  async function checkDetails(port: HostPort, label: string, sentence: string): Promise<void> {
+    const person = await openTerminal(port)
+    const button = await screen.findByRole('button', { name: `${label}. ${sentence} Show all of it.` })
+    expect(button.textContent).toBe(label)
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    await person.click(button)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('terminal-presentation-whole').textContent).toBe(sentence)
+  }
+
   for (const [reason, words] of HOST_WORDS) {
     it(`gives a viewport's reason in the host's words: ${reason}`, async () => {
       const { port, controls } = fakeHost()
       controls.presentTerminal('viewport', reason)
-      await openTerminal(port)
-      expect(await presented()).toBe(viewport(words))
+      await checkDetails(port, labels[reason], viewport(words))
     })
   }
 
@@ -177,13 +195,13 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
     expect(anyReasonShown()).toBe(false)
   })
 
-  it('says a viewport on the thin line, in the page with the tray shut and before anything is typed', async () => {
+  it('shows the viewport reason on the thin line before the tray opens or the person types', async () => {
     const { port, controls } = fakeHost()
     controls.presentTerminal('viewport', 'size_mismatch')
     await openTerminal(port)
     const statement = () => document.querySelector('.ms-thin [data-testid="terminal-presentation"]')
     await waitFor(() => {
-      expect(statement()?.textContent ?? null).toBe(viewport("its size is not the session's"))
+      expect(statement()?.textContent).toBe('Size differs')
     })
     expect(document.querySelector('.ms-tray')).toBeNull()
     expect(document.querySelector('.ms-thin')?.firstElementChild).toBe(statement())
@@ -227,22 +245,20 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
   it('never shows a viewport whose worker gave no reason as direct', async () => {
     const { port, controls } = fakeHost()
     controls.presentTerminal('viewport')
-    await openTerminal(port)
-    expect(await presented()).toBe(NO_REASON)
+    await checkDetails(port, 'Screen view', NO_REASON)
   })
 
   it('says the host reported nothing when its own summary has no presentation', async () => {
     const { port, controls } = fakeHost()
     controls.presentTerminal(null)
-    await openTerminal(port)
-    expect(await presented()).toBe(NOT_REPORTED)
+    await checkDetails(port, 'Not reported', NOT_REPORTED)
     expect(anyReasonShown()).toBe(false)
   })
 
   it('shows what its newest view attached with when it is left and opened again', async () => {
     const { port, controls } = fakeHost()
     const person = await openTerminal(port)
-    expect(await presented()).toBe(viewport(HOST_WORDS[1]?.[1] ?? ''))
+    expect(await presented()).toBe('Compatibility')
 
     // The presentation changes, and the person leaves the terminal and comes back to it: a new
     // view attaches, and says what it attached with.
@@ -256,9 +272,7 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
       expect(controls.terminalViews).toHaveLength(2)
     })
     await waitFor(() => {
-      expect(screen.getByTestId('terminal-presentation').textContent).toBe(
-        viewport("its size is not the session's")
-      )
+      expect(screen.getByTestId('terminal-presentation').textContent).toBe('Size differs')
     })
   })
 })

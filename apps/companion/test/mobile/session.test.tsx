@@ -200,7 +200,8 @@ describe("the phone's session view keeps each read to its own session", () => {
     const { rerender } = render(onSession(SESSION_MAIN))
     await person.click(await screen.findByRole('tab', { name: 'Terminal' }, { timeout: 8000 }))
     await person.click(await screen.findByRole('button', { name: 'More keys and options' }))
-    expect((await screen.findByTestId('terminal-presentation')).textContent).toContain(
+    expect(screen.getByTestId('terminal-presentation')).toHaveTextContent('Size differs')
+    expect((await screen.findByTestId('terminal-presentation-whole')).textContent).toContain(
       "its size is not the session's"
     )
     await waitFor(() => {
@@ -214,6 +215,7 @@ describe("the phone's session view keeps each read to its own session", () => {
 
     expect(commits.length).toBeGreaterThan(0)
     for (const text of commits) {
+      expect(text).not.toContain('Size differs')
       expect(text).not.toContain("its size is not the session's")
       expect(text).not.toContain('cargo test')
     }
@@ -870,9 +872,9 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(piece.style.display).toBe('inline-block')
       expect(piece.style.overflow).toBe('hidden')
     }
-    expect(screen.getByTestId('terminal-presentation').textContent).toContain(
-      'the terminal profile its client declared is not one this build has qualified'
-    )
+    const statement = screen.getByTestId('terminal-presentation')
+    expect(statement).toHaveTextContent('Compatibility')
+    expect(statement).toHaveAccessibleName(/the terminal profile its client declared is not one this build has qualified/)
     expect(screen.getByTestId('mobile-terminal')).toHaveAttribute('aria-busy', 'false')
   })
 

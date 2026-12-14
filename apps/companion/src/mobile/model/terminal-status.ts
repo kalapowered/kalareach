@@ -8,6 +8,26 @@
  * What a person is composing is not a fact of this line: it stands beside it and changes nothing in it.
  */
 
+import type { PresentationReason } from '@kalareach/protocol'
+import type { Presentation } from '../../terminal/modes'
+
+const VIEW_REASONS: Readonly<Record<PresentationReason, string>> = {
+  no_terminal_profile: 'No profile',
+  unqualified_terminal_profile: 'Compatibility',
+  size_mismatch: 'Size differs',
+  history_window: 'Earlier lines',
+  stream_not_carryable: 'Output type',
+  restoration_incomplete: 'Partial view',
+  awaiting_parser_boundary: 'Waiting'
+}
+
+/** The tray and the button's accessible name keep the full explanation. */
+export function presentationLabel(view: Presentation | null): string | null {
+  if (view === null || view.state === 'direct') return null
+  if (view.state === 'unreported') return 'Not reported'
+  return view.reason === null ? 'Screen view' : VIEW_REASONS[view.reason]
+}
+
 /** What each fact says, in words, or null where it does not hold now. */
 export interface StatusFacts {
   /** The host is out of contact, with when this phone first saw it (see `lostWords`). */

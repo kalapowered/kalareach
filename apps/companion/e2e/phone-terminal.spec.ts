@@ -231,7 +231,7 @@ test.describe('the viewport notice in the terminal tray', () => {
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
         await page.getByRole('tab', { name: 'Terminal' }).click()
         await waitForTheFoot(page)
-        const notice = page.getByRole('button', { name: `${sentence} Show all of it.`, exact: true })
+        const notice = page.getByRole('button', { name: `Compatibility. ${sentence} Show all of it.`, exact: true })
         if (action === 'tap') await notice.tap()
         else await notice.press('Enter')
         await expect(notice).toHaveAttribute('aria-expanded', 'true')
@@ -1332,53 +1332,47 @@ test.describe('the keys and the switch of the foot', () => {
   }
 })
 
-// The host's statement of how the view is drawn takes one line at the default text and two at the largest, and a longer
-// sentence is cut at the end of its last line: the words wrap inside the line whatever the line around them does, so
-// they never run past the window's edge. With a keyboard up the foot has the room of the keys and the field only, so
-// the statement keeps to one line at every size of text.
 test.describe("the host's statement", () => {
-  /** Reads how the statement's words stand: how they wrap, how many lines show and how far they run past their edge. */
-  async function readStatement(page: Page): Promise<{ whiteSpace: string; shown: number; beyond: number }> {
-    await expect(page.getByTestId('terminal-presentation')).toBeVisible()
-    return page.evaluate(() => {
-      const words = document.querySelector<HTMLElement>('.ms-thin-opener-words')
-      if (words === null) throw new Error('the statement holds no words')
-      const style = getComputedStyle(words)
+  async function checkSummary(page: Page): Promise<void> {
+    const notice = page.getByTestId('terminal-presentation')
+    await expect(notice).toHaveText('Compatibility')
+    await page.evaluate(() => document.fonts.ready.then(() => true))
+    const read = await notice.evaluate((button) => {
+      const words = button.querySelector<HTMLElement>('.ms-thin-opener-words > span')
+      const group = button.closest('.ms-above')
+      if (!words || !group) throw new Error('Missing presentation label')
+      const range = document.createRange()
+      range.selectNodeContents(words)
+      const text = range.getBoundingClientRect()
+      const bounds = words.getBoundingClientRect()
+      const fade = group.getAttribute('data-cut')?.includes('after') ? parseFloat(getComputedStyle(group).getPropertyValue('--target')) / 3 : 0
       return {
-        whiteSpace: style.whiteSpace,
-        shown: Math.round(words.clientHeight / Number.parseFloat(style.lineHeight)),
-        beyond: words.scrollWidth - words.clientWidth
+        lines: range.getClientRects().length,
+        beyond: Math.max(bounds.left - text.left, text.right - bounds.right, text.right - innerWidth),
+        below: text.bottom - (group.getBoundingClientRect().bottom - fade)
       }
     })
+    expect(read.lines).toBe(1)
+    expect(read.beyond).toBeLessThanOrEqual(1)
+    expect(read.below).toBeLessThanOrEqual(1)
   }
 
-  for (const [name, ratio, lines] of [
-    ['the default text', 1, 1],
-    ['the largest text', LARGEST, 2]
-  ] as const) {
-    test(`takes ${String(lines)} line${lines === 1 ? '' : 's'} of wrapped words at 320 by 568 at ${name}`, async ({ page }) => {
+  for (const [name, ratio] of [['the default text', 1], ['the largest text', LARGEST]] as const) {
+    test(`shows the full summary on one line at 320 by 568 at ${name}`, async ({ page }) => {
       await withSystemTextScale(page, ratio)
       await openTerminal(page, 320, 568)
-      const read = await readStatement(page)
-      const said = JSON.stringify(read)
-      expect(read.whiteSpace, `the words wrap: ${said}`).toBe('normal')
-      expect(read.shown, `the lines of words that stand: ${said}`).toBe(lines)
-      expect(read.beyond, `the words run past their edge by: ${said}`).toBeLessThanOrEqual(1)
+      await checkSummary(page)
     })
   }
 
-  test('keeps to one line of wrapped words with a keyboard up at 320 by 568 at the largest text', async ({ page }) => {
+  test('keeps the summary whole with a keyboard up at 320 by 568 at the largest text', async ({ page }) => {
     await withSystemTextScale(page, LARGEST)
     await openTerminal(page, 320, 568)
     await takeControl(page)
     await page.getByLabel('Type to the program').focus()
     await keyboard(page, 260)
     await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
-    const read = await readStatement(page)
-    const said = JSON.stringify(read)
-    expect(read.whiteSpace, `the words wrap: ${said}`).toBe('normal')
-    expect(read.shown, `the lines of words that stand: ${said}`).toBe(1)
-    expect(read.beyond, `the words run past their edge by: ${said}`).toBeLessThanOrEqual(1)
+    await checkSummary(page)
   })
 })
 

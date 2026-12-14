@@ -566,8 +566,9 @@ test.describe('the terminal place note on a phone', () => {
             await expect(slot).toHaveAttribute('data-tier', 'presentation')
             const presentation = slot.getByTestId('terminal-presentation')
             await expect(presentation).toHaveAttribute('aria-expanded', 'false')
-            await expect(presentation).toHaveText(
-              'This view is shown a viewport because the terminal profile its client declared is not one this build has qualified.'
+            await expect(presentation).toHaveText('Compatibility')
+            await expect(presentation).toHaveAccessibleName(
+              'Compatibility. This view is shown a viewport because the terminal profile its client declared is not one this build has qualified. Show all of it.'
             )
             await fits(`${kind}, ${when}`, slot, slot)
           }
@@ -2005,8 +2006,7 @@ test.describe('how the host presents a raw view', () => {
       })
     })
 
-    // KR-REQ-08.02: the phone's raw view says the same, in the same words, on the thin line under
-    // the terminal, which stands in the page with the tray shut.
+    // KR-REQ-08.02: the short label and the full accessible explanation are present before the tray opens.
     test(`the phone's raw view says how it is presented and why, ${theme}, at 320 px`, async ({
       page
     }) => {
@@ -2023,8 +2023,10 @@ test.describe('how the host presents a raw view', () => {
 
       const more = page.getByRole('button', { name: 'More keys and options' })
       await expect(more).toHaveAttribute('aria-expanded', 'false')
-      await expect(page.getByTestId('terminal-presentation')).toHaveText(
-        "This view is shown a viewport because its client declared no terminal profile, so what the session's output would do on its terminal is not known."
+      const notice = page.getByTestId('terminal-presentation')
+      await expect(notice).toHaveText('No profile')
+      await expect(notice).toHaveAccessibleName(
+        "No profile. This view is shown a viewport because its client declared no terminal profile, so what the session's output would do on its terminal is not known. Show all of it."
       )
       // What a person sees as well as what the page holds: the statement is drawn inside the phone's width, and the
       // control that it is names the reason and what a press on it does.
@@ -2034,7 +2036,7 @@ test.describe('how the host presents a raw view', () => {
         true
       ])
       await expect(
-        page.getByRole('button', { name: /^This view is shown a viewport because .* Show all of it\.$/ })
+        page.getByRole('button', { name: /^No profile\. This view is shown a viewport because .* Show all of it\.$/ })
       ).toHaveCount(1)
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await page.screenshot({
@@ -2061,10 +2063,11 @@ test.describe('how the host presents a raw view', () => {
       expect(line.height).toBeGreaterThan(0)
       expect(line.y).toBeGreaterThanOrEqual(pane.y)
       expect(line.y + line.height).toBeLessThanOrEqual(pane.y + pane.height)
-      await expect(page.getByTestId('terminal-presentation')).toContainText(
+      await expect(page.getByTestId('terminal-presentation')).toHaveText('Compatibility')
+      await page.getByRole('button', { name: 'More keys and options' }).click()
+      await expect(page.getByTestId('terminal-presentation-whole')).toContainText(
         'the terminal profile its client declared is not one this build has qualified'
       )
-      await page.getByRole('button', { name: 'More keys and options' }).click()
       await expect(page.getByTestId('substituted-count')).toHaveText('1 left blank')
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await page.screenshot({
@@ -2098,7 +2101,7 @@ test.describe('how the host presents a raw view', () => {
       await page.getByRole('tab', { name: 'Terminal' }).click()
       const sentence =
         "This view is shown a viewport because its client declared no terminal profile, so what the session's output would do on its terminal is not known."
-      const opener = page.getByRole('button', { name: `${sentence} Show all of it.` })
+      const opener = page.getByRole('button', { name: `No profile. ${sentence} Show all of it.` })
       // The terminal view draws its statement after the tab changes, and the tray after the press: each is waited for
       // (a wait that fails says nothing; the count that follows is the assertion, so that it is the one that fails).
       await opener.waitFor({ state: 'attached', timeout: 5_000 }).catch(() => undefined)
@@ -2457,8 +2460,9 @@ test.describe('how the host presents a raw view', () => {
       expect(seen.centre, 'the statement lies above the keyboard').toBeLessThan(720 - 260)
       expect(seen.lacking, `what of the statement a person does not see: ${JSON.stringify(seen)}`).toBeLessThanOrEqual(1)
       expect(seen.found, `what a hit test at the statement finds: ${JSON.stringify(seen)}`).toBe(true)
-      // Its words are whole to a screen reader, though the line may cut them with an ellipsis.
-      await expect(statement).toContainText('This view is shown a viewport because')
+      // The accessible name includes the explanation as well as the visible label.
+      await expect(statement).toHaveText('Compatibility')
+      await expect(statement).toHaveAccessibleName(/^Compatibility\. This view is shown a viewport because/)
       await expect(page.locator('.ms-thin-line:visible')).toHaveCount(1)
     })
   }
@@ -2493,7 +2497,8 @@ test.describe('how the host presents a raw view', () => {
       // The statement is said to a screen reader whole, in the line that was mounted before it had words.
       const statement = page.getByTestId('terminal-presentation')
       await expect(page.getByRole('status').filter({ has: statement })).toHaveCount(1)
-      await expect(statement).toContainText('This view is shown a viewport because')
+      await expect(statement).toHaveText('Compatibility')
+      await expect(statement).toHaveAccessibleName(/^Compatibility\. This view is shown a viewport because/)
       // The reason beside the switch gives its line up and stays in the switch's description.
       const control = page.getByRole('switch', { name: 'Take control' })
       await expect(page.locator('.ms-control-reason')).toBeHidden()

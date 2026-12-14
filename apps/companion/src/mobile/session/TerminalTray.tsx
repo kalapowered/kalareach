@@ -148,8 +148,7 @@ export function TerminalTray({
               {ATTACHING}
             </span>
           ) : presented === null ? null : (
-            // Every presentation is said here whole and wrapped; the thin line, which stands in the page
-            // whether this tray is open or shut, says any other than a direct one on one line that may cut.
+            // The tray keeps the complete host statement, including the reason behind the short label.
             <span
               ref={sentenceRef}
               tabIndex={presented.state === 'direct' ? undefined : -1}

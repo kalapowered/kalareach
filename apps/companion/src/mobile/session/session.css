@@ -1074,10 +1074,8 @@
 }
 
 /*
- * The host's statement is the control that opens the tray: the line cuts a long sentence, and the tray holds all of it.
- * The line takes the room of one caption line, as the statement did before it was a control, so that the terminal above
- * keeps its rows. Its touch area is the platform's target and takes no room: it reaches past the line by what the target
- * needs, and the controls of the rows under it are painted above it, so each of them takes its own tap.
+ * The summary opens the full explanation in the tray. Its touch area extends past the line
+ * to the platform's target size. The controls below it keep their own taps.
  */
 .ms-thin-opener {
   position: relative;
@@ -1098,29 +1096,28 @@
   inset-block: min(0px, calc((100% - var(--target)) / 2));
 }
 
-/*
- * The words are the line a person sees: they cut a long sentence, and the focus ring follows them, not the touch area.
- * They wrap, whatever the line around them does, since the clamp ends the cut sentence in an ellipsis only at the end
- * of a wrapped line.
- */
+/* Let the screen glyph give way before the text. The focus ring follows the visible line. */
 .ms-thin-opener-words {
-  display: -webkit-box;
-  min-inline-size: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  /* One line, and two where the text scale is two or more (the largest sizes), each cut with an ellipsis. */
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
-  -webkit-line-clamp: calc(1 + round(down, var(--text-scale, 1) / 2, 1));
-  line-clamp: calc(1 + round(down, var(--text-scale, 1) / 2, 1));
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 2px;
+  color: var(--accent);
 }
 
-/* With a keyboard up the foot has the room of the keys and the program's field, so the statement keeps to one line at any size of text. */
-.m-session[data-keyboard] .ms-thin-opener-words {
-  -webkit-line-clamp: 1;
-  line-clamp: 1;
+.ms-thin-opener-words > svg {
+  flex: 0 1 clamp(18px, 1em, 24px);
+  min-inline-size: 0;
+  block-size: min(1lh, 24px);
+}
+
+.ms-thin-opener-words > span {
+  flex: none;
+  max-inline-size: calc(100% - 4px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: underline;
+  text-underline-offset: 0.14em;
 }
 
 .ms-thin-opener:focus-visible {

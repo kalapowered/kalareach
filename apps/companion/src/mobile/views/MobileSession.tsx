@@ -164,7 +164,8 @@ import { ask } from '../model/call'
 import { lastReplyOf, lastRowOf } from '../model/stream'
 import { captionOf, type Where } from '../model/where'
 import { describeMode } from '../model/gestures'
-import { lostWords, statusLineOf } from '../model/terminal-status'
+import { ComputerGlyph } from '../places/parts'
+import { lostWords, presentationLabel, statusLineOf } from '../model/terminal-status'
 import { holdOnEdge, putBack, type Position } from '../model/keyboard'
 import { readHanded } from '../model/handover'
 import { admit, describeBytes, type Picked } from '../model/media'
@@ -2086,7 +2087,7 @@ export function MobileSession({
           limit: contactInLine && connected === true ? (contact?.title ?? null) : null,
           cannotType: cannotControl ? 'This session does not let you type into the terminal.' : null,
           ended: cannotControl || control === null || control.state === 'taking' || controlling ? null : control.ended,
-          presentation: presented === null || presented.state === 'direct' ? null : presented.sentence,
+          presentation: presentationLabel(presented),
           unsent: typingToProgram ? unsent : null,
           waiting: waitingWords
         })
@@ -2131,14 +2132,13 @@ export function MobileSession({
     >
       <p className="ms-thin" role="status" data-tier={said?.tier}>
         {said === null ? null : said.tier === 'presentation' && presented !== null ? (
-          // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
           <button
             type="button"
             ref={noticeButton}
             className="ms-thin-line ms-thin-statement ms-thin-opener"
             data-testid="terminal-presentation"
             data-presentation={presented.state}
-            aria-label={`${presented.sentence} Show all of it.`}
+            aria-label={`${said.words}. ${presented.sentence} Show all of it.`}
             aria-expanded={trayOpen}
             aria-controls={trayOpen ? trayId : undefined}
             // The press takes no focus, as the press on 'More keys and options' takes none: the program's field
@@ -2154,7 +2154,10 @@ export function MobileSession({
               }
             }}
           >
-            <span className="ms-thin-opener-words">{presented.sentence}</span>
+            <span className="ms-thin-opener-words">
+              <ComputerGlyph />
+              <span>{said.words}</span>
+            </span>
           </button>
         ) : said.tier === 'waiting' ? (
           <button
