@@ -520,16 +520,17 @@ test.describe('the conversation keeps its place', () => {
   })
 })
 
-// KR-REQ-13.03: the note a restored terminal gives fits a phone at 360 px, at an enlarged text size,
-// collapsed and expanded: the page does not run sideways and the whole fact is inside its box.
+// KR-REQ-13.03: the status line and the restore note in the tray both fit at 360 px.
 test.describe('the terminal place note on a phone', () => {
   const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
-  for (const scale of ['100%', '200%']) {
-    test(`fits 360 px wide with text at ${scale}, collapsed and expanded`, async ({ page }) => {
+  const cases = ['ios', 'android'].flatMap((surface) => ['100%', '200%'].map((scale) => ({ surface, scale })))
+  for (const { surface, scale } of cases) {
+    const suffix = surface === 'ios' ? '' : ' on Android'
+    test(`fits 360 px wide with text at ${scale}, collapsed and expanded${suffix}`, async ({ page }) => {
       await withTextSize(page, scale)
       await page.setViewportSize({ width: 360, height: 720 })
-      await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
+      await page.goto(`/harness.html?surface=${surface}&session=${SESSION_MAIN}`)
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
       // The status line gives the viewport explanation priority here. The tray shows the restore note.
@@ -562,6 +563,12 @@ test.describe('the terminal place note on a phone', () => {
             await fits(`${kind}, ${when}`, badge, badge.locator('xpath=ancestor::p[1]'))
           } else {
             await expect(slot).not.toBeEmpty()
+            await expect(slot).toHaveAttribute('data-tier', 'presentation')
+            const presentation = slot.getByTestId('terminal-presentation')
+            await expect(presentation).toHaveAttribute('aria-expanded', 'false')
+            await expect(presentation).toHaveText(
+              'This view is shown a viewport because the terminal profile its client declared is not one this build has qualified.'
+            )
             await fits(`${kind}, ${when}`, slot, slot)
           }
         }
@@ -584,7 +591,7 @@ test.describe('the terminal place note on a phone', () => {
       await more.click()
       await expect(more).toHaveAttribute('aria-expanded', 'true')
       await eachNote('expanded', true)
-      await page.screenshot({ path: shot(`terminal-note-13.03-${scale}-${test.info().project.name}`) })
+      await page.screenshot({ path: shot(`terminal-note-13.03-${surface}-${scale}-${test.info().project.name}`) })
     })
   }
 })
