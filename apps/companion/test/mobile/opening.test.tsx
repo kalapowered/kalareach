@@ -1062,6 +1062,7 @@ describe('the rights a pairing and a share hold', () => {
       standing: { ...share(actions), via } as SessionStanding,
       held: null,
       heardAtMs: 0,
+      sessionRevision: 0,
       told: 1
     })
     const narrow: readonly ActionRight[] = ['session.view']

@@ -285,6 +285,10 @@ describe('the conversation of a session with no agent', () => {
         expect(order).toContain('live')
       }, WAIT)
       await quiet()
+      if (lease === 'contact lost during return') {
+        expect(screen.getByText('Start cancelled.')).toBeInTheDocument()
+        expect(view.control.state).toBe('controlling')
+      }
       expect(order).toEqual(lease === 'free' ? ['return', 'live', 'launch'] : ['return', 'live'])
       expect(controls.launches).toHaveLength(lease === 'free' ? 1 : 0)
       expect(takes(controls)).toBe(1)
@@ -974,6 +978,117 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
   expect(controls.launches).toEqual([])
 }, 25_000)
 
+describe('delayed shortcut events', () => {
+  for (const loss of ['host', 'session', 'input rights'] as const) {
+    it.each(['Chat', 'Terminal', 'acquisition'])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
+      const { port, controls } = fakeHost()
+      const person = userEvent.setup()
+      const events: (() => void)[] = []
+      let delay = false
+      let send!: () => void
+      const gate = new Promise<void>((resolve) => { send = resolve })
+      let pending = false
+      let reads = 0
+      const cancelled: number[] = []
+      const held: HostPort = {
+        ...port,
+        onStanding: (listener) => port.onStanding((event) => {
+          if (delay) events.push(() => listener(event))
+          else listener(event)
+        }),
+        launchSurface: async (...args) => {
+          const answer = await port.launchSurface(...args)
+          reads += 1
+          return answer
+        },
+        openTerminalView: async (...args) => {
+          const view = await port.openTerminalView(...args)
+          return {
+            ...view,
+            launchSurface: async () => {
+              const answer = await view.launchSurface()
+              reads += 1
+              return answer
+            },
+            cancelShortcut: (through) => {
+              cancelled.push(through)
+              return view.cancelShortcut(through)
+            },
+            launch: async (press) => {
+              pending = true
+              await gate
+              return view.launch(press)
+            }
+          }
+        }
+      }
+      if (source === 'acquisition') controls.holdTerminalControl()
+      const id = controls.addShellSession()
+      controls.standings.answerOpens(id, SHARE_STANDING)
+      const draw = (connected: boolean) => (
+        <AppProvider port={held}><OnSession sessionId={id} grantId={SHARE} connected={connected} /></AppProvider>
+      )
+      const screenView = render(draw(true))
+      await litPalette()
+      if (source === 'Terminal') {
+        await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+        await person.click(await screen.findByRole('switch', SWITCH, WAIT))
+        await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+        await litPalette()
+      }
+      const publish = controls.holdPublications()
+      const before = reads
+      delay = true
+      act(() => {
+        if (loss === 'host') {
+          controls.setConnected(false)
+          controls.setConnected(true)
+        } else {
+          controls.standings.say(id, loss === 'session'
+            ? { state: 'reconnecting', reason: 'Offline', capacity: false }
+            : { ...SHARE_STANDING, actions: ['session.view'] })
+          controls.standings.say(id, SHARE_STANDING)
+        }
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await waitFor(() => { expect(reads).toBeGreaterThan(before) }, WAIT)
+      await pressFirstStart(person)
+      if (source === 'acquisition') await waitFor(() => { expect(takes(controls)).toBe(1) }, WAIT)
+      else await waitFor(() => { expect(pending).toBe(true) }, WAIT)
+      delay = false
+      if (loss !== 'host') expect(events).toHaveLength(2)
+      if (loss === 'host') {
+        const offline = controls.connectionHistory().at(-2)
+        if (!offline || offline.connected) throw new Error('Missing host interruption')
+        act(() => {
+          controls.tellConnection(offline)
+          screenView.rerender(draw(false))
+        })
+        expect(port.connectionLatest()?.connected).toBe(false)
+        expect(cancelled).toEqual([])
+      }
+      act(() => {
+        publish()
+        screenView.rerender(draw(true))
+      })
+      for (const event of events) {
+        act(event)
+        expect(cancelled).toEqual([])
+        expect(controls.terminalViews[0].inputs).toHaveLength(1)
+      }
+      if (source === 'acquisition') {
+        act(() => { controls.terminalViews[0].grantControl() })
+        await waitFor(() => { expect(pending).toBe(true) }, WAIT)
+      }
+      expect(controls.terminalViews).toHaveLength(1)
+      expect(controls.terminalViews[0].closed).toBe(false)
+      expect(cancelled).toEqual([])
+      await act(async () => { send() })
+      await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    }, 25_000)
+  }
+})
+
 describe('a shortcut waiting for the terminal writer', () => {
   const interruptions = ['none', 'tray', 'release', 'manual release', 'contact loss', 'disconnect', 'pagehide', 'input permission loss'] as const
   for (const interruption of interruptions) {
@@ -1202,6 +1317,28 @@ describe('the terminal visit that owns a shortcut', () => {
     expect(takes(controls)).toBe(1)
     expect(controls.shortcutPresses).toEqual([1])
   })
+
+  it('keeps the manual row dimmed until a read from the resumed foreground', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    openShellSession(port, controls)
+    await litPalette()
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await person.click(await screen.findByRole('switch', SWITCH, WAIT))
+    await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+    const button = firstStart(await litPalette())
+    const reads = controls.hold('launchSurface')
+    act(() => { controls.pauseShortcut() })
+    await waitFor(() => { expect(button).toBeDisabled() }, WAIT)
+    await person.click(button)
+    expect(controls.shortcutPresses).toEqual([])
+    await waitFor(() => { expect(reads.count).toBeGreaterThan(0) }, WAIT)
+    act(() => { reads.release() })
+    await pressFirstStart(person)
+    await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    expect(controls.shortcutPresses).toEqual([1])
+    expect(takes(controls)).toBe(1)
+  }, 20_000)
 
   it('quotes the foreground on its first free lease', async () => {
     const { port, controls } = fakeHost()

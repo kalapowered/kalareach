@@ -400,6 +400,7 @@ export type SessionStanding =
 
 /** One change of an opened session's standing, as native code publishes it. */
 export interface StandingEvent {
+  readonly session_revision: number
   readonly session_id: string
   /** The opening it belongs to. A screen applies it only when this is the opening it holds. */
   readonly opening: string
@@ -3804,7 +3805,14 @@ export interface TerminalView {
  * of a release that does not serve the read, or so is its session's worker.
  */
 export type LaunchSurfaceReading =
-  | { readonly state: 'served'; readonly surface: ShellLaunchSurfaceResult; readonly foreground: number; readonly contact?: string }
+  | {
+      readonly state: 'served'
+      readonly surface: ShellLaunchSurfaceResult
+      readonly foreground: number
+      readonly contact?: string
+      readonly host_revision?: number
+      readonly session_revision?: number
+    }
   | { readonly state: 'not_served' }
 
 /**

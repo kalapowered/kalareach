@@ -2022,6 +2022,8 @@ export function fakeHost(
   let statedReaching: StillReaching | null = null
   /** The revision of the newest state, and how many states are kept for a replay. */
   let connectionRevision = 1
+  let hostEpoch = 1
+  let pairingEpoch = 1
   const KEPT_STATES = 256
   let loseNext = false
   /** The host the connection is to when a test named it; otherwise the pairing of the device says. */
@@ -2105,6 +2107,15 @@ export function fakeHost(
     if (last !== undefined && JSON.stringify({ ...last, revision: 0 }) === JSON.stringify(unchanged)) return
     connectionRevision += 1
     const state = connectionNow()
+    const replaced = last.host?.kind !== state.host?.kind ||
+      (last.host?.kind === 'paired' && state.host?.kind === 'paired' && last.host.reference !== state.host.reference)
+    if (replaced || last.link !== state.link || last.connected !== state.connected ||
+        (last.contact.state === 'out_of_contact') !== (state.contact.state === 'out_of_contact')) {
+      hostEpoch = connectionRevision
+      pairingEpoch = connectionRevision
+    } else if (last.rights?.includes('terminal.input') !== state.rights?.includes('terminal.input')) {
+      pairingEpoch = connectionRevision
+    }
     connectionLog.push(state)
     if (connectionLog.length > KEPT_STATES) connectionLog.shift()
     if (loseNext) {
@@ -2145,12 +2156,32 @@ export function fakeHost(
     readonly token: string
     readonly grantId: string | null
     standing: SessionStanding
+    revision: number
+    epoch: number
     /** Whether a test chose the standing, so a change of the connection's rights leaves it alone. */
     readonly scripted: boolean
     /** Whether the host could not be reached when it was asked: it is asked again when it can. */
     waiting: boolean
   }
   const openings = new Map<string, Opening>()
+  let nextOpeningEpoch = 0
+  const eligible = (standing: SessionStanding) => standing.state === 'open' &&
+    standing.includes_live_screen && standing.actions.includes('terminal.input')
+  const contactOf = (sessionId: string, opening: string | undefined): string | undefined => {
+    const record = opening === undefined ? undefined : openings.get(sessionId)
+    if (!connected || statedContact?.state === 'out_of_contact') return undefined
+    if (opening !== undefined && (record?.token !== opening || !eligible(record.standing))) return undefined
+    const shared = record?.standing.state === 'open' && record.standing.via === 'share'
+    if (!shared && !rights.includes('terminal.input')) return undefined
+    const host = shared ? hostEpoch : pairingEpoch
+    return String(record?.epoch ?? 0).padStart(8, '0') + '-0000-4000-8000-' + String(host).padStart(12, '0')
+  }
+  const withContact = (read: LaunchSurfaceReading, sessionId: string, opening: string | undefined): LaunchSurfaceReading => {
+    const contact = contactOf(sessionId, opening)
+    return read.state === 'served' && contact
+      ? { ...read, contact, host_revision: connectionRevision, session_revision: openings.get(sessionId)?.revision ?? 0 }
+      : read
+  }
   const scriptedOpens = new Map<
     string,
     SessionStanding | { readonly code: string; readonly message: string }
@@ -2172,8 +2203,14 @@ export function fakeHost(
     ends_at_ms: null
   })
   const tellStanding = (sessionId: string, opening: string, standing: SessionStanding) => {
+    const record = openings.get(sessionId)
+    if (record?.token === opening) {
+      if (eligible(record.standing) !== eligible(standing)) record.epoch = ++nextOpeningEpoch
+      record.standing = standing
+      record.revision += 1
+    }
     for (const listener of standingListeners) {
-      listener({ session_id: sessionId, opening, standing })
+      listener({ session_id: sessionId, opening, standing, session_revision: record?.revision ?? 1 })
     }
   }
   /** What the host does with a call that names an opening: serves it, or refuses it as it does. */
@@ -2531,6 +2568,7 @@ export function fakeHost(
           const standing: SessionStanding = { state: 'reconnecting', reason: lostBecause, capacity: false }
           openings.set(request.sessionId, {
             token: request.opening,
+            epoch: ++nextOpeningEpoch, revision: 0,
             grantId: request.grantId,
             standing,
             scripted: false,
@@ -2541,6 +2579,7 @@ export function fakeHost(
         const standing: SessionStanding = scripted ?? defaultStanding(request.grantId)
         openings.set(request.sessionId, {
           token: request.opening,
+          epoch: ++nextOpeningEpoch, revision: 0,
           grantId: request.grantId,
           standing,
           scripted: scripted !== undefined,
@@ -2870,7 +2909,7 @@ export function fakeHost(
         const viewHolds = terminalViews.some(
           (view) => view.sessionId === sessionId && !view.closed && !view.ended && view.control.state === 'controlling'
         )
-        return launching.read(sessionId, false, stockShellOf(sessionId), undefined, viewHolds)
+        return withContact(launching.read(sessionId, false, stockShellOf(sessionId), undefined, viewHolds), sessionId, opening)
       }),
 
     // The host's own list, read on the connection for the host alone.
@@ -3394,12 +3433,12 @@ export function fakeHost(
         },
         {
           foreground: () => launching.phoneForeground,
-          contact: () => launching.contact,
+          contact: () => contactOf(sessionId, opening),
           // Read and pressed on the view's own link, which is the one that can hold the input.
           read: (controls) =>
             reading('launchSurface', () => {
               requireConnection()
-              return launching.read(sessionId, controls, stockShellOf(sessionId), link)
+              return withContact(launching.read(sessionId, controls, stockShellOf(sessionId), link), sessionId, opening)
             }),
           // The view's lease was granted: the host takes the input from the computer and answers the take once.
           took: () => {
@@ -4646,12 +4685,9 @@ export function fakeHost(
       say(sessionId, standing) {
         const held = openings.get(sessionId)
         if (held === undefined) return
-        held.standing = standing
         tellStanding(sessionId, held.token, standing)
       },
       sayTo(sessionId, opening, standing) {
-        const held = openings.get(sessionId)
-        if (held?.token === opening) held.standing = standing
         tellStanding(sessionId, opening, standing)
       },
       tokenOf(sessionId) {
@@ -4710,7 +4746,6 @@ export function fakeHost(
       for (const listener of pairingListeners) listener({ unavailable: RECORDS_UNAVAILABLE_WORDS })
     },
     setConnected(next, reason = UNREACHABLE) {
-      if (!next && connected) launching.contactNumber += 1
       connected = next
       lostBecause = reason
       lostAt = next ? null : (lostAt ?? Date.now())
@@ -4719,8 +4754,7 @@ export function fakeHost(
         for (const [sessionId, held] of openings) {
           if (!held.waiting) continue
           held.waiting = false
-          held.standing = defaultStanding(held.grantId)
-          tellStanding(sessionId, held.token, held.standing)
+          tellStanding(sessionId, held.token, defaultStanding(held.grantId))
         }
       }
       // A session's worker has a link of its own: losing the daemon's connection leaves it where it
@@ -4728,7 +4762,6 @@ export function fakeHost(
       publishConnection()
     },
     setContact(contact) {
-      if (contact?.state === 'out_of_contact') launching.contactNumber += 1
       statedContact = contact
       publishConnection()
     },
@@ -4750,7 +4783,6 @@ export function fakeHost(
       return shortcutPauses.size
     },
     replaceConnection() {
-      launching.contactNumber += 1
       replacements += 1
       publishConnection()
     },
@@ -4977,13 +5009,11 @@ export function fakeHost(
       settleActionFailure = code
     },
     setRights(next) {
-      if (rights.includes('terminal.input') && !next.includes('terminal.input')) launching.contactNumber += 1
       rights = next
       // A session opened as the owner holds what the connection holds, and is told when it changes.
       for (const [sessionId, held] of openings) {
-        if (held.scripted || held.standing.state !== 'open') continue
-        held.standing = { ...held.standing, actions: next }
-        tellStanding(sessionId, held.token, held.standing)
+        if (held.scripted || held.standing.state !== 'open' || held.standing.via === 'share') continue
+        tellStanding(sessionId, held.token, { ...held.standing, actions: next })
       }
       publishConnection()
     },
@@ -5816,7 +5846,7 @@ function fakeTerminalView(
   } = { holdingMoves: false, holdingControl: false, wheel: 'reaches', rowsAbove: true },
   launch: {
     readonly foreground: () => number
-    readonly contact: () => string
+    readonly contact: () => string | undefined
     readonly read: (controls: boolean) => Promise<LaunchSurfaceReading>
     readonly press: (controls: boolean, press: LaunchPress) => Promise<ShellLaunchResult>
     /** The view's lease on the session's input was granted. */
@@ -5901,7 +5931,7 @@ function fakeTerminalView(
   let asked = 0
   let wanted = false
   let leased = false
-  let acquiring: { shortcut?: number; epoch: number | null } | null = null
+  let acquiring: { number: number; shortcut?: number; epoch: number | null } | null = null
   let endedWhy: string | null = null
   // The session's input lease as the host shows it to this view: whether another connection holds it, and
   // its epoch. A change of holder that a test makes and a granted take move the epoch; a release, a loss and a
@@ -5967,12 +5997,12 @@ function fakeTerminalView(
       controlChanged()
       return
     }
-    acquiring = requested === undefined ? { epoch: null } : { shortcut: requested.shortcut, epoch: leaseEpoch }
+    acquiring = requested === undefined ? { number: asked, epoch: null } : { number: asked, shortcut: requested.shortcut, epoch: leaseEpoch }
     if (!held.holdingControl) setTimeout(() => { answerTake(true) }, 0)
   }
   const answerTake = (granted: boolean, reason = '') => {
     if (!acquiring) return
-    const { shortcut, epoch: quotedEpoch } = acquiring
+    const { shortcut, number, epoch: quotedEpoch } = acquiring
     acquiring = null
     if (!wanted) return
     const reasonNow = requested && invalid(requested)
@@ -5984,6 +6014,10 @@ function fakeTerminalView(
     }
     // The host refuses an acquire that quotes an epoch that has moved on, whatever the test grants.
     const moved = quotedEpoch !== null && quotedEpoch !== leaseEpoch
+    if ((!granted || moved) && number !== asked) {
+      beginTake()
+      return
+    }
     if (granted && !moved) {
       // A takeover moves the epoch, and whoever held the lease loses it.
       leaseEpoch += 1

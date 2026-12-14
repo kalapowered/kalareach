@@ -20,7 +20,7 @@ import type { LaunchSurfaceReading, PhoneShortcut, TerminalControl, TerminalView
 import { SURFACE_WORDS, UNVERIFIED_WORDS, type LaunchOffer } from '../../src/model/launch'
 import { unmadeWords } from '../../src/mobile/session/palette-rules'
 import { ARMED_LIFE_MS, useAgentStart, type AgentStartInput } from '../../src/mobile/session/useAgentStart'
-import type { LaunchChipsState } from '../../src/mobile/session/useLaunchChips'
+import { newShortcut, type LaunchChipsState } from '../../src/mobile/session/useLaunchChips'
 import nativeInput from '../../src-tauri/src/terminal/input.rs?raw'
 
 const OFFERS = (recorded.verified_held_here as unknown as { offers: LaunchOffer[] }).offers
@@ -86,6 +86,8 @@ function screen(given: Partial<AgentStartInput> = {}) {
     inputsSubmitted: 0,
     paletteReading: reading('free_no_fence'),
     cancelShortcut: calls.cancelShortcut,
+    claim: newShortcut,
+    olderLoss: () => false,
     chips: chipsOf(calls.start, false, null),
     takeControl: calls.takeControl,
     showTerminal: calls.showTerminal,

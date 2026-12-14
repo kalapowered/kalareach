@@ -412,6 +412,74 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     })
   }
 
+  it.each(['manual', 'conditional'])('a stale refusal leaves a newer %s request pending', async (next) => {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    const view = await port.openTerminalView(SESSION_MAIN, { columns: 80, rows: 8 }, () => {}, undefined, null)
+    const host = controls.terminalViews[0]
+    const shortcut = {
+      kind: 'take', only_if_free: true, expected_foreground: 0, expected_contact: '00000000-0000-4000-8000-000000000001'
+    } as const
+    await view.input({ ...shortcut, number: 1, shortcut: 1 })
+    await view.cancelShortcut(1)
+    await view.input(next === 'manual' ? { kind: 'take', number: 2 } : { ...shortcut, number: 2, shortcut: 2 })
+    host.refuseControl('Previous request refused.')
+    expect(host.control).toMatchObject({ state: 'taking', number: 2, ended: null })
+    host.grantControl()
+    expect(host.control).toMatchObject({ state: 'controlling', number: 2 })
+    await view.close()
+  })
+
+  it.each(['pairing', 'session'])('a shared shortcut uses the correct contact after a %s change', async (cause) => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: ['session.view', 'terminal.input'] })
+    controls.holdTerminalViews()
+    controls.holdTerminalControl()
+    const sessionId = controls.addShellSession()
+    const share = {
+      state: 'open', via: 'share', grant_id: SESSION_MAIN, actions: ['session.view', 'terminal.input'],
+      includes_live_screen: true, history_from_ms: null, ends_at_ms: null
+    } as const
+    controls.standings.answerOpens(sessionId, share)
+    await port.openSession({ sessionId, grantId: SESSION_MAIN, opening: 'first' })
+    const view = await port.openTerminalView(sessionId, { columns: 80, rows: 8 }, () => {}, 'first', null)
+    const host = controls.terminalViews[0]
+    host.attach()
+    host.show()
+    await view.input({ kind: 'take', number: 1 })
+    host.grantControl()
+    await view.launchSurface()
+    const live = await view.launchSurface()
+    if (live.state !== 'served' || !live.contact || live.surface.editor.state !== 'verified') throw new Error('Missing verified prompt')
+    const press = {
+      command: live.surface.offers[0].command,
+      expected_prompt_generation: live.surface.editor.prompt_generation,
+      expected_buffer_revision: live.surface.editor.buffer_revision,
+      expected_take: 1, expected_foreground: live.foreground, expected_contact: live.contact, shortcut: 1
+    }
+    const before = await port.launchSurface({ session_id: sessionId }, 'first')
+    if (before.state !== 'served' || !before.contact) throw new Error('Missing contact')
+    if (cause === 'pairing') controls.setRights(['session.view'])
+    else {
+      controls.standings.say(sessionId, { state: 'reconnecting', reason: 'Offline', capacity: false })
+      controls.standings.say(sessionId, share)
+    }
+    const current = await port.launchSurface({ session_id: sessionId }, 'first')
+    if (current.state !== 'served' || !current.contact) throw new Error('Missing refreshed contact')
+    expect(current.contact === before.contact).toBe(cause === 'pairing')
+    expect(live.contact).toBe(before.contact)
+    if (cause === 'pairing') {
+      await view.launch(press)
+      expect(controls.launches).toHaveLength(1)
+    } else {
+      await expect(view.launch(press)).rejects.toMatchObject({ code: 'TERMINAL_UNAVAILABLE' })
+      expect(controls.launches).toHaveLength(0)
+    }
+    expect(host.closed).toBe(false)
+    expect(host.control.state).toBe('controlling')
+    await view.close()
+  })
+
   it('checks pairing access independently of a share for a read without an opening', async () => {
     const { port, controls } = fakeHost()
     const sessionId = controls.addShellSession()

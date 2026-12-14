@@ -18,7 +18,7 @@ import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
 import { chipsDrawing, chipsPlace } from '../../src/mobile/session/launch-chips'
 import { LaunchChips, type TerminalRoom } from '../../src/mobile/session/LaunchChips'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
-import { useLaunchChips, type LaunchChipsInput, type LaunchLink } from '../../src/mobile/session/useLaunchChips'
+import { newShortcut, useLaunchChips, type LaunchChipsInput, type LaunchLink } from '../../src/mobile/session/useLaunchChips'
 
 /**
  * The clock that a press is dated on, in milliseconds. The row takes no press that begins within the settle time after
@@ -153,6 +153,7 @@ function scripted(): {
 }
 
 const HELD: LaunchChipsInput = {
+  claim: newShortcut,
   launch: null,
   inputs: undefined,
   stamp: 0,
