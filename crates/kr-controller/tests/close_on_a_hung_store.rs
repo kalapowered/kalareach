@@ -106,7 +106,6 @@ fn obedient(marks: &std::path::Path) -> String {
 
 /// A daemon with an adopted worker running the stubborn shell.
 struct Rig {
-    force: ForceClose,
     adopted: Adopted,
     marks: tempfile::TempDir,
     root: kr_protocol::identity::ProcessStartIdentity,
@@ -116,22 +115,8 @@ struct Rig {
     drain_ended: std::sync::mpsc::Receiver<Instant>,
 }
 
-struct ForceClose(Arc<kr_worker::runtime::SessionRuntime>);
-
-impl Drop for ForceClose {
-    /// Stops the shell this fixture started, however the case ended: a close that was lost leaves
-    /// a shell that only a force ends.
-    fn drop(&mut self) {
-        let runtime = &self.0;
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = runtime.session().force_close();
-        }));
-    }
-}
-
 impl Rig {
     async fn stop(self) {
-        drop(self.force);
         self.adopted.stop().await;
     }
 
@@ -142,7 +127,8 @@ impl Rig {
     /// A rig whose shell is the one `shell` makes for the folder of its marks.
     async fn start_with(shell: fn(&std::path::Path) -> String) -> Self {
         let marks = tempfile::tempdir().expect("a directory on the internal disk");
-        let adopted = Adopted::start_running(&shell(marks.path())).await;
+        let mut adopted = Adopted::start_running(&shell(marks.path())).await;
+        adopted.workers[0].force_on_stop();
         let started = Instant::now();
         while !marks.path().join("ready").exists() {
             assert!(
@@ -172,7 +158,6 @@ impl Rig {
             let _ = sender.send(Instant::now());
         });
         Self {
-            force: ForceClose(Arc::clone(adopted.workers[0].runtime())),
             adopted,
             marks,
             root,

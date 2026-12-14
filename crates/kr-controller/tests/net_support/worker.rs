@@ -157,8 +157,14 @@ type Completion = Result<(), String>;
 // start has a worker to observe. Dropping the caller must never wait for a lock it holds.
 struct Owner(Option<Pending>);
 
+struct Stop {
+    deadline: Instant,
+    force: bool,
+}
+
 struct Pending {
-    end: tokio::sync::oneshot::Sender<Instant>,
+    end: tokio::sync::oneshot::Sender<Stop>,
+    force: bool,
     worker: Stopping,
 }
 
@@ -171,7 +177,10 @@ struct Stopping {
 impl Pending {
     fn stop(self, deadline: Instant) -> Stopping {
         // If the receiver has gone, the join reports why the owner exited.
-        let _ = self.end.send(deadline);
+        let _ = self.end.send(Stop {
+            deadline,
+            force: self.force,
+        });
         self.worker
     }
 }
@@ -236,10 +245,15 @@ async fn cancel<T: std::fmt::Debug>(task: tokio::task::JoinHandle<T>, name: &str
     }
 }
 
-fn close_session(runtime: &Arc<SessionRuntime>, deadline: Instant) -> Completion {
+fn close_session(runtime: &Arc<SessionRuntime>, stop: Stop) -> Completion {
+    let deadline = stop.deadline;
     let mut session = runtime
         .session_within(deadline.saturating_duration_since(Instant::now()))
         .ok_or("worker session lock timed out")?;
+    if stop.force {
+        // A lost close in the hung-store fixture leaves a shell that ignores graceful signals.
+        let _ = session.force_close();
+    }
     let (_, gate) = runtime.close_locked(&mut session, ClosureReason::CloseRequested);
     drop(session);
     gate.release();
@@ -262,9 +276,10 @@ async fn drain(
     runtime: &Arc<SessionRuntime>,
     serving: tokio::task::JoinHandle<kr_worker::Result<()>>,
     bridge: Option<tokio::task::JoinHandle<()>>,
-    deadline: Instant,
+    stop: Stop,
 ) -> Completion {
-    let mut result = close_session(runtime, deadline);
+    let deadline = stop.deadline;
+    let mut result = close_session(runtime, stop);
     if let Some(task) = bridge {
         result = result.and(cancel(task, "worker bridge").await);
     }
@@ -312,16 +327,27 @@ async fn stop_workers(workers: impl IntoIterator<Item = Worker>, deadline: Insta
         let owner = worker.owner.0.take().expect("worker owner");
         threads.push(owner.stop(deadline));
     }
-    // Signal every worker before joining any of them. Keep the first failure and check the rest.
-    tokio::task::spawn_blocking(move || {
-        let mut result = Ok(());
-        for thread in threads {
-            result = result.and(thread.join(deadline));
-        }
-        result
-    })
-    .await
-    .map_err(|error| format!("shutdown observer failed: {error}"))?
+    // A saturated blocking pool must not delay the observer or hold the caller open.
+    let (done, observed) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let mut result = Ok(());
+            for thread in threads {
+                result = result.and(thread.join(deadline));
+            }
+            if let Err(Err(error)) = done.send(result) {
+                use std::io::Write as _;
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "cancelled test worker shutdown failed: {error}"
+                );
+            }
+        })
+        .map_err(|error| format!("shutdown observer failed: {error}"))?;
+    tokio::time::timeout_at(deadline.into(), observed)
+        .await
+        .map_err(|_| "worker shutdown deadline expired")?
+        .map_err(|_| "worker shutdown observer ended early")?
 }
 
 /// What the reader of a managed worker reports: all different, so that a report that reads one
@@ -335,6 +361,11 @@ pub const MANAGED_NUMBERS: ReaderNumbers = ReaderNumbers {
 };
 
 impl Worker {
+    /// Force the stubborn shell on the owner thread if the case loses its close.
+    pub fn force_on_stop(&mut self) {
+        self.owner.0.as_mut().expect("worker owner").force = true;
+    }
+
     /// Starts a worker for one session and records it the way a daemon records one it adopts: a
     /// registry row and a published descriptor. A daemon started afterwards reaches it at its
     /// start. No daemon may be running on the tree while this runs.
@@ -726,8 +757,9 @@ impl Worker {
                 let serving = tokio::spawn(Arc::clone(&service).serve(listener));
                 let listener = serving.abort_handle();
                 let _ = publish.send((Arc::clone(&runtime), Arc::clone(&service), reader, initial));
-                let deadline = stopping.await.expect("worker stop signal");
-                let result = drain(&runtime, serving, bridge_task, deadline).await;
+                let stop: Stop = stopping.await.expect("worker stop signal");
+                let deadline = stop.deadline;
+                let result = drain(&runtime, serving, bridge_task, stop).await;
                 (runtime, service, listener, deadline, result)
             });
             // Only the owner thread waits for blocking tasks and detached server children.
@@ -740,6 +772,7 @@ impl Worker {
         });
         let owner = Owner(Some(Pending {
             end,
+            force: false,
             worker: Stopping {
                 thread,
                 session: session_id,
