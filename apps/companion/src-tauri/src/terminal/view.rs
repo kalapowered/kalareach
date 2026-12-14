@@ -17,7 +17,7 @@
 //! screen that says the program reads a form the view does not produce ends control at once. A
 //! change of control is told to the page at once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use kr_client::error::HostWord;
 use kr_client::projection::{Applied, Projection, decode, is_projection_event};
@@ -275,6 +275,7 @@ pub(super) async fn run(
         resubscription: None,
         serves_launch_surface: opened.serves_launch_surface,
         launch_reads: BTreeMap::new(),
+        deferred_reads: VecDeque::new(),
         launches: BTreeMap::new(),
         replaced_stream: false,
         recoveries: 0,
@@ -726,6 +727,8 @@ struct View {
     serves_launch_surface: Option<bool>,
     /// The launch surface reads waiting for their answers, and how far each has come.
     launch_reads: BTreeMap<RequestId, LaunchRead>,
+    /// Reads and fallback probes that must let a lease answer through first.
+    deferred_reads: VecDeque<LaunchRead>,
     /// The launches waiting for the session's answer, and where each says it.
     launches: BTreeMap<RequestId, Reply<ShellLaunchResult>>,
     /// Whether the stream a resubscription replaced is still being dropped: until the new stream's
@@ -1072,31 +1075,46 @@ impl View {
         None
     }
 
-    /// Sends the report the window owes now, if any, and tells the page of the moves that settled
-    /// without one.
+    /// A control command can arrive while the writer waits for room.
+    fn control_queued(&self) -> bool {
+        let request = self
+            .control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        request.end.is_some() || request.number > self.lease.requested()
+    }
+
+    /// The window keeps a report until the writer accepts it. Only a withdrawal
+    /// before its first byte can leave this connection usable.
+    async fn report_window(&mut self) -> Option<Ending> {
+        let sending = self.window.next(self.projection.screen())?;
+        let params = AttachmentViewportParams {
+            attachment_id: self.attachment.attachment_id,
+            dimensions: sending.dimensions,
+            position: Nullable(sending.position),
+            column: U64::new(sending.column),
+        };
+        let request_id = self.next_id();
+        match self
+            .mutation(request_id, Method::AttachmentViewport, &params, None)
+            .await
+        {
+            Delivery::Sent => self.window.sent(request_id),
+            Delivery::Unsent { end: None, .. } if self.control_queued() => {}
+            Delivery::Unsent { end: None, .. } => return Some(self.lost()),
+            Delivery::Ended(cause)
+            | Delivery::Unsent {
+                end: Some(cause), ..
+            } => return Some(self.interrupted(cause)),
+        }
+        None
+    }
+
+    /// Return any late grant before sending another report. A partial refresh
+    /// cannot be withdrawn safely, so wait for the lease before starting one.
     async fn dispatch(&mut self) -> Option<Ending> {
         if self.cancel_pending_take() {
             self.control_changed();
-        }
-        if self.lease.pending().is_none()
-            && !self.lease.awaiting_shortcut()
-            && let Some(sending) = self.window.next(self.projection.screen())
-        {
-            let params = AttachmentViewportParams {
-                attachment_id: self.attachment.attachment_id,
-                dimensions: sending.dimensions,
-                position: Nullable(sending.position),
-                column: U64::new(sending.column),
-            };
-            let request_id = self.next_id();
-            if self
-                .mutation(request_id, Method::AttachmentViewport, &params, None)
-                .await
-                != Delivery::Sent
-            {
-                return Some(self.lost());
-            }
-            self.window.sent(request_id);
         }
         while let Some(owed) = self.lease.owed() {
             // A lease read can outlive the foreground that requested it. Always
@@ -1166,6 +1184,24 @@ impl View {
                     }
                 }
             }
+        }
+        let waiting = self.lease.awaiting_lease();
+        let conditional = self.lease.pending().is_some() || self.lease.awaiting_shortcut();
+        if !waiting && !conditional {
+            while !self.control_queued()
+                && let Some(read) = self.deferred_reads.pop_front()
+            {
+                if let Some(end) = self.send_read(read).await {
+                    return Some(end);
+                }
+            }
+        }
+        // A manual take leaves fresh pans and returns available. A report that
+        // already stalled must let the take it yielded to settle before retrying.
+        if !(conditional || waiting && self.window.unsent() || self.control_queued())
+            && let Some(end) = self.report_window().await
+        {
+            return Some(end);
         }
         // A restore that was settled while the next report was chosen has no event of its own.
         self.weighed();
@@ -1506,19 +1542,19 @@ impl View {
             let _ = reply.send(Ok(LaunchSurfaceAnswer::NotServed));
             return None;
         }
-        match self.ask_launch_surface().await {
-            Ok(request_id) => {
-                self.launch_reads.insert(
-                    request_id,
-                    LaunchRead {
-                        stage: LaunchReadStage::Asked,
-                        reply,
-                    },
-                );
-                None
-            }
-            Err(end) => Self::read_interrupted(reply, end),
+        self.read_when_ready(LaunchRead {
+            stage: LaunchReadStage::Asked,
+            reply,
+        })
+        .await
+    }
+
+    async fn read_when_ready(&mut self, read: LaunchRead) -> Option<Ending> {
+        if self.lease.awaiting_lease() || self.lease.pending().is_some() {
+            self.deferred_reads.push_back(read);
+            return None;
         }
+        self.send_read(read).await
     }
 
     fn read_interrupted(reply: Reply<LaunchSurfaceAnswer>, end: Option<Ending>) -> Option<Ending> {
@@ -1548,7 +1584,12 @@ impl View {
             }
             Step::Ask(stage) => stage,
         };
-        let asked = if stage == LaunchReadStage::Probed {
+        read.stage = stage;
+        self.read_when_ready(read).await
+    }
+
+    async fn send_read(&mut self, read: LaunchRead) -> Option<Ending> {
+        let asked = if read.stage == LaunchReadStage::Probed {
             let params = SessionReadParams {
                 session_id: self.session_id,
             };
@@ -1558,7 +1599,6 @@ impl View {
         };
         match asked {
             Ok(request_id) => {
-                read.stage = stage;
                 self.launch_reads.insert(request_id, read);
                 None
             }
@@ -1645,11 +1685,8 @@ impl View {
             method_version: MethodVersion::V1,
             params,
         };
-        if self.lease.awaiting_shortcut() && self.lease.pending().is_none() {
-            return Err(None);
-        }
         let guard = super::wire::Guard {
-            shortcut: self.lease.pending(),
+            shortcut: None,
             number: self.lease.requested(),
             control: &self.control,
         };
@@ -1693,8 +1730,16 @@ impl View {
         else {
             return Delivery::Ended(Cause::Lost);
         };
-        self.send_guarded(ControlFrame::Mutation(Box::new(mutation)), guard)
-            .await
+        let frame = ControlFrame::Mutation(Box::new(mutation));
+        if method == Method::AttachmentViewport {
+            let report = super::wire::Guard {
+                shortcut: None,
+                number: self.lease.requested(),
+                control: &self.control,
+            };
+            return self.wire.send_guarded(frame, Some(report)).await;
+        }
+        self.send_guarded(frame, guard).await
     }
 
     async fn send_guarded(

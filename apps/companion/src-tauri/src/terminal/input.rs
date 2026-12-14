@@ -439,7 +439,12 @@ impl Lease {
         self.shortcut
     }
 
-    pub(super) fn awaiting_shortcut(&self) -> bool {
+    /// Either answer can advance or settle control, even for a cancelled take.
+    pub(super) const fn awaiting_lease(&self) -> bool {
+        self.reading.is_some() || self.acquiring.is_some()
+    }
+
+    pub(super) const fn awaiting_shortcut(&self) -> bool {
         self.reading.is_some() || self.quoting.is_some()
     }
 

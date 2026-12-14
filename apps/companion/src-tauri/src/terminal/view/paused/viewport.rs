@@ -1,0 +1,190 @@
+//! A page returns from history before it asks for control.
+use super::*;
+use crate::terminal::window::Move;
+use kr_protocol::projection::ProjectionEvent;
+
+#[path = "../../../../tests/scripted_worker/projection.rs"]
+mod projection;
+
+fn history(view: &mut View) {
+    let mut header = projection::snapshot(1, 40, 80, 24, 2, 1);
+    header.viewport.screen_top_row = U64::new(8);
+    let rows = (2..26).map(|id| projection::row(id, "history")).collect();
+    assert!(matches!(
+        view.projection
+            .apply(ProjectionEvent::Snapshot(Box::new(header))),
+        Applied::Installing
+    ));
+    assert!(matches!(
+        view.projection
+            .apply(ProjectionEvent::Rows(projection::page(1, 40, rows, false))),
+        Applied::Installed
+    ));
+    let screen = view.projection.screen().unwrap();
+    view.window.installed(screen);
+    view.showing = true;
+}
+
+fn returned(frame: &ControlFrame) {
+    let ControlFrame::Mutation(call) = frame else {
+        panic!("missing return to live")
+    };
+    assert_eq!(call.method.method(), Some(Method::AttachmentViewport));
+    let report = call.params.to_typed::<AttachmentViewportParams>().unwrap();
+    assert_eq!(report.position, Nullable::null());
+    assert_eq!(report.dimensions, Dimensions::new(80, 24));
+}
+
+async fn blocked(prefix: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(prefix);
+    history(&mut view);
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let (published, mut states) = unbounded_channel();
+    view.publish = Arc::new(move |state| published.send(state).unwrap());
+    let shortcut = guard_for(&view);
+    views.move_window("1", Move::Live { number: 1 });
+    let page = async {
+        writer.waiting.notified().await;
+        let take = views.input(
+            "1",
+            Input::Take {
+                number: 1,
+                shortcut: Some(shortcut),
+            },
+        );
+        tokio::pin!(take);
+        queue(take.as_mut()).await;
+        views.cancel_shortcut("1", 1);
+        if prefix {
+            return;
+        }
+        take.await.unwrap();
+        writer.waiting.notified().await;
+        assert!(writer.bytes.lock().unwrap().is_empty());
+        let mut settled = false;
+        while let Ok(state) = states.try_recv() {
+            if let TerminalViewState::Showing { control, .. } = state {
+                settled = control.number == 1
+                    && control.state == ControlState::Watching
+                    && control.ended.is_some();
+            }
+        }
+        assert!(settled);
+        views
+            .input(
+                "1",
+                Input::Take {
+                    number: 2,
+                    shortcut: None,
+                },
+            )
+            .await
+            .unwrap();
+        writer.waiting.notified().await;
+        writer.resume.notify_one();
+        while writer.writes.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let ControlFrame::Mutation(call) =
+            kr_cbor::from_canonical_slice(&writer.bytes.lock().unwrap(), &kr_cbor::Limits::DEFAULT)
+                .unwrap()
+        else {
+            panic!("manual acquisition missing")
+        };
+        assert_eq!(call.method.method(), Some(Method::InputAcquire));
+        writer
+            .deliver
+            .send(ControlFrame::Response(Response {
+                request_id: call.request_id,
+                outcome: Outcome::Ok(crate::terminal::input::tests::acquired(6).unwrap()),
+            }))
+            .unwrap();
+        while writer.writes.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.serve(&mut commands), page)
+    })
+    .await
+    .expect("blocked history return held the queued take");
+    assert_eq!(end.cause, Cause::Lost);
+    assert_eq!(writer.is_closed(), prefix);
+    if prefix {
+        assert_eq!(writer.bytes.lock().unwrap().len(), 1);
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
+    } else {
+        assert!(view.lease.controls(2));
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 2);
+        let ordered = writer.ordered.lock().unwrap();
+        assert_eq!(ordered.len(), 1);
+        returned(&ordered[0]);
+    }
+}
+
+#[tokio::test]
+async fn an_unsent_return_yields_to_cancellation_then_manual_control() {
+    blocked(false).await;
+}
+
+#[tokio::test]
+async fn an_interrupted_return_prefix_ends_the_link() {
+    blocked(true).await;
+}
+
+#[tokio::test]
+async fn the_release_of_a_late_grant_precedes_the_return() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    view.window.take(Move::Live { number: 1 });
+    prepare_acquire(&mut view);
+    let request_id = RequestId::new(9);
+    view.lease.sent(Owed::Acquire, request_id);
+    assert!(view.lease.cancel_shortcut("cancelled"));
+    assert!(
+        view.response(Response {
+            request_id,
+            outcome: Outcome::Ok(crate::terminal::input::tests::acquired(6).unwrap())
+        })
+        .await
+        .is_none()
+    );
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    let ordered = writer.ordered.lock().unwrap();
+    assert_eq!(ordered.len(), 2);
+    let ControlFrame::Mutation(first) = &ordered[0] else {
+        panic!("missing release")
+    };
+    assert_eq!(first.method.method(), Some(Method::InputRelease));
+    returned(&ordered[1]);
+}
+
+#[tokio::test]
+async fn a_fresh_return_does_not_wait_for_a_manual_grant() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    assert!(view.lease.request(1, true));
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    let request_id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(request_id));
+    view.window.take(Move::Live { number: 1 });
+    assert!(view.dispatch().await.is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 2);
+    returned(&writer.ordered.lock().unwrap()[0]);
+    assert!(
+        view.response(Response {
+            request_id,
+            outcome: Outcome::Ok(crate::terminal::input::tests::acquired(6).unwrap())
+        })
+        .await
+        .is_none()
+    );
+    assert!(view.lease.controls(1));
+}

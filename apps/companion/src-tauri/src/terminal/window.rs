@@ -166,6 +166,8 @@ pub enum Answer {
 /// The one report in flight.
 #[derive(Clone, Copy, Debug)]
 struct InFlight {
+    /// Keep the exact report until the writer has accepted it.
+    sending: Sending,
     /// Its request, once it has been sent.
     request: Option<RequestId>,
     /// The revision its answer named, once it has one and until a screen naming it arrives.
@@ -607,7 +609,7 @@ impl WindowReports {
     /// not asked a thing.
     pub fn next(&mut self, screen: Option<&Screen>) -> Option<Sending> {
         self.resolve(screen);
-        if self.recovering || self.in_flight.is_some() || self.resting {
+        if self.recovering || self.resting {
             return None;
         }
         let record = self.record?;
@@ -615,6 +617,11 @@ impl WindowReports {
         // the window, so nothing goes while the view holds no complete screen.
         if screen.is_none() && self.installed.is_some() {
             return None;
+        }
+        // Control can interrupt a report before its first byte. Retry that report
+        // without consuming another gesture or changing its position.
+        if let Some(flight) = self.in_flight {
+            return flight.request.is_none().then_some(flight.sending);
         }
         let (sending, carries, restore, superseding) =
             if self.size == self.size_sent && !self.size_owed {
@@ -631,6 +638,7 @@ impl WindowReports {
                             seen: self.answered.max(self.installed.unwrap_or(0)),
                         };
                         self.in_flight = Some(InFlight {
+                            sending,
                             request: None,
                             awaiting: None,
                             carries: None,
@@ -745,6 +753,7 @@ impl WindowReports {
         self.size_sent = sending.dimensions;
         self.size_owed = false;
         self.in_flight = Some(InFlight {
+            sending,
             request: None,
             awaiting: None,
             carries,
@@ -761,6 +770,12 @@ impl WindowReports {
         if let Some(in_flight) = self.in_flight.as_mut() {
             in_flight.request = Some(request);
         }
+    }
+
+    /// The writer yielded this report to control before sending its first byte.
+    pub(super) fn unsent(&self) -> bool {
+        self.in_flight
+            .is_some_and(|flight| flight.request.is_none())
     }
 
     /// Whether `request` is the report in flight.

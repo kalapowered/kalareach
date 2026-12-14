@@ -55,7 +55,7 @@ pub(super) enum Delivery {
 }
 
 pub(super) struct Guard<'a> {
-    /// Refresh reads can precede the take. A later control command supersedes them too.
+    /// Refreshes and viewport reports yield to a newer control request without a shortcut.
     pub(super) shortcut: Option<crate::launch::Shortcut>,
     pub(super) number: u64,
     pub(super) control: &'a std::sync::Mutex<super::Requested>,
@@ -78,8 +78,6 @@ pub(super) struct Paired {
     transport: Arc<dyn ControlTransport>,
     window: tokio::sync::watch::Receiver<ActionWindow>,
     frames: tokio::sync::mpsc::Receiver<Result<ControlFrame, Lost>>,
-    // The response itself stays in frames, behind everything that preceded it.
-    lease_reply: tokio::sync::watch::Sender<Option<(RequestId, bool)>>,
     reader: tokio::task::JoinHandle<()>,
     /// Frames read while a call waited for its answer, handed to the loop first.
     held: VecDeque<ControlFrame>,
@@ -107,8 +105,6 @@ impl Paired {
             .map_err(|error| Lost(error.to_string()))?;
         let (renewed, window) = tokio::sync::watch::channel(transport.initial_action_window());
         let (sender, frames) = tokio::sync::mpsc::channel(256);
-        let (lease_reply, _) = tokio::sync::watch::channel(None::<(RequestId, bool)>);
-        let answers = lease_reply.clone();
         let reading = Arc::clone(&transport);
         let reader = tokio::spawn(async move {
             loop {
@@ -123,17 +119,6 @@ impl Paired {
                     Ok(None) => Err(Lost("the connection ended".to_owned())),
                     Err(error) => Err(Lost(error.to_string())),
                 };
-                if let Ok(ControlFrame::Response(reply)) = &frame {
-                    answers.send_if_modified(|pending| {
-                        if let Some((id, seen)) = pending
-                            && *id == reply.request_id
-                        {
-                            *seen = true;
-                            return true;
-                        }
-                        false
-                    });
-                }
                 let ended = frame.is_err();
                 if sender.send(frame).await.is_err() || ended {
                     return;
@@ -144,7 +129,6 @@ impl Paired {
             transport,
             window,
             frames,
-            lease_reply,
             reader,
             held: VecDeque::new(),
             grant_id,
@@ -226,29 +210,6 @@ impl Wire {
         });
         if let (Self::Paired(paired), Some(expected)) = (&*self, guard) {
             use std::sync::atomic::{AtomicBool, Ordering};
-            let refresh = match &frame {
-                ControlFrame::Request(read)
-                    if read.method.method() == Some(Method::EventsSnapshot) =>
-                {
-                    paired
-                        .lease_reply
-                        .send_replace(Some((read.request_id, false)));
-                    false
-                }
-                ControlFrame::Mutation(call)
-                    if call.method.method() == Some(Method::InputAcquire) =>
-                {
-                    paired
-                        .lease_reply
-                        .send_replace(Some((call.request_id, false)));
-                    false
-                }
-                ControlFrame::Request(_) => true,
-                _ => false,
-            };
-            let yield_to_reply = refresh && expected.shortcut.is_some();
-            let mut lease_reply = paired.lease_reply.subscribe();
-            let interrupted = AtomicBool::new(false);
             let superseded = AtomicBool::new(false);
             let veto = std::sync::OnceLock::new();
             let wanted = || {
@@ -281,9 +242,7 @@ impl Wire {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let mut poll = |valid: bool| {
                     superseded.store(
-                        !valid
-                            || interrupted.load(Ordering::Relaxed)
-                            || request.number > expected.number,
+                        !valid || request.number > expected.number,
                         Ordering::Relaxed,
                     );
                     send.as_mut().poll(cx).map(|result| {
@@ -301,12 +260,6 @@ impl Wire {
                     biased;
                     result = &mut writing => break result,
                     () = changes.wait() => {},
-                    // A stalled refresh may yield to its lease response. Never remove
-                    // the response from the actor's ordered queue or start a second send.
-                    _ = lease_reply.wait_for(|reply|reply.is_some_and(|(_,seen)|seen)),
-                        if yield_to_reply && !interrupted.load(Ordering::Relaxed) => {
-                        interrupted.store(true, Ordering::Relaxed);
-                    }
                 }
             };
             return match result {
