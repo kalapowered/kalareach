@@ -779,7 +779,7 @@ pub enum OfferPoint {
     Reserved,
     /// Before each block of the byte copy.
     CopyBlock,
-    /// The copy or the clone is made and nothing is compared yet.
+    /// The copy is complete. The service has not compared it with the source yet.
     AfterTheCopy,
     /// Before each read of the first pass over the staged copy.
     Digest,
@@ -956,8 +956,8 @@ impl TransferService {
     /// is reserved: a difference is the outcome "the file changed" and no row is made. The offer's
     /// cap is tested before the reservation and the copy. The reservation is one transaction
     /// ([`crate::store::Store::reserve_offer_snapshot`]), and the row it makes has no scope, no
-    /// path and no name: its label is the offer. After the copy the facts are compared again, on
-    /// the clone path too, and the digests are made. The row stays reserving: the caller confirms
+    /// path and no name: its label is the offer. The service checks the source again after
+    /// the copy and compares both digests. The row stays reserving: the caller confirms
     /// it or refuses it.
     ///
     /// The cancel flag and the row's own mark are tested before the reservation, before each block
@@ -1060,25 +1060,10 @@ impl TransferService {
         }
         match self.fill_offer_snapshot(&reserved, &stored, source, before, request.cancel) {
             Ok(Some(filled)) => {
-                let recorded = if filled.immutability == reserved.immutability {
-                    Ok(())
-                } else {
-                    self.locked()?
-                        .set_snapshot_immutability(transfer_id, filled.immutability)
-                };
-                if let Err(error) = recorded {
-                    self.end_reservation(
-                        &reserved,
-                        SnapshotState::Failed,
-                        "the snapshot could not be recorded",
-                        reading.wall,
-                    )?;
-                    return Err(error);
-                }
                 let result = DownloadBeginResult {
                     transfer_id,
                     environment_id: self.environment_id,
-                    immutability: filled.immutability,
+                    immutability: reserved.immutability,
                     byte_len: U64::new(filled.byte_len),
                     content_digest: filled.content_digest,
                     layout: filled.layout,
@@ -1398,24 +1383,15 @@ impl TransferService {
         if stop()? {
             return Ok(None);
         }
-        let cloned = if self.copy_snapshots.load(Ordering::Relaxed) {
-            Err(std::io::Error::other("this service was asked to copy"))
-        } else {
-            clone_file(source, self.staging.snapshots(), stored)
+        // Whole-file clones can exceed the reservation if the source grew after admission.
+        // The byte copy checks each block against the reserved size before writing it.
+        let mut destination = self.staging.snapshots().create_new(stored)?;
+        point.set(OfferPoint::CopyBlock);
+        let Some(copied) = copy_bounded(source, &mut destination, before.byte_len, &mut stop)?
+        else {
+            return Ok(None);
         };
-        let (immutability, copied) = match cloned {
-            Ok(()) => (DownloadImmutability::ClonedSnapshot, before.byte_len),
-            Err(_) => {
-                let mut destination = self.staging.snapshots().create_new(stored)?;
-                point.set(OfferPoint::CopyBlock);
-                let Some(copied) =
-                    copy_bounded(source, &mut destination, before.byte_len, &mut stop)?
-                else {
-                    return Ok(None);
-                };
-                (DownloadImmutability::StagedSnapshot, copied)
-            }
-        };
+        drop(destination);
         point.set(OfferPoint::AfterTheCopy);
         if stop()? {
             return Ok(None);
@@ -1433,9 +1409,6 @@ impl TransferService {
         }
         point.set(OfferPoint::Digest);
         normalise_payload(&destination)?;
-        if immutability == DownloadImmutability::ClonedSnapshot {
-            flush_payload(&destination)?;
-        }
         let Some((content_digest, byte_len)) = digest_stoppable(&mut destination, &mut stop)?
         else {
             return Ok(None);
@@ -1445,30 +1418,22 @@ impl TransferService {
                 "the staged snapshot is not the size that was copied into it",
             ));
         }
-        // The facts are compared again after the copy, on the clone path as on the byte path: a
-        // clone is atomic with respect to the source, but a source changed between the first
-        // comparison and the clone is a copy of the changed file.
         let after = source_state(source)?;
         if after != before || copied != before.byte_len {
             return Err(TransferError::source_changed(
                 "the file changed while it was being staged",
             ));
         }
-        if immutability == DownloadImmutability::StagedSnapshot {
-            // The evidence that does not depend on metadata: a rewrite of the same size that
-            // restored the modification time passes the comparison above, and the source is read
-            // again and its digest compared with the copy's.
-            point.set(OfferPoint::SourceDigest);
-            let Some((source_digest, source_len)) =
-                digest_bounded(source, before.byte_len, &mut stop)?
-            else {
-                return Ok(None);
-            };
-            if source_len != byte_len || source_digest != content_digest {
-                return Err(TransferError::source_changed(
-                    "the file changed while it was being staged",
-                ));
-            }
+        // A same-size rewrite can restore the modification time. Compare the bytes too.
+        point.set(OfferPoint::SourceDigest);
+        let Some((source_digest, source_len)) = digest_bounded(source, before.byte_len, &mut stop)?
+        else {
+            return Ok(None);
+        };
+        if source_len != byte_len || source_digest != content_digest {
+            return Err(TransferError::source_changed(
+                "the file changed while it was being staged",
+            ));
         }
         let layout = ChunkLayout::for_length(byte_len);
         point.set(OfferPoint::ChunkDigests);
@@ -1476,7 +1441,6 @@ impl TransferService {
             return Ok(None);
         };
         Ok(Some(Filled {
-            immutability,
             byte_len,
             content_digest,
             layout,
@@ -1487,7 +1451,6 @@ impl TransferService {
 
 /// A copy of an offered file that is measured and not yet confirmed.
 struct Filled {
-    immutability: DownloadImmutability,
     byte_len: u64,
     content_digest: Digest256,
     layout: ChunkLayout,

@@ -321,7 +321,6 @@ fn a_closed_row_keeps_no_digest_of_the_content() {
 #[test]
 fn no_name_and_no_path_stands_in_a_row_a_journal_or_an_error() {
     let harness = harness_with_a_small_cap();
-    harness.service.copy_snapshots(true);
     let bytes = pattern(ONE_MIB + 17);
     let mut offer = offer_of(&harness, &bytes);
     let tree_text = offer.tree.path().to_string_lossy().into_owned();
@@ -574,53 +573,67 @@ fn growth_after_reservation_cannot_leave_an_oversized_payload_when_cleanup_fails
     assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
 }
 
-/// A change made in place between the copy and the compare is found, whichever way the copy was
-/// made: where the platform clones, the clone path is the one that runs. A file that grows is also
-/// found by the read of the source that follows the compare on the byte-copy path, so the compare
-/// alone is told apart by a change that leaves the bytes and the size as they were: the
-/// modification time moves.
+/// A timestamp change alone must fail even if both digests agree.
 #[test]
-fn a_change_between_the_copy_and_the_compare_is_found_on_both_paths() {
-    for copying in [true, false] {
-        for grown in [true, false] {
-            let harness = harness_with_a_small_cap();
-            harness.service.copy_snapshots(copying);
-            let mut offer = offer_of(&harness, &pattern(ONE_MIB + 17));
-            let path = offer.path();
-            harness.service.set_offer_hold(move |point| {
-                if point != OfferPoint::AfterTheCopy {
-                    return;
-                }
-                if grown {
-                    use std::io::Write as _;
-                    std::fs::OpenOptions::new()
-                        .append(true)
-                        .open(&path)
-                        .expect("opens the source")
-                        .write_all(b"x")
-                        .expect("changes it in place");
-                } else {
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .open(&path)
-                        .expect("opens the source")
-                        .set_modified(
-                            std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000),
-                        )
-                        .expect("moves the modification time");
-                }
-            });
-            let cancel = AtomicBool::new(false);
-            let refused = stage(&harness, &mut offer, &cancel).expect_err("the file changed");
-            assert!(
-                matches!(refused, TransferError::SourceChanged { .. }),
-                "{refused:?}"
-            );
-            assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
-            assert_eq!(payloads_on_disk(&harness), 0);
-            harness.service.clear_offer_hold();
-        }
+fn a_change_between_the_copy_and_the_compare_is_found() {
+    for grown in [true, false] {
+        let harness = harness_with_a_small_cap();
+        let mut offer = offer_of(&harness, &pattern(ONE_MIB + 17));
+        let path = offer.path();
+        harness.service.set_offer_hold(move |point| {
+            if point != OfferPoint::AfterTheCopy {
+                return;
+            }
+            if grown {
+                append_byte(&path);
+            } else {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .expect("opens the source")
+                    .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
+                    .expect("moves the modification time");
+            }
+        });
+        let cancel = AtomicBool::new(false);
+        let refused = stage(&harness, &mut offer, &cancel).expect_err("the file changed");
+        assert!(
+            matches!(refused, TransferError::SourceChanged { .. }),
+            "{refused:?}"
+        );
+        assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
+        assert_eq!(payloads_on_disk(&harness), 0);
+        harness.service.clear_offer_hold();
     }
+}
+
+#[test]
+fn a_same_size_rewrite_after_the_metadata_check_fails_the_source_digest() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, b"abc");
+    let path = offer.path();
+    let changed = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&changed);
+    harness.service.set_offer_hold(move |point| {
+        if point == OfferPoint::SourceDigest && !seen.swap(true, Ordering::SeqCst) {
+            use std::io::Write as _;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .expect("opens the source")
+                .write_all(b"xyz")
+                .expect("rewrites the same three bytes");
+        }
+    });
+    let result = stage(&harness, &mut offer, &AtomicBool::new(false));
+    harness.service.clear_offer_hold();
+    assert!(changed.load(Ordering::SeqCst));
+    assert!(
+        matches!(result, Err(TransferError::SourceChanged { .. })),
+        "{result:?}"
+    );
+    assert_eq!(payloads_on_disk(&harness), 0);
+    assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
 }
 
 /// An end that comes while the writer writes marks the row and nothing more: the payload and the
@@ -628,7 +641,6 @@ fn a_change_between_the_copy_and_the_compare_is_found_on_both_paths() {
 #[test]
 fn a_cancel_during_the_copy_leaves_the_payload_and_the_charge_to_the_task_until_it_stops() {
     let harness = Arc::new(harness_with_a_small_cap());
-    harness.service.copy_snapshots(true);
     let bytes = pattern(3 * ONE_MIB);
     let total = bytes.len() as u64;
     let mut offer = offer_of(&harness, &bytes);
@@ -700,7 +712,6 @@ fn a_cancel_after_the_copy_in_each_digest_pass_and_in_the_chunk_digests_stops_th
             OfferPoint::ChunkDigests,
         ] {
             let harness = Arc::new(harness_with_a_small_cap());
-            harness.service.copy_snapshots(true);
             let mut offer = offer_of(&harness, &pattern(ONE_MIB + 17));
             let done = Arc::new(AtomicBool::new(false));
             let cancel = Arc::new(AtomicBool::new(false));
