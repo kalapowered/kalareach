@@ -869,10 +869,7 @@ async fn play(leg: Leg, before: Before) -> (Scene, Vec<companion_tauri::probe::C
 /// Stops the host and the workers it ran over.
 async fn stop(scene: Scene) {
     let Scene { host, workers, .. } = scene;
-    host.stop().await;
-    for worker in workers {
-        worker.stop().await;
-    }
+    net_support::worker::stop_with_workers(host, workers).await;
 }
 
 /// The attach words the model was told: the instructions the control carried that name no

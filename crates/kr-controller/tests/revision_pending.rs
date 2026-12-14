@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kr_controller::service::DEBT_PASS_INTERVAL;
-use net_support::worker::Adopted;
+use net_support::worker::{Adopted, stop_with_workers};
 
 /// How many passes of the daemon's own timer a worker that is reachable may stay pending for.
 const PASSES_TO_BE_TOLD_WITHIN: u32 = 4;
@@ -75,6 +75,5 @@ async fn a_worker_that_refused_the_announcement_of_a_restriction_is_told_again_b
         );
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }

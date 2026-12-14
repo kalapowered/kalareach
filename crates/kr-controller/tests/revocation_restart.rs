@@ -17,7 +17,7 @@ use kr_protocol::ids::ActorId;
 use kr_protocol::method::Method;
 use kr_protocol::sharing::{GrantTransferParams, GrantTransferResult, RoleSelection, SessionRole};
 use net_support::pairing::{self as calls, Signer};
-use net_support::worker::{Adopted, Worker, share};
+use net_support::worker::{Adopted, Worker, share, stop_with_workers};
 use net_support::{
     Device, Host, RawDevice, delegated, on_the_host, on_the_session, owned_by, recipient,
 };
@@ -160,8 +160,7 @@ async fn a_revocation_whose_revision_could_not_be_published_is_finished_by_the_n
         vec![None],
         "an answer rebuilt from the rows of a withdrawal has no record of what its entries read"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// How many intents the worker of a restart case takes back.
@@ -342,8 +341,7 @@ async fn a_restarted_daemon_names_what_a_worker_fenced_alone_before_it_stopped()
         SEEDED,
         "every intent the worker took back on its own is named: {reported:?}"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-10.45, 09.13: a worker the registry holds at nought is read as well. It acknowledged
@@ -359,8 +357,7 @@ async fn a_restarted_daemon_reads_a_worker_the_registry_holds_at_nought() {
         .find(|reported| reported.session_id == workers[0].session_id)
         .expect("the worker is in the barrier");
     assert_eq!(reported.rejected_actions.len(), SEEDED, "{reported:?}");
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-10.45, 09.13: a gap of more revisions than a result carries is read for the newest of
@@ -399,8 +396,7 @@ async fn a_restarted_daemon_reads_the_newest_revisions_of_a_long_gap_and_says_th
         "the result says what the worker could not answer for and what it did not read: {:?}",
         reported.detail
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-10.45, 09.13: a worker made after revisions advanced is read for the revision in force and
@@ -856,8 +852,7 @@ async fn the_repeat_after_a_restart_carries_every_name(owing: Owing) {
         );
         tokio::task::yield_now().await;
     }
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-10.45, 09.13: a restarted daemon collects the names a revocation left owing, which the
@@ -954,8 +949,7 @@ async fn a_restarted_daemon_asks_a_worker_about_the_newest_eight_revocations_onl
         asked, newest_eight,
         "the worker is asked about the newest eight revisions it acknowledged and no older one"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-10.45, 09.13: a worker that refuses the walk's ask for the moment, with its dispatch
@@ -1008,8 +1002,7 @@ async fn a_restarted_daemons_walk_asks_a_worker_again_that_refused_it_for_the_mo
         newest_eight.len() + refused,
         "each ask that was refused was made again once"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// Revokes this host's authority ten times, each held by the worker before the next, and returns the

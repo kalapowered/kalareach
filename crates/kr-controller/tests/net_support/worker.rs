@@ -1571,7 +1571,16 @@ impl Adopted {
 
 /// Keep journals and sockets available until each worker finishes its drain.
 pub async fn stop_with_workers(host: Host, workers: impl IntoIterator<Item = Worker>) {
-    finish_host(host, workers, Instant::now() + super::LONG_WAIT)
+    stop_with_workers_after(host, workers, async {}).await;
+}
+
+/// Test the stopped daemon and release held boundaries while the workers still have their tree.
+pub async fn stop_with_workers_after(
+    host: Host,
+    workers: impl IntoIterator<Item = Worker>,
+    after_host: impl Future<Output = ()>,
+) {
+    finish_host(host, workers, Instant::now() + super::LONG_WAIT, after_host)
         .await
         .expect("worker shutdown failed");
 }
@@ -1580,6 +1589,7 @@ async fn finish_host(
     host: Host,
     workers: impl IntoIterator<Item = Worker>,
     deadline: Instant,
+    after_host: impl Future<Output = ()>,
 ) -> Completion {
     let tree = tokio::time::timeout_at(deadline.into(), async move {
         // As in Host::stop_keeping_the_tree, but retain the tree even if the host stop is cancelled.
@@ -1600,6 +1610,7 @@ async fn finish_host(
         }
         network.shutdown().await;
         drop(controller);
+        after_host.await;
         Ok::<_, String>(tree)
     })
     .await
