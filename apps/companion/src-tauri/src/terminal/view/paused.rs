@@ -21,6 +21,7 @@ static FOREGROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[derive(Debug)]
 struct Writer {
+    control: Arc<std::sync::Mutex<crate::terminal::Requested>>,
     prefix: bool,
     waiting: Notify,
     resume: Notify,
@@ -71,6 +72,10 @@ impl Writer {
         // A second thread tries to advance the actual generation in the
         // interval after admission but before the writer takes these bytes.
         if self.race.load(Ordering::SeqCst) {
+            assert!(
+                self.control.try_lock().is_err(),
+                "control could change after admission"
+            );
             let advanced = std::thread::spawn(crate::launch::try_pause_shortcuts_for_test)
                 .join()
                 .expect("pause thread");
@@ -167,6 +172,7 @@ impl ControlTransport for Writer {
 
 fn paired(prefix: bool) -> (View, Arc<Writer>) {
     let writer = Arc::new(Writer {
+        control: Arc::default(),
         prefix,
         waiting: Notify::new(),
         resume: Notify::new(),
@@ -182,6 +188,7 @@ fn paired(prefix: bool) -> (View, Arc<Writer>) {
     let size = Dimensions::new(80, 24);
     let session_id = SessionId::new(kr_ipc::new_uuid());
     let view = View {
+        control: Arc::clone(&writer.control),
         wire: Wire::Paired(
             Paired::over(crate::places::placed_for_test(writer.clone()), None).unwrap(),
         ),
@@ -430,6 +437,10 @@ async fn between_check_and_write(prefix: bool, launch: bool) {
     .await
     .expect("stalled writer");
     assert!(
+        writer.control.try_lock().is_ok(),
+        "control lock held after poll"
+    );
+    assert!(
         !writer.advanced.load(Ordering::SeqCst),
         "pause advanced after the final check"
     );
@@ -539,4 +550,245 @@ async fn a_pause_veto_does_not_keep_a_closed_control_stream() {
     let error = rx.await.unwrap().unwrap_err();
     assert_eq!(error.code, ErrorCode::TerminalUnavailable);
     assert_eq!(error.message, "Start cancelled because the app paused.");
+}
+
+use crate::terminal::{Held, TerminalViews};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    Release,
+    Manual,
+    Replace,
+    Closer,
+    Close,
+    Reload,
+    Lost,
+    Older,
+    Same,
+    OtherView,
+    Late,
+}
+
+fn register(
+    views: &TerminalViews,
+    id: u64,
+    view: &View,
+) -> (tokio::sync::watch::Sender<bool>, UnboundedReceiver<Command>) {
+    let (commands, receiver) = unbounded_channel();
+    let (ending, ended) = tokio::sync::watch::channel(false);
+    views.lock().insert(
+        id,
+        Arc::new(Held {
+            page: id.to_string(),
+            control: Arc::clone(&view.control),
+            commands,
+            ended,
+        }),
+    );
+    (ending, receiver)
+}
+
+// Submit through the registry, but do not wait for the blocked actor to acknowledge the command.
+async fn queue(request: impl std::future::Future) {
+    tokio::pin!(request);
+    std::future::poll_fn(|cx| {
+        assert!(request.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+}
+
+async fn submit(views: &TerminalViews, change: Change) {
+    match change {
+        Change::Late => {
+            queue(views.input("1", Input::Release { number: 3 })).await;
+            queue(views.input("1", Input::Release { number: 1 })).await;
+        }
+        Change::Release => queue(views.input("1", Input::Release { number: 3 })).await,
+        Change::Manual => {
+            queue(views.input(
+                "1",
+                Input::Take {
+                    number: 3,
+                    expected_foreground: None,
+                },
+            ))
+            .await
+        }
+        Change::Replace => {
+            queue(views.input(
+                "1",
+                Input::Take {
+                    number: 3,
+                    expected_foreground: Some(crate::launch::foreground()),
+                },
+            ))
+            .await
+        }
+        Change::Closer => views.closer("1")(),
+        Change::Close => queue(views.close("1")).await,
+        Change::Reload => views.page_load("1", tauri::webview::PageLoadEvent::Started),
+        Change::Lost => views.lose_connection("1"),
+        Change::Older => queue(views.input("1", Input::Release { number: 0 })).await,
+        Change::Same => queue(views.input("1", Input::Release { number: 1 })).await,
+        Change::OtherView => queue(views.input("2", Input::Release { number: 3 })).await,
+    }
+}
+
+async fn blocked_change(change: Change, launch: bool, prefix: bool) {
+    let (mut view, writer) = paired(prefix);
+    let (other, _other_writer) = paired(false);
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut pending) = register(&views, 1, &view);
+    let (_other_ending, mut other_pending) = register(&views, 2, &other);
+    prepare_acquire(&mut view);
+    if launch {
+        let id = RequestId::new(10);
+        view.lease.sent(Owed::Acquire, id);
+        assert!(
+            view.lease
+                .answered(id, crate::terminal::input::tests::acquired(5))
+        );
+    }
+    let (reply, answer) = oneshot::channel();
+    let send = async {
+        if launch {
+            view.launch(press(true), reply).await
+        } else {
+            view.dispatch().await
+        }
+    };
+    let change_during_wait = async {
+        writer.waiting.notified().await;
+        submit(&views, change).await;
+        if matches!(change, Change::OtherView) {
+            assert!(other_pending.try_recv().is_ok());
+        } else {
+            assert!(pending.try_recv().is_ok());
+        }
+        writer.resume.notify_one();
+    };
+    let (ending, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(send, change_during_wait)
+    })
+    .await
+    .expect("control change blocked the writer");
+    let cancelled = !matches!(change, Change::Older | Change::Same | Change::OtherView);
+    assert_eq!(
+        writer.writes.load(Ordering::SeqCst),
+        usize::from(!cancelled),
+        "shortcut survived a control change: {change:?}"
+    );
+    assert_eq!(ending.is_some(), prefix && cancelled);
+    assert_eq!(writer.is_closed(), prefix && cancelled);
+    if cancelled {
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+        if launch {
+            view.end_launches();
+            let error = answer.await.unwrap().unwrap_err();
+            if !prefix {
+                assert_eq!(error.message, "Start cancelled because control changed.");
+            }
+            assert_eq!(
+                error.code,
+                if prefix {
+                    ErrorCode::OutcomeUnknown
+                } else {
+                    ErrorCode::TerminalUnavailable
+                }
+            );
+        } else if !prefix {
+            assert_eq!(view.lease.control().state, ControlState::Watching);
+            assert_eq!(
+                view.lease.control().ended.as_deref(),
+                Some("Start cancelled because control changed.")
+            );
+        }
+    }
+}
+
+async fn blocked_changes(launch: bool, prefix: bool) {
+    let _serial = FOREGROUND.lock().await;
+    for change in [
+        Change::Release,
+        Change::Manual,
+        Change::Replace,
+        Change::Closer,
+        Change::Close,
+        Change::Reload,
+        Change::Lost,
+    ] {
+        blocked_change(change, launch, prefix).await;
+    }
+}
+
+#[tokio::test]
+async fn release_before_the_first_acquire_byte() {
+    blocked_changes(false, false).await;
+}
+
+#[tokio::test]
+async fn release_after_an_acquire_prefix() {
+    blocked_changes(false, true).await;
+}
+
+#[tokio::test]
+async fn release_before_the_first_launch_byte() {
+    blocked_changes(true, false).await;
+}
+
+#[tokio::test]
+async fn release_after_a_launch_prefix() {
+    blocked_changes(true, true).await;
+}
+
+#[tokio::test]
+async fn stale_or_unrelated_requests_leave_the_writer_alone() {
+    let _serial = FOREGROUND.lock().await;
+    for change in [Change::Older, Change::Same, Change::OtherView] {
+        for launch in [false, true] {
+            for prefix in [false, true] {
+                blocked_change(change, launch, prefix).await;
+            }
+        }
+    }
+}
+
+// A synchronous channel wake can re-enter the registry and even retire the same view.
+#[tokio::test]
+async fn a_command_wake_can_close_and_remove_the_same_view() {
+    struct CloseOnWake(Arc<TerminalViews>);
+    impl std::task::Wake for CloseOnWake {
+        fn wake(self: Arc<Self>) {
+            assert!(self.0.held.try_lock().is_ok(), "registry held across wake");
+            let entry = self.0.entry(1).unwrap();
+            assert!(entry.control.try_lock().is_ok(), "control held across wake");
+            self.0.closer("1")();
+            self.0.lock().remove(&1);
+        }
+    }
+    let (view, _) = paired(false);
+    let views = Arc::new(TerminalViews::with(Arc::new(|| Err("no host".into()))));
+    let (_ending, mut pending) = register(&views, 1, &view);
+    let waker = std::task::Waker::from(Arc::new(CloseOnWake(Arc::clone(&views))));
+    assert!(
+        pending
+            .poll_recv(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
+    submit(&views, Change::Release).await;
+    assert!(matches!(pending.try_recv(), Ok(Command::Input(_, _))));
+    assert!(matches!(pending.try_recv(), Ok(Command::Close)));
+    assert_eq!(views.held(), 0);
+}
+
+#[tokio::test]
+async fn a_late_older_request_cannot_restore_a_superseded_write() {
+    let _serial = FOREGROUND.lock().await;
+    for launch in [false, true] {
+        for prefix in [false, true] {
+            blocked_change(Change::Late, launch, prefix).await;
+        }
+    }
 }

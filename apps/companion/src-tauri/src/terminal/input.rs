@@ -417,6 +417,10 @@ impl Lease {
         false
     }
 
+    pub(super) const fn requested(&self) -> u64 {
+        self.asked
+    }
+
     /// The generation of the conditional take. Manual control has no generation.
     pub const fn shortcut(&self) -> Option<u32> {
         self.shortcut

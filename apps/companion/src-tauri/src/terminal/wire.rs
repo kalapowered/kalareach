@@ -50,6 +50,12 @@ pub(super) enum Delivery {
     Lost,
 }
 
+pub(super) struct Shortcut<'a> {
+    pub(super) foreground: u32,
+    pub(super) number: u64,
+    pub(super) control: &'a std::sync::Mutex<super::Requested>,
+}
+
 /// A view's connection to its session.
 pub(super) enum Wire {
     /// The worker on this machine, over the link made from its descriptor.
@@ -191,24 +197,38 @@ impl Wire {
     pub(super) async fn send_mutation(
         &mut self,
         mutation: MutationRequest,
-        foreground: Option<u32>,
+        shortcut: Option<Shortcut<'_>>,
     ) -> Delivery {
         let lifetime = Duration::from_millis(mutation.requested_ttl_ms.get());
         let frame = ControlFrame::Mutation(Box::new(mutation));
-        if let (Self::Paired(paired), Some(expected)) = (&*self, foreground) {
+        if let (Self::Paired(paired), Some(expected)) = (&*self, shortcut) {
             use std::sync::atomic::{AtomicBool, Ordering};
-            let vetoed = AtomicBool::new(false);
+            let superseded = AtomicBool::new(false);
+            let veto = std::sync::OnceLock::new();
             let wanted = || {
-                let current = crate::launch::foreground() == expected;
-                if !current {
-                    vetoed.store(true, Ordering::Relaxed);
-                }
-                current
+                let reason = if crate::launch::foreground() != expected.foreground {
+                    "Start cancelled because the app paused."
+                } else if superseded.load(Ordering::Relaxed) {
+                    "Start cancelled because control changed."
+                } else {
+                    return true;
+                };
+                let _ = veto.set(reason);
+                false
             };
             let deadline = tokio::time::Instant::now() + lifetime;
             let mut send = paired.transport.send_before(&frame, deadline, &wanted);
             let (result, expired) = std::future::poll_fn(|cx| {
+                // The same poll checks permission and writes. Neither lock spans a wait.
                 let _writing = crate::launch::shortcut_poll();
+                let request = expected
+                    .control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                superseded.store(
+                    request.closed || request.number > expected.number,
+                    Ordering::Relaxed,
+                );
                 send.as_mut()
                     .poll(cx)
                     .map(|result| (result, tokio::time::Instant::now() >= deadline))
@@ -220,14 +240,10 @@ impl Wire {
                     // A stopped control stream can leave the connection open.
                     // Only a veto the writer saw or a deadline explains a
                     // healthy withdrawal. A later pause proves neither.
-                    let paused = vetoed.load(Ordering::Relaxed);
+                    let reason = veto.get().copied();
                     Delivery::Unsent {
-                        reason: if paused {
-                            "Start cancelled because the app paused."
-                        } else {
-                            "This view's request could not be written."
-                        },
-                        closed: !(paused || expired) || !paired.transport.can_send(),
+                        reason: reason.unwrap_or("This view's request could not be written."),
+                        closed: !(reason.is_some() || expired) || !paired.transport.can_send(),
                     }
                 }
                 Ok(SendOutcome::PartWent) | Err(_) => Delivery::Lost,

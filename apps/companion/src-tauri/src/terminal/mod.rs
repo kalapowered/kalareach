@@ -85,14 +85,42 @@ struct Held {
     page: String,
     /// How the page's commands reach the view's task.
     commands: tokio::sync::mpsc::UnboundedSender<view::Command>,
+    control: Arc<Mutex<Requested>>,
     /// Becomes true once the view's task has ended.
     ended: tokio::sync::watch::Receiver<bool>,
+}
+
+// The actor cannot read its command queue while the writer waits for capacity.
+#[derive(Debug, Default)]
+struct Requested {
+    number: u64,
+    closed: bool,
+}
+
+impl Held {
+    fn send(&self, command: view::Command) -> bool {
+        // Never hold the registry or the control lock when waking the receiver.
+        match &command {
+            view::Command::Input(Input::Take { number, .. } | Input::Release { number }, _) => {
+                let mut request = self.control.lock().unwrap_or_else(PoisonError::into_inner);
+                request.number = request.number.max(*number);
+            }
+            view::Command::Close | view::Command::Lose => {
+                self.control
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .closed = true;
+            }
+            _ => {}
+        }
+        self.commands.send(command).is_ok()
+    }
 }
 
 /// The raw terminal views this application holds open.
 pub struct TerminalViews {
     locate: Locate,
-    held: Arc<Mutex<BTreeMap<u64, Held>>>,
+    held: Arc<Mutex<BTreeMap<u64, Arc<Held>>>>,
     next: AtomicU64,
 }
 
@@ -180,14 +208,16 @@ impl TerminalViews {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
         let (ending, ended) = tokio::sync::watch::channel(false);
+        let control = Arc::new(Mutex::new(Requested::default()));
         // Held before the task starts, so a close that arrives at once finds it.
         self.lock().insert(
             id,
-            Held {
+            Arc::new(Held {
                 page: page.to_owned(),
+                control: Arc::clone(&control),
                 commands,
                 ended,
-            },
+            }),
         );
         let held = Arc::clone(&self.held);
         tauri::async_runtime::spawn(async move {
@@ -195,7 +225,10 @@ impl TerminalViews {
                 Source::Local(locate) => view::Reach::Local(locate),
                 Source::Paired(dial, grant) => view::Reach::Paired(dial, *grant),
             };
-            let cause = view::run(reach, session_id, dimensions, anchor, receiver, &publish).await;
+            let cause = view::run(
+                reach, session_id, dimensions, anchor, receiver, control, &publish,
+            )
+            .await;
             // Before the view is told over, so whoever waits for its end finds it done.
             if cause == view::Cause::Lost
                 && let Some(on_lost) = on_lost
@@ -221,8 +254,13 @@ impl TerminalViews {
             let Some(id) = id else {
                 return;
             };
-            if let Some(entry) = held.lock().unwrap_or_else(PoisonError::into_inner).get(&id) {
-                let _ = entry.commands.send(view::Command::Close);
+            let entry = held
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .cloned();
+            if let Some(entry) = entry {
+                entry.send(view::Command::Close);
             }
         })
     }
@@ -234,8 +272,8 @@ impl TerminalViews {
         let Ok(id) = view.parse::<u64>() else {
             return;
         };
-        if let Some(entry) = self.lock().get(&id) {
-            let _ = entry.commands.send(view::Command::Lose);
+        if let Some(entry) = self.entry(id) {
+            entry.send(view::Command::Lose);
         }
     }
 
@@ -244,8 +282,8 @@ impl TerminalViews {
         let Ok(id) = view.parse::<u64>() else {
             return;
         };
-        if let Some(entry) = self.lock().get(&id) {
-            let _ = entry.commands.send(view::Command::Resize(dimensions));
+        if let Some(entry) = self.entry(id) {
+            entry.send(view::Command::Resize(dimensions));
         }
     }
 
@@ -254,8 +292,8 @@ impl TerminalViews {
         let Ok(id) = view.parse::<u64>() else {
             return;
         };
-        if let Some(entry) = self.lock().get(&id) {
-            let _ = entry.commands.send(view::Command::Move(asked));
+        if let Some(entry) = self.entry(id) {
+            entry.send(view::Command::Move(asked));
         }
     }
 
@@ -276,15 +314,10 @@ impl TerminalViews {
         };
         let (answer, answered) = tokio::sync::oneshot::channel();
         {
-            let held = self.lock();
-            let Some(entry) = held.get(&id) else {
+            let Some(entry) = self.entry(id) else {
                 return ended();
             };
-            if entry
-                .commands
-                .send(view::Command::Input(input, answer))
-                .is_err()
-            {
+            if !entry.send(view::Command::Input(input, answer)) {
                 return ended();
             }
         }
@@ -347,11 +380,10 @@ impl TerminalViews {
         };
         let (reply, answered) = tokio::sync::oneshot::channel();
         {
-            let held = self.lock();
-            let Some(entry) = held.get(&id) else {
+            let Some(entry) = self.entry(id) else {
                 return Err(ended());
             };
-            if entry.commands.send(command(reply)).is_err() {
+            if !entry.send(command(reply)) {
                 return Err(ended());
             }
         }
@@ -367,11 +399,10 @@ impl TerminalViews {
             return;
         };
         let mut ended = {
-            let held = self.lock();
-            let Some(entry) = held.get(&id) else {
+            let Some(entry) = self.entry(id) else {
                 return;
             };
-            let _ = entry.commands.send(view::Command::Close);
+            entry.send(view::Command::Close);
             entry.ended.clone()
         };
         // A task that ends drops its side, which also ends the wait.
@@ -387,8 +418,14 @@ impl TerminalViews {
         }
         // Each is told to close and ends on its own; it stays held until then, so a close that
         // follows still waits for it.
-        for entry in self.lock().values().filter(|entry| entry.page == page) {
-            let _ = entry.commands.send(view::Command::Close);
+        let closing: Vec<_> = self
+            .lock()
+            .values()
+            .filter(|entry| entry.page == page)
+            .cloned()
+            .collect();
+        for entry in closing {
+            entry.send(view::Command::Close);
         }
     }
 
@@ -398,7 +435,11 @@ impl TerminalViews {
         self.lock().len()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Held>> {
+    fn entry(&self, id: u64) -> Option<Arc<Held>> {
+        self.lock().get(&id).cloned()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<u64, Arc<Held>>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -442,11 +483,12 @@ mod tests {
         let (_ending, ended) = tokio::sync::watch::channel(false);
         views.lock().insert(
             1,
-            Held {
+            Arc::new(Held {
                 page: "main".to_owned(),
+                control: Arc::default(),
                 commands,
                 ended,
-            },
+            }),
         );
         (views, receiver)
     }
