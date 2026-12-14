@@ -154,6 +154,8 @@ export interface TerminalViewing {
    * Null while it does not, when nothing would go.
    */
   readonly controlTake: () => number | null
+  /** The pending shortcut while this visit still holds its take, including through a delayed loss. */
+  readonly currentShortcut: () => number | null
   /**
    * Says why an input the page itself held back did not reach the program, as a refusal of native
    * code's is said.
@@ -760,6 +762,10 @@ export function useTerminalView(
   }, [])
 
   const controlTake = useCallback(() => checkedTake(null), [checkedTake])
+  const currentShortcut = useCallback(() => {
+    const pending = opening.current?.shortcut?.shortcut
+    return pending !== undefined && checkedTake(pending) !== null ? pending : null
+  }, [checkedTake])
 
   /**
    * The one function every act that sends the program something goes through: the inputs of
@@ -1023,6 +1029,7 @@ export function useTerminalView(
     lookAround,
     toProgram,
     controlTake,
+    currentShortcut,
     refuse,
     unsent,
     launch,

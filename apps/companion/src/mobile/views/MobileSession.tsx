@@ -789,6 +789,7 @@ export function MobileSession({
     lookAround,
     toProgram,
     controlTake,
+    currentShortcut,
     refuse,
     unsent,
     launch,
@@ -1574,6 +1575,37 @@ export function MobileSession({
       return canControl ? document.getElementById(modeButtonId) : paneRef.current
     }
   })
+
+  // An old rights event can remove the focused field while the same shortcut still holds control.
+  // Leave the pane in charge until rights return. Any intervening focus choice ends the move.
+  const hadProgramFocus = useRef(false)
+  const restoreProgram = useRef<{ shortcut: number; take: number } | null>(null)
+  useLayoutEffect(() => {
+    const lost = hadProgramFocus.current && !canControl
+    hadProgramFocus.current = inProgram
+    const paneElement = paneRef.current
+    if (!paneElement || document.activeElement !== paneElement || !controlling || pane !== 'terminal') {
+      restoreProgram.current = null
+      return
+    }
+    if (!lost && !restoreProgram.current) return
+    const shortcut = currentShortcut()
+    if (lost && shortcut !== null && olderLoss()) {
+      restoreProgram.current = { shortcut, take: control.number }
+      const forget = () => { restoreProgram.current = null }
+      document.addEventListener('focusin', forget, true)
+      document.addEventListener('pointerdown', forget, true)
+      return () => {
+        document.removeEventListener('focusin', forget, true)
+        document.removeEventListener('pointerdown', forget, true)
+      }
+    }
+    const owed = restoreProgram.current
+    restoreProgram.current = null
+    if (owed && typingToProgram && shortcut === owed.shortcut && controlTake() === owed.take) {
+      paneElement.closest('.m-session')?.querySelector<HTMLElement>('[data-program-keyboard]')?.focus()
+    }
+  }, [canControl, inProgram, controlling, control?.number, pane, currentShortcut, olderLoss, typingToProgram, controlTake])
 
   // One list for as long as the submissions and the session stand, so that what is drawn from it is not drawn again for
   // a render that changed neither (a key typed in the composer).
