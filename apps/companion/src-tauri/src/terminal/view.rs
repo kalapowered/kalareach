@@ -176,6 +176,7 @@ pub(super) async fn run(
     dimensions: Dimensions,
     anchor: Option<Anchor>,
     mut commands: UnboundedReceiver<Command>,
+    control: std::sync::Arc<std::sync::Mutex<super::Requested>>,
     publish: &Publish,
 ) -> Cause {
     // The window's reports, which take the page's sizes and moves while the view is opening too, and
@@ -262,6 +263,7 @@ pub(super) async fn run(
     };
     let next_request = opened.wire.first_loop_request();
     let mut view = View {
+        control,
         wire: opened.wire,
         target: opened.target,
         session_id,
@@ -714,6 +716,7 @@ fn launch_read_step(stage: LaunchReadStage, serves: Option<bool>, outcome: Outco
 
 /// One open, attached view.
 struct View {
+    control: std::sync::Arc<std::sync::Mutex<super::Requested>>,
     wire: Wire,
     target: ActionTarget,
     session_id: SessionId,
@@ -1576,7 +1579,12 @@ impl View {
         else {
             return Delivery::Lost;
         };
-        self.wire.send_mutation(mutation, foreground).await
+        let shortcut = foreground.map(|foreground| super::wire::Shortcut {
+            foreground,
+            number: self.lease.requested(),
+            control: &self.control,
+        });
+        self.wire.send_mutation(mutation, shortcut).await
     }
 
     fn next_id(&mut self) -> RequestId {
