@@ -8,7 +8,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useEffect } from 'react'
+import { createRef, useImperativeHandle, type Ref } from 'react'
 
 import type { ActionRight } from '@kalareach/protocol'
 
@@ -58,21 +58,19 @@ if (typeof File.prototype.arrayBuffer !== 'function') {
   }
 }
 
-type Stores = { current: Pick<ReturnType<typeof useApp>, 'drafts' | 'uploads'> | null }
+type Stores = Pick<ReturnType<typeof useApp>, 'drafts' | 'uploads'>
 
-function Probe({ stores }: { stores: Stores }): null {
+function Probe({ storesRef }: { storesRef: Ref<Stores> }): null {
   const { drafts, uploads } = useApp()
-  useEffect(() => {
-    stores.current = { drafts, uploads }
-  }, [drafts, uploads, stores])
+  useImperativeHandle(storesRef, () => ({ drafts, uploads }), [drafts, uploads])
   return null
 }
 
 async function mountPhone(port: ReturnType<typeof fakeHost>['port'], surface: 'ios' | 'android') {
-  const stores: Stores = { current: null }
+  const storesRef = createRef<Stores>()
   render(
     <AppProvider port={port} uploadPollMs={10}>
-      <Probe stores={stores} />
+      <Probe storesRef={storesRef} />
       <MobileApp surface={surface} storage={null} />
     </AppProvider>
   )
@@ -80,8 +78,8 @@ async function mountPhone(port: ReturnType<typeof fakeHost>['port'], surface: 'i
   await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
   await openRow(person)
   await attachControl()
-  if (stores.current === null) throw new Error('the stores were not read')
-  return { person, ...stores.current }
+  if (storesRef.current === null) throw new Error('the stores were not read')
+  return { person, ...storesRef.current }
 }
 
 async function open(rights: readonly ActionRight[] = RIGHTS, surface: 'ios' | 'android' = 'ios') {
