@@ -636,6 +636,59 @@ test.describe('what reaches the program', () => {
 test.describe('a finger’s tap on the program’s screen, with control', () => {
   test.use({ hasTouch: true })
 
+  test('a completed terminal touch cancels its compatibility mouse events before the keyboard moves the page', async ({ page }) => {
+    await withSystemTextScale(page, LARGEST)
+    await openTerminal(page, 402, 874)
+    const surface = page.getByTestId('mobile-terminal')
+    const take = page.getByRole('switch', { name: 'Take control', exact: true })
+    const field = page.getByLabel('Type to the program')
+    const composer = page.getByLabel('Message this session')
+    const events = await page.evaluateHandle(() => {
+      const ends: boolean[] = []
+      const mouse: string[] = []
+      let terminal = false
+      window.addEventListener('pointerdown', (e) => {
+        terminal = e.target instanceof Element && e.target.closest('[data-testid="mobile-terminal"]') !== null
+      }, true)
+      window.addEventListener('touchend', (e) => {
+        if (terminal && e.isTrusted) ends.push(e.defaultPrevented)
+      })
+      for (const name of ['mousedown', 'mouseup', 'click']) {
+        window.addEventListener(name, (e) => {
+          if (terminal && e.isTrusted) mouse.push(name)
+        }, true)
+      }
+      return { ends, mouse }
+    })
+    const focusProgram = async () => {
+      await take.tap()
+      await expect(take).toBeChecked()
+      await surface.tap()
+      await afterTasks(page)
+      await expect(field).toBeFocused()
+      await expect(composer).not.toBeFocused()
+    }
+    await focusProgram()
+    await page.getByRole('tab', { name: 'Chat' }).tap()
+    await expect(field).toHaveCount(0)
+    await page.getByRole('tab', { name: 'Terminal' }).tap()
+    await expect(take).toBeEnabled()
+    await expect(take).not.toBeChecked()
+    await focusProgram()
+    expect(await events.evaluate((e) => e.ends)).toEqual([true, true])
+    expect(await events.evaluate((e) => e.mouse)).toEqual([])
+    await page.keyboard.press('x')
+    await composer.tap()
+    await expect(composer).toBeFocused()
+    await page.keyboard.press('a')
+    await expect(composer).toHaveValue('a')
+    await take.tap()
+    await expect(take).not.toBeChecked()
+    await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.map((view) =>
+      view.inputs.map((i) => i.kind === 'key' ? [i.key, i.event] : i.kind)
+    ))).toEqual([['take'], ['take', ['x', 'press'], ['x', 'release'], 'release']])
+  })
+
   // A touch's tap sends its `mousedown` after the `pointerup`: where that press is left alone the focus goes to
   // the pane and the keyboard goes down again, so the tap that raised it would lower it.
   test('raises the program’s keyboard and a second tap lowers it, sending nothing', async ({ page }) => {

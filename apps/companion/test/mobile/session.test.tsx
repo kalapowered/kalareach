@@ -2115,6 +2115,56 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
     }
   })
 
+  it('cancels only the matching touchend after a single terminal tap with control', async () => {
+    const { port, controls } = fakeHost()
+    const person = await onTerminal(port)
+    await screen.findAllByTestId('mobile-terminal-line')
+    const terminal = screen.getByTestId('mobile-terminal')
+    const touch = (type: string, id: number, left: number[] = []) => {
+      const changedTouches = [{ identifier: id }]
+      const touches = left.map((identifier) => ({ identifier }))
+      const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), { changedTouches, touches })
+      fireEvent(terminal, event)
+      return event.defaultPrevented
+    }
+    const start = () => {
+      finger('pointerdown', 1, 100, 100)
+      expect(touch('touchstart', 7, [7])).toBe(false)
+    }
+    const lift = () => { finger('pointerup', 1, 100, 100) }
+    start()
+    lift()
+    expect(touch('touchend', 7)).toBe(false)
+    await takeControl(person, controls)
+    start()
+    lift()
+    expect(touch('touchend', 7)).toBe(true)
+    expect(programKeyboard()).toHaveFocus()
+    expect(touch('touchend', 7)).toBe(false)
+    start()
+    lift()
+    expect(touch('touchend', 8)).toBe(false)
+    start()
+    finger('pointermove', 1, 140, 100)
+    finger('pointerup', 1, 140, 100)
+    expect(touch('touchend', 7)).toBe(false)
+    start()
+    finger('pointerdown', 2, 100, 200)
+    touch('touchstart', 8, [7, 8])
+    finger('pointerup', 2, 100, 200)
+    expect(touch('touchend', 8, [7])).toBe(false)
+    lift()
+    expect(touch('touchend', 7)).toBe(false)
+    start()
+    finger('pointercancel', 1, 100, 100)
+    expect(touch('touchcancel', 7)).toBe(false)
+    expect(touch('touchend', 7)).toBe(false)
+    fireEvent(terminal, fingerEvent('pointerdown', 1, 100, 100, 'mouse'))
+    fireEvent(terminal, fingerEvent('pointerup', 1, 100, 100, 'mouse'))
+    expect(touch('touchend', 7)).toBe(false)
+    expect(programInputs(controls)).toEqual([])
+  })
+
   it('moves no window while a touch in control mode is still a tap, and toggles the program keyboard once', async () => {
     const restore = laidOutPhone()
     try {
