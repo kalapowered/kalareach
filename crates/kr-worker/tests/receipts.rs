@@ -52,6 +52,9 @@ use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
+#[path = "common/shutdown.rs"]
+mod shutdown;
+
 // ---------------------------------------------------------------------------------------------
 // The harness
 // ---------------------------------------------------------------------------------------------
@@ -64,6 +67,7 @@ struct Host {
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
     environment_id: kr_protocol::ids::EnvironmentId,
+    shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -168,8 +172,9 @@ async fn host_on(
         Some(clock) => service.on_clock(clock),
         None => service,
     });
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
+        shutdown: shutdown::Shutdown::new(&temp, &runtime, Some(serving)),
         _temp: temp,
         service,
         session_id,
@@ -3811,7 +3816,7 @@ fn an_upstream_identifier_never_becomes_a_kalareach_identifier() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_states_the_clock_floor_it_maps_in_its_hello() {
     let identity = std::sync::Mutex::new(None);
-    let floored = host_with(
+    let mut floored = host_with(
         |_| {},
         |environment| {
             let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
@@ -3838,7 +3843,8 @@ async fn a_worker_states_the_clock_floor_it_maps_in_its_hello() {
     );
 
     // The control: a worker that maps no floor states none.
-    let unfloored = host().await;
+    let mut unfloored = host().await;
+    floored.shutdown.also_stop(&mut unfloored.shutdown);
     let client = cli(&unfloored).await;
     let stated = &client.acknowledgement().capabilities;
     assert!(
@@ -9215,6 +9221,17 @@ fn a_delivery_record_an_earlier_build_wrote_keeps_its_names_until_this_daemon_ta
     );
 }
 
+// Keep the close at admission through the refusal checks, including an assertion failure.
+struct HeldClose(Option<kr_worker::runtime::CloseGate>);
+
+impl Drop for HeldClose {
+    fn drop(&mut self) {
+        if let Some(gate) = self.0.take() {
+            gate.release();
+        }
+    }
+}
+
 /// KR-REQ-09.09: a refusal moved before the marker keeps its place in the order.
 ///
 /// A session that has begun closing refuses a resize, and so does an attachment identifier this
@@ -9228,11 +9245,12 @@ async fn a_refusal_moved_before_the_marker_keeps_its_place_in_the_order() {
     let caller = actor(&format!("local:{}", kr_ipc::paths::current_uid()));
 
     // The session begins closing, so a resize is refused by the session as well.
-    host.service
+    let (_, gate) = host
+        .service
         .runtime()
-        .session()
-        .begin_close(kr_protocol::session::ClosureReason::CloseRequested);
+        .close(kr_protocol::session::ClosureReason::CloseRequested);
 
+    let _held = HeldClose(Some(gate));
     let resize = MutationRequest {
         method: Method::TerminalResize.into(),
         params: ParamsValue::from_typed(&kr_protocol::attachment::TerminalResizeParams {

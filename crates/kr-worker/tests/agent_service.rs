@@ -39,6 +39,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::LIVENESS_DEADLINE;
 
@@ -52,8 +54,7 @@ struct Host {
     controller: Arc<ControllerIdentity>,
     /// The boot the daemon proves its generation against.
     boot: kr_protocol::identity::BootIdentity,
-    // Ends the serving task when the fixture is dropped, whether or not a case closed it.
-    _serving: kr_ipc::testing::Serving,
+    _shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -320,7 +321,7 @@ async fn host_on(clock: Option<Arc<dyn kr_transport::clock::ContinuousClock>>) -
     });
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
-        _serving: serving,
+        _shutdown: shutdown::Shutdown::new(&temp, service.runtime(), Some(serving)),
         _temp: temp,
         service,
         session_id,

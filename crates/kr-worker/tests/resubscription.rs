@@ -43,6 +43,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::{LIVENESS_DEADLINE, carries};
 
@@ -76,17 +78,9 @@ struct Host {
     session_id: SessionId,
     environment_id: EnvironmentId,
     endpoint: kr_ipc::paths::Endpoint,
+    _shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
-}
-
-impl Drop for Host {
-    /// Stops the shell this fixture started, however the test ended.
-    fn drop(&mut self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = self.runtime.session().force_close();
-        }));
-    }
 }
 
 fn build() -> BuildId {
@@ -167,8 +161,9 @@ async fn host() -> Host {
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
+        _shutdown: shutdown::Shutdown::new(&temp, &runtime, Some(serving)),
         _temp: temp,
         service,
         runtime,
@@ -317,8 +312,8 @@ enum LaunchEvent {
 
 /// What a case reads from once the first delivery has been replaced.
 struct Replaced {
-    host: Host,
     client: LocalClient,
+    host: Host,
     /// The attachment the second subscription is for.
     second: AttachmentId,
     /// The cursor the second subscription's answer says it begins at.

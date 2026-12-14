@@ -30,6 +30,9 @@ use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
+#[path = "common/shutdown.rs"]
+mod shutdown;
+
 /// The time each part of an exchange has in these tests.
 const PER_PART: Duration = Duration::from_secs(5);
 
@@ -43,6 +46,7 @@ struct Host {
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
     environment_id: EnvironmentId,
+    _shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -122,8 +126,10 @@ async fn host() -> Host {
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+    let shutdown = shutdown::Shutdown::new(&temp, service.runtime(), Some(serving));
     Host {
+        _shutdown: shutdown,
         _temp: temp,
         service,
         endpoint,

@@ -59,6 +59,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session as TerminalSession, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::LIVENESS_DEADLINE;
 
@@ -154,6 +156,7 @@ struct Host {
     connection: GatewayConnectionId,
     /// What carries an answer out.
     upstream: Arc<CountingUpstream>,
+    _shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -300,7 +303,8 @@ async fn host() -> Host {
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+    let shutdown = shutdown::Shutdown::new(&temp, service.runtime(), Some(serving));
 
     let broker = service.broker();
     broker
@@ -382,6 +386,7 @@ async fn host() -> Host {
         Arc::clone(&upstream) as Arc<dyn UpstreamDispatch>,
     );
     Host {
+        _shutdown: shutdown,
         _temp: temp,
         service,
         session_id,
