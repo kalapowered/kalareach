@@ -693,3 +693,127 @@ async fn a_healthy_retry_gives_both_ready_sources_a_bounded_turn() {
     assert_eq!(writes.len(), 1);
     returned(&writes[0]);
 }
+
+#[derive(Clone, Copy)]
+enum BeforeText {
+    Resize,
+    Pan,
+    Live,
+    Refresh,
+    Mixed,
+}
+
+async fn queued_loss(before: BeforeText) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = held_report(false).await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let (tx, rx) = oneshot::channel();
+    assert!(view.input(text_input(), tx).await.is_none());
+    rx.await.unwrap().unwrap();
+    let id = RequestId::new(view.next_request);
+    let (tx, mut published) = unbounded_channel();
+    view.publish = Arc::new(move |state| tx.send(state).unwrap());
+    let peer = async {
+        writer.waiting.notified().await;
+        match before {
+            BeforeText::Resize => views.resize("1", Dimensions::new(92, 28)),
+            BeforeText::Pan => views.move_window(
+                "1",
+                Move::Pan {
+                    number: 2,
+                    across: 0,
+                    down: 1,
+                },
+            ),
+            BeforeText::Live => views.move_window("1", Move::Live { number: 2 }),
+            BeforeText::Refresh => queue(views.launch_surface("1")).await,
+            BeforeText::Mixed => {
+                queue(views.launch_surface("1")).await;
+                for number in 2..=514 {
+                    views.move_window(
+                        "1",
+                        Move::Pan {
+                            number,
+                            across: 0,
+                            down: 1,
+                        },
+                    );
+                    views.resize("1", Dimensions::new(92, 28));
+                }
+            }
+        }
+        let text = views.input("1", text_input());
+        tokio::pin!(text);
+        queue(text.as_mut()).await;
+        // Let the actor see the intervening command while the first write still owns its lease.
+        tokio::task::yield_now().await;
+        writer
+            .deliver
+            .send(ControlFrame::Response(Response {
+                request_id: id,
+                outcome: Outcome::Error(ProtocolError::new(ErrorCode::LeaseLost, "lost")),
+            }))
+            .unwrap();
+        let Some(TerminalViewState::Showing { control, .. }) = published.recv().await else {
+            panic!("missing loss")
+        };
+        assert_eq!(control.state, ControlState::Watching);
+        assert!(matches!(text.await, Err(Refused::NotControlling(_))));
+        assert_eq!(writer.ordered.lock().unwrap().len(), 1);
+        views
+            .input(
+                "1",
+                Input::Take {
+                    number: 2,
+                    shortcut: None,
+                },
+            )
+            .await
+            .unwrap();
+        writer.waiting.notified().await;
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
+        assert!(writer.bytes.lock().unwrap().is_empty());
+        writer.resume.notify_one();
+        while writer.writes.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        let ControlFrame::Mutation(acquire) =
+            kr_cbor::from_canonical_slice(&writer.bytes.lock().unwrap(), &kr_cbor::Limits::DEFAULT)
+                .unwrap()
+        else {
+            panic!("new take must reach the writer first")
+        };
+        assert_eq!(acquire.method.method(), Some(Method::InputAcquire));
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.serve(&mut commands), peer)
+    })
+    .await
+    .expect("queued work held stale input and the replacement take");
+    assert_eq!(end.cause, Cause::Lost);
+    assert_eq!(view.lease.requested(), 2);
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resize_cannot_hide_stale_input() {
+    queued_loss(BeforeText::Resize).await;
+}
+#[tokio::test(start_paused = true)]
+async fn a_pan_cannot_hide_stale_input() {
+    queued_loss(BeforeText::Pan).await;
+}
+#[tokio::test(start_paused = true)]
+async fn a_live_return_cannot_hide_stale_input() {
+    queued_loss(BeforeText::Live).await;
+}
+#[tokio::test(start_paused = true)]
+async fn a_refresh_cannot_hide_stale_input() {
+    queued_loss(BeforeText::Refresh).await;
+}
+#[tokio::test(start_paused = true)]
+async fn a_burst_of_commands_cannot_hide_stale_input() {
+    queued_loss(BeforeText::Mixed).await;
+}
