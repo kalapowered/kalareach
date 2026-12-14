@@ -190,6 +190,32 @@ describe('the harness control strip', () => {
     expect(storage.getItem(FAKE_DRAFTS_KEY)).toBe('[]')
   })
 
+  it('forgets a cancelled touch before a keyboard click and still dismisses on an unclaimed touch', () => {
+    render(
+      <div>
+        <TapAwayPutsTheKeyboardAway />
+        <p onTouchEnd={(event) => { event.preventDefault() }}>Claimed</p>
+        <button type="button">More</button>
+        <p>Plain</p>
+      </div>
+    )
+    const claimed = screen.getByText('Claimed')
+    const plain = screen.getByText('Plain')
+    const more = screen.getByRole('button', { name: 'More' })
+    fireEvent.pointerDown(claimed)
+    fireEvent.pointerUp(claimed)
+    expect(fireEvent.touchEnd(claimed)).toBe(false)
+    more.focus()
+    fireEvent.click(more, { detail: 0 })
+    expect(more).toHaveFocus()
+    fireEvent.pointerDown(plain)
+    fireEvent.pointerUp(plain)
+    expect(fireEvent.touchEnd(plain)).toBe(true)
+    fireEvent.mouseDown(plain)
+    fireEvent.click(plain)
+    expect(more).not.toHaveFocus()
+  })
+
   it('puts the keyboard away when a finger lifts from text, and leaves it for a control', () => {
     render(
       <div>

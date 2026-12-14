@@ -721,6 +721,46 @@ test.describe('a finger’s tap on the program’s screen, with control', () => 
     await expect(field, 'the field after a second tap').not.toBeFocused()
     expect(await programInputs(page), 'what the program was sent by two taps').toEqual([])
   })
+
+  for (const key of ['Space', 'Enter']) {
+    test(`a cancelled terminal touch leaves More focused after ${key}`, async ({ page }) => {
+      await openTerminal(page, 390, 844)
+      await takeControl(page)
+      const more = page.getByRole('button', { name: 'More keys and options' })
+      await page.getByTestId('mobile-terminal').tap()
+      await more.focus()
+      await page.keyboard.press(key)
+      await expect(more).toHaveAttribute('aria-expanded', 'true')
+      await expect(more).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(more).toHaveAttribute('aria-expanded', 'false')
+      await expect(more).toBeFocused()
+      expect(await inputs(page)).toEqual(['take'])
+    })
+  }
+
+  test('a tap on conversation text still dismisses the keyboard after a terminal tap', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    await page.getByTestId('mobile-terminal').tap()
+    await expect(page.getByLabel('Type to the program')).toBeFocused()
+    await page.getByRole('tab', { name: 'Chat' }).tap()
+    const field = page.getByLabel('Message this session')
+    await field.tap()
+    await expect(field).toBeFocused()
+    const words = page.getByText('Looking into why the reconnect test is flaky.')
+    const seen = await words.evaluateHandle((node) => {
+      const taps: boolean[] = []
+      window.addEventListener('touchend', (event) => {
+        if (event.target instanceof Node && node.contains(event.target)) taps.push(event.isTrusted && !event.defaultPrevented)
+      })
+      return taps
+    })
+    await words.tap()
+    await expect(field).not.toBeFocused()
+    expect(await seen.jsonValue()).toEqual([true])
+    expect(await programInputs(page)).toEqual([])
+  })
 })
 
 test.describe("the composer's short form in the terminal view", () => {
