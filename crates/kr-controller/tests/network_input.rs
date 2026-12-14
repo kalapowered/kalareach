@@ -36,7 +36,7 @@ use kr_protocol::input::{InputAcquireParams, InputAcquireResult, InputContent, I
 use kr_protocol::method::Method;
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{Bytes, Nullable};
-use kr_protocol::session::{ClosureReason, Dimensions};
+use kr_protocol::session::Dimensions;
 use kr_protocol::sharing::{GrantRedeemParams, RoleSelection, SessionRole};
 
 use net_support::worker::Worker;
@@ -345,12 +345,7 @@ impl Rig {
 
     async fn close(self) {
         self.device.close();
-        self.worker
-            .runtime()
-            .close(ClosureReason::CloseRequested)
-            .1
-            .release();
-        self.host.stop().await;
+        net_support::worker::stop_with_workers(self.host, [self.worker]).await;
     }
 }
 

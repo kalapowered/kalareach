@@ -292,6 +292,11 @@ impl Rig {
         }
     }
 
+    async fn stop(self) {
+        drop(self.control);
+        net_support::worker::stop_with_workers(self.host, [self.worker]).await;
+    }
+
     /// The session the daemon holds.
     fn session(&self) -> SessionId {
         self.worker.session_id
@@ -504,7 +509,7 @@ async fn a_change_set_captured_for_a_held_session_is_review_work() {
         rig.changes_of(unheld).await.changes.is_empty(),
         "and the session this daemon does not hold has no change to visit"
     );
-    rig.host.stop().await;
+    rig.stop().await;
 }
 
 /// KR-REQ-14.35 and KR-REQ-25.04: a captured version is a change in its session's visit log, and a
@@ -576,7 +581,7 @@ async fn a_second_version_is_new_review_work_and_one_more_change_since_the_visit
             .expect("held")
             .outstanding
     );
-    rig.host.stop().await;
+    rig.stop().await;
 }
 
 /// KR-REQ-25.04 and KR-REQ-14.35: acknowledging a review, and visiting, change no Git state of the
@@ -651,7 +656,7 @@ async fn a_review_changes_no_git_state_and_an_authorised_apply_does() {
         destination_before,
         "promotion is an action of its own, and the reading sees what it does"
     );
-    rig.host.stop().await;
+    rig.stop().await;
 }
 
 /// KR-REQ-14.35: a version derived from a modified materialisation of a reviewed version is new
@@ -732,7 +737,7 @@ async fn a_derived_version_is_new_review_work() {
     let state = state_of(&reviews, &subject).expect("held");
     assert_eq!(state.acknowledged_version, Nullable::some(U64::new(1)));
     assert!(state.outstanding);
-    rig.host.stop().await;
+    rig.stop().await;
 }
 
 /// Refuses the attention store's writes of the environment's own semantic source, as a store whose
@@ -794,7 +799,7 @@ async fn a_version_the_attention_store_refused_is_offered_again() {
         1,
         "and it is one change in the visit log"
     );
-    rig.host.stop().await;
+    rig.stop().await;
 }
 
 /// KR-REQ-14.35: a daemon that starts over an attention store older than the change-set store finds
@@ -843,5 +848,5 @@ async fn a_start_over_an_older_attention_store_finds_the_review_work_it_lacks() 
         1,
         "the capture is one change in the visit log again, not two"
     );
-    rig.host.stop().await;
+    rig.stop().await;
 }

@@ -279,7 +279,7 @@ impl Rig {
     }
 
     async fn stop(self) {
-        self.host.stop().await;
+        net_support::worker::stop_with_workers(self.host, [self.worker]).await;
     }
 }
 
