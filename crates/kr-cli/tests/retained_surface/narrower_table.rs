@@ -176,7 +176,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "NAMED_COMMANDS",
-                            now: "bb5415010b25d0a4c4c367012db83f9540f4702f14b3ebcc2e703288c39c370d",
+                            now: "77cde24f03b064ca028be9a2b5189b3e665c800234c38fe46c9c0d88034c1d4d",
                             across: &[
                                 (
                                     "absent",
@@ -1072,15 +1072,15 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "dispatch",
                 kinds: &[SightKind::Request],
-                now: "1a8ec58383dd58ad86dd012cab8a7c6dc10cd43fcc2f5f102f599b73ed4e6729",
-                why: "Setup sends environment requests for owner confirmation and plugin setup. The other dispatchers handle the viewport, snapshot, input lease or revocation. None sends any of the six methods.",
+                now: "87365725607734faa003d598c862048b0272c6299fcc01135659dacf13266b40",
+                why: "Plugin setup submits owner confirmation and setup requests for the environment. Revocation uses the device or its feed. The terminal test dispatcher runs the view loop. None selects one of the six methods.",
             },
             Account {
                 krate: "companion_tauri",
                 name: "View::mutation",
                 kinds: &[SightKind::Request],
-                now: "832dd037f4a1fc81e604fd9e1f8b661ba576d8e8f31a61c1709b54f6bbe58dbc",
-                why: "Builds the request of a terminal command from the method and target its caller passes; no text of the terminal names one of the six.",
+                now: "652b3d7236e00efad199140cd8c916c36faae5819eeb501ad42a01db01f90326",
+                why: "Passes the session target to Wire::mutation for input acquisition, input release, shell launch or session detach. The target has neither an application instance nor a binding revision. None of these calls selects one of the six methods.",
             },
             Account {
                 krate: "kr_client",
@@ -1198,8 +1198,8 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "send",
                 kinds: &[SightKind::Target],
-                now: "472df390ef92890fb66d0df38f73d30469341b94cd1ae817488bb9a0dcab3b11",
-                why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance. It reads the route with `Host::new(..)?`, which fails where the host in use is not known and then builds no request; what it builds is as before.",
+                now: "fb1d86805b3bfeb77cb525fad29bbd6636fa07113c01f0f90128502d7390cb30",
+                why: "The question sender checks the host before it sends a saved answer. Uploads use file transfers. The terminal queues commands or forwards frames, as do the transport wrappers and test doubles. None constructs a request for the six methods.",
             },
             Account {
                 krate: "companion_tauri",
@@ -1249,6 +1249,13 @@ pub const NARROWER: &[Narrower] = &[
                 kinds: &[SightKind::Request],
                 now: "75599030747731828e388aa7219364335beea27b9ae1afb305d676246091746b",
                 why: "Builds or tags the request of a command that is none of the six (sessions, questions, pairing, sharing, transfers, the terminal); its text names none of the six and sets no application instance.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Wire::write_guarded",
+                kinds: &[SightKind::Request],
+                now: "72d45176fb54e12090510e7b89692f4b2060be96857f49aa3ef6cd3fba94163b",
+                why: "Reads the mutation lifetime or uses the default for a read. It polls the same paired terminal frame under the control and shortcut checks. It cannot change the method, target or parameters. No caller supplies any of the six methods.",
             },
             Account {
                 krate: "companion_tauri",
