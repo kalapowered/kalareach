@@ -612,12 +612,17 @@ fn the_remove_guide_names_the_folders_and_says_what_the_person_keeps_and_leaves(
         "is never removed whole.",
         "Leave such a folder as it is.",
         "where that variable is not set, and under WSL, it is `~/.cache/kalareach/run`, which nothing clears.",
-        "It names the elements that it recorded and leaves",
+        "`kr skill remove` asks the running host to remove the recorded entries, which is why this step comes before the host stops.",
+        "It has no record of an entry that you wrote yourself.",
+        "Check what the removal command kept. Hooks you changed or that the host cannot account for may still run.",
+        "If the outcome is unknown, check the status before trying again.",
+        "If the removal was interrupted, run the command again while the host is running.",
         "Before this step, quit the KalaReach desktop application and stop every agent that still runs a KalaReach helper.",
         "A command that fails twice also stops you: report what it printed and go no further.",
         "## Where you stand after each group of steps",
         "After steps 1 to 3",
-        "After steps 4 to 6",
+        "When you have performed steps 4 through 6, the host is signed out and the daemon is stopped.",
+        "Setup respects a recorded user removal. If you want to reconnect, start the host and [install the tools explicitly](setup.md#agent-connections) for each agent that you want to use.",
         "After steps 7 to 10",
         "After step 11",
         "After step 12",
@@ -627,6 +632,9 @@ fn the_remove_guide_names_the_folders_and_says_what_the_person_keeps_and_leaves(
     for gone in [
         "the guarded lines",
         "names every element that it leaves",
+        "It names the elements that it recorded and leaves",
+        "the agents' entries are gone",
+        "`kr setup` connects the agents again",
         "and the system clears it",
         "and list no session",
         "no more than five times",
@@ -729,7 +737,9 @@ fn the_readme_lists_setup_steps_as_the_plan_runs_them() {
         Step::Boot => "On Linux, start at boot",
         Step::Linger => "On Linux, the lingering setting",
         Step::Power => "On every computer, keeping the computer awake",
-        Step::Agents => "Claude Code and Codex",
+        Step::Agents => {
+            "Supports Claude Code and Codex. Looks on your path and can add hooks in your settings. Honors recorded removals."
+        }
         Step::Account => "Signing this computer in",
         Step::Pair => "Pairing your phone",
     };
