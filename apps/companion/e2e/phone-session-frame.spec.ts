@@ -372,6 +372,10 @@ test('the switch row stands from the first drawing and nothing moves when the ho
   await expect.poll(async () => (await terminalSeen(page)).grid, { message: 'the grid told to the host' }).not.toBeNull()
   await framesDrawn(page, 2)
   for (const [name, control] of footOf(page)) await expect(control, `${name} stands before the answer`).toBeVisible()
+  // Let the person's tab selection finish while the host still holds its answer.
+  await expect.poll(() => page.locator('.ms-switch').evaluate((node) =>
+    node.getAnimations({ subtree: true }).length
+  ), { message: 'the tab selection has settled before the host answers' }).toBe(0)
   const before = await terminalAtRest(page, 'the terminal and the grid told to the host are at rest before the answer')
   // From here the watch counts what the page does when the host answers, and not the person's own press of the tab.
   await page.evaluate(() => {
