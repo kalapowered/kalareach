@@ -95,14 +95,73 @@ struct Held {
 struct Requested {
     number: u64,
     end: Option<view::Cause>,
+    changed: Arc<tokio::sync::Notify>,
+    contact: Option<crate::launch::contact::Contact>,
+    cancelled_through: u64,
+    latest: Option<crate::launch::Shortcut>,
     #[cfg(all(test, feature = "testing"))]
     at_mark: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
 
+struct Changes {
+    control: Arc<tokio::sync::Notify>,
+    contact: Option<crate::launch::contact::Contact>,
+}
+
+impl Changes {
+    async fn wait(&mut self) {
+        if let Some(contact) = &mut self.contact {
+            tokio::select! {
+                () = self.control.notified() => {},
+                () = contact.changed() => {},
+            }
+        } else {
+            self.control.notified().await;
+        }
+    }
+}
+
 impl Requested {
+    fn changes(&self) -> Changes {
+        Changes {
+            control: Arc::clone(&self.changed),
+            contact: self
+                .contact
+                .as_ref()
+                .map(crate::launch::contact::Contact::observe),
+        }
+    }
+
+    fn during<T>(&self, guard: crate::launch::Shortcut, run: impl FnOnce(bool) -> T) -> T {
+        if self.superseded(guard) || self.end.is_some() {
+            return run(false);
+        }
+        match &self.contact {
+            Some(contact) => contact.during(|current| run(current == Some(guard.contact))),
+            None => run(guard.contact == kr_protocol::scalars::Uuid::NIL),
+        }
+    }
+
+    fn superseded(&self, guard: crate::launch::Shortcut) -> bool {
+        self.cancelled_through >= guard.number
+            || self
+                .latest
+                .is_some_and(|last| last.number >= guard.number && last != guard)
+    }
+
     fn admit(&mut self, command: &view::Command) -> bool {
         if self.end.is_some() {
             return false;
+        }
+        let shortcut = match command {
+            view::Command::Input(Input::Take { shortcut, .. }, _) => *shortcut,
+            view::Command::Launch(press, _) => press.shortcut.map(|(guard, _)| guard),
+            _ => None,
+        };
+        if let Some(guard) = shortcut
+            && self.latest.is_none_or(|last| last.number < guard.number)
+        {
+            self.latest = Some(guard);
         }
         match command {
             view::Command::Input(Input::Take { number, .. } | Input::Release { number }, _) => {
@@ -131,10 +190,20 @@ impl Held {
     }
 
     fn send(&self, command: view::Command) -> bool {
-        if !self.requested().admit(&command) {
-            return false;
+        let wake = {
+            let mut request = self.requested();
+            let number = request.number;
+            let prior = request.latest;
+            if !request.admit(&command) {
+                return false;
+            }
+            (prior != request.latest || number != request.number || request.end.is_some())
+                .then(|| Arc::clone(&request.changed))
+        };
+        // The actor cannot read this command until its pending write finishes.
+        if let Some(changed) = wake {
+            changed.notify_one();
         }
-        // Release the control lock before waking the receiver.
         self.commands.send(command).is_ok()
     }
 }
@@ -351,6 +420,38 @@ impl TerminalViews {
         answered.await.unwrap_or_else(|_| ended())
     }
 
+    pub(crate) fn bind_contact(&self, view: &str, contact: crate::launch::contact::Contact) {
+        if let Some(entry) = view.parse().ok().and_then(|id| self.entry(id)) {
+            entry.requested().contact = Some(contact);
+        }
+    }
+
+    pub(crate) fn contact(&self, view: &str) -> Option<kr_protocol::scalars::Uuid> {
+        let entry = self.entry(view.parse().ok()?)?;
+        let requested = entry.requested();
+        requested
+            .contact
+            .as_ref()
+            .map_or(Some(kr_protocol::scalars::Uuid::NIL), |contact| {
+                contact.during(|current| current)
+            })
+    }
+
+    pub(crate) fn cancel_shortcut(&self, view: &str, through: u64) {
+        let Some(entry) = view.parse().ok().and_then(|id| self.entry(id)) else {
+            return;
+        };
+        let wake = {
+            let mut requested = entry.requested();
+            if requested.cancelled_through >= through {
+                return;
+            }
+            requested.cancelled_through = through;
+            Arc::clone(&requested.changed)
+        };
+        wake.notify_one();
+    }
+
     /// Reads the launch surface on a view's own link, which is the link that can hold the session's
     /// input: whether a launch could be made at the root editor now, and whether this view is the
     /// one that holds the input.
@@ -456,11 +557,18 @@ impl TerminalViews {
         let notify: Vec<_> = closing
             .iter()
             .zip(&mut requests)
-            .filter_map(|(entry, request)| request.admit(&view::Command::Close).then_some(entry))
+            .filter_map(|(entry, request)| {
+                if request.admit(&view::Command::Close) {
+                    Some((entry, Arc::clone(&request.changed)))
+                } else {
+                    None
+                }
+            })
             .collect();
         drop(requests);
         // A synchronous wake can re-enter the registry or resume a different writer.
-        for entry in notify {
+        for (entry, changed) in notify {
+            changed.notify_one();
             let _ = entry.commands.send(view::Command::Close);
         }
     }
@@ -532,7 +640,7 @@ mod tests {
     fn take() -> Input {
         Input::Take {
             number: 1,
-            expected_foreground: None,
+            shortcut: None,
         }
     }
 

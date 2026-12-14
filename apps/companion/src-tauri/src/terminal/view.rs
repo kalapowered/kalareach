@@ -198,10 +198,10 @@ pub(super) async fn run(
                         let _ = answer.send(match input {
                             Input::Take {
                                 number,
-                                expected_foreground,
+                                shortcut,
                             } => {
-                                if let Some(foreground) = expected_foreground {
-                                    lease.request_if_free(number, foreground);
+                                if let Some(shortcut) = shortcut {
+                                    lease.request_if_free(number, shortcut);
                                 } else {
                                     lease.request(number, true);
                                 }
@@ -752,6 +752,7 @@ struct View {
 
 /// What the loop reads next.
 enum Next {
+    ShortcutChanged,
     Command(Option<Command>),
     Frame(Result<ControlFrame, Lost>),
 }
@@ -794,10 +795,21 @@ impl View {
             if let Some(ended) = self.dispatch().await {
                 return ended;
             }
+            let mut changes = self.lease.pending().map(|_| {
+                self.control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .changes()
+            });
+            if changes.is_some() && self.cancel_pending_take() {
+                self.control_changed();
+                continue;
+            }
             let next = tokio::select! {
                 // The page first: a close is answered before anything more is read or drawn.
                 biased;
                 command = commands.recv() => Next::Command(command),
+                () = async { if let Some(changes)=&mut changes {changes.wait().await;} }, if changes.is_some() => Next::ShortcutChanged,
                 frame = self.wire.recv() => Next::Frame(frame),
             };
             // Whatever the session says lets a size it did not take for now go again.
@@ -805,6 +817,7 @@ impl View {
                 self.window.heard();
             }
             let ended = match next {
+                Next::ShortcutChanged => continue,
                 Next::Command(Some(Command::Resize(size))) => {
                     self.window.measured(size);
                     None
@@ -898,6 +911,27 @@ impl View {
         }
     }
 
+    fn cancelled(&self, guard: crate::launch::Shortcut) -> bool {
+        self.control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .during(guard, |valid| !valid)
+    }
+
+    fn cancel_pending_take(&mut self) -> bool {
+        if self.lease.cancel_paused(crate::launch::foreground()) {
+            return true;
+        }
+        if let Some(guard) = self.lease.pending()
+            && self.cancelled(guard)
+        {
+            return self
+                .lease
+                .cancel_shortcut("Start cancelled because control changed.");
+        }
+        false
+    }
+
     async fn response(&mut self, response: Response) -> Option<Ending> {
         if self.launch_reads.contains_key(&response.request_id) {
             return self.launch_surface_answered(response).await;
@@ -919,12 +953,28 @@ impl View {
                 Outcome::Ok(value) => Ok(value),
                 Outcome::Error(refusal) => Err(refusal),
             };
-            let cancelled = self.lease.cancel_paused(crate::launch::foreground());
-            let changed = self.lease.answered(response.request_id, outcome);
+            // A loss concurrent with a reply must either precede acceptance or follow it.
+            let changed = if let Some(guard) = self.lease.pending() {
+                let _writing = crate::launch::shortcut_poll();
+                let request = self
+                    .control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                request.during(guard, |valid| {
+                    let cancelled = self.lease.cancel_paused(crate::launch::foreground())
+                        || (!valid
+                            && self
+                                .lease
+                                .cancel_shortcut("Start cancelled because control changed."));
+                    self.lease.answered(response.request_id, outcome) || cancelled
+                })
+            } else {
+                self.lease.answered(response.request_id, outcome)
+            };
             // A take the session granted just before the program changed to a form the view does
             // not produce ends as its answer arrives, before the page is told it controls anything.
             let ended = !self.keyboard_supplied() && self.lease.unsupported();
-            if cancelled || changed || ended {
+            if changed || ended {
                 self.control_changed();
             }
             return None;
@@ -1038,9 +1088,7 @@ impl View {
         while let Some(owed) = self.lease.owed() {
             // A lease read can outlive the foreground that requested it. Always
             // deliver releases, including ones owed by a cancelled shortcut.
-            if !matches!(owed, Owed::Release(_))
-                && self.lease.cancel_paused(crate::launch::foreground())
-            {
+            if !matches!(owed, Owed::Release(_)) && self.cancel_pending_take() {
                 self.control_changed();
                 continue;
             }
@@ -1123,12 +1171,9 @@ impl View {
     /// and returns how the loop ended when writing it lost the link.
     async fn input(&mut self, input: Input, taken: Taken) -> Option<Ending> {
         match input {
-            Input::Take {
-                number,
-                expected_foreground,
-            } => {
-                let changed = if let Some(foreground) = expected_foreground {
-                    self.lease.request_if_free(number, foreground)
+            Input::Take { number, shortcut } => {
+                let changed = if let Some(shortcut) = shortcut {
+                    self.lease.request_if_free(number, shortcut)
                 } else {
                     self.lease.request(number, true)
                 };
@@ -1510,7 +1555,16 @@ impl View {
     /// attachment holds its input, and refuses a quote of a prompt that has moved before anything
     /// is typed; this view asks and says what the session answered.
     async fn launch(&mut self, press: Press, reply: Reply<ShellLaunchResult>) -> Option<Ending> {
-        let foreground = press.expected_foreground;
+        let shortcut = press.shortcut;
+        if let Some((guard, take)) = shortcut
+            && (!self.lease.controls(take) || self.cancelled(guard))
+        {
+            let _ = reply.send(Err(CommandError::stated(
+                ErrorCode::TerminalUnavailable,
+                "Start cancelled because control changed.",
+            )));
+            return None;
+        }
         let Some(params) = press.for_session(self.session_id, crate::launch::foreground()) else {
             let _ = reply.send(Err(CommandError::stated(
                 ErrorCode::TerminalUnavailable,
@@ -1523,7 +1577,12 @@ impl View {
         // not known to have failed.
         self.launches.insert(request_id, reply);
         match self
-            .mutation(request_id, Method::ShellLaunch, &params, foreground)
+            .mutation(
+                request_id,
+                Method::ShellLaunch,
+                &params,
+                shortcut.map(|(guard, _)| guard),
+            )
             .await
         {
             Delivery::Sent => None,
@@ -1596,7 +1655,7 @@ impl View {
         request_id: RequestId,
         method: Method,
         params: &T,
-        foreground: Option<u32>,
+        guard: Option<crate::launch::Shortcut>,
     ) -> Delivery {
         let Ok(mutation) = self
             .wire
@@ -1604,8 +1663,8 @@ impl View {
         else {
             return Delivery::Ended(Cause::Lost);
         };
-        let shortcut = foreground.map(|foreground| super::wire::Shortcut {
-            foreground,
+        let shortcut = guard.map(|guard| super::wire::Shortcut {
+            guard,
             number: self.lease.requested(),
             control: &self.control,
         });
