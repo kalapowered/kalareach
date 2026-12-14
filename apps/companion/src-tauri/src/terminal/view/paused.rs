@@ -1003,13 +1003,13 @@ async fn independent_writers_cannot_see_a_partly_closed_page() {
             at_first
                 .recv_timeout(Duration::from_secs(5))
                 .expect("first mark");
+            let both_locked = running
+                .iter()
+                .all(|(writer, _)| writer.control.try_lock().is_err());
             // The transport can wake either task without waiting for a close command.
             for (writer, _) in &running {
                 writer.resume.notify_one();
             }
-            let both_locked = running
-                .iter()
-                .all(|(writer, _)| writer.control.try_lock().is_err());
             resume.send(()).unwrap();
             reload.join().unwrap();
             assert!(both_locked, "reload exposed a partial mark");
