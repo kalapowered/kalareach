@@ -41,6 +41,7 @@ use kr_worker::session::{Session, SessionConfig};
 use kr_worker::snapshot::PaletteChoice;
 
 mod common;
+#[cfg(unix)]
 #[path = "common/shutdown.rs"]
 mod shutdown;
 
@@ -53,6 +54,10 @@ const CANONICAL: (u64, u64) = (80, 24);
 const SMALLER: (u64, u64) = (40, 10);
 
 struct Host {
+    #[cfg(unix)]
+    shutdown: shutdown::Shutdown,
+    #[cfg(not(unix))]
+    _serving: kr_ipc::testing::Serving,
     _service: Arc<WorkerService>,
     runtime: Arc<SessionRuntime>,
     session_id: SessionId,
@@ -62,8 +67,6 @@ struct Host {
     controller: Arc<kr_ipc::verify::ControllerIdentity>,
     /// The boot the daemon proves its generation against.
     boot: kr_protocol::identity::BootIdentity,
-    // Ends the serving task when the fixture is dropped, whether or not a case closed it.
-    serving: Option<kr_ipc::testing::Serving>,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -115,6 +118,10 @@ impl Drop for Host {
     /// either, and because a test that has already failed is the wrong place to raise a second
     /// complaint.
     fn drop(&mut self) {
+        // On Unix the checked guard below performs the normal stop.
+        if cfg!(unix) && !std::thread::panicking() {
+            return;
+        }
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = self.runtime.session().force_close();
         }));
@@ -221,7 +228,10 @@ async fn host_with(
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
-        serving: Some(serving),
+        #[cfg(unix)]
+        shutdown: shutdown::Shutdown::new(&runtime, Some(serving)),
+        #[cfg(not(unix))]
+        _serving: serving,
         _temp: temp,
         _service: service,
         runtime,
@@ -3389,15 +3399,19 @@ async fn device_window_at(
     .map(|value| value.to_typed().expect("decodes"))
 }
 
-/// A session of numbered lines that has scrolled, so that there are rows above its live screen.
-async fn host_with_rows_above() -> Host {
-    let host = host_with(
+async fn numbered_host() -> Host {
+    host_with(
         &numbered(300),
         Dimensions::new(CANONICAL.0, CANONICAL.1),
         None,
         1024 * 1024,
     )
-    .await;
+    .await
+}
+
+/// A session of numbered lines that has scrolled, so that there are rows above its live screen.
+async fn host_with_rows_above() -> Host {
+    let host = numbered_host().await;
     produced(&host.runtime, b"line 299\r\r\n").await;
     host
 }
@@ -3528,6 +3542,15 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
     use kr_protocol::scalars::U64;
 
     let host = host_with_rows_above().await;
+    let second = numbered_host().await;
+    #[cfg(unix)]
+    let (host, second) = {
+        let (mut host, mut second) = (host, second);
+        // Both clients drop before the second host, which stops both workers together.
+        second.shutdown.also_stop(&mut host.shutdown);
+        (host, second)
+    };
+    produced(&second.runtime, b"line 299\r\r\n").await;
     let basis = Some(ScreenBasis::Pairing);
     let mut device = device_connection(&host).await;
     let attachment_id = device_attach_under(&host, &mut device, history_from(Some(0), true), basis)
@@ -3551,7 +3574,6 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
     );
 
     // An attachment of a second session, which the first does not hold.
-    let second = host_with_rows_above().await;
     let mut second_device = device_connection(&second).await;
     let elsewhere = device_attach_under(
         &second,
@@ -3581,11 +3603,8 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
         kr_protocol::error::ErrorCode::AmbiguousAttachment,
         "the refusal is the one an attachment that is not held is given: {refusal:?}"
     );
-    assert_eq!(
-        host.runtime.session().history_window(attachment_id),
-        before,
-        "and the window that is held did not move"
-    );
+    let after = host.runtime.session().history_window(attachment_id);
+    assert_eq!(after, before, "and the window that is held did not move");
 }
 
 /// A report from another paired device that names an attachment of the first one's is refused as
@@ -4545,8 +4564,7 @@ fn numbered(lines: u32) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_window_above_the_live_page_is_the_reason_a_terminal_is_projected() {
     let canonical = Dimensions::new(CANONICAL.0, CANONICAL.1);
-    let mut host = host_with(&numbered(400), canonical, None, 1024 * 1024).await;
-    let _shutdown = cfg!(unix).then(|| shutdown::Shutdown::new(&host.runtime, host.serving.take()));
+    let host = host_with(&numbered(400), canonical, None, 1024 * 1024).await;
     produced(&host.runtime, b"line 399\r\r\n").await;
     let mut watcher = attach(&host, canonical, Some("xterm-256color")).await;
     let mut reader = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
@@ -6438,14 +6456,13 @@ async fn a_window_below_the_first_line_keeps_its_line_and_is_the_live_screens_ow
 /// the client already holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_report_that_changes_nothing_names_the_revision_already_held() {
-    let mut host = host_with(
+    let host = host_with(
         &more_on_each_line(200),
         Dimensions::new(CANONICAL.0, CANONICAL.1),
         None,
         1024 * 1024,
     )
     .await;
-    let _shutdown = cfg!(unix).then(|| shutdown::Shutdown::new(&host.runtime, host.serving.take()));
     produced(&host.runtime, b"line 199\r\r\n").await;
     let mut typist = typist(&host).await;
     let window = Dimensions::new(SMALLER.0, SMALLER.1);
