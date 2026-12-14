@@ -1602,9 +1602,15 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       act(() => {
         view?.show(undefined, undefined, 'unavailable')
       })
+      const more = screen.getByRole('button', { name: 'More keys and options' })
+      expect(more).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByTestId('terminal-place-note')).toBeNull()
+      await person.click(more)
+      expect(more).toHaveAttribute('aria-expanded', 'true')
       await waitFor(() => {
         expect(screen.getByTestId('terminal-place-note')).toHaveAttribute('data-kind', 'unavailable')
       })
+      expect(screen.getByTestId('terminal-place-note')).toHaveTextContent('Your place could not be restored.')
       expect(firstLine()).toBe('$ cargo test -p kr-client')
       expect(gridShift()).toEqual({ x: 0, y: 0 })
     } finally {
