@@ -563,26 +563,16 @@ pub const NARROWER: &[Narrower] = &[
                                     "b5ab18b349500774635cd9ed26228f8c924e5d35b291b8b64c2d4e5986162199",
                                     "Submits a composed request as it was composed; the instance and the revision are those it was composed with.",
                                 ),
-                                (
-                                    "5d43ccc7a188ecab2a32ad8b8c935b5bc919bf4d9f6f7bb04b86cacc14a7b364",
-                                    "Submits a composed request as it was composed; the instance and the revision are those it was composed with.",
-                                ),
                             ],
                         },
                         Item {
                             krate: "kr_client",
                             name: "Session::submit_written",
                             now: "b511fde222212d51470ccd02fd67d4dea3ed3be9e9dd7a9dda50497ca04dacd0",
-                            across: &[
-                                (
-                                    "absent",
-                                    "The release has no item of this name, so nothing of it builds or carries a request.",
-                                ),
-                                (
-                                    "9bf769910cdbaaa68758f2fdeabec5c81951eb3f87783054e4ee2ae60206421a",
-                                    "Sends a composed request as it was composed and returns once the frame is written, with the future of the host's answer; the instance and the revision are those it was composed with.",
-                                ),
-                            ],
+                            across: &[(
+                                "absent",
+                                "The release has no item of this name, so nothing of it builds or carries a request.",
+                            )],
                         },
                     ],
                 },
