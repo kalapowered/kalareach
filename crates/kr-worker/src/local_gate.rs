@@ -193,11 +193,7 @@ impl LocalGate {
                 boot_deadline_ms,
                 utc_deadline_ms,
             } => {
-                // The machine's continuous clock is read first and the wall clock after it, so a
-                // pause between the two readings shortens the time laid over the first and never
-                // lengthens it.
-                let boot_now = self.clock.boot_elapsed_ms();
-                if boot_now >= boot_deadline_ms {
+                if self.clock.boot_elapsed_ms() >= boot_deadline_ms {
                     return Err(Refused::Ended);
                 }
                 // The worker decides no copy that carries a UTC deadline when it maps no usable
@@ -206,8 +202,9 @@ impl LocalGate {
                 if self.time.check_utc_deadline(utc_deadline_ms) != UtcDeadline::Ahead {
                     return Err(Refused::Ended);
                 }
-                // The UTC remainder laid over the continuous clock as read above. Whichever end is
-                // earlier decides how long the work this allows may run.
+                // Start the conversion after the floor lookup. Reading boot time before UTC
+                // keeps a pause between the two samples from extending the lease.
+                let boot_now = self.clock.boot_elapsed_ms();
                 let remaining = utc_deadline_ms.saturating_sub(self.time.settled_utc_ms());
                 let end = boot_deadline_ms.min(boot_now.saturating_add(remaining));
                 // The pathname check can block while the lease expires or the daemon
@@ -513,7 +510,10 @@ impl LocalWrites {
 mod tests {
     use super::*;
     use kr_ipc::clock::SharedClock as _;
-    use kr_protocol::scalars::U64;
+    use kr_protocol::scalars::{TimestampMs, U64};
+
+    use crate::action::adapter::{RecordedTimeAdapter, unavailable};
+    use crate::action::time::{ManualActiveClock, ManualWallClock, TimeSources, WallClock};
 
     fn gate() -> LocalGate {
         LocalGate::open(
@@ -841,5 +841,140 @@ mod tests {
     #[tokio::test]
     async fn a_current_bound_after_the_floor_lookup_allows_the_response() {
         verdict_after_lookup(DuringLookup::Unchanged).await;
+    }
+
+    #[derive(Debug)]
+    struct SampleClock {
+        boot: kr_ipc::clock::ManualSharedClock,
+        wall: ManualWallClock,
+        pause_ms: AtomicU64,
+    }
+
+    impl WallClock for SampleClock {
+        fn now_ms(&self) -> TimestampMs {
+            let reading = self.wall.now_ms();
+            // A pause after the UTC read must not move its projected end forward.
+            self.boot.advance(std::time::Duration::from_millis(
+                self.pause_ms.swap(0, Ordering::AcqRel),
+            ));
+            reading
+        }
+    }
+
+    enum DuringDelay {
+        Unchanged,
+        PauseAfterRead,
+        Tighten,
+    }
+
+    async fn delayed_lease(
+        boot_limit: u64,
+        utc_limit: u64,
+        lookup_ms: u64,
+        change: DuringDelay,
+    ) -> Result<Allowed, Refused> {
+        use std::time::Duration;
+
+        let clock = Arc::new(SampleClock {
+            boot: kr_ipc::clock::ManualSharedClock::new(),
+            wall: ManualWallClock::new(10_000),
+            pause_ms: AtomicU64::new(0),
+        });
+        let active = ManualActiveClock::new();
+        let time = Arc::new(TimeContract::new(
+            kr_ipc::identity::boot_identity().expect("boot"),
+            "test",
+            TimeSources {
+                continuous: Arc::new(clock.boot.clone()),
+                active: Arc::new(active.clone()),
+                wall: clock.clone(),
+                adapter: Arc::new(RecordedTimeAdapter::new(unavailable(
+                    "test",
+                    "test",
+                    clock.wall.now_ms(),
+                ))),
+                floor: Some(Arc::new(kr_ipc::floor::SharedFloor::in_process(0))),
+            },
+        ));
+        let gate = Arc::new(LocalGate::open(
+            Arc::new(clock.boot.clone()),
+            Arc::clone(&time),
+        ));
+        let until = |boot| LocalBound::Until {
+            boot_deadline_ms: U64::new(boot),
+            utc_deadline_ms: U64::new(utc_limit),
+        };
+        gate.apply(generation(1), statement(1, until(boot_limit)));
+        let (looking, release) = time.arm_floor_look_stall(0);
+        let checking = Arc::clone(&gate);
+        let result = tokio::task::spawn_blocking(move || checking.check());
+        tokio::time::timeout(Duration::from_secs(5), looking)
+            .await
+            .expect("lookup deadline")
+            .expect("lookup");
+        let elapsed = Duration::from_millis(lookup_ms);
+        clock.boot.advance(elapsed);
+        active.advance(elapsed);
+        clock.wall.advance(elapsed);
+        if matches!(change, DuringDelay::Tighten) {
+            gate.apply(generation(1), statement(2, until(boot_limit - 1)));
+        }
+        if matches!(change, DuringDelay::PauseAfterRead) {
+            // Keep UTC ahead of any projection from the previous reading. The last
+            // millisecond then elapses after the wall sample, before the final check.
+            clock.wall.advance(Duration::from_millis(100));
+            clock.pause_ms.store(1, Ordering::Release);
+        }
+        drop(release);
+        result.await.expect("lease check")
+    }
+
+    #[tokio::test]
+    async fn a_two_second_lookup_leaves_one_second_of_a_three_second_lease() {
+        assert_eq!(
+            delayed_lease(3_000, 13_000, 2_000, DuringDelay::Unchanged).await,
+            Ok(Allowed {
+                end_boot_ms: Some(3_000),
+                end_utc_ms: Some(13_000),
+            }),
+            "the lookup was charged twice"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_delayed_lease_keeps_the_earlier_absolute_end() {
+        for (boot, utc) in [(3_000, 16_000), (6_000, 13_000)] {
+            assert_eq!(
+                delayed_lease(boot, utc, 2_000, DuringDelay::Unchanged).await,
+                Ok(Allowed {
+                    end_boot_ms: Some(3_000),
+                    end_utc_ms: Some(utc),
+                }),
+                "the earlier deadline must win"
+            );
+            assert_eq!(
+                delayed_lease(boot, utc, 3_000, DuringDelay::Unchanged).await,
+                Err(Refused::Ended),
+                "the deadline was reached during lookup"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pause_after_the_utc_read_cannot_extend_the_lease() {
+        assert_eq!(
+            delayed_lease(6_000, 13_000, 2_899, DuringDelay::PauseAfterRead).await,
+            Err(Refused::Ended),
+            "the clock sample consumed the last millisecond"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tighter_bound_during_lookup_invalidates_the_original_check() {
+        assert_eq!(
+            delayed_lease(6_000, 16_000, 2_000, DuringDelay::Tighten).await,
+            Err(Refused::Ended),
+            "the controller shortened a live lease"
+        );
     }
 }
