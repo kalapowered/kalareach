@@ -90,10 +90,12 @@ struct Held {
     ended: tokio::sync::watch::Receiver<bool>,
 }
 
-// The actor cannot read its command queue while the writer waits for capacity.
+// Admission and the first writer poll can run on different threads.
 #[derive(Debug, Default)]
 struct Requested {
     number: u64,
+    /// A restore cannot start ahead of a return the page has already submitted.
+    live: u64,
     end: Option<view::Cause>,
     changed: Arc<tokio::sync::Notify>,
     contact: Option<crate::launch::contact::Contact>,
@@ -167,6 +169,7 @@ impl Requested {
             self.latest = Some(guard);
         }
         match command {
+            view::Command::Move(Move::Live { number }) => self.live = self.live.max(*number),
             view::Command::Input(Input::Take { number, .. } | Input::Release { number }, _) => {
                 self.number = self.number.max(*number);
             }
@@ -203,7 +206,7 @@ impl Held {
             (prior != request.latest || number != request.number || request.end.is_some())
                 .then(|| Arc::clone(&request.changed))
         };
-        // The actor cannot read this command until its pending write finishes.
+        // A change of control must also wake a blocked guarded write.
         if let Some(changed) = wake {
             changed.notify_one();
         }

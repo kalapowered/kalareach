@@ -756,11 +756,11 @@ struct View {
     publish: Publish,
 }
 
-/// Commands keep their order. One can wait here while a viewport owns the writer.
-/// Reverse the first choice after each event so neither ready source can starve.
+/// A stalled report keeps ownership of the writer. Commands that need to wait
+/// keep their order, but they cannot hide stale input from a lease refusal.
 struct Inbox<'a> {
     commands: Option<&'a mut UnboundedReceiver<Command>>,
-    held: Option<Command>,
+    deferred: VecDeque<Command>,
     frame_first: bool,
     retry_turns: usize,
 }
@@ -771,20 +771,28 @@ enum Next {
 }
 
 impl Inbox<'_> {
-    async fn next(&mut self, wire: &mut Wire) -> Next {
-        let Some(commands) = self.commands.as_mut().filter(|_| self.held.is_none()) else {
+    /// Alternate the first choice between ready sources, including when
+    /// draining work retained by a previous write.
+    async fn next(&mut self, wire: &mut Wire, writing: bool) -> Next {
+        let Some(commands) = self.commands.as_mut() else {
             return Next::Frame(wire.recv().await);
+        };
+        let command = async {
+            if !writing && let Some(command) = self.deferred.pop_front() {
+                return Some(command);
+            }
+            commands.recv().await
         };
         let next = if self.frame_first {
             tokio::select! {
                 biased;
                 frame = wire.recv() => Next::Frame(frame),
-                command = commands.recv() => Next::Command(command),
+                command = command => Next::Command(command),
             }
         } else {
             tokio::select! {
                 biased;
-                command = commands.recv() => Next::Command(command),
+                command = command => Next::Command(command),
                 frame = wire.recv() => Next::Frame(frame),
             }
         };
@@ -795,17 +803,35 @@ impl Inbox<'_> {
     fn before_retry(&mut self) {
         // Cover the current queue and one frame per command. Later arrivals
         // cannot extend this turn. With no ready work the retry goes at once.
-        let commands = self.commands.as_ref().map_or(0, |queue| queue.len())
-            + usize::from(self.held.is_some());
+        let commands = self.commands.as_ref().map_or(0, |queue| queue.len()) + self.deferred.len();
         self.retry_turns = commands.saturating_mul(2).saturating_add(1);
     }
 
+    fn defer(&mut self, command: Command, lease: &Lease) {
+        match command {
+            Command::Input(input, reply) => {
+                if let Some(error) = lease.stale(&input) {
+                    let _ = reply.send(Err(error));
+                } else {
+                    self.deferred.push_back(Command::Input(input, reply));
+                }
+            }
+            Command::Resize(size) => {
+                if let Some(Command::Resize(previous)) = self.deferred.back_mut() {
+                    *previous = size;
+                } else {
+                    self.deferred.push_back(Command::Resize(size));
+                }
+            }
+            other => self.deferred.push_back(other),
+        }
+    }
+
+    /// Revisit accepted input only when a held lease ends. Other frames
+    /// never scan the backlog, and a refusal never starts a write.
     fn reject_stale(&mut self, lease: &Lease) {
-        if let Some(Command::Input(input, _)) = &self.held
-            && let Some(error) = lease.stale(input)
-            && let Some(Command::Input(_, reply)) = self.held.take()
-        {
-            let _ = reply.send(Err(error));
+        for command in std::mem::take(&mut self.deferred) {
+            self.defer(command, lease);
         }
     }
 }
@@ -844,7 +870,7 @@ impl View {
     async fn serve(&mut self, commands: &mut UnboundedReceiver<Command>) -> Ending {
         let mut inbox = Inbox {
             commands: Some(commands),
-            held: None,
+            deferred: VecDeque::new(),
             frame_first: false,
             retry_turns: 0,
         };
@@ -866,18 +892,14 @@ impl View {
             if self.control_queued() {
                 inbox.frame_first = false;
             }
-            let next = if let Some(held) = inbox.held.take() {
-                Next::Command(Some(held))
-            } else {
-                let retry = inbox.retry_turns != 0;
-                tokio::select! {
-                    biased;
-                    () = async { if let Some(changes)=&mut changes {changes.wait().await;} }, if changes.is_some() => continue,
-                    event = inbox.next(&mut self.wire) => event,
-                    () = std::future::ready(()), if retry => {
-                        inbox.retry_turns=0;
-                        continue;
-                    }
+            let retry = inbox.retry_turns != 0;
+            let next = tokio::select! {
+                biased;
+                () = async { if let Some(changes)=&mut changes {changes.wait().await;} }, if changes.is_some() => continue,
+                event = inbox.next(&mut self.wire,false) => event,
+                () = std::future::ready(()), if retry => {
+                    inbox.retry_turns=0;
+                    continue;
                 }
             };
             inbox.retry_turns = inbox.retry_turns.saturating_sub(1);
@@ -1215,16 +1237,23 @@ impl View {
                 tokio::select! {
                     biased;
                     sent = &mut writing => break sent,
-                    next = inbox.next(&mut self.wire) => {
+                    next = inbox.next(&mut self.wire,true) => {
                         match next {
-                            Next::Frame(frame) => if let Some(mut end)=self.receive(frame).await {
-                                end.detach=false;
-                                return Some(end);
-                            },
-                            Next::Command(Some(command)) => inbox.held=Some(command),
+                            Next::Frame(frame) => {
+                                let take=self.lease.requested();
+                                let held=self.lease.controls(take);
+                                if let Some(mut end)=self.receive(frame).await {
+                                    end.detach=false;
+                                    return Some(end);
+                                }
+                                if held && !self.lease.controls(take) {
+                                    inbox.reject_stale(&self.lease);
+                                }
+                            }
+                            Next::Command(Some(Command::Resize(size))) if inbox.deferred.is_empty() => self.window.measured(size),
+                            Next::Command(Some(command)) => inbox.defer(command,&self.lease),
                             Next::Command(None) => return Some(self.interrupted(Cause::Closed)),
                         }
-                        inbox.reject_stale(&self.lease);
                     }
                 }
             }
@@ -1329,7 +1358,7 @@ impl View {
     async fn dispatch(&mut self) -> Option<Ending> {
         self.dispatch_ready(&mut Inbox {
             commands: None,
-            held: None,
+            deferred: VecDeque::new(),
             frame_first: false,
             retry_turns: 0,
         })
@@ -1360,7 +1389,7 @@ impl View {
                 }
             }
             if inbox.retry_turns != 0
-                || inbox.held.is_some()
+                || !inbox.deferred.is_empty()
                 || conditional
                 || self.lease.returning_grant()
                 || waiting && self.window.unsent()
@@ -1371,6 +1400,19 @@ impl View {
             let Some(sending) = self.window.next(self.projection.screen()) else {
                 break;
             };
+            // The final snapshot page can arrive between a pan and an already
+            // admitted Live. Let Live choose the position and the saved column.
+            if self.window.restore_in_flight()
+                && self
+                    .control
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .live
+                    > self.window.taken()
+            {
+                self.window.withdrawn();
+                break;
+            }
             if let Some(end) = self.report_window(inbox, sending).await {
                 return Some(end);
             }

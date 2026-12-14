@@ -89,7 +89,7 @@ async fn opening(view: &mut View, writer: &Writer) {
     assert!(view.window.holds_restore());
 }
 
-async fn first_report(pan: bool, live: bool) {
+async fn first_report(pans: u64, live: bool) {
     let _serial = FOREGROUND.lock().await;
     let (mut view, writer) = paired(false);
     let size = Dimensions::new(76, 24);
@@ -101,25 +101,23 @@ async fn first_report(pan: bool, live: bool) {
         .expect("the opening did not finish");
     let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
     let (_ending, mut commands) = register(&views, 1, "main", &view);
-    if pan {
+    for number in 1..=pans {
         views.move_window(
             "1",
             Move::Pan {
-                number: 1,
+                number,
                 across: 2,
                 down: -1,
             },
         );
     }
     if live {
-        views.move_window(
-            "1",
-            Move::Live {
-                number: 1 + u64::from(pan),
-            },
-        );
+        views.move_window("1", Move::Live { number: 1 + pans });
     }
-    assert_eq!(commands.len(), usize::from(pan) + usize::from(live));
+    assert_eq!(
+        commands.len(),
+        usize::try_from(pans).unwrap() + usize::from(live)
+    );
     writer.resume.notify_one();
     let page = async {
         writer.waiting.notified().await;
@@ -155,20 +153,25 @@ async fn first_report(pan: bool, live: bool) {
 
 #[tokio::test(start_paused = true)]
 async fn a_ready_final_page_cannot_overtake_live_behind_a_pan() {
-    first_report(true, true).await;
+    first_report(1, true).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn live_alone_preserves_the_saved_column_on_a_ready_final_page() {
-    first_report(false, true).await;
+    first_report(0, true).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_pan_alone_keeps_the_required_history_restore() {
-    first_report(true, false).await;
+    first_report(1, false).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_ready_final_page_restores_uncontested_history() {
-    first_report(false, false).await;
+    first_report(0, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_final_page_cannot_overtake_live_at_the_end_of_a_pan_burst() {
+    first_report(512, true).await;
 }

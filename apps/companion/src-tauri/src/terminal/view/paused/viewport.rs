@@ -817,3 +817,42 @@ async fn a_refresh_cannot_hide_stale_input() {
 async fn a_burst_of_commands_cannot_hide_stale_input() {
     queued_loss(BeforeText::Mixed).await;
 }
+
+#[tokio::test]
+async fn withdrawing_stale_text_preserves_other_command_order() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, _writer) = held_report(false).await;
+    let mut inbox = Inbox {
+        commands: None,
+        deferred: VecDeque::new(),
+        frame_first: false,
+        retry_turns: 0,
+    };
+    let first = Dimensions::new(92, 28);
+    let last = Dimensions::new(96, 31);
+    let (a, ra) = oneshot::channel();
+    let (b, rb) = oneshot::channel();
+    let (read, _) = oneshot::channel();
+    for command in [
+        Command::Resize(first),
+        Command::Input(text_input(), a),
+        Command::LaunchSurface(read),
+        Command::Move(Move::Live { number: 2 }),
+        Command::Input(text_input(), b),
+        Command::Resize(last),
+    ] {
+        inbox.defer(command, &view.lease);
+    }
+    assert_eq!(inbox.deferred.len(), 6);
+    assert!(view.lease.request(2, false));
+    inbox.reject_stale(&view.lease);
+    for answer in [ra, rb] {
+        assert!(matches!(
+            answer.await.unwrap(),
+            Err(Refused::NotControlling(_))
+        ));
+    }
+    assert!(
+        matches!(inbox.deferred.make_contiguous(),[Command::Resize(size),Command::LaunchSurface(_),Command::Move(Move::Live{number:2}),Command::Resize(end)] if *size==first && *end==last)
+    );
+}
