@@ -979,6 +979,60 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
 }, 25_000)
 
 describe('delayed shortcut events', () => {
+  it('retires a shortcut when Chat replaces its terminal between an old loss and recovery', async () => {
+    const { port, controls } = fakeHost()
+    const person = userEvent.setup()
+    const id = controls.addShellSession()
+    const read = vi.spyOn(port, 'launchSurface')
+    const draw = (connected: boolean) => (
+      <AppProvider port={port}><OnSession sessionId={id} connected={connected} /></AppProvider>
+    )
+    const screenView = render(draw(true))
+    await litPalette()
+    const publish = controls.holdPublications()
+    const before = read.mock.calls.length
+    act(() => {
+      controls.setConnected(false)
+      controls.setConnected(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => { expect(read.mock.calls.length).toBeGreaterThan(before) }, WAIT)
+    const start = firstStart(await litPalette())
+    const reads = controls.hold('launchSurface')
+    await person.click(start)
+    await waitFor(() => {
+      expect(controls.terminalViews[0]?.launchReads).toBeGreaterThan(0)
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    const offline = controls.connectionHistory().at(-2)
+    if (!offline || offline.connected) throw new Error('Missing host loss')
+    act(() => {
+      controls.tellConnection(offline)
+      screenView.rerender(draw(false))
+    })
+    expect(port.connectionLatest()?.connected).toBe(false)
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => { expect(controls.terminalViews[0].closed).toBe(true) }, WAIT)
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => { expect(controls.terminalViews[1]?.launchReads).toBeGreaterThan(0) }, WAIT)
+    const second = controls.terminalViews[1]
+    const held = second.launchReads
+    act(() => {
+      publish()
+      screenView.rerender(draw(true))
+      reads.release()
+    })
+    await waitFor(() => { expect(second.launchReads).toBeGreaterThan(held) }, WAIT)
+    await quiet()
+    expect(controls.terminalViews).toHaveLength(2)
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toEqual([])
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await pressFirstStart(person)
+    await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    expect(takes(controls)).toBe(1)
+  }, 25_000)
+
   for (const loss of ['host', 'session', 'input rights'] as const) {
     it.each(['Chat', 'Terminal', 'acquisition', 'live return'])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
       const { port, controls } = fakeHost()
