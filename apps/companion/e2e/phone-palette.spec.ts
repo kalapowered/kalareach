@@ -902,6 +902,70 @@ test.describe('focus after a Chat shortcut tap', () => {
   }
 })
 
+for (const result of ['lost', 'busy', 'reacquired'] as const) {
+  test(`a held launch answer leaves input and focus with the current take: ${result}`, async ({ page, browserName }) => {
+    const surface = browserName === 'webkit' ? 'ios' : 'android'
+    await openSession(page, PHONES[0], TEXTS[0], 'lit', surface)
+    const held = await page.evaluateHandle((code) => {
+      const host = window.krTestHost
+      if (!host) throw new Error('No host')
+      host.refuseLaunches(code, 'Launch refused')
+      return host.hold('launch')
+    }, result === 'busy' ? 'EDITOR_BUSY' : 'LEASE_LOST')
+    const start = page.getByTestId('palette').getByRole('button', { name: 'Try Claude Code' })
+    await expect(start).toBeEnabled()
+    await page.waitForTimeout(SETTLE_MS + 100)
+    await start.press('Enter')
+    const toggle = page.getByRole('switch', { name: 'Take control' })
+    const field = page.getByLabel('Type to the program')
+    const inputs = () => page.evaluate(() => window.krTestHost?.terminalViews.flatMap((view) => view.inputs))
+    const take: unknown = expect.objectContaining({ kind: 'take', number: 1, only_if_free: true })
+    await expect.poll(() => held.evaluate((gate) => gate.count)).toBe(1)
+    await expect(toggle).toBeChecked()
+    await expect(field).toBeFocused()
+    expect(await inputs()).toEqual([take])
+
+    if (result === 'reacquired') {
+      await toggle.press('Space')
+      await expect(field).toHaveCount(0)
+      await toggle.press('Space')
+      await expect(toggle).toBeChecked()
+      await field.focus()
+    }
+    // Only loss of the current take sends a control change alongside the launch refusal.
+    if (result === 'lost') await page.evaluate(() => window.krTestHost?.terminalViews[0]?.loseControl())
+    await held.evaluate((gate) => { gate.release() })
+    const words = result === 'busy'
+      ? 'The terminal was busy, so the launch was not installed. Nothing was typed.'
+      : 'This view does not hold the terminal any more. Nothing was typed.'
+    await expect(page.locator('.toast:not([data-leaving]) .toast-text')).toContainText(words)
+    await expect(toggle).not.toHaveAttribute('aria-busy', 'true')
+    const control = () => page.evaluate(() => window.krTestHost?.terminalViews[0]?.control)
+    if (result === 'lost') {
+      await expect(toggle).not.toBeChecked()
+      await expect(toggle).toBeFocused()
+      await expect(field).toHaveCount(0)
+      await expect(page.getByTestId('terminal-status')).toContainText('Control ended')
+      expect(await control()).toMatchObject({ state: 'watching', number: 1 })
+      await page.keyboard.press('q')
+      expect(await inputs()).toEqual([take])
+    } else {
+      await expect(toggle).toBeChecked()
+      await expect(field).toBeFocused()
+      const number = result === 'busy' ? 1 : 3
+      expect(await control()).toMatchObject({ state: 'controlling', number })
+      const prior = result === 'busy' ? [take] : [take, { kind: 'release', number: 2 }, { kind: 'take', number: 3 }]
+      expect(await inputs()).toEqual(prior)
+      await page.keyboard.insertText('q')
+      await expect.poll(inputs).toEqual([...prior, { kind: 'text', take: number, text: 'q' }])
+    }
+    await page.screenshot({ path: screenshotPath(`phone-launch-answer-${result}-${browserName}`) })
+    expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+    expect(await page.evaluate(() => window.krTestHost?.shortcutPresses)).toEqual([0])
+    expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+  })
+}
+
 for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connection', 'focus', 'stale'] as const) {
   test(`Chat shortcut interrupted during acquisition: ${cause}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: cause === 'hidden' ? 'no-preference' : 'reduce' })
