@@ -14,7 +14,7 @@ This is a tester build. The table says what each part does now, and where it sto
 | Sessions | `kr` typed alone in a terminal makes a session and attaches the terminal to it | |
 | Agents | The phone gets a notification when Claude Code finishes a turn, and when Codex asks for approval after you trust its hooks | Claude Code asks for no permission in its default mode, so there is no notification for one |
 | Answers | You answer an agent's question on the phone. For a permission prompt, the phone opens the session's terminal, and you answer the agent's own prompt there | Allow and Deny buttons on the phone are not in this build |
-| Update | `kr host update` updates KalaReach on your computer, `kr host rollback` goes back, and live sessions go on | Update your computer and the phone application together |
+| Update | `kr host update` keeps sessions running. Rollback requires compatible data. | Update your computer and the phone application together |
 
 ## Install
 
@@ -155,6 +155,8 @@ shows the choice and `kr host power --set mains_only` or `--set battery_too` cha
 
 ## Update
 
+If you need `kr host rollback` to work with `0.1.0+623d3877c9c6` or earlier, wait. Those releases cannot read plugin catalogue formats 3 or 4.
+
 To update KalaReach, run `kr host update`. A tester build will read one small file from the site you downloaded your install script from (the "pointer file"), then it will download an archive for your system. It will verify that the archive matches the pointer file and a signed manifest. If KalaReach is already up to date, it will say so and not make any changes. If you want to check without installing, you can run `kr host update --check`. If you have sessions running, they will continue to run with the release they started with.
 
 After a command that you ran at a terminal, a tester build reads the pointer file at most once a day and
@@ -166,7 +168,7 @@ A newer KalaReach host is out (0.2.0+0123456789ab). Run: kr host update
 
 When KalaReach reads the pointer file, the site can see your network address and the time of the request. The request carries no version and no other identifier. Setup tells you this before its first step, and KalaReach reads the file only after that. If you want to disable this, you can either set `updates.check` to `off` in the configuration document or set the environment variable `KR_NO_UPDATE_CHECK` to `1`.
 
-To see what releases you have available, run `kr host versions`. To roll back to the previous release, run `kr host rollback`. Make sure to update your phone application when you update your computer. [Updating a
+To see what releases you have available, run `kr host versions`. Make sure to update your phone application when you update your computer. [Updating a
 host](docs/host/updates.md) says what an update does to a running session, [The tester
 update](docs/host/tester-update.md) says what the update reads and checks, and
 [docs/releases/macos-signing.md](docs/releases/macos-signing.md) says how the releases are signed.
