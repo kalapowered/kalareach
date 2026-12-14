@@ -306,10 +306,6 @@ pub const NARROWER: &[Narrower] = &[
                                     "5bdb9205ab3d1d7508b8debd33ed317606231681742fcef15eae45f581197c79",
                                     "Names the host's commands and the method each sends; all six are among them. It builds no request, and each of those commands takes its target from its parameters.",
                                 ),
-                                (
-                                    "240a0f7ca86e304f9e183315fa337193f9f6e68a3dae871d6ed888b074b33861",
-                                    "Names the host's commands and the method each sends; all six are among them. It builds no request, and each of those commands takes its target from its parameters.",
-                                ),
                             ],
                         },
                         Item {
