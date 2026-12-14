@@ -223,10 +223,11 @@ function attach(
     if (typed === null) return
     event.preventDefault()
     const identity = identityOf(reading)
-    // A repeat holds what its press held; a press takes what the terminal keys hold for it.
-    const latched = reading.repeat
-      ? (presses.get(identity)?.latched ?? NOTHING_LATCHED)
-      : (latest.current.latched?.() ?? NOTHING_LATCHED)
+    // Focus can move here while a key is held on another control. Discard its repeats
+    // after preventing the browser from inserting them as text.
+    const pressed = reading.repeat ? presses.get(identity) : undefined
+    if (reading.repeat && pressed?.take !== take) return
+    const latched = pressed?.latched ?? latest.current.latched?.() ?? NOTHING_LATCHED
     const key: TypedKey = { ...typed, control: typed.control || latched.control, alt: typed.alt || latched.alt }
     if (!reading.repeat && (presses.size < MOST_PRESSES || presses.has(identity))) {
       presses.set(identity, { take, key, latched })
@@ -289,12 +290,14 @@ function attach(
     restore()
   }
 
-  /** The field losing the focus, or the page being hidden, is a way out of a composition. */
+  // A key can be released elsewhere while the field is away. A later press of the same
+  // key on a different control must not match that old record.
   const onLeave = () => {
+    presses.clear()
     exits.current.count += 1
   }
   const onHidden = () => {
-    if (document.visibilityState === 'hidden') exits.current.count += 1
+    if (document.visibilityState === 'hidden') onLeave()
   }
 
   const onInput = (event: Event) => {

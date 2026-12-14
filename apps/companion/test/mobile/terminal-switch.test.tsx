@@ -79,6 +79,23 @@ describe('Space on the terminal control switch', () => {
     expect(onRelease).toHaveBeenCalledTimes(1)
   })
 
+  for (const edge of ['keydown', 'keyup']) {
+    for (const active of [false, true]) {
+      it(`respects a cancelled ${edge} and recovers on the next press, active ${String(active)}`, () => {
+        const { button, onRelease } = dock(active)
+        button.addEventListener(edge, (event) => event.preventDefault(), { once: true })
+        fireEvent.keyDown(button, space)
+        expect(fireEvent.keyUp(button, space)).toBe(false)
+        expect(onRelease).not.toHaveBeenCalled()
+        fireEvent.keyDown(button, space)
+        const native = fireEvent.keyUp(button, space)
+        expect(native).toBe(active)
+        if (native) fireEvent.click(button, { detail: 0 })
+        expect(onRelease).toHaveBeenCalledTimes(1)
+      })
+    }
+  }
+
   it('keeps Enter and a click without a pointer on the native click path', () => {
     const { button, onRelease } = dock()
     expect(fireEvent.keyDown(button, { key: 'Enter' })).toBe(true)
