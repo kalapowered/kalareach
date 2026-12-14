@@ -5,6 +5,8 @@
  * read after the layout and the frame the host returned have settled.
  */
 
+import { platform } from 'node:os'
+
 import { expect, test, type Page } from './page-errors'
 
 import { bringAboveKeyboard, keyboard, expectKeyboardDown } from './keyboard'
@@ -906,7 +908,7 @@ test.describe('terminal dock targets', () => {
     for (const scale of [1, LARGEST]) {
       const size = scale === 1 ? 'default' : 'largest'
       for (const reducedMotion of ['no-preference', 'reduce'] as const) {
-        test(`one switch and More on ${surface}, ${size} text, motion ${reducedMotion}`, async ({ page }) => {
+        test(`one switch and More on ${surface}, ${size} text, motion ${reducedMotion}`, async ({ page, browserName }) => {
           await page.emulateMedia({ reducedMotion })
           await withSystemTextScale(page, scale)
           await page.setViewportSize(scale === 1 ? { width: 412, height: 842 } : { width: 320, height: 568 })
@@ -943,7 +945,8 @@ test.describe('terminal dock targets', () => {
             if (surface === 'android') expect(box.clearance, 'room for native rounding').toBeGreaterThanOrEqual(2)
           }
           await more.focus()
-          await page.keyboard.press('Tab')
+          // On macOS, WebKit includes buttons in keyboard navigation with Option held.
+          await page.keyboard.press(browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab')
           await expect(take).toBeFocused()
           await page.screenshot({ path: screenshotPath(`dock-${surface}-${size}-${reducedMotion}-${test.info().project.name}`) })
           const point = await take.evaluate((node) => {
