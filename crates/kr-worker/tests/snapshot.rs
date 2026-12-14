@@ -89,6 +89,9 @@ impl Host {
     }
 }
 
+// On Unix the shared guard also runs during unwinding. Forcing the peer closed
+// again would start a new ownership writer after the guard joined the first.
+#[cfg(not(unix))]
 impl Drop for Host {
     /// Stops the shell this fixture started, however the test ended.
     ///
@@ -118,10 +121,6 @@ impl Drop for Host {
     /// either, and because a test that has already failed is the wrong place to raise a second
     /// complaint.
     fn drop(&mut self) {
-        // On Unix the checked guard below performs the normal stop.
-        if cfg!(unix) && !std::thread::panicking() {
-            return;
-        }
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _ = self.runtime.session().force_close();
         }));
