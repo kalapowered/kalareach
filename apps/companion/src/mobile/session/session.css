@@ -1195,8 +1195,14 @@
   min-block-size: var(--target);
 }
 
+/* The caption fills the cell to its edges. Draw the focus ring around the track. */
 .ms-take:focus-visible {
-  outline-offset: -2px;
+  outline: none;
+}
+
+.ms-take:focus-visible .ms-take-switch {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .ms-take-label {
