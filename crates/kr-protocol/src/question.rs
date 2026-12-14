@@ -86,10 +86,8 @@ pub const WAIT_RENEWAL: DurationMs = DurationMs::new(20 * 1000);
 /// The length of a caller token, in bytes.
 pub const CALLER_TOKEN_BYTES: usize = 32;
 
-/// The capability a device offers in its hello when it can draw a quiet item and dismiss it.
-///
-/// The host reads an item to an owner device whose selected capabilities hold it, and to no other
-/// reader: a device built without it gets the questions and the attention entries it always got.
+/// The capability for an owner device to display and dismiss links. File items require
+/// [`QUESTION_ITEMS_FILE_CAPABILITY`] instead.
 pub const QUESTION_ITEMS_CAPABILITY: &str = "question.items/1";
 
 /// The capability a device offers in its hello when it can draw an offered file as a quiet item,
@@ -127,10 +125,9 @@ pub enum QuestionKind {
     Select,
     /// Yes, no, or free text.
     Confirm,
-    /// A quiet item: it asks for nothing, takes no answer and has an end of its own.
-    ///
-    /// It is raised by `item.create`, never by `question.create`, and only an owner device whose
-    /// hello offered [`QUESTION_ITEMS_CAPABILITY`] is shown one.
+    /// A quiet item takes no answer. Only an owner device can see one. Links require
+    /// [`QUESTION_ITEMS_CAPABILITY`] and files require [`QUESTION_ITEMS_FILE_CAPABILITY`]
+    /// in the selected capabilities. Only `item.create` can raise an item.
     Item,
 }
 
@@ -152,8 +149,7 @@ impl QuestionKind {
         matches!(self, Self::Select | Self::Confirm)
     }
 
-    /// Returns true when this kind is read only by an owner device that declared
-    /// [`QUESTION_ITEMS_CAPABILITY`].
+    /// Whether visibility depends on the item form and its selected capability.
     #[must_use]
     pub const fn is_gated(self) -> bool {
         matches!(self, Self::Item)
@@ -382,11 +378,9 @@ pub struct Question {
     pub answer: Nullable<AnswerRecord>,
     /// When it reached a terminal state.
     pub resolved_at_ms: Nullable<TimestampMs>,
-    /// What a quiet item carries; null, and absent from the wire, for every other question.
-    ///
-    /// Absent from the wire when null, so a question of any other kind is byte for byte what a
-    /// reader built before the item kind reads. Within a read answer for a reader that may see an
-    /// item, the address stands here; in every stored record, event and retained result it is null.
+    /// Absent from the wire for other questions. An authorised read can include a link
+    /// address or a file name. Stored records, events and retained results set that field
+    /// to null and keep the rest of the item.
     #[serde(default = "no_item", skip_serializing_if = "item_is_absent")]
     pub item: Nullable<QuietItem>,
 }
@@ -423,9 +417,8 @@ impl Question {
 
 /// The form of a quiet item, as the attention feed names it.
 ///
-/// The form decides which devices are shown the item and which words its inbox entry carries: a
-/// link is shown to an owner device that declared [`QUESTION_ITEMS_CAPABILITY`], a file only to one
-/// that declared [`QUESTION_ITEMS_FILE_CAPABILITY`].
+/// An owner device needs [`QUESTION_ITEMS_CAPABILITY`] for a link or
+/// [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file in its selected capabilities.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -461,10 +454,7 @@ impl QuietItem {
 
 /// Which forms of quiet item a reader may be shown.
 ///
-/// The one rule that splits readers by form: a link is shown to an owner device that declared
-/// [`QUESTION_ITEMS_CAPABILITY`], a file to one that declared [`QUESTION_ITEMS_FILE_CAPABILITY`],
-/// and a device that declared the first alone is never shown a file. A reader that is none of these
-/// has no reach.
+/// The host checks the owner device's selected capabilities separately for each form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ItemReach {
     /// Whether link items are shown.
@@ -514,15 +504,10 @@ impl Question {
 
 /// What a quiet item carries, as a reader is shown it.
 ///
-/// The item is tagged by its `form`: `link` or `file`. The address of a link and the name of a file
-/// are null in every stored, journaled or retained form: the worker holds them in memory alone,
-/// and only the read of an owner device that declared the capability of the form
-/// ([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills
-/// them, for as long as the item lives. A device that declared the first alone is shown no file
-/// item at all. `Debug` prints no address and no name. A file's name is at most
-/// [`crate::offer::OFFER_NAME_MAX_BYTES`] bytes and exactly what the cleaner makes of it, and its
-/// size is within [`crate::offer::OFFER_MAX_BYTES`]: an item that breaks a bound is refused when it
-/// is read.
+/// The `form` is `link` or `file`. Only an owner device with the corresponding capability
+/// selected may read the address or cleaned file name while the item is live. Stored
+/// records omit those values by setting them to null. `Debug` prints neither.
+/// The decoder checks the cleaned name and the file size against the offer limits.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "form",
@@ -583,9 +568,8 @@ impl fmt::Debug for QuietItem {
     }
 }
 
-/// What [`QuietItem`] is read through, so that a name or a size outside the offer's bounds is
-/// refused where the item is read. The schema carries the name's length and the size's digit count;
-/// the rest of each rule is the check's.
+/// The schema counts characters in the cleaned name and digits in the size. The decoder
+/// checks the name's UTF-8 byte length and the numeric file size.
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
 enum QuietItemWire {
@@ -598,7 +582,7 @@ enum QuietItemWire {
     File {
         /// The offer. The phone begins the download with it.
         offer_id: OfferId,
-        /// The file's cleaned name, or null where the item no longer holds it.
+        /// Cleaned name, up to 120 UTF-8 bytes when present. The schema counts characters.
         #[schemars(extend("maxLength" = 120))]
         name: Nullable<String>,
         /// The file's size when it was offered.
@@ -651,10 +635,9 @@ pub enum ItemInput {
         /// [`MAX_ITEM_ADDRESS_BYTES`] bytes.
         address: String,
     },
-    /// A file of this computer, by the path the command made absolute.
+    /// A file on this computer. The worker refuses this form in this release.
     File {
-        /// The path. The worker opens it, and so does the control daemon when it stages the copy
-        /// of an offer; no other part of the host does.
+        /// Absolute path. The schema counts characters. The decoder limits it to 4096 UTF-8 bytes.
         path: String,
     },
 }
@@ -690,8 +673,7 @@ impl fmt::Debug for ItemInput {
     }
 }
 
-/// What [`ItemInput`] is read through, so that a path outside the offer's bounds is refused where
-/// the input is read. The schema carries the path's length; the rest of the rule is the check's.
+/// The decoder checks that a file path is absolute, contains no NUL and fits the byte limit.
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "form", rename_all = "snake_case", deny_unknown_fields)]
 enum ItemInputWire {
@@ -701,10 +683,9 @@ enum ItemInputWire {
         /// [`MAX_ITEM_ADDRESS_BYTES`] bytes.
         address: String,
     },
-    /// A file of this computer, by the path the command made absolute.
+    /// A file on this computer. The worker refuses this form in this release.
     File {
-        /// The path. The worker opens it, and so does the control daemon when it stages the copy
-        /// of an offer; no other part of the host does.
+        /// Absolute path. The schema counts characters. The decoder limits it to 4096 UTF-8 bytes.
         #[schemars(extend("maxLength" = 4096))]
         path: String,
     },

@@ -1,15 +1,14 @@
-//! A file offered to the owner's phone: the figures, the two device methods, the three calls
-//! between the control daemon and a worker, and the name a phone is shown.
+//! Protocol for offering one file to the owner's phone.
 //!
-//! A program in a session offers one file of this computer with `kr open <file>`. The worker holds
-//! the offer as a quiet item ([`crate::question::QuietItem::File`]); the owner's phone begins it
-//! with `offer.begin`, takes its chunks on a stream of its own, and ends it with
-//! `offer.acknowledge`. Nothing else of the computer's files is reachable from a phone this way.
+//! This release of `kr open` sends links only. The worker refuses file items and
+//! the controller refuses `offer.begin` and `offer.acknowledge`.
 //!
-//! The daemon asks the worker three things about an offer, each on a connection of its own
-//! ([`crate::local::ControllerConnectionRole::Offer`]): where the file is
-//! ([`OfferSourceRequest`]), whether the offer is still open ([`OfferConfirmRequest`]) and that it
-//! is over ([`OfferCloseRequest`]). No answer, error, log line or record holds a path.
+//! The protocol defines a [`crate::question::QuietItem::File`] and a download stream.
+//! The three local calls share one [`crate::local::ControllerConnectionRole::Offer`]
+//! connection. [`OfferSourceRequest`] asks for the source, [`OfferConfirmRequest`] checks
+//! that the offer remains open and [`OfferCloseRequest`] ends it. The worker's local
+//! [`OfferSourceAnswer`] includes the parent path and file name. Device replies, retained
+//! results, logs and errors must omit the path.
 
 use core::fmt;
 
@@ -44,7 +43,7 @@ pub const OFFER_OPEN_DEADLINE: DurationMs = DurationMs::new(2 * 1000);
 /// begin took too long.
 pub const OFFER_BEGIN_DEADLINE: DurationMs = DurationMs::new(60 * 1000);
 
-/// How long `kr open` waits for the worker to raise the item.
+/// Time allowed for a file offer command to wait for the worker.
 pub const OFFER_COMMAND_WAIT: DurationMs = DurationMs::new(5 * 1000);
 
 /// How many times a phone sends an acknowledgement, and the window all its tries fall inside.
@@ -212,9 +211,9 @@ pub struct OfferSourceAnswer {
     pub request_id: RequestId,
     /// The question the offer's item is.
     pub question_id: QuestionId,
-    /// The directory that holds the file, as an absolute path.
+    /// Absolute directory path. The decoder allows up to 4096 UTF-8 bytes.
     pub parent_path: String,
-    /// The file's own name in that directory.
+    /// One file name in that directory. The decoder allows up to 255 UTF-8 bytes.
     pub name: String,
     /// The device the file lived on when it was offered.
     pub device: U64,
@@ -234,9 +233,8 @@ impl fmt::Debug for OfferSourceAnswer {
     }
 }
 
-/// What [`OfferSourceAnswer`] is read through, so that a path, a name or a size outside the
-/// offer's bounds is refused where the answer is read. The schema carries the lengths and the size's
-/// digit count; the rest of each rule is the check's.
+/// The schema counts characters in the directory path and file name. The decoder checks
+/// their UTF-8 byte lengths and enforces the file size limit, even for a nine-digit size.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct OfferSourceAnswerWire {
@@ -244,10 +242,10 @@ struct OfferSourceAnswerWire {
     request_id: RequestId,
     /// The question the offer's item is.
     question_id: QuestionId,
-    /// The directory that holds the file, as an absolute path.
+    /// Absolute directory path. The decoder allows up to 4096 UTF-8 bytes.
     #[schemars(extend("maxLength" = 4096))]
     parent_path: String,
-    /// The file's own name in that directory.
+    /// One file name in that directory. The decoder allows up to 255 UTF-8 bytes.
     #[schemars(extend("minLength" = 1))]
     #[schemars(extend("maxLength" = 255))]
     name: String,

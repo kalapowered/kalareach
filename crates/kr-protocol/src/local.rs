@@ -247,12 +247,12 @@ pub const LOCAL_ACCESS: &str = "local.access/1";
 pub const FORWARDED_QUESTION_SCOPE: &str = "forwarded.question-scope/1";
 
 /// The capability a worker states when it reads, on a forwarded frame, whether the caller may be
-/// shown a quiet item ([`ForwardedRequest::items_readable`] and
+/// shown a link item ([`ForwardedRequest::items_readable`] and
 /// [`ForwardedMutation::items_readable`]).
 ///
 /// A control daemon sends the member only to a worker that states this, and never when it is
 /// false: a worker built before the item kind denies an unknown member of a frame, and a worker
-/// that states this reads an absent member as false, so an item is never shown on a frame that does
+/// that states this reads an absent member as false, so a link is never shown on a frame that does
 /// not say so.
 pub const FORWARDED_ITEM_REACH: &str = "forwarded.item-reach/1";
 
@@ -531,20 +531,16 @@ pub struct ForwardedMutation {
     /// that needs a lease only with one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<ForwardedLease>,
-    /// Whether the caller may be shown a quiet item, and may dismiss one.
-    ///
-    /// True only for an owner device whose hello offered the capability of the item kind: the
-    /// daemon decides it from the device's present record and its connection's selection. A worker
-    /// answers every path that names or lists an item, for a caller that this does not name, as it
-    /// answers an identifier it does not know.
+    /// Whether an owner device may see and dismiss links. The daemon checks the device
+    /// record and the selected link capability. File items use `file_items_readable`.
     ///
     /// It is absent from the wire when it is false, and the daemon sends it only to a worker that
     /// states [`FORWARDED_ITEM_REACH`], so every other frame is byte for byte what a worker built
     /// before the item kind reads.
     #[serde(default, skip_serializing_if = "is_false")]
     pub items_readable: bool,
-    /// Whether the caller may be shown a file item: an owner device whose hello offered the
-    /// capability of the file form, which a device that offered only the link form never does.
+    /// Whether the caller is an owner device with the file capability selected.
+    /// The link capability alone does not qualify.
     ///
     /// It is absent from the wire when it is false, and the daemon sends it only to a worker that
     /// states [`FORWARDED_OFFER`], so every other frame is byte for byte what a worker built
@@ -825,9 +821,8 @@ pub struct ForwardedRequest {
     /// to a worker that stated both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::grant::HistoryScope>,
-    /// Whether the caller may be shown a quiet item, as [`ForwardedMutation::items_readable`] says
-    /// of a mutation: a read that lists or names an item, or replays a retained result that holds
-    /// one, shows it only when this is true.
+    /// Whether the caller may see links in listings, individual reads and retained results.
+    /// File items use `file_items_readable`.
     ///
     /// It is absent from the wire when it is false, and the daemon sends it only to a worker that
     /// states [`FORWARDED_ITEM_REACH`].
