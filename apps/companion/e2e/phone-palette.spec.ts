@@ -442,13 +442,19 @@ for (const surface of ['ios', 'android'] as const) {
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
       let wheels = 0
       for (let step = 0; step < 24 && !(await inSight(upper, view)); step += 1) {
-        await page.mouse.wheel(0, -80)
+        // Stop short of the top so that a reset to zero fails the resize check.
+        const before = await view.evaluate((node) => node.scrollTop)
+        await page.mouse.wheel(0, -Math.min(80, Math.ceil(before / 2)))
         wheels += 1
         await framesDrawn(page)
+        // WebKit can keep scrolling after two frames. Observe movement before checking for rest.
+        await expect.poll(() => view.evaluate((node) => node.scrollTop)).toBeLessThan(before)
+        expect(await standsStill(upper), 'the upper start and its scrollers came to rest after the wheel').toBe(true)
       }
       expect(wheels, 'the scroll was made by at least one wheel event').toBeGreaterThan(0)
       expect(await inSight(upper, view), 'the scroll brought the upper start into sight').toBe(true)
       const scrolledTo = await view.evaluate((node) => node.scrollTop)
+      expect(scrolledTo, 'the view is more than the resize tolerance from its top').toBeGreaterThan(2)
       expect(startedAt - scrolledTo, `the wheel moved the view up from ${String(startedAt)} to ${String(scrolledTo)}`).toBeGreaterThan(0)
       expect(scrolledTo, 'the scroll took the view from its end, so that it proves something').toBeLessThan(
         room.scroll - room.client - 1
