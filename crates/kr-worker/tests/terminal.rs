@@ -39,6 +39,9 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[cfg(unix)]
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::{
     Keys, LIVENESS_DEADLINE, carried_times, carries, produced, produced_times, retained,
@@ -96,17 +99,21 @@ impl std::fmt::Display for Shown {
 const CANONICAL: (u64, u64) = (80, 24);
 
 struct Host {
+    #[cfg(unix)]
+    _shutdown: shutdown::Shutdown,
     _service: Arc<WorkerService>,
     runtime: Arc<SessionRuntime>,
     session_id: SessionId,
     environment_id: kr_protocol::ids::EnvironmentId,
     endpoint: kr_ipc::paths::Endpoint,
     // Ends the serving task when the fixture is dropped, whether or not a case closed it.
+    #[cfg(not(unix))]
     _serving: kr_ipc::testing::Serving,
     // Declared last: the directory is removed after every field above has let go of its files.
-    _temp: kr_ipc::testing::TempHost,
+    _temp: Arc<kr_ipc::testing::TempHost>,
 }
 
+#[cfg(not(unix))]
 impl Drop for Host {
     /// Stops the shell this fixture started, however the test ended.
     ///
@@ -134,7 +141,7 @@ async fn host(script: &str) -> Host {
 }
 
 async fn host_sized(script: &str, canonical: Dimensions) -> Host {
-    let temp = kr_ipc::testing::TempHost::create();
+    let temp = Arc::new(kr_ipc::testing::TempHost::create());
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let session_id = SessionId::new(kr_ipc::new_uuid());
@@ -206,7 +213,10 @@ async fn host_sized(script: &str, canonical: Dimensions) -> Host {
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
+        #[cfg(not(unix))]
         _serving: serving,
+        #[cfg(unix)]
+        _shutdown: shutdown::Shutdown::new(&runtime, Some(serving)).with_tree(&temp),
         _temp: temp,
         _service: service,
         runtime,
