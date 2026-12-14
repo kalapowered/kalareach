@@ -361,12 +361,11 @@ const REFUSED_MARKS: &[char] = &['/', '\\', ':', '<', '>', '"', '|', '?', '*'];
 ///
 /// The raw name is decoded as text, with each byte that is not text replaced. Control, format,
 /// line and paragraph separator characters, every space that is not the plain space, and the
-/// characters that draw nothing (the combining grapheme joiner, the Hangul fillers and the variation
-/// selectors) are dropped. A slash, a backslash, a colon and the marks the destination refuses (`<`, `>`, `"`,
-/// `|`, `?`, `*`) become an underscore. A trailing dot or space is removed, and a device stem
-/// (`aux`, `com1`, `CONIN$`, as Windows reads them, up to the first dot) gets an underscore before
-/// it. A
-/// name cut to [`OFFER_NAME_MAX_BYTES`] bytes at a character boundary keeps an extension of at
+/// Unicode default ignorables are dropped. A slash, a backslash, a colon and the marks the
+/// destination refuses (`<`, `>`, `"`, `|`, `?`, `*`) become an underscore. A trailing dot or space
+/// is removed, and a device stem (`aux`, `com1`, `CONIN$`, as Windows reads them, up to the first
+/// dot) gets an underscore before it. A name cut to [`OFFER_NAME_MAX_BYTES`] bytes at a
+/// character boundary keeps an extension of at
 /// most [`OFFER_EXTENSION_MAX_BYTES`] bytes. A name that is empty, only dots or only spaces, or
 /// that still would not pass the destination's own name test, is [`OFFER_NAME_FALLBACK`].
 ///
@@ -402,18 +401,30 @@ pub fn cleaned_name(raw: &[u8]) -> String {
     }
 }
 
-/// Characters that draw nothing yet are not control, format or separator characters: the combining
-/// grapheme joiner, the Hangul fillers and the variation selectors.
-fn draws_nothing(character: char) -> bool {
+/// Unicode 16.0.0 `Default_Ignorable_Code_Point` minus the format characters that `dropped`
+/// already removes. This includes the reserved ranges in `DerivedCoreProperties.txt`.
+fn default_ignorable_outside_format(character: char) -> bool {
     matches!(
         character,
-        '\u{034F}' | '\u{115F}' | '\u{3164}' | '\u{FFA0}' | '\u{FE00}'..='\u{FE0F}'
+        '\u{034F}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{2065}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{E0000}'
+            | '\u{E0002}'..='\u{E001F}'
+            | '\u{E0080}'..='\u{E0FFF}'
     )
 }
 
 /// Whether the name is made without this character.
 fn dropped(character: char) -> bool {
-    if draws_nothing(character) {
+    if default_ignorable_outside_format(character) {
         return true;
     }
     match get_general_category(character) {
