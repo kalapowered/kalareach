@@ -16,7 +16,64 @@ use kr_protocol::root::{
     EditorBufferRevision, LaunchCommand, PromptGeneration, ShellLaunchParams,
     ShellLaunchSurfaceResult,
 };
+use kr_protocol::scalars::Uuid;
 use serde::{Deserialize, Serialize};
+
+pub(crate) mod contact;
+
+/// The identity of a phone shortcut. None of these fields goes to the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub(crate) foreground: u32,
+    pub(crate) number: u64,
+    pub(crate) contact: Uuid,
+}
+
+impl Shortcut {
+    pub(crate) fn read(
+        foreground: Option<u32>,
+        number: Option<u64>,
+        contact: Option<Uuid>,
+    ) -> Result<Option<Self>, &'static str> {
+        match (foreground, number, contact) {
+            (None, None, None) => Ok(None),
+            (Some(foreground), Some(number), Some(contact)) => Ok(Some(Self {
+                foreground,
+                number,
+                contact,
+            })),
+            _ => Err(
+                "a shortcut requires expected_foreground, shortcut and expected_contact together",
+            ),
+        }
+    }
+    #[cfg(test)]
+    pub(crate) const fn test(foreground: u32) -> Self {
+        Self {
+            foreground,
+            number: 1,
+            contact: Uuid::NIL,
+        }
+    }
+}
+
+pub(crate) fn generation<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(d).map(Some)
+}
+
+pub(crate) fn number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(d)
+        .ok()
+        .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+        .map(Some)
+        .ok_or_else(|| serde::de::Error::custom("invalid shortcut number"))
+}
+
+pub(crate) fn contact_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Uuid>, D::Error> {
+    Uuid::deserialize(d)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("invalid shortcut contact"))
+}
 
 // The native view can dequeue a launch before the page receives a pause event.
 // A generation can only veto a shortcut. It never goes to the host.
@@ -79,16 +136,19 @@ pub(crate) fn pause_shortcuts(app: &tauri::AppHandle) {
 pub(crate) struct PaletteRead {
     #[serde(skip_serializing_if = "Option::is_none")]
     foreground: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    contact: Option<Uuid>,
     #[serde(flatten)]
     answer: LaunchSurfaceAnswer,
 }
 
 impl PaletteRead {
-    pub(crate) fn new(read: kr_client::LaunchSurfaceRead, generation: u32) -> Self {
+    pub(crate) fn new(answer: LaunchSurfaceAnswer, generation: u32, contact: Option<Uuid>) -> Self {
+        let served = matches!(answer, LaunchSurfaceAnswer::Served { .. });
         Self {
-            foreground: matches!(read, kr_client::LaunchSurfaceRead::Served(_))
-                .then_some(generation),
-            answer: read.into(),
+            foreground: served.then_some(generation),
+            contact: contact.filter(|_| served),
+            answer,
         }
     }
 }
@@ -155,16 +215,52 @@ impl std::fmt::Debug for LaunchCommandsAnswer {
 /// A launch as the page presses it: the command to install, and the prompt generation and the
 /// buffer revision of the read its button was drawn from.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "PagePress")]
 pub struct Press {
-    /// Local generation observed by Chat. Direct terminal actions have no pending shortcut.
-    pub expected_foreground: Option<u32>,
+    /// A phone shortcut and the original control take. Desktop actions have neither.
+    pub(crate) shortcut: Option<(Shortcut, u64)>,
     /// What to install in the editor.
     pub command: LaunchCommand,
     /// The prompt generation the read named.
     pub expected_prompt_generation: PromptGeneration,
     /// The buffer revision the read named.
     pub expected_buffer_revision: EditorBufferRevision,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PagePress {
+    #[serde(default, deserialize_with = "generation")]
+    expected_foreground: Option<u32>,
+    #[serde(default, deserialize_with = "number")]
+    shortcut: Option<u64>,
+    #[serde(default, deserialize_with = "contact_id")]
+    expected_contact: Option<Uuid>,
+    #[serde(default, deserialize_with = "number")]
+    expected_take: Option<u64>,
+    command: LaunchCommand,
+    expected_prompt_generation: PromptGeneration,
+    expected_buffer_revision: EditorBufferRevision,
+}
+
+impl TryFrom<PagePress> for Press {
+    type Error = &'static str;
+    fn try_from(value: PagePress) -> Result<Self, Self::Error> {
+        let shortcut = Shortcut::read(
+            value.expected_foreground,
+            value.shortcut,
+            value.expected_contact,
+        )?;
+        if shortcut.is_some() != value.expected_take.is_some() {
+            return Err("a shortcut requires the original take");
+        }
+        Ok(Self {
+            shortcut: shortcut.zip(value.expected_take),
+            command: value.command,
+            expected_prompt_generation: value.expected_prompt_generation,
+            expected_buffer_revision: value.expected_buffer_revision,
+        })
+    }
 }
 
 impl Press {
@@ -176,8 +272,8 @@ impl Press {
         current: u32,
     ) -> Option<ShellLaunchParams> {
         if self
-            .expected_foreground
-            .is_some_and(|expected| expected != current)
+            .shortcut
+            .is_some_and(|(expected, _)| expected.foreground != current)
         {
             return None;
         }
@@ -206,6 +302,9 @@ mod tests {
         });
         let mut pending = direct.clone();
         pending["expected_foreground"] = json!(7);
+        pending["shortcut"] = json!(1);
+        pending["expected_contact"] = json!(Uuid::NIL);
+        pending["expected_take"] = json!(1);
         let queued: Press = serde_json::from_value(pending).unwrap();
         assert!(queued.clone().for_session(session, 8).is_none());
         let same = queued.for_session(session, 7).unwrap();

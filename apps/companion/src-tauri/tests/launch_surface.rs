@@ -145,6 +145,7 @@ async fn read(page: &Page, worker: &Worker) -> kr_client::LaunchSurfaceRead {
         .launch_surface(&state, worker.session_id, None)
         .await
         .expect("the launch surface is read")
+        .0
 }
 
 /// KR-REQ-13.11: the application reads a session's launch surface on the session's own worker. A

@@ -79,6 +79,7 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     ("terminal_view_open", None),
     ("terminal_view_resize", None),
     ("terminal_view_move", None),
+    ("terminal_view_cancel_shortcut", None),
     ("terminal_view_input", None),
     ("terminal_view_close", None),
     // The launch surface. It is read on the session's own worker, and pressed on a view's own link,
@@ -739,6 +740,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         terminal_view_open,
         terminal_view_resize,
         terminal_view_move,
+        terminal_view_cancel_shortcut,
         terminal_view_input,
         terminal_view_close,
         terminal_view_launch_surface,
@@ -2232,10 +2234,14 @@ pub async fn launch_surface(
 ) -> Result<Value> {
     let typed: kr_protocol::root::ShellLaunchSurfaceParams = decode(params)?;
     let foreground = crate::launch::foreground();
-    let read = links
+    let (read, contact) = links
         .launch_surface(&state, typed.session_id, opening.as_deref())
         .await?;
-    encode(&crate::launch::PaletteRead::new(read, foreground))
+    encode(&crate::launch::PaletteRead::new(
+        read.into(),
+        foreground,
+        contact,
+    ))
 }
 
 /// Reads the launch surface on an open view's own link, which is the link that holds the session's
@@ -2245,7 +2251,27 @@ pub async fn terminal_view_launch_surface(
     views: State<'_, crate::terminal::TerminalViews>,
     view: String,
 ) -> Result<Value> {
-    encode(&views.launch_surface(&view).await?)
+    let foreground = crate::launch::foreground();
+    let contact = views.contact(&view);
+    encode(&crate::launch::PaletteRead::new(
+        views.launch_surface(&view).await?,
+        foreground,
+        contact,
+    ))
+}
+
+/// Invalidate pending phone shortcuts independently of the ordered terminal input queue.
+#[tauri::command]
+pub fn terminal_view_cancel_shortcut(
+    views: State<'_, crate::terminal::TerminalViews>,
+    view: String,
+    through: u64,
+) -> Result<()> {
+    if !(1..=9_007_199_254_740_991).contains(&through) {
+        return Err(CommandError::invalid("invalid shortcut number"));
+    }
+    views.cancel_shortcut(&view, through);
+    Ok(())
 }
 
 /// Presses a launch on an open view's own link: the command to install, and the prompt generation
@@ -4420,7 +4446,7 @@ pub async fn terminal_view_open<R: tauri::Runtime>(
         ));
     };
     let links = std::sync::Arc::clone(state.paired_links());
-    let grant = links.opening_grant(session_id, &opening)?;
+    let (grant, contact) = links.terminal_opening(session_id, &opening, state.contact_owner())?;
     let dial = crate::standing::Dial::new(context.device, context.host);
     let publish: crate::terminal::Publish = {
         let (links, opening) = (std::sync::Arc::clone(&links), opening.clone());
@@ -4465,6 +4491,7 @@ pub async fn terminal_view_open<R: tauri::Runtime>(
         anchor,
         publish,
     );
+    views.bind_contact(&handle, contact);
     // The view belongs to the opening: leaving or replacing it, or the share ending, closes the
     // view, which holds the session's input for as long as it lives.
     if let Err(close) = links.attach_view(session_id, &opening, views.closer(&handle)) {
@@ -5174,6 +5201,7 @@ mod tests {
         "description_download",
         "terminal_view_resize",
         "terminal_view_move",
+        "terminal_view_cancel_shortcut",
         "terminal_view_input",
         "terminal_view_close",
         "terminal_view_launch_surface",
@@ -5510,6 +5538,7 @@ mod tests {
                 // which the control daemon does not proxy for this computer, so the page names a
                 // session, a size, its moves, the person's input, and the command to install, and
                 // native code makes every call.
+                "terminal_view_cancel_shortcut",
                 "terminal_view_close",
                 "terminal_view_input",
                 "terminal_view_launch",

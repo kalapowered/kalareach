@@ -250,17 +250,50 @@ fn paired(prefix: bool) -> (View, Arc<Writer>) {
 }
 
 fn press(shortcut: bool) -> Press {
-    serde_json::from_value(serde_json::json!({
+    let mut value = serde_json::json!({
         "command":{"arguments":["example"]},
         "expected_prompt_generation":"5",
-        "expected_buffer_revision":"2",
-        "expected_foreground":shortcut.then(crate::launch::foreground)
-    }))
-    .unwrap()
+        "expected_buffer_revision":"2"
+    });
+    if shortcut {
+        value["expected_foreground"] = serde_json::json!(crate::launch::foreground());
+        value["shortcut"] = serde_json::json!(1);
+        value["expected_contact"] = serde_json::json!(kr_protocol::scalars::Uuid::NIL);
+        value["expected_take"] = serde_json::json!(1);
+    }
+    serde_json::from_value(value).unwrap()
+}
+
+fn guard_for(view: &View) -> crate::launch::Shortcut {
+    let mut guard = crate::launch::Shortcut::test(crate::launch::foreground());
+    if let Some(contact) = &view.control.lock().unwrap().contact {
+        guard.contact = contact.during(|id| id.unwrap());
+    }
+    guard
+}
+
+async fn controlled_launch(
+    view: &mut View,
+    shortcut: bool,
+    reply: Reply<ShellLaunchResult>,
+) -> Option<Ending> {
+    if !view.lease.controls(1) {
+        assert!(view.lease.request(1, true));
+        view.lease.sent(Owed::Acquire, RequestId::new(8));
+        assert!(view.lease.answered(
+            RequestId::new(8),
+            crate::terminal::input::tests::acquired(5)
+        ));
+    }
+    let mut action = press(shortcut);
+    if shortcut {
+        action.shortcut = Some((guard_for(view), 1));
+    }
+    view.launch(action, reply).await
 }
 
 fn prepare_acquire(view: &mut View) {
-    assert!(view.lease.request_if_free(1, crate::launch::foreground()));
+    assert!(view.lease.request_if_free(1, guard_for(view)));
     let id = RequestId::new(9);
     view.lease.sent(Owed::ReadLease, id);
     view.lease
@@ -321,7 +354,7 @@ async fn launch(prefix: bool, shortcut: bool) {
     let (mut view, writer) = paired(prefix);
     let (tx, rx) = oneshot::channel();
     let (ending, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(view.launch(press(shortcut), tx), writer.pause())
+        tokio::join!(controlled_launch(&mut view, shortcut, tx), writer.pause())
     })
     .await
     .expect("launch blocked");
@@ -393,7 +426,7 @@ async fn a_current_shortcut_sends_both_mutations_and_tracks_the_replies() {
     );
     assert_eq!(view.lease.control().state, ControlState::Controlling);
     let (reply, _rx) = oneshot::channel();
-    assert!(view.launch(press(true), reply).await.is_none());
+    assert!(controlled_launch(&mut view, true, reply).await.is_none());
     assert_eq!(writer.writes.load(Ordering::SeqCst), 2);
     assert_eq!(view.launches.len(), 1);
     assert!(!writer.is_closed());
@@ -411,7 +444,7 @@ async fn an_unsent_launch_is_definite_even_when_the_connection_has_ended() {
         }
         let (tx, rx) = oneshot::channel();
         assert!(
-            view.launch(press(true), tx).await.is_some(),
+            controlled_launch(&mut view, true, tx).await.is_some(),
             "stopped stream kept the view"
         );
         assert!(view.launches.is_empty());
@@ -419,6 +452,7 @@ async fn an_unsent_launch_is_definite_even_when_the_connection_has_ended() {
         assert_eq!(error.code, ErrorCode::TerminalUnavailable);
         assert!(!error.message.contains("paused"));
         assert!(writer.bytes.lock().unwrap().is_empty());
+        view.lease = Lease::default();
         prepare_acquire(&mut view);
         writer.resume.notify_one();
         assert!(
@@ -437,7 +471,7 @@ async fn between_check_and_write(prefix: bool, launch: bool) {
     let write = async {
         if launch {
             let (reply, _rx) = oneshot::channel();
-            assert!(view.launch(press(true), reply).await.is_none());
+            assert!(controlled_launch(&mut view, true, reply).await.is_none());
         } else {
             prepare_acquire(&mut view);
             assert!(view.dispatch().await.is_none());
@@ -493,7 +527,7 @@ async fn unknown_write_progress_ends_the_view_without_claiming_launch_failure() 
     let (mut view, writer) = paired(false);
     writer.fault.store(true, Ordering::SeqCst);
     let (tx, rx) = oneshot::channel();
-    assert!(view.launch(press(true), tx).await.is_some());
+    assert!(controlled_launch(&mut view, true, tx).await.is_some());
     view.end_launches();
     assert_eq!(
         rx.await.unwrap().unwrap_err().code,
@@ -511,7 +545,7 @@ async fn deadline_without_delivery_keeps_the_connection_usable() {
     let (mut view, writer) = paired(false);
     writer.expire.store(true, Ordering::SeqCst);
     let (tx, rx) = oneshot::channel();
-    assert!(view.launch(press(true), tx).await.is_none());
+    assert!(controlled_launch(&mut view, true, tx).await.is_none());
     assert_eq!(
         rx.await.unwrap().unwrap_err().code,
         ErrorCode::TerminalUnavailable
@@ -533,7 +567,7 @@ async fn a_pause_after_the_last_writer_check_cannot_mask_a_stopped_stream() {
     writer.refuse.store(true, Ordering::SeqCst);
     let (tx, rx) = oneshot::channel();
     let (ending, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(view.launch(press(true), tx), writer.pause())
+        tokio::join!(controlled_launch(&mut view, true, tx), writer.pause())
     })
     .await
     .expect("writer stopped");
@@ -556,7 +590,7 @@ async fn a_pause_veto_does_not_keep_a_closed_control_stream() {
         writer.resume.notify_one();
     };
     let (ending, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(view.launch(press(true), tx), close_on_pause)
+        tokio::join!(controlled_launch(&mut view, true, tx), close_on_pause)
     })
     .await
     .expect("writer resumed");
@@ -628,7 +662,7 @@ async fn submit(views: &TerminalViews, change: Change) {
                 "1",
                 Input::Take {
                     number: 3,
-                    expected_foreground: None,
+                    shortcut: None,
                 },
             ))
             .await
@@ -638,7 +672,7 @@ async fn submit(views: &TerminalViews, change: Change) {
                 "1",
                 Input::Take {
                     number: 3,
-                    expected_foreground: Some(crate::launch::foreground()),
+                    shortcut: Some(crate::launch::Shortcut::test(crate::launch::foreground())),
                 },
             ))
             .await
@@ -671,7 +705,7 @@ async fn blocked_change(change: Change, launch: bool, prefix: bool) {
     let (reply, answer) = oneshot::channel();
     let send = async {
         if launch {
-            view.launch(press(true), reply).await
+            controlled_launch(&mut view, true, reply).await
         } else {
             view.dispatch().await
         }
@@ -849,7 +883,7 @@ async fn a_reload_marks_every_view_before_the_first_receiver_wakes() {
             let mut send = Box::pin(async move {
                 let (reply, mut answer) = oneshot::channel();
                 let end = if launch {
-                    second.launch(press(true), reply).await
+                    controlled_launch(&mut second, true, reply).await
                 } else {
                     second.dispatch().await
                 };
@@ -879,7 +913,7 @@ async fn a_reload_marks_every_view_before_the_first_receiver_wakes() {
                     "2",
                     Input::Take {
                         number: 2,
-                        expected_foreground: None,
+                        shortcut: None,
                     },
                 ));
                 assert!(
@@ -935,7 +969,7 @@ async fn the_actor_processes_the_replacement_after_an_unsent_shortcut() {
             "1",
             Input::Take {
                 number: 3,
-                expected_foreground: None,
+                shortcut: None,
             },
         );
         tokio::pin!(request);
@@ -979,7 +1013,7 @@ async fn independent_writers_cannot_see_a_partly_closed_page() {
                 let task = tokio::spawn(async move {
                     let (reply, mut response) = oneshot::channel();
                     let end = if launch {
-                        view.launch(press(true), reply).await
+                        controlled_launch(&mut view, true, reply).await
                     } else {
                         view.dispatch().await
                     };
@@ -1056,7 +1090,7 @@ async fn an_intentional_close_suppresses_control_updates_and_detaches_only_a_hea
                         "1",
                         Input::Take {
                             number: 3,
-                            expected_foreground: None,
+                            shortcut: None,
                         },
                     )
                     .await;
@@ -1131,11 +1165,12 @@ async fn release_behind_unanswered_typing_stops_the_pending_launch() {
         writer.waiting.notified().await;
         queue(typing_then_release.as_mut()).await;
         assert_eq!(commands.len(), 1);
+        views.cancel_shortcut("1", 1);
         // The page cannot submit the release to the actor until it acknowledges this text.
         writer.resume.notify_one();
     };
     let (end, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(view.launch(press(true), tx), intent)
+        tokio::join!(controlled_launch(&mut view, true, tx), intent)
     })
     .await
     .unwrap();
@@ -1166,6 +1201,8 @@ async fn reconnect_during_shortcut(launch: bool) {
     let session = view.session_id;
     let env = view.target.environment_id;
     let links = crate::standing::tests::live_links(env, session);
+    let (contact, _host) = crate::standing::tests::test_contact(&links, session);
+    views.bind_contact("1", contact);
     assert!(
         links
             .attach_view(session, "screen", views.closer("1"))
@@ -1183,7 +1220,7 @@ async fn reconnect_during_shortcut(launch: bool) {
     let (tx, _rx) = oneshot::channel();
     let send = async {
         if launch {
-            view.launch(press(true), tx).await
+            controlled_launch(&mut view, true, tx).await
         } else {
             view.dispatch().await
         }
@@ -1231,7 +1268,7 @@ async fn releasing_control_wakes_a_stalled_launch_without_waiting_for_room() {
             submit(&views, Change::Release).await;
         };
         let (end, ()) = timeout(Duration::from_secs(5), async {
-            tokio::join!(view.launch(press(true), tx), release)
+            tokio::join!(controlled_launch(&mut view, true, tx), release)
         })
         .await
         .expect("release did not wake the writer");

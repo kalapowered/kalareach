@@ -36,6 +36,7 @@ use super::keys::{
     Identity, KeyAction, KeyName, KeypadCode, Pasted, Pressed, Presses, Scalar, Text, TypedKey,
 };
 use super::screen::{ControlState, TerminalControl, Wheel};
+use crate::launch::Shortcut;
 
 /// The terminal profile a view declares when it attaches.
 ///
@@ -94,7 +95,7 @@ pub enum Input {
         number: u64,
         /// A shortcut quotes this generation and takes only a free lease.
         /// A manual takeover has no generation and needs no lease read.
-        expected_foreground: Option<u32>,
+        shortcut: Option<Shortcut>,
     },
     /// Give control back, as the page's control request `number`.
     Release {
@@ -160,22 +161,24 @@ pub enum Input {
 
 // The presence of a checked generation is the condition the lease carries.
 // A missing generation must never turn a conditional take into a manual one.
-fn read_take<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(u64, Option<u32>), D::Error> {
+fn read_take<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<(u64, Option<Shortcut>), D::Error> {
     #[derive(Deserialize)]
     #[serde(
         deny_unknown_fields,
-        expecting = "struct variant Input::Take with 3 elements"
+        expecting = "struct variant Input::Take with 5 elements"
     )]
     struct Take {
         number: u64,
         #[serde(default)]
         only_if_free: bool,
-        #[serde(default, deserialize_with = "generation")]
+        #[serde(default, deserialize_with = "crate::launch::generation")]
         expected_foreground: Option<u32>,
-    }
-
-    fn generation<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<u32>, D::Error> {
-        u32::deserialize(value).map(Some)
+        #[serde(default, deserialize_with = "crate::launch::number")]
+        shortcut: Option<u64>,
+        #[serde(default, deserialize_with = "crate::launch::contact_id")]
+        expected_contact: Option<kr_protocol::scalars::Uuid>,
     }
 
     let take = Take::deserialize(input)?;
@@ -184,7 +187,13 @@ fn read_take<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(u64, Option<
             "a shortcut takeover requires only_if_free and expected_foreground together",
         ));
     }
-    Ok((take.number, take.expected_foreground))
+    let shortcut = Shortcut::read(
+        take.expected_foreground,
+        take.shortcut,
+        take.expected_contact,
+    )
+    .map_err(serde::de::Error::custom)?;
+    Ok((take.number, shortcut))
 }
 
 impl Input {
@@ -361,11 +370,11 @@ pub struct Lease {
     /// The acquire in flight.
     acquiring: Option<RequestId>,
     /// Which shortcut generation quoted the epoch of the acquire in flight.
-    quoting: Option<u32>,
+    quoting: Option<Shortcut>,
     /// The generation of the current conditional take, including while its lease read waits.
-    shortcut: Option<u32>,
+    shortcut: Option<Shortcut>,
     /// The read of the lease in flight, which such a take waits for.
-    reading: Option<(RequestId, u32)>,
+    reading: Option<(RequestId, Shortcut)>,
     /// The epoch of the lease as that read showed it free: the acquire quotes it.
     expected: Option<InputLeaseEpoch>,
     /// Leases the view holds and has to give back, oldest first.
@@ -401,17 +410,21 @@ impl Lease {
     /// The page's take `number`, made only where the session's lease is free as this view reads it:
     /// the view reads the lease first, and the acquire quotes the epoch of that read, so that a
     /// holder that came in since makes the session refuse it. Returns whether control changed.
-    pub fn request_if_free(&mut self, number: u64, foreground: u32) -> bool {
+    pub fn request_if_free(&mut self, number: u64, shortcut: Shortcut) -> bool {
         let changed = self.request(number, true);
         if changed {
-            self.shortcut = Some(foreground);
+            self.shortcut = Some(shortcut);
         }
         changed
     }
 
     /// Stop a shortcut that crossed a native pause before its next call.
     pub fn cancel_paused(&mut self, foreground: u32) -> bool {
-        if self.held.is_none() && self.shortcut.is_some_and(|expected| expected != foreground) {
+        if self.held.is_none()
+            && self
+                .shortcut
+                .is_some_and(|expected| expected.foreground != foreground)
+        {
             return self.cancel_shortcut("Start cancelled because the app paused.");
         }
         false
@@ -421,8 +434,8 @@ impl Lease {
         self.asked
     }
 
-    /// The generation of the conditional take. Manual control has no generation.
-    pub const fn shortcut(&self) -> Option<u32> {
+    /// The identity of the conditional take. Manual control has no generation.
+    pub const fn shortcut(&self) -> Option<Shortcut> {
         self.shortcut
     }
 
@@ -520,7 +533,7 @@ impl Lease {
     fn acquired(
         &mut self,
         outcome: Result<ParamsValue, ProtocolError>,
-        quoted: Option<u32>,
+        quoted: Option<Shortcut>,
     ) -> bool {
         match outcome.map(|value| value.to_typed::<InputAcquireResult>()) {
             Ok(Ok(result)) => {
@@ -539,6 +552,7 @@ impl Lease {
                     false
                 }
             }
+            Ok(Err(_)) | Err(_) if self.shortcut != quoted => false,
             Ok(Err(_)) => self.refused(UNREAD_TAKE.to_owned()),
             Err(refusal) => self.refused(refused_take(&refusal)),
         }
@@ -800,15 +814,15 @@ pub(super) mod tests {
             read(serde_json::json!({"kind": "take", "number": 3})).expect("a take"),
             Input::Take {
                 number: 3,
-                expected_foreground: None
+                shortcut: None
             }
         );
         assert_eq!(
-            read(serde_json::json!({"kind": "take", "number": 3, "only_if_free": true, "expected_foreground": 0}))
+            read(serde_json::json!({"kind": "take", "number": 3, "only_if_free": true, "expected_foreground": 0, "shortcut": 1, "expected_contact":kr_protocol::scalars::Uuid::NIL}))
                 .expect("a take only where the lease is free"),
             Input::Take {
                 number: 3,
-                expected_foreground: Some(0)
+                shortcut: Some(crate::launch::Shortcut::test(0))
             }
         );
         assert!(
@@ -1116,7 +1130,7 @@ pub(super) mod tests {
     #[test]
     fn a_take_only_where_the_lease_is_free_quotes_the_epoch_it_read() {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 0));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(0)));
         assert_eq!(lease.control().state, ControlState::Taking);
         assert_eq!(lease.owed(), Some(Owed::ReadLease));
         lease.sent(Owed::ReadLease, RequestId::new(10));
@@ -1140,7 +1154,7 @@ pub(super) mod tests {
     #[test]
     fn a_take_only_where_the_lease_is_free_sends_no_acquire_where_the_read_shows_a_holder() {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 0));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(0)));
         assert_eq!(lease.owed(), Some(Owed::ReadLease));
         lease.sent(Owed::ReadLease, RequestId::new(10));
         assert!(lease.answered(RequestId::new(10), snapshot(7, true)));
@@ -1162,7 +1176,7 @@ pub(super) mod tests {
     #[test]
     fn the_session_refusing_the_epoch_ends_the_take_as_a_refused_take() {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 0));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(0)));
         lease.owed();
         lease.sent(Owed::ReadLease, RequestId::new(10));
         assert!(!lease.answered(RequestId::new(10), snapshot(7, false)));
@@ -1194,7 +1208,7 @@ pub(super) mod tests {
         assert!(lease.request(1, true));
         assert_eq!(lease.owed(), Some(Owed::Acquire));
         lease.sent(Owed::Acquire, RequestId::new(10));
-        assert!(lease.request_if_free(2, 0));
+        assert!(lease.request_if_free(2, crate::launch::Shortcut::test(0)));
         assert_eq!(lease.owed(), None, "no read while an acquire is in flight");
         assert!(
             !lease.answered(RequestId::new(10), acquired(5)),
@@ -1224,7 +1238,7 @@ pub(super) mod tests {
         assert_eq!(lease.owed(), Some(Owed::Acquire));
         lease.sent(Owed::Acquire, RequestId::new(10));
         assert!(lease.request(2, false));
-        assert!(lease.request_if_free(3, 0));
+        assert!(lease.request_if_free(3, crate::launch::Shortcut::test(0)));
         assert_eq!(lease.owed(), None, "no read while an acquire is in flight");
         assert!(!lease.answered(RequestId::new(10), acquired(5)));
         assert_eq!(lease.control().state, ControlState::Taking);
@@ -1239,7 +1253,7 @@ pub(super) mod tests {
     #[test]
     fn a_plain_take_replacing_a_take_only_where_the_lease_is_free_is_served_by_its_acquire() {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 0));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(0)));
         assert_eq!(lease.owed(), Some(Owed::ReadLease));
         lease.sent(Owed::ReadLease, RequestId::new(10));
         assert!(!lease.answered(RequestId::new(10), snapshot(7, false)));
@@ -1258,16 +1272,16 @@ pub(super) mod tests {
     fn a_take_only_where_the_lease_is_free_replacing_another_is_served_by_its_read_and_its_acquire()
     {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 0));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(0)));
         assert_eq!(lease.owed(), Some(Owed::ReadLease));
         lease.sent(Owed::ReadLease, RequestId::new(10));
-        assert!(lease.request_if_free(2, 0));
+        assert!(lease.request_if_free(2, crate::launch::Shortcut::test(0)));
         assert_eq!(lease.owed(), None, "the read in flight serves it");
         assert!(!lease.answered(RequestId::new(10), snapshot(7, false)));
         assert_eq!(lease.owed(), Some(Owed::Acquire));
         assert_eq!(lease.expected_epoch(), Some(InputLeaseEpoch::new(7)));
         lease.sent(Owed::Acquire, RequestId::new(11));
-        assert!(lease.request_if_free(3, 0));
+        assert!(lease.request_if_free(3, crate::launch::Shortcut::test(0)));
         assert_eq!(
             lease.owed(),
             None,
@@ -1283,7 +1297,7 @@ pub(super) mod tests {
     #[test]
     fn a_read_the_session_refuses_or_garbles_ends_the_take_with_no_acquire() {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 0));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(0)));
         lease.owed();
         lease.sent(Owed::ReadLease, RequestId::new(10));
         assert!(lease.answered(RequestId::new(10), refusal(ErrorCode::PermissionDenied)));
@@ -1292,7 +1306,7 @@ pub(super) mod tests {
             Some("This view cannot take control: no")
         );
         assert_eq!(lease.owed(), None);
-        assert!(lease.request_if_free(2, 0));
+        assert!(lease.request_if_free(2, crate::launch::Shortcut::test(0)));
         lease.owed();
         lease.sent(Owed::ReadLease, RequestId::new(11));
         assert!(lease.answered(RequestId::new(11), written()));
@@ -1308,7 +1322,7 @@ pub(super) mod tests {
     #[test]
     fn a_read_that_answers_after_its_take_is_gone_changes_nothing() {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 0));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(0)));
         lease.owed();
         lease.sent(Owed::ReadLease, RequestId::new(10));
         assert!(lease.request(2, false));
@@ -1321,7 +1335,7 @@ pub(super) mod tests {
         // The same where the person's own immediate take came first: the read that shows a holder answers
         // after it, and the take still goes.
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 0));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(0)));
         lease.owed();
         lease.sent(Owed::ReadLease, RequestId::new(10));
         assert!(lease.request(2, true));
@@ -1336,7 +1350,7 @@ pub(super) mod tests {
     #[test]
     fn a_shortcut_held_at_dispatch_is_cancelled_on_pause() {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 7));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(7)));
         lease.sent(Owed::ReadLease, RequestId::new(10));
         assert!(!lease.answered(RequestId::new(10), snapshot(5, false)));
         assert_eq!(lease.owed(), Some(Owed::Acquire));
@@ -1352,16 +1366,16 @@ pub(super) mod tests {
     #[test]
     fn a_new_shortcut_does_not_reuse_a_read_or_acquire_from_before_a_pause() {
         let mut lease = Lease::default();
-        assert!(lease.request_if_free(1, 7));
+        assert!(lease.request_if_free(1, crate::launch::Shortcut::test(7)));
         lease.sent(Owed::ReadLease, RequestId::new(10));
-        assert!(lease.request_if_free(2, 8));
+        assert!(lease.request_if_free(2, crate::launch::Shortcut::test(8)));
         assert!(!lease.answered(RequestId::new(10), snapshot(5, false)));
         assert_eq!(lease.owed(), Some(Owed::ReadLease));
         lease.sent(Owed::ReadLease, RequestId::new(11));
         assert!(!lease.answered(RequestId::new(11), snapshot(6, false)));
         assert_eq!(lease.expected_epoch(), Some(InputLeaseEpoch::new(6)));
         lease.sent(Owed::Acquire, RequestId::new(12));
-        assert!(lease.request_if_free(3, 9));
+        assert!(lease.request_if_free(3, crate::launch::Shortcut::test(9)));
         assert!(!lease.answered(RequestId::new(12), acquired(7)));
         assert_eq!(lease.owed(), Some(Owed::Release(InputLeaseEpoch::new(7))));
         assert_eq!(lease.owed(), Some(Owed::ReadLease));
@@ -1380,12 +1394,12 @@ pub(super) mod tests {
             assert!(serde_json::from_value::<Input>(invalid).is_err());
         }
         for generation in [0, u32::MAX] {
-            let input = serde_json::json!({"kind":"take","number":1,"only_if_free":true,"expected_foreground":generation});
+            let input = serde_json::json!({"kind":"take","number":1,"only_if_free":true,"expected_foreground":generation,"shortcut":1,"expected_contact":kr_protocol::scalars::Uuid::NIL});
             assert_eq!(
                 serde_json::from_value::<Input>(input).unwrap(),
                 Input::Take {
                     number: 1,
-                    expected_foreground: Some(generation)
+                    shortcut: Some(crate::launch::Shortcut::test(generation))
                 }
             );
         }

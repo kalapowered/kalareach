@@ -132,6 +132,11 @@ pub enum SessionStanding {
 }
 
 impl SessionStanding {
+    fn accepts_shortcuts(&self) -> bool {
+        matches!(self, Self::Open { includes_live_screen: true, actions, .. }
+            if actions.contains(&ActionRight::TerminalInput))
+    }
+
     /// The standing of an opening that waits because the try to open it did not give a link: the
     /// cause of the try, from where it was made. A refusal for want of room carries its words and
     /// says so; any other cause is contact lost.
@@ -486,6 +491,7 @@ struct Current {
 
 /// One session's opened link.
 struct Opened {
+    shortcuts: crate::launch::contact::Opening,
     opening: String,
     /// The pairing the opening was made for: a command is admitted to the link only under this
     /// pairing, whatever the host in use is by then.
@@ -571,10 +577,12 @@ impl PairedLinks {
     pub fn leave_all(&self) {
         let (current, opened) = {
             let mut inner = self.lock();
-            (
-                std::mem::take(&mut inner.current),
-                std::mem::take(&mut inner.opened),
-            )
+            (std::mem::take(&mut inner.current), {
+                for held in inner.opened.values() {
+                    held.shortcuts.set(false, false);
+                }
+                std::mem::take(&mut inner.opened)
+            })
         };
         // A dial still under way for an opening that was left stops, as it does when one opening
         // replaces another, and what it held of the host's places goes back.
@@ -609,7 +617,12 @@ impl PairedLinks {
             inner.seen.clear();
             (
                 current,
-                std::mem::take(&mut inner.opened),
+                {
+                    for held in inner.opened.values() {
+                        held.shortcuts.set(false, false);
+                    }
+                    std::mem::take(&mut inner.opened)
+                },
                 std::mem::take(&mut inner.ambient),
             )
         };
@@ -673,6 +686,9 @@ impl PairedLinks {
             earlier.superseded.notify_one();
         }
         let replaced = inner.opened.remove(&session_id);
+        if let Some(old) = &replaced {
+            old.shortcuts.set(false, false);
+        }
         drop(inner);
         // The earlier opening is over now: its commands are refused, its watch stops and its link
         // and views close, before the caller lets go of the choice gate.
@@ -750,6 +766,9 @@ impl PairedLinks {
                 inner.opened.insert(
                     session_id,
                     Opened {
+                        shortcuts: crate::launch::contact::Opening::new(
+                            standing.accepts_shortcuts(),
+                        ),
                         opening: opening.to_owned(),
                         pairing: dial.pairing(),
                         link: None,
@@ -791,6 +810,9 @@ impl PairedLinks {
                 inner.opened.insert(
                     session_id,
                     Opened {
+                        shortcuts: crate::launch::contact::Opening::new(
+                            standing.accepts_shortcuts(),
+                        ),
                         opening: opening.to_owned(),
                         pairing: dial.pairing(),
                         link: Some(link),
@@ -824,6 +846,7 @@ impl PairedLinks {
             .get(&session_id)
             .is_some_and(|held| held.opening == opening);
         if held && let Some(old) = inner.opened.remove(&session_id) {
+            old.shortcuts.set(false, false);
             drop(inner);
             old.end();
             return;
@@ -1187,18 +1210,33 @@ impl PairedLinks {
         Some(book.into_iter().map(|held| held.action_id).collect())
     }
 
-    /// The share an opening runs under, for a raw terminal view opened under it, or the words for
-    /// why the opening is not the session's.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a token that is not the session's current opening.
-    pub(crate) fn opening_grant(
+    /// Capture the exact opening and link used by this read or terminal.
+    pub(crate) fn shortcut_contact(
         &self,
-        session_id: SessionId,
+        session: SessionId,
         opening: &str,
-    ) -> Result<Option<GrantId>> {
-        Ok(self.held_link(session_id, opening)?.grant_id)
+        link: &Arc<Link>,
+        host: tokio::sync::watch::Receiver<crate::launch::contact::Host>,
+    ) -> Option<crate::launch::contact::Contact> {
+        let inner = self.lock();
+        let held = inner.opened.get(&session)?;
+        (held.opening == opening && Arc::ptr_eq(held.link.as_ref()?, link)).then(|| {
+            held.shortcuts
+                .observe(host, held.pairing, link.grant_id.is_some())
+        })
+    }
+
+    pub(crate) fn terminal_opening(
+        &self,
+        session: SessionId,
+        opening: &str,
+        owner: &crate::contact::ContactOwner,
+    ) -> Result<(Option<GrantId>, crate::launch::contact::Contact)> {
+        let link = self.held_link(session, opening)?;
+        let contact = self
+            .shortcut_contact(session, opening, link.link(), owner.shortcuts())
+            .ok_or_else(|| CommandError::unavailable("The session connection changed."))?;
+        Ok((link.grant_id, contact))
     }
 
     /// Ties a raw terminal view to an opening: `close` runs when the opening is left, replaced or
@@ -1580,6 +1618,7 @@ impl PairedLinks {
             .filter(|held| held.opening == opening && !is_over(&held.standing))
         {
             Some(held) => {
+                held.shortcuts.set(standing.accepts_shortcuts(), false);
                 held.standing = standing.clone();
                 emit(StandingEvent {
                     session_id: session_id.to_string(),
@@ -1614,6 +1653,7 @@ impl PairedLinks {
                     .is_some_and(|held| Arc::ptr_eq(held, link))
         }) {
             Some(held) => {
+                held.shortcuts.set(standing.accepts_shortcuts(), false);
                 held.standing = standing.clone();
                 emit(StandingEvent {
                     session_id: session_id.to_string(),
@@ -1645,6 +1685,7 @@ impl PairedLinks {
         {
             Some(held) => {
                 let old = held.link.replace(Arc::clone(fresh));
+                held.shortcuts.set(standing.accepts_shortcuts(), true);
                 held.standing = standing.clone();
                 if let Some(old) = old {
                     old.session.close();
@@ -1987,6 +2028,7 @@ pub(crate) mod tests {
             inner.opened.insert(
                 session_id,
                 Opened {
+                    shortcuts: crate::launch::contact::Opening::new(false),
                     opening: "screen".to_owned(),
                     pairing: pairing_of(1),
                     link: Some(Arc::clone(opened)),
@@ -2038,8 +2080,33 @@ pub(crate) mod tests {
     pub(crate) fn live_links(env: EnvironmentId, session: SessionId) -> PairedLinks {
         let worker = setup_worker(env, session, None);
         let links = paired_links_holding(session, &worker, &worker);
-        links.lock().opened.get_mut(&session).unwrap().standing = live_screen();
+        {
+            let mut inner = links.lock();
+            let held = inner.opened.get_mut(&session).unwrap();
+            held.standing = live_screen();
+            held.shortcuts.set(true, true);
+        }
         links
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) fn test_contact(
+        links: &PairedLinks,
+        session: SessionId,
+    ) -> (
+        crate::launch::contact::Contact,
+        tokio::sync::watch::Sender<crate::launch::contact::Host>,
+    ) {
+        let mut host = crate::launch::contact::Host::default();
+        host.update(Some(pairing_of(1)), 1, true, 1);
+        let (sender, receiver) = tokio::sync::watch::channel(host);
+        let link = links.held_link(session, "screen").unwrap();
+        (
+            links
+                .shortcut_contact(session, "screen", link.link(), receiver)
+                .unwrap(),
+            sender,
+        )
     }
 
     #[cfg(feature = "testing")]
