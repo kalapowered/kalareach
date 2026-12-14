@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use kr_protocol::ids::{QuestionId, SessionId, TransferId};
+use kr_protocol::ids::{OfferId, QuestionId, SessionId, TransferId};
 use kr_protocol::scalars::{Nullable, U64, Uuid};
 use kr_protocol::transfer::{DownloadBeginParams, DownloadBeginResult, DownloadChunkParams};
 use kr_transfer::download::{Confirmed, OfferPoint, OfferStaging, OfferedFile, Staged};
@@ -24,8 +24,8 @@ const MINUTE: u64 = 60_000;
 const ONE_MIB: usize = 1024 * 1024;
 const MARKER: &str = "marker-name-7f3a9c.dat";
 
-fn offer_id() -> Uuid {
-    Uuid::from_bytes([0x41; 16])
+fn offer_id() -> OfferId {
+    OfferId::new(Uuid::from_bytes([0x41; 16]))
 }
 
 fn session_id() -> SessionId {
@@ -1082,7 +1082,7 @@ fn the_pass_releases_what_ended_and_not_what_a_chunk_just_extended() {
                 actor: &harness.actor,
                 device_id: None,
                 session_id: session_id(),
-                offer_id: Uuid::from_bytes([0x44; 16]),
+                offer_id: OfferId::new(Uuid::from_bytes([0x44; 16])),
                 question_id: question_id(),
                 offered: second.offered,
                 cancel: &cancel,

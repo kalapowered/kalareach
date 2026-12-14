@@ -655,7 +655,7 @@ impl TransferService {
             payloads: Mutex::new(()),
             clock,
             copy_snapshots: std::sync::atomic::AtomicBool::new(false),
-            offer_cap: std::sync::atomic::AtomicU64::new(crate::download::OFFER_MAX_BYTES),
+            offer_cap: std::sync::atomic::AtomicU64::new(kr_protocol::offer::OFFER_MAX_BYTES),
             #[cfg(feature = "testing")]
             race_hooks: RaceHooks::default(),
         })

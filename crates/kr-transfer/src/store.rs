@@ -25,8 +25,9 @@
 use kr_protocol::ids::TransferId;
 use kr_protocol::ids::{
     ActorId, AgentBindingRevision, ApplicationInstanceId, BootEpoch, DeviceId, DraftId,
-    DraftRevision, EnvironmentId, GrantId, QuestionId, SessionId,
+    DraftRevision, EnvironmentId, GrantId, OfferId, QuestionId, SessionId,
 };
+use kr_protocol::offer::{OFFER_COPY_CEILING, OFFER_COPY_IDLE_LIFE};
 use kr_protocol::scalars::{Digest256, TimestampMs, U64, Uuid};
 use kr_protocol::transfer::{
     ChunkDescriptor, DownloadImmutability, DraftDiscardParams, DraftReadFile, DraftReadResult,
@@ -266,9 +267,8 @@ pub struct SnapshotRow {
 pub struct OfferRow {
     /// The session the offer was made in.
     pub session_id: SessionId,
-    /// The offer, as the identifier its caller gave. The protocol crate will hold the offer's
-    /// identifier type, and this raw form goes then.
-    pub offer_id: Uuid,
+    /// The identifier of the offer.
+    pub offer_id: OfferId,
     /// The question that shows the offer.
     pub question_id: QuestionId,
     /// The end of the whole life on the wall clock, two hours after the begin.
@@ -291,14 +291,6 @@ pub struct BootLife {
     pub ceiling_ms: u64,
 }
 
-/// How long a snapshot of an offered file lives with no chunk served, in milliseconds. The protocol
-/// crate will hold this figure, and this copy goes then.
-pub const OFFER_IDLE_LIFE_MS: u64 = 15 * 60 * 1000;
-
-/// How long a snapshot of an offered file lives at most, from its begin, in milliseconds. The
-/// protocol crate will hold this figure, and this copy goes then.
-pub const OFFER_LIFE_CEILING_MS: u64 = 2 * 60 * 60 * 1000;
-
 impl OfferRow {
     /// Makes the facts of a snapshot begun at `now`, with the end of its first idle life on the wall
     /// clock, which is the row's `expires_at_ms`.
@@ -308,20 +300,20 @@ impl OfferRow {
     #[must_use]
     pub fn begun(
         session_id: SessionId,
-        offer_id: Uuid,
+        offer_id: OfferId,
         question_id: QuestionId,
         now: &Reading,
     ) -> (Self, TimestampMs) {
-        let ceiling_at_ms = now.wall.get().saturating_add(OFFER_LIFE_CEILING_MS);
+        let ceiling_at_ms = now.wall.get().saturating_add(OFFER_COPY_CEILING.get());
         let expires_at_ms = now
             .wall
             .get()
-            .saturating_add(OFFER_IDLE_LIFE_MS)
+            .saturating_add(OFFER_COPY_IDLE_LIFE.get())
             .min(ceiling_at_ms);
         let boot = now.boot.map(|boot| BootLife {
             epoch: boot.epoch,
-            expires_ms: boot.elapsed_ms.saturating_add(OFFER_IDLE_LIFE_MS),
-            ceiling_ms: boot.elapsed_ms.saturating_add(OFFER_LIFE_CEILING_MS),
+            expires_ms: boot.elapsed_ms.saturating_add(OFFER_COPY_IDLE_LIFE.get()),
+            ceiling_ms: boot.elapsed_ms.saturating_add(OFFER_COPY_CEILING.get()),
         });
         (
             Self {
@@ -374,11 +366,11 @@ impl SnapshotRow {
         let wall = now
             .wall
             .get()
-            .saturating_add(OFFER_IDLE_LIFE_MS)
+            .saturating_add(OFFER_COPY_IDLE_LIFE.get())
             .min(offer.ceiling_at_ms.get());
         let counter = boot
             .elapsed_ms
-            .saturating_add(OFFER_IDLE_LIFE_MS)
+            .saturating_add(OFFER_COPY_IDLE_LIFE.get())
             .min(life.ceiling_ms);
         Some(RenewedLife {
             expires_at_ms: TimestampMs::new(wall),
@@ -399,9 +391,8 @@ pub struct RenewedLife {
 /// Which snapshots of offered files an end from outside reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OfferScope {
-    /// Every snapshot of one offer, of every device. The protocol crate will hold the offer's
-    /// identifier type, and this raw form goes then.
-    Offer(Uuid),
+    /// Every device's snapshots of one offer.
+    Offer(OfferId),
     /// Every snapshot made in one session.
     Session(SessionId),
     /// One snapshot, for the device that holds it.
@@ -603,7 +594,7 @@ impl Store {
         at_ms: TimestampMs,
     ) -> Result<Cancelled> {
         let (column, key) = match scope {
-            OfferScope::Offer(offer_id) => ("offer_id", uuid_sql(offer_id)),
+            OfferScope::Offer(offer_id) => ("offer_id", uuid_sql(offer_id.get())),
             OfferScope::Session(session_id) => ("session_id", uuid_sql(session_id.get())),
             OfferScope::Transfer(transfer_id) => ("transfer_id", uuid_sql(transfer_id.get())),
         };
@@ -757,12 +748,12 @@ impl Store {
     pub fn live_offer_snapshot(
         &self,
         actor_id: &ActorId,
-        offer_id: Uuid,
+        offer_id: OfferId,
     ) -> Result<Option<SnapshotRow>> {
         Ok(snapshots_where(
             &self.connection,
             "actor_id = ?1 AND offer_id = ?2 AND state IN ('reserving', 'open')",
-            params![actor_id.as_str(), uuid_sql(offer_id)],
+            params![actor_id.as_str(), uuid_sql(offer_id.get())],
         )?
         .into_iter()
         .next())
@@ -4988,7 +4979,7 @@ fn write_snapshot_row(transaction: &Transaction<'_>, row: &SnapshotRow) -> rusql
             as_i64(row.created_at_ms.get()),
             as_i64(row.expires_at_ms.get()),
             offer.map(|offer| uuid_sql(offer.session_id.get())),
-            offer.map(|offer| uuid_sql(offer.offer_id)),
+            offer.map(|offer| uuid_sql(offer.offer_id.get())),
             offer.map(|offer| uuid_sql(offer.question_id.get())),
             boot.map(|life| identity_sql(life.epoch.get())),
             boot.map(|life| as_i64(life.expires_ms)),
@@ -5025,7 +5016,7 @@ fn read_offer(row: &rusqlite::Row<'_>) -> RowResult<Option<OfferRow>> {
     };
     Ok(Ok(Some(OfferRow {
         session_id: SessionId::new(session),
-        offer_id,
+        offer_id: OfferId::new(offer_id),
         question_id: QuestionId::new(question),
         ceiling_at_ms: timestamp(ceiling),
         boot,
@@ -7322,8 +7313,8 @@ mod offer_rows {
         TransferId::new(Uuid::from_bytes([byte; 16]))
     }
 
-    fn offer(byte: u8) -> Uuid {
-        Uuid::from_bytes([byte; 16])
+    fn offer(byte: u8) -> OfferId {
+        OfferId::new(Uuid::from_bytes([byte; 16]))
     }
 
     fn reading(wall: u64, epoch: u64, boot: u64) -> Reading {
@@ -7523,12 +7514,17 @@ mod offer_rows {
     #[test]
     fn a_row_of_an_offer_reads_back_whole_and_a_close_clears_its_digests() {
         let mut store = Store::in_memory(environment()).expect("opens");
-        an_open_row(&mut store, 1, 1, 10);
+        an_open_row(&mut store, 1, 0x87, 10);
         let row = store.snapshot(transfer(1)).expect("reads").expect("a row");
         assert_eq!(row.state, SnapshotState::Open);
         assert_eq!(row.content_digest, Digest256::from_bytes([9; 32]));
         let facts = row.offer.clone().expect("an offer's facts");
-        assert_eq!(facts.offer_id, offer(1));
+        assert_eq!(facts.offer_id, offer(0x87));
+        let stored: Vec<u8> = store
+            .connection
+            .query_row("SELECT offer_id FROM snapshots", [], |row| row.get(0))
+            .expect("the offer identifier is a blob");
+        assert_eq!(stored, [0x87; 16]);
         assert_eq!(facts.cancelled_at_ms, None);
         assert!(facts.boot.is_some());
         assert_eq!(store.snapshot_chunks(transfer(1)).expect("reads").len(), 1);

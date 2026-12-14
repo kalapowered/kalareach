@@ -22,8 +22,8 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use kr_flush::NameKind;
-use kr_protocol::ids::{ActorId, DeviceId, GrantId, QuestionId, SessionId, TransferId};
-use kr_protocol::scalars::{Digest256, TimestampMs, U64, Uuid};
+use kr_protocol::ids::{ActorId, DeviceId, GrantId, OfferId, QuestionId, SessionId, TransferId};
+use kr_protocol::scalars::{Digest256, TimestampMs, U64};
 use kr_protocol::transfer::{
     ChunkBitmap, ChunkDescriptor, ChunkLayout, DownloadBeginParams, DownloadBeginResult,
     DownloadChunkParams, DownloadChunkResult, DownloadImmutability, DownloadPlacement,
@@ -47,10 +47,6 @@ use crate::store::{
 
 /// How much of a source is copied at a time while a snapshot is staged.
 const COPY_BUFFER_LEN: usize = 256 * 1024;
-
-/// The largest file that a snapshot of an offered file may hold, in bytes. The protocol crate will
-/// hold this figure, and this copy goes then.
-pub const OFFER_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Asked between blocks of work on a copy: whether the copy is to stop.
 type Stop<'a> = &'a mut dyn FnMut() -> Result<bool>;
@@ -831,9 +827,8 @@ pub struct OfferStaging<'a> {
     pub device_id: Option<DeviceId>,
     /// The session the offer was made in.
     pub session_id: SessionId,
-    /// The offer. The protocol crate will hold the offer's identifier type, and this raw form goes
-    /// then.
-    pub offer_id: Uuid,
+    /// The identifier of the offer.
+    pub offer_id: OfferId,
     /// The question that shows the offer.
     pub question_id: QuestionId,
     /// What the offer recorded of the file.
@@ -848,9 +843,8 @@ pub struct OfferStaging<'a> {
 pub struct ReleasedOffer {
     /// The session.
     pub session_id: SessionId,
-    /// The offer. The protocol crate will hold the offer's identifier type, and this raw form goes
-    /// then.
-    pub offer_id: Uuid,
+    /// The identifier of the offer.
+    pub offer_id: OfferId,
     /// The question.
     pub question_id: QuestionId,
 }
@@ -948,7 +942,7 @@ impl TransferService {
 
     /// Sets the largest file a snapshot of an offered file may hold.
     ///
-    /// The default is [`OFFER_MAX_BYTES`]. A host sets none; a case sets a small one, since the
+    /// The default is [`kr_protocol::offer::OFFER_MAX_BYTES`]. A host sets none; a case sets a small one, since the
     /// default cannot be met by a file small enough to copy in a case.
     pub fn set_offer_cap(&self, bytes: u64) {
         self.offer_cap.store(bytes, Ordering::Relaxed);
@@ -1194,7 +1188,7 @@ impl TransferService {
     /// # Errors
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the rows cannot be written.
-    pub fn cancel_offer(&self, offer_id: Uuid) -> Result<Cancelled> {
+    pub fn cancel_offer(&self, offer_id: OfferId) -> Result<Cancelled> {
         self.cancel_offer_snapshots(OfferScope::Offer(offer_id))
     }
 
@@ -1241,7 +1235,7 @@ impl TransferService {
     pub fn live_offer_snapshot(
         &self,
         actor: &ActorId,
-        offer_id: Uuid,
+        offer_id: OfferId,
     ) -> Result<Option<TransferId>> {
         let reading = self.clock.reading();
         let Some(row) = self.locked()?.live_offer_snapshot(actor, offer_id)? else {
