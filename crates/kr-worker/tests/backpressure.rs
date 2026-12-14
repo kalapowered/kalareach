@@ -48,6 +48,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::LIVENESS_DEADLINE;
 
@@ -144,7 +146,8 @@ async fn a_client_that_stops_reading_is_resynchronised_and_holds_nothing_up() {
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+    let _shutdown = shutdown::Shutdown::new(&temp, &runtime, Some(serving));
 
     // Two clients over the real endpoint. Neither knows about the other. Both are attached and
     // subscribed while the application is still waiting to write, each under the same liveness
@@ -190,6 +193,8 @@ async fn a_client_that_stops_reading_is_resynchronised_and_holds_nothing_up() {
             }
         }
     });
+
+    let _reader = kr_ipc::testing::Serving::guarding(&draining);
 
     // The other does not read at all for long enough to fall further behind than its bound allows:
     // its socket fills, the worker's queue for it fills behind that, and it is told to
@@ -345,26 +350,31 @@ async fn a_client_that_stops_reading_is_resynchronised_and_holds_nothing_up() {
     // fallen behind too on a host that delivers more slowly than it reads, and then the same rule
     // applies to it and its own queue is the reason. What it must never be is a client whose
     // connection ended without a word, or a reader that panicked.
-    if draining.is_finished() {
-        match draining.await {
-            // It fell behind too, which happens on a host that cannot write to two peers as fast
-            // as one application produces. The same rule then applies to it, and its own queue is
-            // the reason: what it must never be is a client that was left with a hole.
-            Ok(Drained::Resynchronised(reason)) => assert_eq!(
-                reason,
-                Some(kr_protocol::recovery::ResyncReason::SendQueueFull),
-                "the client that kept reading was resynchronised for its own queue, after \
-                 receiving {} batches",
-                received.load(std::sync::atomic::Ordering::Relaxed)
-            ),
-            Ok(Drained::Closed(detail)) => panic!(
-                "the client that kept reading lost its connection without being told to \
-                 resynchronise: {detail}"
-            ),
-            Err(error) => panic!("the client that kept reading stopped on a panic: {error}"),
-        }
-    } else {
+    let finished = draining.is_finished();
+    if !finished {
         draining.abort();
+    }
+    // A reader can finish between the check and the abort. Check that result too.
+    match tokio::time::timeout(LIVENESS_DEADLINE, draining)
+        .await
+        .expect("the reading client stops within the liveness bound")
+    {
+        // It fell behind too, which happens on a host that cannot write to two peers as fast
+        // as one application produces. The same rule then applies to it, and its own queue is
+        // the reason: what it must never be is a client that was left with a hole.
+        Ok(Drained::Resynchronised(reason)) => assert_eq!(
+            reason,
+            Some(kr_protocol::recovery::ResyncReason::SendQueueFull),
+            "the client that kept reading was resynchronised for its own queue, after \
+                 receiving {} batches",
+            received.load(std::sync::atomic::Ordering::Relaxed)
+        ),
+        Ok(Drained::Closed(detail)) => panic!(
+            "the client that kept reading lost its connection without being told to \
+                 resynchronise: {detail}"
+        ),
+        Err(error) if !finished && error.is_cancelled() => {}
+        Err(error) => panic!("the client that kept reading stopped on a panic: {error}"),
     }
     eprintln!("{stages}");
 }
