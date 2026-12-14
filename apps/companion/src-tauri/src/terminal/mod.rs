@@ -95,6 +95,7 @@ struct Held {
 struct Requested {
     number: u64,
     end: Option<view::Cause>,
+    changed: Arc<tokio::sync::Notify>,
     #[cfg(all(test, feature = "testing"))]
     at_mark: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
 }
@@ -131,10 +132,19 @@ impl Held {
     }
 
     fn send(&self, command: view::Command) -> bool {
-        if !self.requested().admit(&command) {
-            return false;
+        let wake = {
+            let mut request = self.requested();
+            let number = request.number;
+            if !request.admit(&command) {
+                return false;
+            }
+            (number != request.number || request.end.is_some())
+                .then(|| Arc::clone(&request.changed))
+        };
+        // The actor cannot read this command until its pending write finishes.
+        if let Some(changed) = wake {
+            changed.notify_one();
         }
-        // Release the control lock before waking the receiver.
         self.commands.send(command).is_ok()
     }
 }
@@ -456,11 +466,18 @@ impl TerminalViews {
         let notify: Vec<_> = closing
             .iter()
             .zip(&mut requests)
-            .filter_map(|(entry, request)| request.admit(&view::Command::Close).then_some(entry))
+            .filter_map(|(entry, request)| {
+                if request.admit(&view::Command::Close) {
+                    Some((entry, Arc::clone(&request.changed)))
+                } else {
+                    None
+                }
+            })
             .collect();
         drop(requests);
         // A synchronous wake can re-enter the registry or resume a different writer.
-        for entry in notify {
+        for (entry, changed) in notify {
+            changed.notify_one();
             let _ = entry.commands.send(view::Command::Close);
         }
     }

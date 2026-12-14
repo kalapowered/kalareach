@@ -222,7 +222,13 @@ impl Wire {
             };
             let deadline = tokio::time::Instant::now() + lifetime;
             let mut send = paired.transport.send_before(&frame, deadline, &wanted);
-            let (result, expired, end) = std::future::poll_fn(|cx| {
+            let changed = expected
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .changed
+                .clone();
+            let mut writing = std::pin::pin!(std::future::poll_fn(|cx| {
                 // The same poll checks permission and writes. Neither lock spans a wait.
                 let _writing = crate::launch::shortcut_poll();
                 let request = expected
@@ -236,8 +242,15 @@ impl Wire {
                 send.as_mut()
                     .poll(cx)
                     .map(|result| (result, tokio::time::Instant::now() >= deadline, request.end))
-            })
-            .await;
+            }));
+            // Repoll the same send, so the transport still knows whether a prefix left.
+            let (result, expired, end) = loop {
+                tokio::select! {
+                    biased;
+                    result = &mut writing => break result,
+                    () = changed.notified() => {}
+                }
+            };
             return match result {
                 Ok(SendOutcome::Whole) => Delivery::Sent,
                 Ok(SendOutcome::NoneWent) => {

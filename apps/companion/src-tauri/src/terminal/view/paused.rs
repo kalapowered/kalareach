@@ -61,7 +61,16 @@ impl Writer {
             .extend_from_slice(&encoded[..split]);
         if self.writes.load(Ordering::SeqCst) == 0 {
             self.waiting.notify_one();
-            self.resume.notified().await;
+            let room = self.resume.notified();
+            tokio::pin!(room);
+            std::future::poll_fn(|cx| {
+                if wanted() {
+                    room.as_mut().poll(cx)
+                } else {
+                    std::task::Poll::Ready(())
+                }
+            })
+            .await;
         }
         if !wanted() {
             if self.prefix {
@@ -1207,4 +1216,38 @@ async fn session_reconnect_stops_the_pending_launch_on_a_live_terminal() {
 #[tokio::test]
 async fn session_reconnect_stops_the_pending_acquire_on_a_live_terminal() {
     reconnect_during_shortcut(false).await;
+}
+
+#[tokio::test]
+async fn releasing_control_wakes_a_stalled_launch_without_waiting_for_room() {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    for prefix in [false, true] {
+        let (mut view, writer) = paired(prefix);
+        let (_ending, _commands) = register(&views, 1, "main", &view);
+        let (tx, rx) = oneshot::channel();
+        let release = async {
+            writer.waiting.notified().await;
+            submit(&views, Change::Release).await;
+        };
+        let (end, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(view.launch(press(true), tx), release)
+        })
+        .await
+        .expect("release did not wake the writer");
+        assert_eq!(end.is_some(), prefix);
+        assert_eq!(writer.is_closed(), prefix);
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
+        view.end_launches();
+        let error = rx.await.unwrap().unwrap_err();
+        assert_eq!(
+            error.code,
+            if prefix {
+                ErrorCode::OutcomeUnknown
+            } else {
+                ErrorCode::TerminalUnavailable
+            }
+        );
+    }
 }
