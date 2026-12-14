@@ -524,7 +524,7 @@ describe('what a prompt with a bound file on a paired host sends from a window a
     act(() => {
       controls.account.set({
         state: 'signed_in', email: null, name: null, usage_readable: false,
-        generation: 'new', mark: 'bb', outcome: null
+        machines_readable: false, generation: 'new', mark: 'bb', outcome: null
       })
     })
     await act(async () => {
