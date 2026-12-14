@@ -1142,6 +1142,10 @@ describe('delayed shortcut events', () => {
         if (!checkFocus) return
         expect(document.querySelector('[data-program-keyboard]')).toBeNull()
         if (source === 'focus moved') screen.getByRole('tab', { name: 'Chat' }).focus()
+        const fallback = document.activeElement
+        screenView.rerender(draw(true))
+        expect(document.querySelector('[data-program-keyboard]')).toBeNull()
+        expect(document.activeElement).toBe(fallback)
       }
       delay = false
       const hostEvent = loss === 'host' || pairing
