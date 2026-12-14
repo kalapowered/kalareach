@@ -18,6 +18,7 @@ use super::*;
 use crate::terminal::screen::ControlState;
 
 mod interleavings;
+mod restore_queue;
 mod viewport;
 
 static FOREGROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
