@@ -264,7 +264,7 @@ export class ScriptedQuestions implements FakeQuestions {
       ...this.#questions,
       {
         ...asked,
-        question: 'A program opened a link.',
+        question: 'A program asked to open a link.',
         context: '',
         choices: [],
         // What native code returns to the page for an item: the address is set to nothing.

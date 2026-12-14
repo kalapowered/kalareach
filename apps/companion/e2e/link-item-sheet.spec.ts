@@ -191,7 +191,7 @@ for (const hold of [false, true]) {
       ({ question, given }) => {
         const host = window.krTestHost
         if (host === undefined) throw new Error('the host is not held')
-        host.questions.revise(question, { question: 'A program opened a link, again.' })
+        host.questions.revise(question, { question: 'A program asked to open another link.' })
         host.linkItems.script(question, { outcome: 'facts', facts: { ...given, question_id: question } })
       },
       { question: id, given: { ...FACTS, revision: '3', path: '/other', drawn: 'shop.example.com/other' } }

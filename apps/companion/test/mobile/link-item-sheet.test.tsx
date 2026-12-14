@@ -567,7 +567,7 @@ describe('the clock of Open on the page’s own time', () => {
       return view(params, opening)
     }
     // The item is revised on the computer: the next read lists a new revision, and the facts are read again.
-    world.controls.questions.revise(world.questionId, { question: 'A program opened a link, again.' })
+    world.controls.questions.revise(world.questionId, { question: 'A program asked to open another link.' })
     world.controls.linkItems.script(world.questionId, {
       outcome: 'facts',
       facts: factsOf(world.questionId, { revision: '3' })

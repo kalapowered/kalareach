@@ -140,6 +140,35 @@ fn held(questions: &Questions) -> usize {
     questions.item_addresses_held().expect("reads")
 }
 
+#[test]
+fn an_older_link_item_keeps_its_original_text_after_a_restart() {
+    let directory = tempfile::tempdir().expect("a directory on the internal disk");
+    let journal = directory.path().join("journal.sqlite");
+    let questions = open(&journal);
+    let created = raise(&questions, &link("older", ADDRESS), 1_000);
+    drop(questions);
+
+    // Give the stored row the wording that earlier workers wrote.
+    let previous = "A program opened a link.";
+    let database = rusqlite::Connection::open(&journal).expect("the journal opens");
+    let rows = database
+        .execute(
+            "UPDATE questions SET question = ?1 WHERE kind = 'item'",
+            [previous],
+        )
+        .expect("the fixture holds the earlier text");
+    assert_eq!(rows, 1);
+    drop(database);
+
+    let restarted = open(&journal);
+    let items = listed(&restarted, 2_000);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].question_id, created.item.question_id);
+    assert_eq!(items[0].question, previous);
+    assert_eq!(items[0].state, QuestionState::Expired);
+    assert_eq!(address_of(&items[0]), None);
+}
+
 /// The address of a link item is in no event, no attention record, no debug text and no byte of
 /// the journal or its write-ahead log; the worker's memory holds it, a reader that may see items
 /// is shown it, and a worker that starts again on the same journal holds nothing and ends the item.
@@ -160,6 +189,7 @@ fn a_link_items_address_is_in_memory_alone() {
 
     assert!(!created.deduplicated);
     assert_eq!(created.item.kind, QuestionKind::Item);
+    assert_eq!(created.item.question, "A program asked to open a link.");
     assert_eq!(created.item.state, QuestionState::Pending);
     assert_eq!(
         address_of(&created.item),
@@ -175,6 +205,7 @@ fn a_link_items_address_is_in_memory_alone() {
     let feed = questions.events_since(0, 64).expect("the feed reads");
     assert_eq!(feed.len(), 1);
     for (sequence, event) in &feed {
+        assert_eq!(event.question.question, created.item.question);
         let json = serde_json::to_string(event).expect("an event serialises");
         assert!(!json.contains(MARK), "{json}");
         let cbor = kr_cbor::to_canonical_vec(event).expect("an event encodes");
@@ -240,6 +271,7 @@ fn a_link_items_address_is_in_memory_alone() {
     assert_eq!(held(&restarted), 0);
     let after = listed(&restarted, 2_000);
     assert_eq!(after.len(), 1);
+    assert_eq!(after[0].question, created.item.question);
     assert_eq!(after[0].state, QuestionState::Expired);
     assert_eq!(address_of(&after[0]), None);
     for bytes in journal_bytes(&journal) {

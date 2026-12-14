@@ -101,7 +101,7 @@ pub const MAX_ITEM_ADDRESS_BYTES: usize = 2048;
 ///
 /// An item asks nothing; its record holds this phrase in the place a question's text stands, so no
 /// word of a program reaches the record.
-pub const ITEM_QUESTION_TEXT: &str = "A program opened a link.";
+pub const ITEM_QUESTION_TEXT: &str = "A program asked to open a link.";
 
 /// What a question asks for.
 #[derive(

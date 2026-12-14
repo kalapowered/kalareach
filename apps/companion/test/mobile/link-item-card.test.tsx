@@ -81,6 +81,6 @@ describe('a quiet link item in the place of requests', () => {
     const questions = await screen.findAllByTestId('question')
     expect(questions, 'the session’s one question is listed, and its item is not').toHaveLength(1)
     expect(questions[0]).toHaveAttribute('data-kind', 'input')
-    expect(screen.queryByText('A program opened a link.')).toBeNull()
+    expect(screen.queryByText('A program asked to open a link.')).toBeNull()
   })
 })
