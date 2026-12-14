@@ -974,9 +974,8 @@ impl Environment {
         environment
     }
 
-    /// Stops the daemon and starts another on the same tree with other profiles to choose from,
-    /// which finds the workers still running and the stub told of the same profiles.
-    async fn restart_with(self, script: Script, signed: TestCatalogue, abandon: bool) -> Self {
+    /// Restart with the supplied profiles. Only the first daemon leaves its process running.
+    async fn restart_with(self, script: Script, signed: TestCatalogue) -> Self {
         let Self {
             host,
             workers,
@@ -1004,7 +1003,7 @@ impl Environment {
             ],
             signed.catalogue(),
             roomy(),
-            abandon,
+            false,
         );
         let settings = stopped.settings().clone();
         let host = stopped.start(settings).await;
@@ -1058,9 +1057,9 @@ impl Environment {
         {
             let ended = std::process::Command::new("taskkill")
                 .args(["/PID", &pid.to_string(), "/F"])
-                .status()
+                .output()
                 .expect("the process is ended");
-            assert!(ended.success());
+            assert!(ended.status.success(), "taskkill failed: {ended:?}");
         }
     }
 
@@ -3082,11 +3081,14 @@ async fn a_description_is_shown_only_once_the_host_has_judged_it() {
 /// old process lives, two after.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_daemon_replaced_while_the_old_process_lives_loads_nothing_until_it_has_gone() {
+    let script = Script {
+        mark_loads: true,
+        ..Script::default()
+    };
+    let profiles = catalogue();
     let environment = Environment::start(Setup {
-        script: Script {
-            mark_loads: true,
-            ..Script::default()
-        },
+        script: script.clone(),
+        catalogue: Some(profiles.clone()),
         abandon: true,
         ..Setup::new()
     })
@@ -3102,7 +3104,7 @@ async fn a_daemon_replaced_while_the_old_process_lives_loads_nothing_until_it_ha
     let old = environment.figures().pid.expect("the old process runs");
     assert_eq!(environment.loaded(), 1);
 
-    let environment = environment.restart().await;
+    let environment = environment.restart_with(script, profiles).await;
     assert!(
         Environment::alive(old),
         "the old process outlives its daemon"
@@ -3147,7 +3149,22 @@ async fn a_daemon_replaced_while_the_old_process_lives_loads_nothing_until_it_ha
     let after = environment.describe(session_id).await;
     assert_eq!(after.source, LabelSource::Generated);
     assert_eq!(after.freshness, DescriptionFreshness::Current);
+    let root = environment.host.tree().root().to_path_buf();
+    let pid = environment.figures().pid.expect("the replacement runs");
+    let kr_ipc::identity::ProcessQuery::Present(replacement) = kr_ipc::identity::query_process(pid)
+    else {
+        panic!("the replacement has no process identity")
+    };
     environment.stop().await;
+    until("the replacement process to stop", || {
+        kr_ipc::identity::process_state(&replacement) == kr_ipc::identity::ProcessState::Ended
+    })
+    .await;
+    assert!(
+        !root
+            .try_exists()
+            .expect("the test directory can be checked")
+    );
 }
 
 /// KR-REQ-24.11, KR-REQ-22.17 and KR-REQ-24.28: a load in flight when privacy mode is enabled is
@@ -4087,11 +4104,7 @@ async fn a_changed_catalogue_is_fetched_afresh_and_loads_only_once_the_old_proce
     assert_eq!(environment.loaded(), 1);
 
     let environment = environment
-        .restart_with(
-            script,
-            catalogue_at(2, fixture.url("/tiny.gguf"), WEIGHTS),
-            false,
-        )
+        .restart_with(script, catalogue_at(2, fixture.url("/tiny.gguf"), WEIGHTS))
         .await;
     assert!(
         Environment::alive(old),
