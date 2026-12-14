@@ -934,6 +934,47 @@ test.describe('Android terminal switch state', () => {
 test.describe('terminal dock targets', () => {
   test.use({ hasTouch: true })
 
+  test('a held Space stays with the switch when a tap moves focus to the terminal', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openTerminal(page, 390, 844)
+    const take = page.getByRole('switch', { name: 'Take control', exact: true })
+    await take.tap()
+    await expect(take).toHaveAttribute('aria-checked', 'true')
+    await take.focus()
+    await page.keyboard.down('Space')
+    await expect(take).toHaveAttribute('aria-checked', 'true')
+    expect(await inputs(page)).toEqual(['take'])
+
+    const terminal = page.getByTestId('mobile-terminal')
+    await terminal.tap()
+    const field = page.getByLabel('Type to the program')
+    await expect(field).toBeFocused()
+    await page.keyboard.down('Space')
+    await page.keyboard.up('Space')
+    await afterTasks(page)
+    await expect(take).toHaveAttribute('aria-checked', 'true')
+    expect(await inputs(page)).toEqual(['take'])
+
+    await page.keyboard.down('Space')
+    await page.keyboard.down('Space')
+    await page.keyboard.up('Space')
+    const sent = () => page.evaluate(() =>
+      window.krTestHost?.terminalViews.at(-1)?.inputs.map((input) =>
+        input.kind === 'key' ? [input.key, input.event] : input.kind
+      )
+    )
+    await expect.poll(sent).toEqual(['take', [' ', 'press'], [' ', 'repeat'], [' ', 'release']])
+    await take.focus()
+    await page.keyboard.down('Space')
+    await afterTasks(page)
+    await expect(take).toHaveAttribute('aria-checked', 'true')
+    expect(await inputs(page)).toEqual(['take', 'key', 'key', 'key'])
+    await page.keyboard.up('Space')
+    await expect(take).toHaveAttribute('aria-checked', 'false')
+    await expect(take).toBeFocused()
+    await expect.poll(sent).toEqual(['take', [' ', 'press'], [' ', 'repeat'], [' ', 'release'], 'release'])
+  })
+
   test('a repeated Space changes control once and an interrupted press changes nothing', async ({ page }) => {
     await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
     await page.evaluate(() => window.krTestHost?.holdTerminalControl())

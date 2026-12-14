@@ -209,6 +209,63 @@ describe('a key reaches the program named, and inserts nothing (KR-REQ-13.17, 08
     ])
   })
 
+  it('suppresses a repeat without a matching press without consuming a latch or inserting text', () => {
+    const record = recorder()
+    render(<Harness record={record} latching />)
+    const element = field()
+    element.focus()
+    record.latch = { control: true, alt: false }
+    const space = { key: ' ', code: 'Space' }
+    expect(fireEvent.keyDown(element, { ...space, repeat: true })).toBe(false)
+    fireEvent.keyUp(element, space)
+    expect(record.sent).toEqual([])
+    expect(record.taken).toBe(0)
+    fireEvent.keyDown(element, space)
+    fireEvent.keyDown(element, { ...space, repeat: true })
+    fireEvent.keyUp(element, space)
+    expect(record.sent).toEqual([
+      key(' ', 'press', { control: true }),
+      key(' ', 'repeat', { control: true }),
+      key(' ', 'release', { control: true })
+    ])
+    expect(record.taken).toBe(1)
+  })
+
+  it('does not transfer a held key across a change of take or focus', () => {
+    const record = recorder()
+    render(<Harness record={record} />)
+    const element = field()
+    element.focus()
+    const letter = { key: 'x', code: 'KeyX' }
+    fireEvent.keyDown(element, letter)
+    record.take = 2
+    fireEvent.keyDown(element, { ...letter, repeat: true })
+    fireEvent.keyUp(element, letter)
+    fireEvent.keyDown(element, letter)
+    element.blur()
+    element.focus()
+    fireEvent.keyDown(element, { ...letter, repeat: true })
+    fireEvent.keyUp(element, letter)
+    expect(record.sent).toEqual([key('x', 'press'), key('x', 'press')])
+    fireEvent.keyDown(element, letter)
+    fireEvent.keyDown(element, { ...letter, repeat: true })
+    fireEvent.keyUp(element, letter)
+    expect(record.sent.slice(2)).toEqual([key('x', 'press'), key('x', 'repeat'), key('x', 'release')])
+  })
+
+  it('does not forward untracked repeats when the press map is full', () => {
+    const record = recorder()
+    render(<Harness record={record} />)
+    const element = field()
+    for (let i = 0; i < 257; i++) fireEvent.keyDown(element, { key: 'x', code: `Test${String(i)}` })
+    expect(record.sent).toHaveLength(257)
+    for (const code of ['Test256', 'Test255']) {
+      fireEvent.keyDown(element, { key: 'x', code, repeat: true })
+      fireEvent.keyUp(element, { key: 'x', code })
+    }
+    expect(record.sent.slice(257)).toEqual([key('x', 'repeat'), key('x', 'release')])
+  })
+
   it('sends a repeat as a repeat, and a key held with Shift as the character it makes', () => {
     const record = recorder()
     render(<Harness record={record} />)
