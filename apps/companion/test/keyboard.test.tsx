@@ -32,7 +32,7 @@ function recorder(): Recorder {
 }
 
 /** What the program's keyboard is told, recorded in `record`; with the terminal keys' latch when told. */
-function optionsFor(record: Recorder, latching: boolean): ProgramKeyboardOptions {
+function optionsFor(record: Recorder, latching: boolean, android: boolean): ProgramKeyboardOptions {
   return {
     controlTake: () => record.take,
     toProgram: (input) => {
@@ -43,6 +43,7 @@ function optionsFor(record: Recorder, latching: boolean): ProgramKeyboardOptions
       record.refused.push(words)
     },
     apple: false,
+    androidSwitchId: android ? 'test-switch' : null,
     ...(latching
       ? {
           latched: () => {
@@ -74,11 +75,7 @@ function Harness({
   readonly android?: boolean
 }): ReactNode {
   const [shown, setShown] = useState(true)
-  const [options] = useState(() => ({
-    ...optionsFor(record, latching),
-    androidSwitchId: android ? 'test-switch' : null,
-    dropLeftComposition: dropping
-  }))
+  const [options] = useState(() => ({ ...optionsFor(record, latching, android), dropLeftComposition: dropping }))
   const { attach, composing, drop } = useProgramKeyboard(options)
   return (
     <div>
