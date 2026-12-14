@@ -4748,6 +4748,45 @@ async fn an_uncertain_answer_a_migration_left_without_a_subject_holds_back_every
     assert_eq!(taken.state, kr_protocol::question::QuestionState::Answered);
 }
 
+/// A local close left dispatching at startup becomes unknown and holds its subject
+/// until the owner submits a later request that names the receipt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_left_dispatching_at_startup_holds_its_subject_as_unknown() {
+    let caller = actor(&format!("local:{}", kr_ipc::paths::current_uid()));
+    let close = Submission {
+        actor_id: caller.clone(),
+        method: Method::SessionClose.into(),
+        ..fresh(61, 61, 61)
+    };
+    let host = host_prepared(|path| {
+        let mut journal = Journal::open(path).expect("the worker's new journal");
+        journal.accept(&close).expect("accepts the close");
+        let marked = journal
+            .mark_dispatching(caller.clone(), close.action_id, kr_ipc::now_ms())
+            .expect("marks the close");
+        assert_eq!(marked.state, ReceiptState::Dispatching);
+    })
+    .await;
+
+    let session = host.service.runtime().session();
+    let journal = session.journal().expect("a journal");
+    let receipt = journal
+        .read(caller.clone(), close.action_id)
+        .expect("reads the receipt")
+        .expect("the close survived startup");
+    assert_eq!(receipt.state, ReceiptState::Unknown);
+    assert_eq!(
+        receipt.error.as_ref().map(|error| error.code),
+        Some(ErrorCode::OutcomeUnknown)
+    );
+    assert_eq!(
+        journal
+            .uncertain_for_subject(&caller, Method::SessionClose, close.subject_digest)
+            .expect("reads the uncertain close"),
+        Some((close.action_id, receipt.revision.get()))
+    );
+}
+
 /// KR-REQ-23.24: an uncertain close a migration left with no subject holds back every close of its
 /// actor, as an uncertain close whose subject is known holds back the closes for that subject.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
