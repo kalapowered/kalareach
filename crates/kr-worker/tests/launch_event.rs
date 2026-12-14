@@ -59,6 +59,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 /// How long a case waits for something that is meant to happen.
 const BOUND: Duration = Duration::from_secs(20);
@@ -77,6 +79,8 @@ struct Hosted {
     endpoint: kr_ipc::paths::Endpoint,
     controller: Arc<ControllerIdentity>,
     boot: BootIdentity,
+    _serving: kr_ipc::testing::Serving,
+    _shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -169,6 +173,7 @@ async fn managed() -> Hosted {
         SessionRuntime::start(session, Arc::new(kr_ipc::clock::SystemSharedClock))
             .expect("starts the runtime"),
     );
+    let shutdown = shutdown::Shutdown::new(&temp, &runtime, None);
     // The application has asked for bracketed paste, which is when the recogniser holds a prefix.
     common::produced(&runtime, b"kr-ready.").await;
     let endpoint = environment
@@ -191,7 +196,7 @@ async fn managed() -> Hosted {
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Hosted {
         service,
         runtime,
@@ -200,6 +205,8 @@ async fn managed() -> Hosted {
         endpoint,
         controller,
         boot,
+        _serving: serving,
+        _shutdown: shutdown,
         _temp: temp,
     }
 }

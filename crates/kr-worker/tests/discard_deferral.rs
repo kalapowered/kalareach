@@ -29,6 +29,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 /// How long a step that must happen may take before the case says it did not.
 const LIVENESS: Duration = Duration::from_secs(60);
@@ -47,6 +49,7 @@ struct Host {
     epoch: u64,
     sequence: u64,
     _view: kr_worker::output::OutputStream,
+    _shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     temp: kr_ipc::testing::TempHost,
 }
@@ -150,11 +153,13 @@ async fn host(serve: bool) -> Host {
         )
         .expect("a worker service"),
     );
-    if serve {
+    let serving = serve.then(|| {
         let listener = Listener::bind(&endpoint).expect("binds the endpoint");
-        tokio::spawn(Arc::clone(&service).serve(listener));
-    }
+        kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener))
+    });
+    let shutdown = shutdown::Shutdown::new(&temp, &runtime, serving);
     let host = Host {
+        _shutdown: shutdown,
         temp,
         service,
         runtime,

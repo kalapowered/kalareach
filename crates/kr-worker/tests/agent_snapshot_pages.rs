@@ -37,6 +37,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session as TerminalSession, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::LIVENESS_DEADLINE;
 
@@ -61,6 +63,7 @@ struct Host {
     controller: Arc<ControllerIdentity>,
     /// The boot the daemon proves its generation against.
     boot: kr_protocol::identity::BootIdentity,
+    _shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -157,12 +160,18 @@ async fn serving_shell(buffer: Option<usize>, script: &str, floor: bool) -> Host
         .expect("a worker service"),
     );
     let serving = tokio::spawn(Arc::clone(&service).serve(listener));
+    let shutdown = shutdown::Shutdown::new(
+        &temp,
+        &runtime,
+        Some(kr_ipc::testing::Serving::guarding(&serving)),
+    );
     service
         .broker()
         .register_instance(instance(), IntegrationMode::Gateway, None, None)
         .expect("the instance is registered");
     Host {
         serving,
+        _shutdown: shutdown,
         _temp: temp,
         service,
         session_id,
