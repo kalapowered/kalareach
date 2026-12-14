@@ -19091,7 +19091,7 @@
           "description": "The actor the host verified, with the ingress it arrived on."
         },
         "file_items_readable": {
-          "description": "Whether the caller may be shown a file item: an owner device whose hello offered the\ncapability of the file form, which a device that offered only the link form never does.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_OFFER`], so every other frame is byte for byte what a worker built\nbefore the file form reads. A worker that states it reads an absent member as false, and\nshows no file item on a frame that does not say so.",
+          "description": "Whether the caller is an owner device with the file capability selected.\nThe link capability alone does not qualify.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_OFFER`], so every other frame is byte for byte what a worker built\nbefore the file form reads. A worker that states it reads an absent member as false, and\nshows no file item on a frame that does not say so.",
           "type": "boolean"
         },
         "grant_rights": {
@@ -19114,7 +19114,7 @@
           "description": "The history scope of the grant the host decided this mutation under.\n\nSection 10 narrows a grant's history in one place, the shared host-side filter, and the\nworker applies it to the answer it gives the caller: the first answer to a question, and\nthe retained answer to a duplicate. The worker holds no grants, so the scope travels with\nthe mutation. It is absent for a caller acting under no grant. Absence never widens what a\ncaller is shown: a worker shows retained content without a scope only to a caller it can\nsee is the local owner.\n\nIt is absent from the wire when it is absent, so a mutation without one is byte for byte\nwhat a worker built before scopes travelled with mutations reads, and the daemon's own link\nfor a local caller's action never writes one. A daemon sends one to every worker, because\nevery worker of a level this release retains states [`FORWARDED_RESULT_SCOPE`]; a daemon of\nlevel 0.74 or earlier sent one only to a worker that stated it."
         },
         "items_readable": {
-          "description": "Whether the caller may be shown a quiet item, and may dismiss one.\n\nTrue only for an owner device whose hello offered the capability of the item kind: the\ndaemon decides it from the device's present record and its connection's selection. A worker\nanswers every path that names or lists an item, for a caller that this does not name, as it\nanswers an identifier it does not know.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_ITEM_REACH`], so every other frame is byte for byte what a worker built\nbefore the item kind reads.",
+          "description": "Whether an owner device may see and dismiss links. The daemon checks the device\nrecord and the selected link capability. File items use `file_items_readable`.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_ITEM_REACH`], so every other frame is byte for byte what a worker built\nbefore the item kind reads.",
           "type": "boolean"
         },
         "lease": {
@@ -19198,7 +19198,7 @@
           "description": "The history scope of the grant the host decided this read under.\n\nSection 10 narrows a grant's history in one place, the shared host-side filter, and the\nworker applies that filter to what it retains: an agent's semantic history, an approval's\nrecord and the session's questions. The worker holds no grants, so the scope travels with\nthe read. It is absent for a caller acting under no grant. Absence never widens what a\ncaller reads: a worker serves retained history without a scope only to a caller it can see\nis the local owner, and refuses anybody else.\n\nIt is absent from the wire when it is absent, so a read without one is byte for byte what a\nworker built before scopes travelled reads. A daemon sends one, and a question read with\none, to every worker, because every worker of a level this release retains states\n[`FORWARDED_HISTORY_SCOPE`] and [`FORWARDED_QUESTION_SCOPE`]; a daemon of level 0.74 or\nearlier sent one only to a worker that stated the first, and a question read with one only\nto a worker that stated both."
         },
         "items_readable": {
-          "description": "Whether the caller may be shown a quiet item, as [`ForwardedMutation::items_readable`] says\nof a mutation: a read that lists or names an item, or replays a retained result that holds\none, shows it only when this is true.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_ITEM_REACH`].",
+          "description": "Whether the caller may see links in listings, individual reads and retained results.\nFile items use `file_items_readable`.\n\nIt is absent from the wire when it is false, and the daemon sends it only to a worker that\nstates [`FORWARDED_ITEM_REACH`].",
           "type": "boolean"
         },
         "request": {
@@ -22931,7 +22931,7 @@
       "type": "object"
     },
     "ItemForm": {
-      "description": "The form of a quiet item, as the attention feed names it.\n\nThe form decides which devices are shown the item and which words its inbox entry carries: a\nlink is shown to an owner device that declared [`QUESTION_ITEMS_CAPABILITY`], a file only to one\nthat declared [`QUESTION_ITEMS_FILE_CAPABILITY`].",
+      "description": "The form of a quiet item, as the attention feed names it.\n\nAn owner device needs [`QUESTION_ITEMS_CAPABILITY`] for a link or\n[`QUESTION_ITEMS_FILE_CAPABILITY`] for a file in its selected capabilities.",
       "oneOf": [
         {
           "const": "link",
@@ -22969,14 +22969,14 @@
         },
         {
           "additionalProperties": false,
-          "description": "A file of this computer, by the path the command made absolute.",
+          "description": "A file on this computer. The worker refuses this form in this release.",
           "properties": {
             "form": {
               "const": "file",
               "type": "string"
             },
             "path": {
-              "description": "The path. The worker opens it, and so does the control daemon when it stages the copy\nof an offer; no other part of the host does.",
+              "description": "Absolute path. The schema counts characters. The decoder limits it to 4096 UTF-8 bytes.",
               "maxLength": 4096,
               "type": "string"
             }
@@ -27658,13 +27658,13 @@
           "description": "The file's modification time when it was offered, or null where it has none."
         },
         "name": {
-          "description": "The file's own name in that directory.",
+          "description": "One file name in that directory. The decoder allows up to 255 UTF-8 bytes.",
           "maxLength": 255,
           "minLength": 1,
           "type": "string"
         },
         "parent_path": {
-          "description": "The directory that holds the file, as an absolute path.",
+          "description": "Absolute directory path. The decoder allows up to 4096 UTF-8 bytes.",
           "maxLength": 4096,
           "type": "string"
         },
@@ -35857,7 +35857,7 @@
               "type": "null"
             }
           ],
-          "description": "What a quiet item carries; null, and absent from the wire, for every other question.\n\nAbsent from the wire when null, so a question of any other kind is byte for byte what a\nreader built before the item kind reads. Within a read answer for a reader that may see an\nitem, the address stands here; in every stored record, event and retained result it is null."
+          "description": "Absent from the wire for other questions. An authorised read can include a link\naddress or a file name. Stored records, events and retained results set that field\nto null and keep the rest of the item."
         },
         "kind": {
           "$ref": "#/$defs/QuestionKind",
@@ -36280,7 +36280,7 @@
         },
         {
           "const": "item",
-          "description": "A quiet item: it asks for nothing, takes no answer and has an end of its own.\n\nIt is raised by `item.create`, never by `question.create`, and only an owner device whose\nhello offered [`QUESTION_ITEMS_CAPABILITY`] is shown one.",
+          "description": "A quiet item takes no answer. Only an owner device can see one. Links require\n[`QUESTION_ITEMS_CAPABILITY`] and files require [`QUESTION_ITEMS_FILE_CAPABILITY`]\nin the selected capabilities. Only `item.create` can raise an item.",
           "type": "string"
         }
       ]
@@ -36597,7 +36597,7 @@
       "type": "object"
     },
     "QuietItem": {
-      "description": "What a quiet item carries, as a reader is shown it.\n\nThe item is tagged by its `form`: `link` or `file`. The address of a link and the name of a file\nare null in every stored, journaled or retained form: the worker holds them in memory alone,\nand only the read of an owner device that declared the capability of the form\n([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills\nthem, for as long as the item lives. A device that declared the first alone is shown no file\nitem at all. `Debug` prints no address and no name. A file's name is at most\n[`crate::offer::OFFER_NAME_MAX_BYTES`] bytes and exactly what the cleaner makes of it, and its\nsize is within [`crate::offer::OFFER_MAX_BYTES`]: an item that breaks a bound is refused when it\nis read.",
+      "description": "What a quiet item carries, as a reader is shown it.\n\nThe `form` is `link` or `file`. Only an owner device with the corresponding capability\nselected may read the address or cleaned file name while the item is live. Stored\nrecords omit those values by setting them to null. `Debug` prints neither.\nThe decoder checks the cleaned name and the file size against the offer limits.",
       "oneOf": [
         {
           "additionalProperties": false,
@@ -36647,7 +36647,7 @@
                   "type": "null"
                 }
               ],
-              "description": "The file's cleaned name, or null where the item no longer holds it.",
+              "description": "Cleaned name, up to 120 UTF-8 bytes when present. The schema counts characters.",
               "maxLength": 120
             },
             "offer_id": {

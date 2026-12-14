@@ -435,9 +435,8 @@ export type SessionEventNotice =
 /**
  * The form of a quiet item, as the attention feed names it.
  *
- * The form decides which devices are shown the item and which words its inbox entry carries: a
- * link is shown to an owner device that declared [`QUESTION_ITEMS_CAPABILITY`], a file only to one
- * that declared [`QUESTION_ITEMS_FILE_CAPABILITY`].
+ * An owner device needs [`QUESTION_ITEMS_CAPABILITY`] for a link or
+ * [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file in its selected capabilities.
  */
 export type ItemForm = 'link' | 'file'
 /**
@@ -1922,15 +1921,10 @@ export type ActionProvenance =
 /**
  * What a quiet item carries, as a reader is shown it.
  *
- * The item is tagged by its `form`: `link` or `file`. The address of a link and the name of a file
- * are null in every stored, journaled or retained form: the worker holds them in memory alone,
- * and only the read of an owner device that declared the capability of the form
- * ([`QUESTION_ITEMS_CAPABILITY`] for a link, [`QUESTION_ITEMS_FILE_CAPABILITY`] for a file) fills
- * them, for as long as the item lives. A device that declared the first alone is shown no file
- * item at all. `Debug` prints no address and no name. A file's name is at most
- * [`crate::offer::OFFER_NAME_MAX_BYTES`] bytes and exactly what the cleaner makes of it, and its
- * size is within [`crate::offer::OFFER_MAX_BYTES`]: an item that breaks a bound is refused when it
- * is read.
+ * The `form` is `link` or `file`. Only an owner device with the corresponding capability
+ * selected may read the address or cleaned file name while the item is live. Stored
+ * records omit those values by setting them to null. `Debug` prints neither.
+ * The decoder checks the cleaned name and the file size against the offer limits.
  */
 export type QuietItem =
   | {
@@ -1947,7 +1941,7 @@ export type QuietItem =
       byte_len: string
       form: 'file'
       /**
-       * The file's cleaned name, or null where the item no longer holds it.
+       * Cleaned name, up to 120 UTF-8 bytes when present. The schema counts characters.
        */
       name: string | null
       /**
@@ -1974,8 +1968,7 @@ export type ItemInput =
   | {
       form: 'file'
       /**
-       * The path. The worker opens it, and so does the control daemon when it stages the copy
-       * of an offer; no other part of the host does.
+       * Absolute path. The schema counts characters. The decoder limits it to 4096 UTF-8 bytes.
        */
       path: string
     }
@@ -11692,8 +11685,8 @@ export interface ForwardedMutation {
   accepted_deadline_boot_ms: string
   actor: ActorEnvelope1
   /**
-   * Whether the caller may be shown a file item: an owner device whose hello offered the
-   * capability of the file form, which a device that offered only the link form never does.
+   * Whether the caller is an owner device with the file capability selected.
+   * The link capability alone does not qualify.
    *
    * It is absent from the wire when it is false, and the daemon sends it only to a worker that
    * states [`FORWARDED_OFFER`], so every other frame is byte for byte what a worker built
@@ -11731,12 +11724,8 @@ export interface ForwardedMutation {
    */
   history?: HistoryScope | null
   /**
-   * Whether the caller may be shown a quiet item, and may dismiss one.
-   *
-   * True only for an owner device whose hello offered the capability of the item kind: the
-   * daemon decides it from the device's present record and its connection's selection. A worker
-   * answers every path that names or lists an item, for a caller that this does not name, as it
-   * answers an identifier it does not know.
+   * Whether an owner device may see and dismiss links. The daemon checks the device
+   * record and the selected link capability. File items use `file_items_readable`.
    *
    * It is absent from the wire when it is false, and the daemon sends it only to a worker that
    * states [`FORWARDED_ITEM_REACH`], so every other frame is byte for byte what a worker built
@@ -11988,9 +11977,8 @@ export interface ForwardedRequest {
    */
   history?: HistoryScope | null
   /**
-   * Whether the caller may be shown a quiet item, as [`ForwardedMutation::items_readable`] says
-   * of a mutation: a read that lists or names an item, or replays a retained result that holds
-   * one, shows it only when this is true.
+   * Whether the caller may see links in listings, individual reads and retained results.
+   * File items use `file_items_readable`.
    *
    * It is absent from the wire when it is false, and the daemon sends it only to a worker that
    * states [`FORWARDED_ITEM_REACH`].
@@ -12506,11 +12494,11 @@ export interface OfferSourceAnswer {
    */
   modified_ms: TimestampMs | null
   /**
-   * The file's own name in that directory.
+   * One file name in that directory. The decoder allows up to 255 UTF-8 bytes.
    */
   name: string
   /**
-   * The directory that holds the file, as an absolute path.
+   * Absolute directory path. The decoder allows up to 4096 UTF-8 bytes.
    */
   parent_path: string
   /**
@@ -21930,8 +21918,7 @@ export interface ItemCreateParams {
     | {
         form: 'file'
         /**
-         * The path. The worker opens it, and so does the control daemon when it stages the copy
-         * of an offer; no other part of the host does.
+         * Absolute path. The schema counts characters. The decoder limits it to 4096 UTF-8 bytes.
          */
         path: string
       }
@@ -21982,11 +21969,9 @@ export interface Question {
    */
   expires_at_ms: string
   /**
-   * What a quiet item carries; null, and absent from the wire, for every other question.
-   *
-   * Absent from the wire when null, so a question of any other kind is byte for byte what a
-   * reader built before the item kind reads. Within a read answer for a reader that may see an
-   * item, the address stands here; in every stored record, event and retained result it is null.
+   * Absent from the wire for other questions. An authorised read can include a link
+   * address or a file name. Stored records, events and retained results set that field
+   * to null and keep the rest of the item.
    */
   item?: QuietItem | null
   /**
@@ -29878,11 +29863,9 @@ export interface Question1 {
    */
   expires_at_ms: string
   /**
-   * What a quiet item carries; null, and absent from the wire, for every other question.
-   *
-   * Absent from the wire when null, so a question of any other kind is byte for byte what a
-   * reader built before the item kind reads. Within a read answer for a reader that may see an
-   * item, the address stands here; in every stored record, event and retained result it is null.
+   * Absent from the wire for other questions. An authorised read can include a link
+   * address or a file name. Stored records, events and retained results set that field
+   * to null and keep the rest of the item.
    */
   item?: QuietItem | null
   /**
@@ -30087,11 +30070,9 @@ export interface Question2 {
    */
   expires_at_ms: string
   /**
-   * What a quiet item carries; null, and absent from the wire, for every other question.
-   *
-   * Absent from the wire when null, so a question of any other kind is byte for byte what a
-   * reader built before the item kind reads. Within a read answer for a reader that may see an
-   * item, the address stands here; in every stored record, event and retained result it is null.
+   * Absent from the wire for other questions. An authorised read can include a link
+   * address or a file name. Stored records, events and retained results set that field
+   * to null and keep the rest of the item.
    */
   item?: QuietItem | null
   /**
@@ -30175,11 +30156,9 @@ export interface Question3 {
    */
   expires_at_ms: string
   /**
-   * What a quiet item carries; null, and absent from the wire, for every other question.
-   *
-   * Absent from the wire when null, so a question of any other kind is byte for byte what a
-   * reader built before the item kind reads. Within a read answer for a reader that may see an
-   * item, the address stands here; in every stored record, event and retained result it is null.
+   * Absent from the wire for other questions. An authorised read can include a link
+   * address or a file name. Stored records, events and retained results set that field
+   * to null and keep the rest of the item.
    */
   item?: QuietItem | null
   /**
@@ -30247,11 +30226,9 @@ export interface Question4 {
    */
   expires_at_ms: string
   /**
-   * What a quiet item carries; null, and absent from the wire, for every other question.
-   *
-   * Absent from the wire when null, so a question of any other kind is byte for byte what a
-   * reader built before the item kind reads. Within a read answer for a reader that may see an
-   * item, the address stands here; in every stored record, event and retained result it is null.
+   * Absent from the wire for other questions. An authorised read can include a link
+   * address or a file name. Stored records, events and retained results set that field
+   * to null and keep the rest of the item.
    */
   item?: QuietItem | null
   /**
