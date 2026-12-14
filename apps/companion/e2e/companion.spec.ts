@@ -532,7 +532,7 @@ test.describe('the terminal place note on a phone', () => {
       await page.goto(`/harness.html?surface=ios&session=${SESSION_MAIN}`)
       await page.getByRole('tab', { name: 'Terminal' }).click()
       await expect(page.getByTestId('mobile-terminal-line').first()).toContainText('$ cargo')
-      // Collapsed, the note is the one thin line under the terminal; expanded, the tray holds all of it.
+      // The status line gives the viewport explanation priority here. The tray shows the restore note.
       const slot = page.locator('.ms-thin')
       await expect(slot).toBeAttached()
       // Empty, the slot is still in the accessibility tree, so its words are announced when they come.
