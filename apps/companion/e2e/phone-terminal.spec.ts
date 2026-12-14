@@ -138,6 +138,9 @@ test.describe('the viewport notice in the terminal tray', () => {
       test(`shows the reason after ${action} at ${screen.name}`, async ({ page, browserName }) => {
         const surface = browserName === 'webkit' ? 'ios' : 'android'
         await page.emulateMedia({ reducedMotion: action === 'Enter' ? 'reduce' : 'no-preference' })
+        await page.addInitScript((mode: 'dark' | 'light') => {
+          window.kalareachSettings = { colour_mode: mode }
+        }, browserName === 'webkit' ? 'dark' : 'light')
         await withSystemTextScale(page, scale)
         await page.setViewportSize({ width: screen.width, height: screen.height })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
@@ -161,9 +164,13 @@ test.describe('the viewport notice in the terminal tray', () => {
           const last = lines.at(-1)
           if (!first || !last) throw new Error('Missing notice text')
           const box = tray.getBoundingClientRect()
-          const top = Math.max(0, grip.getBoundingClientRect().bottom)
+          const handle = grip.getBoundingClientRect()
+          const top = Math.max(0, handle.bottom)
+          const mode = node.previousElementSibling?.getBoundingClientRect()
+          if (!mode) throw new Error('Missing terminal mode')
           const bottom = Math.min(window.innerHeight, box.bottom - tray.clientTop)
           return {
+            noFragments: handle.top <= box.top + tray.clientTop + 0.5 && (mode.bottom <= top + 0.5 || mode.top >= top - 0.5),
             first: first.top >= top - 0.5 && first.bottom <= bottom + 0.5,
             last: last.top >= top - 0.5 && last.bottom <= bottom + 0.5,
             across: lines.every((line) => line.left >= Math.max(0, box.left) - 0.5 && line.right <= Math.min(innerWidth, box.right) + 0.5),
@@ -174,6 +181,12 @@ test.describe('the viewport notice in the terminal tray', () => {
         await page.screenshot({ path: screenshotPath(`viewport-${surface}-${String(screen.width)}-${action}`) })
         expect(opening.first, JSON.stringify(opening)).toBe(true)
         expect(opening.across).toBe(true)
+        expect(opening.noFragments, JSON.stringify(opening)).toBe(true)
+        if (action === 'Enter') {
+          await expect(whole).toBeFocused()
+          await expect(whole).toHaveCSS('outline-style', 'solid')
+          expect(await whole.evaluate((node) => node.getClientRects().length)).toBe(1)
+        }
         if (!opening.last) {
           if (action === 'Enter') await page.keyboard.press('End')
           else {

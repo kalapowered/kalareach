@@ -344,11 +344,11 @@ export function MobileSession({
     const words = sentenceRef.current
     const tray = document.getElementById(trayId)
     if (words === null || tray === null) return
-    const padding = Number.parseFloat(getComputedStyle(tray).paddingTop) || 0
+    const gap = Number.parseFloat(getComputedStyle(words).marginBlockStart) || 0
     // The sticky grip covers the top of the scroll area. Keep the first line below it.
     const grip = tray.querySelector('.ms-tray-grab')
     const top = Math.max(tray.getBoundingClientRect().top + tray.clientTop, grip?.getBoundingClientRect().bottom ?? 0)
-    tray.scrollTop += words.getBoundingClientRect().top - (top + padding)
+    tray.scrollTop += words.getBoundingClientRect().top - (top + gap)
     // Keyboard activation moves the reading position into the tray. A tap leaves the program field alone.
     if (document.activeElement === opener) words.focus({ preventScroll: true })
   }, [trayId])
