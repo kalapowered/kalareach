@@ -125,10 +125,6 @@ pub const NARROWER: &[Narrower] = &[
                                     "461099d4541b7046a4296c37ffb7182d924b335872632dd4e6e3c1f5efba2dc5",
                                     "Takes the target from the prompt's own parameters (`typed.target`) and passes it to `WorkerLinks::mutate`; a prompt that names a draft goes through `WorkerLinks::mutate` too when this device is paired with a host, and when it is paired with none the parameters go to `send_draft_prompt`, which builds its target from the parameters' instance and binding revision; the envelope names what the parameters name.",
                                 ),
-                                (
-                                    "a2a5c3761dfcd6d3d288e45fad5c3bb653f85a87b5f35466f91c2bad77c2558f",
-                                    "As the text before it, and the host in use is read with `paired_context()?`, which fails where the host in use is not known: the command ends there and builds no request. The target is taken from the parameters as before, so the envelope names what the parameters name.",
-                                ),
                             ],
                         },
                         Item {
