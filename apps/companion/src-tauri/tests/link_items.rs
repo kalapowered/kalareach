@@ -297,6 +297,31 @@ async fn an_item_whose_address_changed_opens_nothing() {
     assert!(opened_so_far(&opened).is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_that_becomes_a_file_at_the_same_revision_never_reaches_the_opener() {
+    use kr_protocol::ids::OfferId;
+    use kr_protocol::scalars::U64;
+
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let opened = opener(&page, HandOff::Refused);
+    let mut listed = item(&worker, 2, QuestionState::Pending, ADDRESS);
+    let (mut link, view) = first_view(&mut worker, &page, 2, listed.clone()).await;
+    assert_eq!(view["outcome"], "facts", "{view}");
+    assert_eq!(view["facts"]["drawn"], DRAWN);
+
+    listed.item = Nullable::some(QuietItem::File {
+        offer_id: OfferId::new(Uuid::from_bytes([5; 16])),
+        name: Nullable::some("report.pdf".to_owned()),
+        byte_len: U64::new(10),
+    });
+    let told = pressed(&page, &worker, &mut link, 2, DRAWN, listed).await;
+    assert_eq!(told["outcome"], "refused", "{told}");
+    assert_eq!(told["refusal"]["kind"], "changed", "{told}");
+    assert!(opened_so_far(&opened).is_empty(), "the opener was called");
+    assert!(link.quiet_for(Duration::from_millis(300)).await);
+}
+
 /// An item whose revision moved since the person was shown it opens nothing, though its address is
 /// the same.
 #[tokio::test(flavor = "multi_thread")]
