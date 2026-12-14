@@ -1894,6 +1894,8 @@ struct Hosted {
     _apart: Option<ApartWorker>,
     _serving: Option<kr_ipc::testing::Serving>,
     _closing: kr_worker::testing::ClosedOnDrop,
+    // A worker may outlive the handle that created the daemon.
+    listeners: Arc<tokio::task::JoinSet<kr_controller::Result<()>>>,
     controller: Arc<Controller>,
     client_endpoint: kr_ipc::paths::Endpoint,
     endpoint: kr_ipc::paths::Endpoint,
@@ -1903,10 +1905,44 @@ struct Hosted {
     runtime: Arc<SessionRuntime>,
     service: Arc<WorkerService>,
     // Declared last: the directory is removed after every field above has let go of its files.
-    _temp: Arc<kr_ipc::testing::TempHost>,
+    temp: Arc<kr_ipc::testing::TempHost>,
 }
 
 impl Hosted {
+    /// Stop the listeners while the last worker and the test executor are still available.
+    /// The daemon holds its databases open until its last task releases it.
+    async fn finish(mut self) {
+        let temp = Arc::clone(&self.temp);
+        let root = temp.root().to_owned();
+        let daemon = Arc::downgrade(&self.controller);
+        let worker = Arc::downgrade(&self.service);
+        tokio::time::timeout(
+            kr_controller::testing::ENVIRONMENT_HANDOVER_DEADLINE,
+            async {
+                let listeners =
+                    Arc::get_mut(&mut self.listeners).expect("the last worker owns both listeners");
+                listeners.abort_all();
+                while let Some(result) = listeners.join_next().await {
+                    match result {
+                        Err(error) if error.is_cancelled() => {}
+                        other => other.expect("listener task").expect("listener"),
+                    }
+                }
+                drop(self);
+                while daemon.strong_count() > 0 || worker.strong_count() > 0 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            },
+        )
+        .await
+        .expect("the daemon and worker released their services");
+        drop(temp);
+        assert!(
+            !root.try_exists().expect("checks the test directory"),
+            "the test host directory remains"
+        );
+    }
+
     /// The worker's service, for a test that stops one of its tasks or holds a lock one of them
     /// wants.
     ///
@@ -1930,6 +1966,7 @@ impl Hosted {
 struct HostedDaemon {
     environment: kr_ipc::paths::EnvironmentPaths,
     environment_id: EnvironmentId,
+    listeners: Arc<tokio::task::JoinSet<kr_controller::Result<()>>>,
     controller: Arc<Controller>,
     client_endpoint: kr_ipc::paths::Endpoint,
     rendezvous_endpoint: kr_ipc::paths::Endpoint,
@@ -1977,15 +2014,17 @@ async fn hosted_daemon() -> HostedDaemon {
     // them for these daemons.
     controller.hold_the_pass_asks_for_tests(true);
     let client_endpoint = environment.controller_endpoint().expect("an endpoint");
-    tokio::spawn(
+    let mut listeners = tokio::task::JoinSet::new();
+    listeners.spawn(
         Arc::clone(&controller)
             .serve_clients(Listener::bind(&client_endpoint).expect("binds the client endpoint")),
     );
     let rendezvous_endpoint = environment.rendezvous_endpoint().expect("an endpoint");
-    tokio::spawn(Arc::clone(&controller).serve_rendezvous(
+    listeners.spawn(Arc::clone(&controller).serve_rendezvous(
         Listener::bind(&rendezvous_endpoint).expect("binds the rendezvous endpoint"),
     ));
     HostedDaemon {
+        listeners: Arc::new(listeners),
         temp,
         environment,
         environment_id,
@@ -2219,7 +2258,8 @@ async fn add_worker(daemon: &HostedDaemon, apart: bool) -> Hosted {
         _apart: apart_worker,
         _serving: serving,
         _closing: kr_worker::testing::ClosedOnDrop::of(&runtime),
-        _temp: Arc::clone(&daemon.temp),
+        listeners: Arc::clone(&daemon.listeners),
+        temp: Arc::clone(&daemon.temp),
         controller: Arc::clone(&daemon.controller),
         client_endpoint,
         endpoint,
@@ -3154,6 +3194,18 @@ async fn a_page_refused_while_the_worker_is_inside_its_dispatch_boundary_is_aske
     assert_eq!(reported.omitted_actions.get(), 0);
 }
 
+/// The worker counts refusals from both the announcement and the periodic evidence
+/// collector. The collector can start its own retries as soon as the announcement ends,
+/// before the test reads the count. Keep it at the start of a pass until the test is done.
+async fn pause_evidence_collection(controller: &Controller) -> tokio::sync::oneshot::Sender<()> {
+    let (arrived, resume) = controller.stop_before_an_evidence_pass_for_tests();
+    tokio::time::timeout(HOLD_DEADLINE, arrived)
+        .await
+        .expect("the evidence pass starts in time")
+        .expect("the evidence pass reaches the stop");
+    resume
+}
+
 /// KR-REQ-09.13: a worker that refuses every page of a fence's evidence is asked for the first of
 /// them a bounded number of times, and what it still owes is reported as pending, not waited for.
 ///
@@ -3168,6 +3220,7 @@ async fn a_worker_that_refuses_every_page_is_asked_a_bounded_number_of_times_and
     let device = actor("device:phone");
     let affected = seed_a_fence_across_pages(&hosted, &device);
 
+    let resume = pause_evidence_collection(&hosted.controller).await;
     let stopped = stopped_after_the_acknowledgement(&hosted.controller).await;
     let refused = hosted.service.refusals_for_the_boundary();
     let boundary = HeldBoundary::take(&hosted).await;
@@ -3209,6 +3262,8 @@ async fn a_worker_that_refuses_every_page_is_asked_a_bounded_number_of_times_and
     .await;
     let reported = worker_report(&later, hosted.session_id);
     assert_eq!(reported.rejected_actions.len(), affected);
+    resume.send(()).expect("the collector is still waiting");
+    hosted.finish().await;
 }
 
 /// KR-REQ-09.13: a page the worker refuses for now uses none of the pages an announcement may
@@ -3468,7 +3523,9 @@ async fn the_asking_again_of_an_announcement_is_bounded_for_all_the_workers_it_c
             .sum::<usize>()
     };
 
+    let resume = pause_evidence_collection(&daemon.controller).await;
     let stopped = stopped_after_both_acknowledgements(&daemon.controller).await;
+    let before = daemon.controller.announcements_sent_for_tests().len();
     let refused = refusals(&hosts);
     let mut boundaries = Vec::new();
     for hosted in &hosts {
@@ -3488,6 +3545,16 @@ async fn the_asking_again_of_an_announcement_is_bounded_for_all_the_workers_it_c
         12,
         "ten retries and the first ask of the first worker, and the one ask of the second"
     );
+    let sent = daemon.controller.announcements_sent_for_tests();
+    let pages = &sent[before..];
+    assert_eq!(pages.len(), 12);
+    assert!(pages.iter().all(|page| page.evidence_from > 0));
+    assert!(
+        pages[..11]
+            .iter()
+            .all(|page| page.session_id == pages[0].session_id)
+    );
+    assert_ne!(pages[11].session_id, pages[0].session_id);
     assert!(barrier.holds(), "{barrier:?}");
     for hosted in &hosts {
         assert!(
@@ -3501,6 +3568,12 @@ async fn the_asking_again_of_an_announcement_is_bounded_for_all_the_workers_it_c
     for boundary in boundaries {
         boundary.release().await;
     }
+    resume.send(()).expect("the collector is still waiting");
+    until_the_names_are_collected(&hosts[0]).await;
+    drop(daemon);
+    let [first, last] = hosts;
+    drop(first);
+    last.finish().await;
 }
 
 /// A worker whose fence named more than one acknowledgement carries, a revocation the daemon has
@@ -3675,6 +3748,8 @@ async fn the_names_a_busy_worker_still_owed_are_collected_without_another_announ
         announced,
         "the names were asked for apart from an announcement"
     );
+    drop(left.client);
+    left.hosted.finish().await;
 }
 
 /// KR-REQ-09.13: a repeat of a revocation, with its action identifier, is answered with the names
@@ -4163,7 +4238,7 @@ fn a_share_of_typists(hosted: &Hosted, first: u8, delegated: u32) -> kr_protocol
             || Ok(()),
         )
         .expect("the root is written");
-    let registry = rusqlite::Connection::open(hosted._temp.environment().registry_database())
+    let registry = rusqlite::Connection::open(hosted.temp.environment().registry_database())
         .expect("the registry opens");
     registry
         .execute_batch("BEGIN")
