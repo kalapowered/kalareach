@@ -2193,7 +2193,8 @@ const PLAIN = 'Plain words that hold no link, there to give the page room above 
 /** A short link at the start of a line and one at the end of a line, each beside the pane's edge, and a link on a conversation's last line. */
 const EDGES = [
   ['at the start of a line', 'https://example.org/at-start', ['[1](https://example.org/at-start) then plain words after the link at the start of the line.']],
-  ['at the end of a line', 'https://example.org/at-end', ['Plain words before the link at the end of the line, [2](https://example.org/at-end)']]
+  // Keep words on the link's line at both text sizes. A line with just the link has no spaces to justify.
+  ['at the end of a line', 'https://example.org/at-end', ['See link [2](https://example.org/at-end)']]
 ] as const
 /** A link in the middle of a line whose label does not wrap at the largest text size, so that the area is one line's. */
 const AREA_MIDDLE = ['Some words before [mid link](https://example.org/middle) and words that follow it to the end of the line.']
