@@ -506,12 +506,12 @@ impl Rig {
         let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
         common::produced(&runtime, b"kr-ready.").await;
         let mut rig = Self {
-            _temp: temp,
             _kept: kept,
             received,
             go,
             _writers: WaitForLaneWriters(Arc::clone(&service)),
-            _shutdown: shutdown::Shutdown::new(&runtime, Some(serving)),
+            _shutdown: shutdown::Shutdown::new(&temp, &runtime, Some(serving)),
+            _temp: temp,
             service,
             runtime,
             session_id,

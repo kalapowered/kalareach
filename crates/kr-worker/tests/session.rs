@@ -23,9 +23,12 @@ mod shutdown;
 
 use common::{carries, produced};
 
-fn close_on_exit(runtime: &std::sync::Arc<SessionRuntime>) -> Option<shutdown::Shutdown> {
+fn close_on_exit(
+    host: &kr_ipc::testing::TempHost,
+    runtime: &std::sync::Arc<SessionRuntime>,
+) -> Option<shutdown::Shutdown> {
     // Windows owns the shell through its job.
-    cfg!(unix).then(|| shutdown::Shutdown::new(runtime, None))
+    cfg!(unix).then(|| shutdown::Shutdown::new(host, runtime, None))
 }
 
 /// How long a wait for something to appear is given.
@@ -792,7 +795,7 @@ async fn a_slow_attachment_is_resynchronised_and_the_others_keep_receiving() {
     )
     .expect("starts");
     let runtime = std::sync::Arc::new(runtime);
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
     // The quick subscriber drains; the slow one is left alone until afterwards.
     let seen = collect(&mut quick, b"kr-bulk-end").await;
     assert!(
@@ -879,7 +882,7 @@ async fn detaching_mid_paste_publishes_the_fence_and_closes_the_paste() {
     let host = kr_ipc::testing::TempHost::create();
     let config = configuration(&host, "exec cat");
     let (runtime, attachment_id, epoch) = mid_paste(&host, config).await;
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
 
     {
         let mut session = runtime.session();
@@ -1047,7 +1050,7 @@ async fn input_beyond_the_session_budget_is_refused_rather_than_acknowledged() {
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
 
     // The protocol's own frame limit, written again and again by a lease holder that is within its
     // rights on every single frame. The lines are what make the terminal stop taking them: a line
@@ -1181,7 +1184,7 @@ async fn takeover_mid_paste(one_frame: bool) {
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
     // Nothing is written until the application has set those modes. Bracketed paste is the
     // application's own, read from the canonical grid rather than asserted here, because that is
     // where the framer reads it from in production.
@@ -1361,7 +1364,7 @@ async fn a_takeover_publishes_the_fence_before_it_counts_what_the_old_lease_left
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
 
     // More than the terminal of an application that never reads will take, so the writer is still
     // holding some of it when the lease changes.
@@ -1465,7 +1468,7 @@ async fn a_geometry_the_session_budget_cannot_admit_is_refused_before_anything_m
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1510,7 +1513,7 @@ async fn a_takeover_reports_exactly_the_bytes_the_application_never_received() {
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
     // Nothing in this test's own markers is an `a`, because `a` is what the counting is about.
     let ready = retained_within(&runtime, b"kr-up", LIVENESS_DEADLINE).await;
     assert!(
@@ -1653,7 +1656,7 @@ async fn a_succession_the_budget_refuses_leaves_the_size_unowned_rather_than_wit
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1738,7 +1741,7 @@ async fn a_withdrawn_claim_the_budget_refuses_leaves_the_size_unowned_rather_tha
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1807,7 +1810,7 @@ async fn input_for_a_terminal_that_has_gone_is_refused_rather_than_acknowledged(
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
 }
 
 /// An attachment that never declared what terminal it is, which is what `--no-probe` chooses.
@@ -1889,7 +1892,7 @@ async fn a_controller_whose_keys_cannot_be_established_is_refused_the_keys() {
         )
         .expect("starts"),
     );
-    let _closing = close_on_exit(&runtime);
+    let _closing = close_on_exit(&host, &runtime);
 }
 
 /// Returns the number a marker line carries, from bytes an attachment received.
