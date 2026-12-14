@@ -193,11 +193,7 @@ impl LocalGate {
                 boot_deadline_ms,
                 utc_deadline_ms,
             } => {
-                // The machine's continuous clock is read first and the wall clock after it, so a
-                // pause between the two readings shortens the time laid over the first and never
-                // lengthens it.
-                let boot_now = self.clock.boot_elapsed_ms();
-                if boot_now >= boot_deadline_ms {
+                if self.clock.boot_elapsed_ms() >= boot_deadline_ms {
                     return Err(Refused::Ended);
                 }
                 // The worker decides no copy that carries a UTC deadline when it maps no usable
@@ -206,8 +202,9 @@ impl LocalGate {
                 if self.time.check_utc_deadline(utc_deadline_ms) != UtcDeadline::Ahead {
                     return Err(Refused::Ended);
                 }
-                // The UTC remainder laid over the continuous clock as read above. Whichever end is
-                // earlier decides how long the work this allows may run.
+                // Start the conversion after the floor lookup. Reading boot time before UTC
+                // keeps a pause between the two samples from extending the lease.
+                let boot_now = self.clock.boot_elapsed_ms();
                 let remaining = utc_deadline_ms.saturating_sub(self.time.settled_utc_ms());
                 let end = boot_deadline_ms.min(boot_now.saturating_add(remaining));
                 // The pathname check can block while the lease expires or the daemon
