@@ -156,6 +156,8 @@ impl SessionStanding {
 /// One change of an opened session's standing, as the page receives it.
 #[derive(Clone, Debug, Serialize)]
 pub struct StandingEvent {
+    /// The order of this publication within this opening, starting at one.
+    pub session_revision: u64,
     /// The session.
     pub session_id: String,
     /// The opening it belongs to. The page applies it only when this is the opening it holds.
@@ -1618,9 +1620,10 @@ impl PairedLinks {
             .filter(|held| held.opening == opening && !is_over(&held.standing))
         {
             Some(held) => {
-                held.shortcuts.set(standing.accepts_shortcuts(), false);
+                let session_revision = held.shortcuts.set(standing.accepts_shortcuts(), false);
                 held.standing = standing.clone();
                 emit(StandingEvent {
+                    session_revision,
                     session_id: session_id.to_string(),
                     opening: opening.to_owned(),
                     standing,
@@ -1653,9 +1656,10 @@ impl PairedLinks {
                     .is_some_and(|held| Arc::ptr_eq(held, link))
         }) {
             Some(held) => {
-                held.shortcuts.set(standing.accepts_shortcuts(), false);
+                let session_revision = held.shortcuts.set(standing.accepts_shortcuts(), false);
                 held.standing = standing.clone();
                 emit(StandingEvent {
+                    session_revision,
                     session_id: session_id.to_string(),
                     opening: opening.to_owned(),
                     standing,
@@ -1685,12 +1689,13 @@ impl PairedLinks {
         {
             Some(held) => {
                 let old = held.link.replace(Arc::clone(fresh));
-                held.shortcuts.set(standing.accepts_shortcuts(), true);
+                let session_revision = held.shortcuts.set(standing.accepts_shortcuts(), true);
                 held.standing = standing.clone();
                 if let Some(old) = old {
                     old.session.close();
                 }
                 emit(StandingEvent {
+                    session_revision,
                     session_id: session_id.to_string(),
                     opening: opening.to_owned(),
                     standing,
@@ -2111,7 +2116,15 @@ pub(crate) mod tests {
 
     #[cfg(feature = "testing")]
     pub(crate) fn reconnect(links: &PairedLinks, env: EnvironmentId, session: SessionId) {
-        let emit: Emitter = Arc::new(|_| {});
+        let original = links
+            .lock()
+            .opened
+            .get(&session)
+            .unwrap()
+            .shortcuts
+            .revision();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let emit: Emitter = Arc::new(move |event| tx.send(event.session_revision).unwrap());
         assert!(links.tell_standing(
             &emit,
             session,
@@ -2128,6 +2141,8 @@ pub(crate) mod tests {
             &setup_worker(env, session, None),
             live_screen(),
         ));
+        assert_eq!(rx.try_recv().unwrap(), original + 1);
+        assert_eq!(rx.try_recv().unwrap(), original + 2);
     }
 
     #[tokio::test]

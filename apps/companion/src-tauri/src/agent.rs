@@ -516,11 +516,11 @@ impl WorkerLinks {
         opening: Option<&str>,
     ) -> Result<(
         kr_client::LaunchSurfaceRead,
-        Option<kr_protocol::scalars::Uuid>,
+        Option<crate::launch::ContactQuote>,
     )> {
         let link = self.link(state, session_id, opening).await?;
         let contact = if link.capabilities.is_some() {
-            Some(kr_protocol::scalars::Uuid::NIL)
+            Some(crate::launch::ContactQuote::LOCAL)
         } else {
             opening
                 .and_then(|token| {
@@ -531,7 +531,7 @@ impl WorkerLinks {
                         state.contact_owner().shortcuts(),
                     )
                 })
-                .and_then(|contact| contact.during(|id| id))
+                .and_then(|contact| contact.quote())
         };
         let answer = match link.states(kr_protocol::local::SHELL_LAUNCH_SURFACE_READ) {
             Some(false) => return Ok((kr_client::LaunchSurfaceRead::NotServed, None)),

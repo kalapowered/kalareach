@@ -104,19 +104,21 @@ struct Requested {
 }
 
 struct Changes {
+    paused: tokio::sync::watch::Receiver<()>,
     control: Arc<tokio::sync::Notify>,
     contact: Option<crate::launch::contact::Contact>,
 }
 
 impl Changes {
     async fn wait(&mut self) {
-        if let Some(contact) = &mut self.contact {
-            tokio::select! {
-                () = self.control.notified() => {},
-                () = contact.changed() => {},
-            }
-        } else {
-            self.control.notified().await;
+        tokio::select! {
+            _ = self.paused.changed() => {},
+            () = self.control.notified() => {},
+            () = async {
+                if let Some(contact)=&mut self.contact {
+                    contact.changed().await;
+                }
+            }, if self.contact.is_some() => {},
         }
     }
 }
@@ -124,6 +126,7 @@ impl Changes {
 impl Requested {
     fn changes(&self) -> Changes {
         Changes {
+            paused: crate::launch::pauses(),
             control: Arc::clone(&self.changed),
             contact: self
                 .contact
@@ -426,15 +429,13 @@ impl TerminalViews {
         }
     }
 
-    pub(crate) fn contact(&self, view: &str) -> Option<kr_protocol::scalars::Uuid> {
+    pub(crate) fn contact(&self, view: &str) -> Option<crate::launch::ContactQuote> {
         let entry = self.entry(view.parse().ok()?)?;
         let requested = entry.requested();
-        requested
-            .contact
-            .as_ref()
-            .map_or(Some(kr_protocol::scalars::Uuid::NIL), |contact| {
-                contact.during(|current| current)
-            })
+        requested.contact.as_ref().map_or(
+            Some(crate::launch::ContactQuote::LOCAL),
+            crate::launch::contact::Contact::quote,
+        )
     }
 
     pub(crate) fn cancel_shortcut(&self, view: &str, through: u64) {

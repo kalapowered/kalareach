@@ -80,6 +80,13 @@ pub(crate) fn contact_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Optio
 
 // The native view can dequeue a launch before the page receives a pause event.
 // A generation can only veto a shortcut. It never goes to the host.
+static PAUSED: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub(crate) fn pauses() -> tokio::sync::watch::Receiver<()> {
+    PAUSED.subscribe()
+}
+
 static FOREGROUND: AtomicU32 = AtomicU32::new(0);
 
 static WRITING: std::sync::RwLock<()> = std::sync::RwLock::new(());
@@ -106,8 +113,11 @@ fn advance_foreground() -> u32 {
 }
 
 #[cfg(any(mobile, feature = "testing"))]
-fn advance_while_idle(_idle: std::sync::RwLockWriteGuard<'_, ()>) -> u32 {
-    FOREGROUND.fetch_add(1, Ordering::SeqCst).wrapping_add(1)
+fn advance_while_idle(idle: std::sync::RwLockWriteGuard<'_, ()>) -> u32 {
+    let next = FOREGROUND.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    drop(idle);
+    PAUSED.send_replace(());
+    next
 }
 
 #[cfg(all(test, feature = "testing"))]
@@ -135,18 +145,38 @@ pub(crate) fn pause_shortcuts(app: &tauri::AppHandle) {
     let _ = app.emit("kr://shortcut-paused", next);
 }
 
+/// The two native publications current when the view began reading an offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct ContactQuote {
+    pub(crate) contact: Uuid,
+    pub(crate) host_revision: u64,
+    pub(crate) session_revision: u64,
+}
+
+impl ContactQuote {
+    pub(crate) const LOCAL: Self = Self {
+        contact: Uuid::NIL,
+        host_revision: 0,
+        session_revision: 0,
+    };
+}
+
 #[derive(Serialize)]
 pub(crate) struct PaletteRead {
     #[serde(skip_serializing_if = "Option::is_none")]
     foreground: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    contact: Option<Uuid>,
+    #[serde(flatten)]
+    contact: Option<ContactQuote>,
     #[serde(flatten)]
     answer: LaunchSurfaceAnswer,
 }
 
 impl PaletteRead {
-    pub(crate) fn new(answer: LaunchSurfaceAnswer, generation: u32, contact: Option<Uuid>) -> Self {
+    pub(crate) fn new(
+        answer: LaunchSurfaceAnswer,
+        generation: u32,
+        contact: Option<ContactQuote>,
+    ) -> Self {
         let served = matches!(answer, LaunchSurfaceAnswer::Served { .. });
         Self {
             foreground: served.then_some(generation),

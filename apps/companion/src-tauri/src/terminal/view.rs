@@ -1110,7 +1110,8 @@ impl View {
                         method_version: MethodVersion::V1,
                         params,
                     };
-                    self.wire.send(&ControlFrame::Request(request)).await
+                    self.send_guarded(ControlFrame::Request(request), self.lease.shortcut())
+                        .await
                 }
                 Owed::Acquire => {
                     // Without an expected epoch, an immediate takeover: whoever holds the lease loses it,
@@ -1121,26 +1122,13 @@ impl View {
                         attachment_id: self.attachment.attachment_id,
                         expected_epoch: Nullable(self.lease.expected_epoch()),
                     };
-                    match self
-                        .mutation(
-                            request_id,
-                            Method::InputAcquire,
-                            &params,
-                            self.lease.shortcut(),
-                        )
-                        .await
-                    {
-                        Delivery::Sent => true,
-                        Delivery::Ended(cause) => return Some(self.interrupted(cause)),
-                        Delivery::Unsent { reason, end } => {
-                            self.lease.cancel_shortcut(reason);
-                            self.control_changed();
-                            if let Some(cause) = end {
-                                return Some(self.interrupted(cause));
-                            }
-                            continue;
-                        }
-                    }
+                    self.mutation(
+                        request_id,
+                        Method::InputAcquire,
+                        &params,
+                        self.lease.shortcut(),
+                    )
+                    .await
                 }
                 Owed::Release(epoch) => {
                     let params = InputReleaseParams {
@@ -1152,13 +1140,19 @@ impl View {
                     };
                     self.mutation(request_id, Method::InputRelease, &params, None)
                         .await
-                        == Delivery::Sent
                 }
             };
-            if !sent {
-                return Some(self.lost());
+            match sent {
+                Delivery::Sent => self.lease.sent(owed, request_id),
+                Delivery::Ended(cause) => return Some(self.interrupted(cause)),
+                Delivery::Unsent { reason, end } => {
+                    self.lease.cancel_shortcut(reason);
+                    self.control_changed();
+                    if let Some(cause) = end {
+                        return Some(self.interrupted(cause));
+                    }
+                }
             }
-            self.lease.sent(owed, request_id);
         }
         // A restore that was settled while the next report was chosen has no event of its own.
         self.weighed();
@@ -1663,12 +1657,21 @@ impl View {
         else {
             return Delivery::Ended(Cause::Lost);
         };
+        self.send_guarded(ControlFrame::Mutation(Box::new(mutation)), guard)
+            .await
+    }
+
+    async fn send_guarded(
+        &mut self,
+        frame: ControlFrame,
+        guard: Option<crate::launch::Shortcut>,
+    ) -> Delivery {
         let shortcut = guard.map(|guard| super::wire::Shortcut {
             guard,
             number: self.lease.requested(),
             control: &self.control,
         });
-        self.wire.send_mutation(mutation, shortcut).await
+        self.wire.send_guarded(frame, shortcut).await
     }
 
     fn next_id(&mut self) -> RequestId {
