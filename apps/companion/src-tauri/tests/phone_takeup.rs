@@ -20,8 +20,9 @@ use companion_tauri::device::usefile::{Mark, UseState};
 use companion_tauri::device::{HOSTS_DIRECTORY, Holding, UseRead};
 use companion_tauri::state::testing::{ChoicePoint, Hold};
 use companion_tauri::voice::{AppReach, Choice, HostReach};
-use kr_client::pairing::candidate::{AttemptState, CandidateRoom};
+use kr_client::pairing::candidate::{AttemptState, CandidateRoom, Stage};
 use kr_client::pairing::checkpoint::PairingId;
+use kr_client::pairing::link::IntroduceHold;
 use kr_client::pairing::paired::{
     AttemptMode, PairedHost, PairedHosts, PendingAttempt, Resumable, StopOutcome,
 };
@@ -2769,15 +2770,40 @@ async fn withdrawn(host: &Host, invitation: InvitationId) {
         .expect("the owner withdraws the invitation");
 }
 
-/// Waits until `control` holds `count` connections, for at most [`TAKEN_WITHIN`].
-async fn until_held(control: &LinkControl, count: usize) {
+/// The change of pairing state can also wake a connection to the listed host. Keep that
+/// connection back, but wait for the invited host's own dial, before it can reach the host.
+async fn hold_invited_dial(
+    companion: &Companion,
+    control: &LinkControl,
+    invited: &Host,
+) -> IntroduceHold {
+    control.hold();
+    let dial = control.hold_next_introduce_of(&invited.network().endpoint_id());
+    companion
+        .call("pairing_start_read", json!({}))
+        .expect("the attempt starts");
     tokio::time::timeout(TAKEN_WITHIN, async {
-        while control.held() != count {
+        while !dial.is_reached() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .expect("the connections are held");
+    .expect("the invited host's dial reached the introduction");
+    let state = companion.device().view().state;
+    assert_eq!(
+        state,
+        AttemptState::Working {
+            stage: Stage::ReachingHost,
+        },
+        "the attempt waits on the network before it keeps its file"
+    );
+    assert_eq!(control.surfaces_opened(), 0);
+    match companion.device().pairing().hosts.waiting_attempt() {
+        Ok(None) => {}
+        Ok(Some(_)) => panic!("the attempt already stored a file while its dial was held"),
+        Err(error) => panic!("the waiting attempt could not be read: {:?}", error.kind),
+    }
+    dial
 }
 
 /// A forget stops the attempt that waits on the network, and waits for its end: the computer that
@@ -2801,15 +2827,7 @@ async fn a_forget_stops_an_attempt_that_waits_on_the_network_and_a_later_pairing
         .expect("the first host is listed");
 
     let offered = pasted_invitation_of(&phone, &waited_for, &owner).await;
-    control.hold();
-    companion
-        .call("pairing_start_read", json!({}))
-        .expect("the attempt starts");
-    until_held(&control, 1).await;
-    assert!(
-        !matches!(companion.device().view().state, AttemptState::Idle),
-        "the attempt waits on the network before it keeps its file"
-    );
+    let dial = hold_invited_dial(companion, &control, &waited_for).await;
 
     companion
         .call(
@@ -2821,9 +2839,15 @@ async fn a_forget_stops_an_attempt_that_waits_on_the_network_and_a_later_pairing
         matches!(companion.device().view().state, AttemptState::Idle),
         "the forget ended the attempt and waited for its end"
     );
+    dial.release();
     control.stop_holding();
     control.release_all();
     tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        control.surfaces_opened(),
+        0,
+        "the stopped dial never continued"
+    );
     assert!(
         listed_by(companion).is_empty(),
         "no computer is recorded by the attempt that the forget stopped"
@@ -2876,22 +2900,7 @@ async fn a_forget_that_cannot_prove_the_stop_of_an_attempt_on_the_network_does_n
         .expect("the first host is listed");
 
     let offered = pasted_invitation_of(&phone, &waited_for, &owner).await;
-    control.hold();
-    companion
-        .call("pairing_start_read", json!({}))
-        .expect("the attempt starts");
-    until_held(&control, 1).await;
-    assert!(
-        !matches!(companion.device().view().state, AttemptState::Idle),
-        "the attempt waits on the network before it keeps its file"
-    );
-    assert!(
-        matches!(
-            companion.device().pairing().hosts.waiting_attempt(),
-            Ok(None)
-        ),
-        "the attempt has stored no file"
-    );
+    let dial = hold_invited_dial(companion, &control, &waited_for).await;
 
     let refused_flush =
         kr_flush::testing::refuse_flushes_of(phone.data.path().join(HOSTS_DIRECTORY));
@@ -2910,9 +2919,15 @@ async fn a_forget_that_cannot_prove_the_stop_of_an_attempt_on_the_network_does_n
         matches!(companion.device().view().state, AttemptState::Idle),
         "the stop ended the attempt"
     );
+    dial.release();
     control.stop_holding();
     control.release_all();
     tokio::time::sleep(QUIET).await;
+    assert_eq!(
+        control.surfaces_opened(),
+        0,
+        "the stopped dial never continued"
+    );
     assert_eq!(
         listed_by(companion)
             .iter()
