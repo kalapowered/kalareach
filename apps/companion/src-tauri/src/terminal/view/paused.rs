@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Exercise the view's paired writes at a blocked first byte and after a prefix.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

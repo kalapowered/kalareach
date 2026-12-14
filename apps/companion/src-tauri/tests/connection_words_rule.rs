@@ -162,7 +162,7 @@ struct Exception {
 
 /// Every place outside `HOME` that reads a code or words or handles a refused connection, and why it
 /// does not decide what a connection that was not opened means.
-const EXCEPTIONS: [Exception; 83] = [
+const EXCEPTIONS: [Exception; 84] = [
     Exception {
         file: "account/mod.rs",
         function: "usage",
@@ -309,6 +309,13 @@ const EXCEPTIONS: [Exception; 83] = [
         needle: "Asked::Connection",
         lines: 1,
         reason: "a read whose connection this device ended, because the account it was opened under left, is retired as a refusal of the connection in the account's words; it reads no code",
+    },
+    Exception {
+        file: "commands.rs",
+        function: "submitted_close",
+        needle: COMPARED,
+        lines: 1,
+        reason: "the session link opened before submission. An unavailable close result leaves the outcome uncertain",
     },
     Exception {
         file: "commands.rs",
@@ -648,13 +655,6 @@ const EXCEPTIONS: [Exception; 83] = [
     },
     Exception {
         file: "terminal/input.rs",
-        function: "ended_by",
-        needle: COMPARED,
-        lines: 1,
-        reason: "the refusal of an input lease request, answered on a connection that is open; it decides nothing about a connection that was not opened",
-    },
-    Exception {
-        file: "terminal/input.rs",
         function: "refused_take",
         needle: COMPARED,
         lines: 1,
@@ -694,6 +694,13 @@ const EXCEPTIONS: [Exception; 83] = [
         needle: KEPT,
         lines: 1,
         reason: "hands the refusal that the view's wire kept to the one function that tells a refusal of a connection from a refusal of a request",
+    },
+    Exception {
+        file: "terminal/view.rs",
+        function: "response",
+        needle: COMPARED,
+        lines: 1,
+        reason: "a launch reply on the open link reports loss of the input lease for the submitted epoch",
     },
     Exception {
         file: "terminal/view.rs",
@@ -956,6 +963,11 @@ fn is_test_cfg(line: &str) -> bool {
 /// test build has, see [`is_test_cfg`], closed by a `}` in the first column) is left out wherever it
 /// stands, and such a `cfg` on anything else leaves the scan where it is.
 fn code_lines(text: &str) -> Vec<Line> {
+    // This inner attribute gates the whole file, regardless of how a parent names it.
+    // Require the exact first line so a comment, literal or later item cannot hide code.
+    if text.lines().next() == Some("#![cfg(test)]") {
+        return Vec::new();
+    }
     let code: Vec<String> = stripped(text, false).lines().map(str::to_owned).collect();
     let literal: Vec<String> = stripped(text, true).lines().map(str::to_owned).collect();
     let mut kept = Vec::new();
@@ -1628,6 +1640,38 @@ fn the_rule_reads_the_whole_of_a_file_outside_its_test_modules() {
 
     let only_in_the_tests = "fn product() {}\n\n#[cfg(test)]\nmod tests {\n    fn t(refusal: Refusal) {\n        assert!(refusal.code == ErrorCode::A);\n        assert!(refusal.message.contains(\"x\"));\n    }\n}\n";
     assert!(read_by(only_in_the_tests).is_empty());
+}
+
+#[test]
+fn an_inner_test_gate_on_the_first_line_excludes_the_whole_file() {
+    for newline in ["\n", "\r\n"] {
+        let text = format!(
+            "#![cfg(test)]{newline}fn test() {{ assert!(error.code == ErrorCode::LeaseLost); }}"
+        );
+        assert!(code_lines(&text).is_empty());
+    }
+}
+
+#[test]
+fn mixed_outer_quoted_and_late_gates_do_not_hide_a_file() {
+    let comparison = "fn product() -> bool { refusal.code == ErrorCode::PermissionDenied }";
+    for prefix in [
+        "#![cfg(not(test))]",
+        "#![cfg(any(test, unix))]",
+        "#![cfg_attr(test, allow(dead_code))]",
+        "#[cfg(test)]\nmod tests;",
+        "// #![cfg(test)]",
+        "/*\n#![cfg(test)]\n*/",
+        "const NOTE: &str = \"#![cfg(test)]\";",
+        "#![allow(dead_code)]\n#![cfg(test)]",
+    ] {
+        assert_eq!(
+            read_by(&format!("{prefix}\n{comparison}")),
+            [COMPARED],
+            "{prefix}"
+        );
+    }
+    assert_eq!(read_by(&format!("{comparison}\n#![cfg(test)]")), [COMPARED]);
 }
 
 /// A module under `cfg` that compares a code, after a function of the product.
