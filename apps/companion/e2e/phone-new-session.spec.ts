@@ -415,6 +415,48 @@ for (const surface of ['ios', 'android'] as const) {
     })
   }
 
+  test.describe(`manual Terminal launches at the largest text, ${surface}`, () => {
+    test.use({ hasTouch: true })
+
+    for (const action of ['tap', 'Enter'] as const) {
+      test(`launches once with ${action} and returns to the new session in the list`, async ({ page }) => {
+        await startSession(page, surface, SIZES[1], 2)
+        await reachTheRow(page)
+        await expect(page.locator('.m-session')).not.toHaveAttribute('data-low-room')
+        const row = page.getByTestId('launch-chips')
+        const start = row.getByRole('button', { name: 'Try Claude Code' })
+        await expect(start).toBeEnabled()
+        await start.scrollIntoViewIfNeeded()
+        await expect.poll(() => reached(start)).toBe(true)
+        // The row rejects presses that begin within SETTLE_MS of its appearance.
+        const ready = await page.evaluate((delay) => performance.now() + delay, SETTLE_MS)
+        await page.waitForFunction((time) => performance.now() >= time, ready)
+        const id = await page.evaluate(() => window.krTestHost?.terminalViews[0]?.sessionId)
+        if (!id) throw new Error('Missing terminal session')
+        const presses = () => page.evaluate(() => window.krTestHost?.shortcutPresses)
+        expect(await presses()).toEqual([])
+        if (action === 'tap') await start.tap()
+        else {
+          await start.focus()
+          await page.keyboard.press('Enter')
+        }
+        await expect(row).toHaveCount(0)
+        await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+        const keyboard = page.getByRole('textbox', { name: 'Type to the program' })
+        await expect(keyboard).toBeEnabled()
+        if (action === 'Enter') await expect(keyboard).toBeFocused()
+        await expect.poll(() => page.evaluate(() => window.krTestHost?.launches)).toEqual([
+          expect.objectContaining({ sessionId: id, command: { arguments: ['claude'] } })
+        ])
+        await page.getByRole('button', { name: /^Back to sessions/ }).click()
+        await expect(page.locator(`.pl-row[data-session="${id}"]`)).toBeVisible()
+        await expect(page.locator('.m-session')).toHaveCount(0)
+        expect(await presses()).toEqual([null])
+        expect(await page.evaluate(() => window.krTestHost?.sessionCreates)).toHaveLength(1)
+      })
+    }
+  })
+
   // The row's edge at 200 per cent text: where the row holds more than it shows, its edge cuts one control part way,
   // so that a part of the next one is in sight and a part is out of it, never a clean cut at a control's end. The
   // session has no composer field, so 320 by 720 is not its low-room state and the row stands.
