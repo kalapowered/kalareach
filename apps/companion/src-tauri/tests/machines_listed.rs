@@ -20,7 +20,7 @@ use companion_tauri::device::ManagedService;
 use companion_tauri::machines::Offering;
 use kr_client::pairing::BoxFuture;
 use kr_client::pairing::candidate::CandidateRoom;
-use kr_client::pairing::paired::PairedHost;
+use kr_client::pairing::paired::{PairedHost, PairedHosts};
 use kr_client::pairing::room::{RoomError, RoomSocket};
 use kr_client::services::account::{
     AccountService, AccountToken, Client, IssuedGrant, MACHINE_LIST_SCOPE, PendingAuthorisation,
@@ -280,6 +280,12 @@ async fn scene_listing(answer: impl FnOnce(&[u8; 32], &[u8; 32]) -> String) -> S
         after_the_look: None,
     });
     let data = tempfile::tempdir().expect("a directory");
+    // Startup marks existing pairings as seen. A later insert can select the host
+    // between the two reads that check what the account commands changed.
+    PairedHosts::open(data.path().join(companion_tauri::device::HOSTS_DIRECTORY))
+        .expect("the pairing store opens")
+        .record(paired)
+        .expect("the pairing is recorded");
     let companion = support::Companion::start_with_voice(
         data.path(),
         parts,
@@ -289,12 +295,6 @@ async fn scene_listing(answer: impl FnOnce(&[u8; 32], &[u8; 32]) -> String) -> S
         companion_tauri::voice::Calls::absent(),
         AccountSlot::ready(signed_in(&origin, &["openid", MACHINE_LIST_SCOPE]).await),
     );
-    companion
-        .device()
-        .pairing()
-        .hosts
-        .record(paired)
-        .expect("the pairing is recorded");
     Scene {
         companion,
         service,
