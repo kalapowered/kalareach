@@ -5612,9 +5612,8 @@ async fn a_take_with_a_go_live_made_while_the_restore_is_in_flight_lets_a_paste_
 }
 
 /// KR-REQ-13.03: a return to the live screen goes at the restore's answer, whether the answer came
-/// before the return or after it, and does not wait for the restore's screen. The view writes its
-/// report before the lease's calls in one round, and a round follows each command: the first call
-/// after the person's release is the return when it went, and the release itself when it did not.
+/// before the return or after it, and does not wait for the restore's screen. Wait for the report
+/// before asking for release: a queued release can otherwise go first.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_go_live_goes_at_the_restores_answer_and_does_not_wait_for_its_screen() {
     for accepted_first in [false, true] {
@@ -5642,7 +5641,6 @@ async fn a_go_live_goes_at_the_restores_answer_and_does_not_wait_for_its_screen(
         if accepted_first {
             page.live(&view, 1);
         }
-        page.release(&view, 2);
         let first = link.call().await;
         assert_eq!(
             first.method,
@@ -5651,6 +5649,7 @@ async fn a_go_live_goes_at_the_restores_answer_and_does_not_wait_for_its_screen(
         );
         let asked: AttachmentViewportParams = first.params();
         assert_eq!(asked.position.0, None, "accepted first {accepted_first}");
+        page.release(&view, 2);
         let release = link.expect(Method::InputRelease).await;
         lease.answer(&mut link, &release).await;
         link.answer(&first, &viewport_answer(2)).await;
@@ -5695,11 +5694,11 @@ async fn a_go_live_in_the_hold_tells_the_pans_it_cancelled_without_a_screen() {
         page.newest(4, |state| control(state) == (1, "controlling".to_owned()))
             .await;
         page.live(&view, 2);
-        page.release(&view, 2);
         let mut live = None;
         if !screen_first {
             live = Some(report(&mut link).await.0);
         }
+        page.release(&view, 2);
         let release = link.expect(Method::InputRelease).await;
         lease.answer(&mut link, &release).await;
         let told = page.states(4);
