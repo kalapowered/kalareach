@@ -859,6 +859,49 @@ test('an empty setup read leaves the shortcuts usable until the owner asks again
   expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
 })
 
+test.describe('focus after a Chat shortcut tap', () => {
+  test.use({ hasTouch: true })
+
+  for (const surface of ['android', 'ios'] as const) {
+    for (const destination of ['program', 'Chat'] as const) {
+      test(`keeps focus on the intended target, ${destination}, ${surface}`, async ({ page }) => {
+        await page.emulateMedia({ reducedMotion: surface === 'ios' ? 'no-preference' : 'reduce' })
+        const id = await openSession(page, PHONES[0], TEXTS[0], 'lit', surface)
+        const start = page.getByTestId('palette').getByRole('button', { name: 'Try Claude Code' })
+        await expect(start).toBeEnabled()
+        await page.evaluate(() => window.krTestHost?.holdTerminalControl())
+        const ready = await page.evaluate((delay) => performance.now() + delay, SETTLE_MS)
+        await page.waitForFunction((time) => performance.now() >= time, ready)
+        await start.tap()
+        const terminal = page.getByRole('tab', { name: 'Terminal' })
+        const chat = page.getByRole('tab', { name: 'Chat' })
+        const toggle = page.getByRole('switch', { name: 'Take control' })
+        await expect(terminal).toHaveAttribute('aria-selected', 'true')
+        await expect(toggle).toHaveAttribute('aria-busy', 'true')
+        await expect(toggle).not.toBeChecked()
+        if (destination === 'Chat') await chat.focus()
+        await page.evaluate(() => window.krTestHost?.terminalViews[0]?.grantControl())
+        await expect.poll(() => page.evaluate(() => window.krTestHost?.launches)).toEqual([
+          expect.objectContaining({ sessionId: id, command: { arguments: ['claude'] } })
+        ])
+        await expect(page.getByTestId('launch-chips')).toHaveCount(0)
+        await expect(toggle).toBeChecked()
+        const program = page.getByRole('textbox', { name: 'Type to the program' })
+        await expect(destination === 'Chat' ? chat : program).toBeFocused()
+        if (destination === 'program') await page.keyboard.insertText('x')
+        await toggle.tap()
+        await expect(toggle).not.toBeChecked()
+        await expect(program).toHaveCount(0)
+        const expected = destination === 'program' ? ['take', 'text', 'release'] : ['take', 'release']
+        await expect.poll(() => page.evaluate(() =>
+          window.krTestHost?.terminalViews.flatMap((view) => view.inputs.map((input) => input.kind))
+        )).toEqual(expected)
+        expect(await page.evaluate(() => window.krTestHost?.shortcutPresses)).toEqual([0])
+      })
+    }
+  }
+})
+
 for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connection', 'focus', 'stale'] as const) {
   test(`Chat shortcut interrupted during acquisition: ${cause}`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: cause === 'hidden' ? 'no-preference' : 'reduce' })
