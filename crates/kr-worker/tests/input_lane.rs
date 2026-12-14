@@ -504,7 +504,6 @@ impl Rig {
             None => service,
         });
         let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
-        common::produced(&runtime, b"kr-ready.").await;
         let mut rig = Self {
             _kept: kept,
             received,
@@ -524,6 +523,7 @@ impl Rig {
             grant: GrantId::new(kr_ipc::new_uuid()),
             device: DeviceId::new(kr_ipc::new_uuid()),
         };
+        common::produced(&rig.runtime, b"kr-ready.").await;
         let proxy = rig.connect(1, Some(ControllerConnectionRole::Proxy)).await;
         rig.proxy_connection = proxy.acknowledgement().connection_id;
         rig.proxy = Some(proxy);
