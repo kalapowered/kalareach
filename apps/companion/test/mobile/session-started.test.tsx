@@ -1090,7 +1090,7 @@ describe('delayed shortcut events', () => {
 })
 
 describe('a shortcut waiting for the terminal writer', () => {
-  const interruptions = ['none', 'tray', 'release', 'manual release', 'contact loss', 'disconnect', 'pagehide', 'input permission loss'] as const
+  const interruptions = ['none', 'tray', 'release', 'manual release', 'contact loss', 'session loss', 'disconnect', 'pagehide', 'input permission loss'] as const
   for (const interruption of interruptions) {
     it.each(['Chat', 'Terminal'])('%s checks the pending write after ' + interruption, async (source) => {
       const person = userEvent.setup()
@@ -1130,7 +1130,13 @@ describe('a shortcut waiting for the terminal writer', () => {
           }
         }
       }
-      openShellSession(held, controls)
+      const shared = interruption === 'session loss' ? controls.addShellSession() : null
+      if (shared !== null) {
+        controls.standings.answerOpens(shared, SHARE_STANDING)
+        render(<AppProvider port={held}><OnSession sessionId={shared} grantId={SHARE} /></AppProvider>)
+      } else {
+        openShellSession(held, controls)
+      }
       if (source === 'Terminal') {
         await litPalette()
         await person.click(screen.getByRole('tab', { name: 'Terminal' }))
@@ -1185,6 +1191,11 @@ describe('a shortcut waiting for the terminal writer', () => {
         act(() => {
           controls.setRights(rights.filter((right) => right !== 'terminal.input'))
           controls.setRights(rights)
+        })
+      } else if (shared !== null) {
+        act(() => {
+          controls.standings.say(shared, { state: 'reconnecting', reason: 'Offline', capacity: false })
+          controls.standings.say(shared, SHARE_STANDING)
         })
       } else if (interruption === 'contact loss') {
         act(() => {

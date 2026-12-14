@@ -5931,7 +5931,7 @@ function fakeTerminalView(
   let asked = 0
   let wanted = false
   let leased = false
-  let acquiring: { number: number; shortcut?: number; epoch: number | null } | null = null
+  let acquiring: { shortcut?: PhoneShortcut; epoch: number | null } | null = null
   let endedWhy: string | null = null
   // The session's input lease as the host shows it to this view: whether another connection holds it, and
   // its epoch. A change of holder that a test makes and a granted take move the epoch; a release, a loss and a
@@ -5941,10 +5941,15 @@ function fakeTerminalView(
   let leaseEpoch = 1
   let requested: PhoneShortcut | undefined
   let cancelledThrough = 0
-  let lastPress = 0
+  let latest: PhoneShortcut | undefined
+  const same = (a?: PhoneShortcut, b?: PhoneShortcut) => a?.shortcut === b?.shortcut &&
+    a?.expected_contact === b?.expected_contact && a?.expected_foreground === b?.expected_foreground
+  const admit = (attempt: PhoneShortcut) => {
+    if (!latest || latest.shortcut < attempt.shortcut) latest = attempt
+  }
   const invalid = (attempt: PhoneShortcut): string | null => {
     if (attempt.expected_foreground !== launch.foreground()) return PAUSED_START
-    if (attempt.expected_contact !== launch.contact() || attempt.shortcut <= cancelledThrough) return CANCELLED_START
+    if (!same(latest, attempt) || attempt.expected_contact !== launch.contact() || attempt.shortcut <= cancelledThrough) return CANCELLED_START
     return null
   }
   const controlNow = (): TerminalControl => ({
@@ -5997,12 +6002,12 @@ function fakeTerminalView(
       controlChanged()
       return
     }
-    acquiring = requested === undefined ? { number: asked, epoch: null } : { number: asked, shortcut: requested.shortcut, epoch: leaseEpoch }
+    acquiring = requested === undefined ? { epoch: null } : { shortcut: requested, epoch: leaseEpoch }
     if (!held.holdingControl) setTimeout(() => { answerTake(true) }, 0)
   }
   const answerTake = (granted: boolean, reason = '') => {
     if (!acquiring) return
-    const { shortcut, number, epoch: quotedEpoch } = acquiring
+    const { shortcut, epoch: quotedEpoch } = acquiring
     acquiring = null
     if (!wanted) return
     const reasonNow = requested && invalid(requested)
@@ -6014,7 +6019,7 @@ function fakeTerminalView(
     }
     // The host refuses an acquire that quotes an epoch that has moved on, whatever the test grants.
     const moved = quotedEpoch !== null && quotedEpoch !== leaseEpoch
-    if ((!granted || moved) && number !== asked) {
+    if ((!granted || moved) && !same(shortcut, requested)) {
       beginTake()
       return
     }
@@ -6023,7 +6028,7 @@ function fakeTerminalView(
       leaseEpoch += 1
       otherHolds = false
       // As in Lease::acquired, a manual take can use any grant. A shortcut needs its own grant.
-      if (requested !== undefined && shortcut !== requested.shortcut) {
+      if (requested !== undefined && !same(shortcut, requested)) {
         beginTake()
         return
       }
@@ -6207,8 +6212,10 @@ function fakeTerminalView(
         switch (input.kind) {
           case 'take':
           case 'release': {
+            const conditional = input.kind === 'take' && input.only_if_free ? input : undefined
+            if (conditional) admit(conditional)
             if (input.number <= asked) return Promise.resolve()
-            requested = input.kind === 'take' && input.only_if_free ? input : undefined
+            requested = conditional
             asked = input.number
             wanted = input.kind === 'take'
             endedWhy = null
@@ -6268,11 +6275,11 @@ function fakeTerminalView(
         if (closed || ended) return refused('LEASE_LOST', 'This view has ended, and took nothing.')
         if (last === null) return refused('TERMINAL_UNAVAILABLE', 'This view is still opening.')
         if (press.shortcut !== undefined) {
+          admit(press)
           const reason = invalid(press)
-          if (reason || press.shortcut <= lastPress || press.expected_take !== asked) {
+          if (reason || press.expected_take !== asked) {
             return refused('TERMINAL_UNAVAILABLE', reason ?? CANCELLED_START)
           }
-          lastPress = press.shortcut
         }
         return launch.press(wanted && leased, press)
       },
