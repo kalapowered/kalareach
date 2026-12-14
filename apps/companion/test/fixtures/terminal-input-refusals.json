@@ -109,7 +109,7 @@
    "number": 1,
    "extra": 1
   },
-  "words": "unknown field `extra`, expected one of `number`, `only_if_free`, `expected_foreground`"
+  "words": "unknown field `extra`, expected one of `number`, `only_if_free`, `expected_foreground`, `shortcut`, `expected_contact`"
  },
  {
   "input": {
@@ -718,7 +718,7 @@
    "number": -1,
    "extra": 1
   },
-  "words": "unknown field `extra`, expected one of `number`, `only_if_free`, `expected_foreground`"
+  "words": "unknown field `extra`, expected one of `number`, `only_if_free`, `expected_foreground`, `shortcut`, `expected_contact`"
  },
  {
   "input": {
@@ -726,7 +726,7 @@
    "extra": 1,
    "number": -1
   },
-  "words": "unknown field `extra`, expected one of `number`, `only_if_free`, `expected_foreground`"
+  "words": "unknown field `extra`, expected one of `number`, `only_if_free`, `expected_foreground`, `shortcut`, `expected_contact`"
  },
  {
   "input": {
@@ -765,7 +765,7 @@
   "input": [
    "take"
   ],
-  "words": "invalid length 0, expected struct variant Input::Take with 3 elements"
+  "words": "invalid length 0, expected struct variant Input::Take with 5 elements"
  },
  {
   "input": [
@@ -805,7 +805,9 @@
    "take",
    1,
    true,
-   2
+   2,
+   1,
+   "00000000-0000-4000-8000-000000000001"
   ],
   "words": null
  },
@@ -830,7 +832,9 @@
    "kind": "take",
    "number": 1,
    "only_if_free": true,
-   "expected_foreground": 0
+   "expected_foreground": 0,
+   "shortcut": 1,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
   },
   "words": null
  },
@@ -839,7 +843,9 @@
    "kind": "take",
    "number": 1,
    "only_if_free": true,
-   "expected_foreground": 4294967295
+   "expected_foreground": 4294967295,
+   "shortcut": 1,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
   },
   "words": null
  },
@@ -910,9 +916,11 @@
    1,
    true,
    2,
-   3
+   3,
+   "00000000-0000-4000-8000-000000000001",
+   4
   ],
-  "words": "invalid length 4, expected 3 elements in sequence"
+  "words": "invalid length 6, expected 5 elements in sequence"
  },
  {
   "input": {
@@ -1185,5 +1193,113 @@
    "number": -12.5
   },
   "words": "invalid type: floating point `-12.5`, expected u64"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
+  },
+  "words": "a shortcut requires expected_foreground, shortcut and expected_contact together"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": 1
+  },
+  "words": "a shortcut requires expected_foreground, shortcut and expected_contact together"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": null,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
+  },
+  "words": "invalid shortcut number"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": -1,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
+  },
+  "words": "invalid shortcut number"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": 0,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
+  },
+  "words": "invalid shortcut number"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": 1.5,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
+  },
+  "words": "invalid shortcut number"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": 9007199254740992,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
+  },
+  "words": "invalid shortcut number"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": 9007199254740991,
+   "expected_contact": "00000000-0000-4000-8000-000000000001"
+  },
+  "words": null
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": 1,
+   "expected_contact": null
+  },
+  "words": "invalid shortcut contact"
+ },
+ {
+  "input": {
+   "kind": "take",
+   "number": 1,
+   "only_if_free": true,
+   "expected_foreground": 0,
+   "shortcut": 1,
+   "expected_contact": "invalid"
+  },
+  "words": "invalid shortcut contact"
  }
 ]

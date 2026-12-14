@@ -655,6 +655,7 @@ export function tauriPort(): HostPort {
         move: (next) => call<undefined>('terminal_view_move', { view, ...viewMoveArguments(next) }),
         // The person's input goes in the shape native code reads, and nothing else is sent.
         input: (next) => call<undefined>('terminal_view_input', { view, input: next }),
+        cancelShortcut: (through) => call<undefined>('terminal_view_cancel_shortcut', { view, through }),
         launchSurface: () => call('terminal_view_launch_surface', { view }),
         launch: (press) => call('terminal_view_launch', { view, press }),
         close: () => call<undefined>('terminal_view_close', { view })

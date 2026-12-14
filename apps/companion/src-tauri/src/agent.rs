@@ -514,10 +514,27 @@ impl WorkerLinks {
         state: &AppState,
         session_id: SessionId,
         opening: Option<&str>,
-    ) -> Result<kr_client::LaunchSurfaceRead> {
+    ) -> Result<(
+        kr_client::LaunchSurfaceRead,
+        Option<kr_protocol::scalars::Uuid>,
+    )> {
         let link = self.link(state, session_id, opening).await?;
+        let contact = if link.capabilities.is_some() {
+            Some(kr_protocol::scalars::Uuid::NIL)
+        } else {
+            opening
+                .and_then(|token| {
+                    state.paired_links().shortcut_contact(
+                        session_id,
+                        token,
+                        link.link(),
+                        state.contact_owner().shortcuts(),
+                    )
+                })
+                .and_then(|contact| contact.during(|id| id))
+        };
         let answer = match link.states(kr_protocol::local::SHELL_LAUNCH_SURFACE_READ) {
-            Some(false) => return Ok(kr_client::LaunchSurfaceRead::NotServed),
+            Some(false) => return Ok((kr_client::LaunchSurfaceRead::NotServed, None)),
             Some(true) => link
                 .session
                 .read::<_, kr_protocol::root::ShellLaunchSurfaceResult>(
@@ -529,6 +546,7 @@ impl WorkerLinks {
             None => link.session.read_launch_surface(session_id).await,
         };
         self.settle(state, session_id, link.link(), answer)
+            .map(|answer| (answer, contact))
     }
 
     /// Reads one page of the pictures the host lists for `session_id`, on the link of the opening

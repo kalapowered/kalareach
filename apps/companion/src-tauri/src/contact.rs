@@ -1141,6 +1141,7 @@ impl Drop for KeeperEnded {
 
 /// The owner. See the module's description.
 pub struct ContactOwner {
+    shortcuts: watch::Sender<crate::launch::contact::Host>,
     state: Mutex<State>,
     wake: Notify,
     emitted: watch::Sender<u64>,
@@ -1175,11 +1176,16 @@ impl ContactOwner {
     pub fn with_clock(clock: Clock) -> Self {
         Self {
             state: Mutex::new(State::new(clock)),
+            shortcuts: watch::channel(Default::default()).0,
             wake: Notify::new(),
             emitted: watch::channel(0).0,
             #[cfg(feature = "testing")]
             pauses: testing::Pauses::default(),
         }
+    }
+
+    pub(crate) fn shortcuts(&self) -> watch::Receiver<crate::launch::contact::Host> {
+        self.shortcuts.subscribe()
     }
 
     fn lock(&self) -> Guard<'_> {
@@ -1194,6 +1200,17 @@ impl ContactOwner {
             let mut state = self.lock();
             let value = change(&mut state, &mut disposal);
             let told = state.publish();
+            // The publisher cannot see this revision until we release the owner.
+            let pairing = state
+                .in_use
+                .and_then(|key| state.hosts.get(&key)?.pairing)
+                .filter(|_| state.last.connected && state.last.paired);
+            let input = state.last.rights.as_ref().is_some_and(|rights| {
+                rights.contains(&kr_protocol::rights::ActionRight::TerminalInput)
+            });
+            self.shortcuts.send_if_modified(|current| {
+                current.update(pairing, state.link, input, state.revision)
+            });
             (value, state.revision, told)
         };
         if told {

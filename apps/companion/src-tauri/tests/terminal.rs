@@ -2326,7 +2326,7 @@ impl Page {
         self.input(
             view,
             json!({"kind": "take", "number": number, "only_if_free": true,
-                "expected_foreground": companion_tauri::launch::shortcut_generation_for_test()}),
+                "shortcut":number,"expected_contact":kr_protocol::scalars::Uuid::NIL,"expected_foreground": companion_tauri::launch::shortcut_generation_for_test()}),
         )
         .expect("the take is taken");
     }

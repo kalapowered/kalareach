@@ -18,11 +18,20 @@ import {
   failureRetry,
   failureWords,
   type LaunchPress,
+  type PhoneShortcut,
   type LaunchSurfaceReading
 } from '../../host/port'
 import { pressRefusal, type LaunchOffer, type LaunchOffers } from '../../model/launch'
 import { leavesOutcomeUnknown } from '../../model/receipts'
 import { chipsDrawing, chipsPlace, type ChipsDrawing } from './launch-chips'
+
+// Both phone rows draw from this sequence. A later press cannot reuse a cancelled number.
+let lastShortcut = 0
+export function newShortcut(reading: LaunchSurfaceReading | null): PhoneShortcut | null {
+  if (reading?.state !== 'served' || !reading.contact || !Number.isSafeInteger(reading.foreground) ||
+      document.visibilityState === 'hidden' || lastShortcut >= Number.MAX_SAFE_INTEGER) return null
+  return { shortcut: ++lastShortcut, expected_foreground: reading.foreground, expected_contact: reading.contact }
+}
 
 /** The terminal view's own link: where the surface is read and a launch is pressed. */
 export interface LaunchLink {
@@ -64,7 +73,7 @@ export interface LaunchChipsState {
   /** Whether a launch of this screen is pending: the one flight that the row and the palette share. */
   readonly flying: boolean
   /** Presses a launch of `offer` at the prompt the row was drawn from, once. Whether a launch began. */
-  readonly start: (offer: LaunchOffer, foreground?: number) => boolean
+  readonly start: (offer: LaunchOffer, armed?: PhoneShortcut) => boolean
 }
 
 /**
@@ -72,7 +81,7 @@ export interface LaunchChipsState {
  * said in a message in passing, since the row it would be said under is not drawn then.
  */
 export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
-  const { launch, inputs, stamp, controlState, holdsRight, typing, terminal, connected } = input
+  const { launch, inputs, stamp, controlState, controlNumber, holdsRight, typing, terminal, connected } = input
   const { port, say } = useApp()
   const reads = useLaunchSurface(port, launch?.read ?? null, 0, { wake: stamp, inputs })
   const { reading, number, newest, again, dark, unread } = reads
@@ -111,9 +120,12 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   })
   const place = drawn.kind === 'row' ? null : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal })
 
+  const lit = connected && !dark && reading?.state === 'served' && Boolean(reading.contact)
   const start = useCallback(
-    (offer: LaunchOffer, foreground?: number): boolean => {
-      if (pressing.current || launch === null || drawn.kind !== 'row') return false
+    (offer: LaunchOffer, armed?: PhoneShortcut): boolean => {
+      if (pressing.current || launch === null || drawn.kind !== 'row' || controlNumber === null || !lit) return false
+      const attempt = armed ?? newShortcut(reading)
+      if (!attempt) return false
       pressing.current = true
       setInFlight(true)
       const finish = (): void => {
@@ -124,7 +136,7 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
       }
       launch
         .press({
-          ...(foreground === undefined ? {} : { expected_foreground: foreground }),
+          ...attempt, expected_take: controlNumber,
           command: offer.command,
           expected_prompt_generation: drawn.promptGeneration,
           expected_buffer_revision: drawn.bufferRevision
@@ -142,8 +154,8 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
         })
       return true
     },
-    [launch, drawn, newest, again, say]
+    [launch, drawn, newest, again, say, controlNumber, lit, reading]
   )
 
-  return { drawing: drawn, place, lit: connected && !dark, reading: readSince ? reading : null, flying: inFlight, start }
+  return { drawing: drawn, place, lit, reading: readSince ? reading : null, flying: inFlight, start }
 }
