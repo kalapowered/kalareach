@@ -3432,6 +3432,22 @@ async fn the_close_counts_what_the_root_editors_machine_holds_in_the_notice() {
     );
 }
 
+// The writer runs outside the server's task set. Keep the server alive after the clients
+// drop so its connection tasks can close the queue, including when an assertion fails.
+struct WaitForLaneWriter(Arc<WorkerService>);
+
+impl Drop for WaitForLaneWriter {
+    fn drop(&mut self) {
+        let started = std::time::Instant::now();
+        while self.0.lane_writers() != 0 && started.elapsed() < GONE {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !std::thread::panicking() {
+            assert_eq!(self.0.lane_writers(), 0, "the lane writer did not stop");
+        }
+    }
+}
+
 /// KR-REQ-23.36: the root editor's own gesture that detaches the view whose fence it holds ends
 /// the view's lease with the machine's share already dropped. The notice counts the keys held
 /// behind the launch, and the next acquire reports them once.
@@ -3444,6 +3460,7 @@ async fn the_roots_end_counts_what_the_machine_dropped_with_the_attachment_in_th
     );
     let attachment = rig.attach().await;
     let epoch = rig.acquire(attachment).await;
+    let _writer = WaitForLaneWriter(Arc::clone(&rig.service));
     let mut lane = rig.lane(attachment).await;
     let fence_id = rig.at_a_prompt();
     let launching = rig.launching(Some(barrier(attachment, epoch, 0, Some(5))));
@@ -3495,6 +3512,13 @@ async fn the_roots_end_counts_what_the_machine_dropped_with_the_attachment_in_th
         answer.is_err(),
         "nothing was installed for a view that left"
     );
+    // Exercise the order in which the session closes before either client leaves.
+    until("the session closed", GONE, || {
+        rig.runtime
+            .try_session()
+            .is_some_and(|session| session.closure().is_some())
+    })
+    .await;
 }
 
 /// Ends the view of `attachment` by the root editor's own gesture, with the recogniser's timer
