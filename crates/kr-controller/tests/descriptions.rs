@@ -3147,7 +3147,22 @@ async fn a_daemon_replaced_while_the_old_process_lives_loads_nothing_until_it_ha
     let after = environment.describe(session_id).await;
     assert_eq!(after.source, LabelSource::Generated);
     assert_eq!(after.freshness, DescriptionFreshness::Current);
+    let root = environment.host.tree().root().to_path_buf();
+    let pid = environment.figures().pid.expect("the replacement runs");
+    let kr_ipc::identity::ProcessQuery::Present(replacement) = kr_ipc::identity::query_process(pid)
+    else {
+        panic!("the replacement has no process identity")
+    };
     environment.stop().await;
+    until("the replacement process to stop", || {
+        kr_ipc::identity::process_state(&replacement) == kr_ipc::identity::ProcessState::Ended
+    })
+    .await;
+    assert!(
+        !root
+            .try_exists()
+            .expect("the test directory can be checked")
+    );
 }
 
 /// KR-REQ-24.11, KR-REQ-22.17 and KR-REQ-24.28: a load in flight when privacy mode is enabled is
