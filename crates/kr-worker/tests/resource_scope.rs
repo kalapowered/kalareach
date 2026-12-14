@@ -70,7 +70,7 @@ use kr_protocol::recovery::{
 };
 use kr_protocol::rights::ActionRight;
 use kr_protocol::scalars::{CanonicalSet, Digest256, Nullable, TimestampMs, U64, Uuid};
-use kr_protocol::session::{ClosureReason, Dimensions, DisplayNumber, Durability, ShellMode};
+use kr_protocol::session::{Dimensions, DisplayNumber, Durability, ShellMode};
 use kr_worker::broker::{
     BrokerError, BrokerTransport, Credential, ManagedProcess, MutationAdmission, Observations,
     PendingTransmission, TransportHandle, UpstreamDispatch, UpstreamOutcome, UpstreamRequest,
@@ -82,6 +82,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session as TerminalSession, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::LIVENESS_DEADLINE;
 
@@ -255,8 +257,9 @@ struct Host {
     connection: GatewayConnectionId,
     /// The transitions that connection observes, queued until the test starts delivering them.
     observations: Option<Observations>,
-    /// The delivery of those transitions to the session's views, once it has started.
-    delivering: Option<tokio::task::JoinHandle<()>>,
+    /// Cancel delivery after the viewers drop and before the session drains.
+    delivering: Option<kr_ipc::testing::Serving>,
+    _shutdown: shutdown::Shutdown,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -268,12 +271,14 @@ impl Host {
             .observations
             .take()
             .expect("delivery starts once per test");
-        self.delivering = Some(tokio::spawn(kr_worker::broker::attach::deliver_to_views(
-            observations,
-            Arc::clone(self.service.broker()),
-            self.session_id,
-            Arc::clone(&self.runtime),
-        )));
+        self.delivering = Some(kr_ipc::testing::Serving::spawn(
+            kr_worker::broker::attach::deliver_to_views(
+                observations,
+                Arc::clone(self.service.broker()),
+                self.session_id,
+                Arc::clone(&self.runtime),
+            ),
+        ));
     }
 
     fn target(&self) -> ActionTarget {
@@ -298,17 +303,6 @@ impl Host {
                 .into_iter()
                 .collect(),
         }
-    }
-
-    /// Ends the delivery and closes the session.
-    fn finish(self) {
-        if let Some(delivering) = self.delivering.as_ref() {
-            delivering.abort();
-        }
-        self.runtime
-            .close(ClosureReason::CloseRequested)
-            .1
-            .release();
     }
 }
 
@@ -383,7 +377,8 @@ async fn host() -> Host {
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+    let shutdown = shutdown::Shutdown::new(&temp, &runtime, Some(serving));
 
     let broker = service.broker();
     broker
@@ -463,6 +458,7 @@ async fn host() -> Host {
     // Observed from the start, and read by nobody until the test says so.
     let observations = broker.observatory().subscribe(connection);
     Host {
+        _shutdown: shutdown,
         _temp: temp,
         service,
         runtime,
@@ -1117,7 +1113,6 @@ async fn kr_req_10_51_a_devices_snapshot_carries_what_its_grant_reaches_and_noth
         .await
         .expect("a fresh snapshot is answered");
     assert_eq!(carried(&unscoped_fresh.resources), every);
-    host.finish();
 }
 
 /// KR-REQ-10.51: a grant that keeps no retained history is shown the current approval it names,
@@ -1192,7 +1187,6 @@ async fn kr_req_10_51_a_grant_that_keeps_no_history_is_shown_the_approval_it_nam
         summary(&blind)
     );
     drop(admitted);
-    host.finish();
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1234,7 +1228,6 @@ async fn kr_req_10_51_a_transition_the_snapshot_covers_is_dropped_whatever_it_sa
         );
         assert!(!about(&told, shown).is_empty(), "{:?}", summary(&told));
     }
-    host.finish();
 }
 
 /// KR-REQ-10.51: after the snapshot, each transition is decided by the same rule. Every transition
@@ -1297,7 +1290,6 @@ async fn kr_req_10_51_later_transitions_reach_a_devices_view_by_the_same_rule() 
         "and nothing about a request from before the bound: {:?}",
         summary(&phone)
     );
-    host.finish();
 }
 
 /// KR-REQ-10.51: a request the grant names is held to the bound while it is a reverse call, since
@@ -1347,7 +1339,6 @@ async fn kr_req_10_51_a_named_request_reaches_the_device_once_it_is_an_approval(
     assert!(!about(&owner, stays_a_request).is_empty());
     let unscoped = views.unscoped.told_through(last).await;
     assert_eq!(summary(&unscoped), summary(&owner));
-    host.finish();
 }
 
 /// KR-REQ-10.51: a transition recovered from the outbox is held to the same rule as one delivered
@@ -1390,7 +1381,6 @@ async fn kr_req_10_51_a_recovered_transition_is_held_to_the_same_rule() {
         Some(PendingState::Claimed)
     );
     drop(answer);
-    host.finish();
 }
 
 /// KR-REQ-10.51: a snapshot too large for one page is filtered before it is paged, so no page
@@ -1468,7 +1458,6 @@ async fn kr_req_10_51_a_shown_approval_that_ends_before_its_page_is_read_is_told
     every.extend(named);
     every.push(last);
     assert_eq!(sorted(&carried(&owners)), sorted(&every));
-    host.finish();
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1546,7 +1535,6 @@ async fn kr_req_10_51_a_live_view_keeps_the_moment_its_first_subscription_began(
         ),
         sorted(&[earlier, recorded_since])
     );
-    host.finish();
 }
 
 /// KR-REQ-10.51: a fresh snapshot on a subscribed connection replaces what the view's transitions
@@ -1605,7 +1593,6 @@ async fn kr_req_10_51_a_fresh_snapshot_replaces_what_the_view_is_judged_by() {
             .any(|event| event.state == PendingState::Claimed)
     );
     drop(unnamed_now);
-    host.finish();
 }
 
 /// KR-REQ-10.51: a transition made while the journal is faulted is judged exactly as any other. The
@@ -1657,7 +1644,6 @@ async fn kr_req_10_51_a_transition_while_the_journal_is_faulted_is_judged_the_sa
     }
     let unscoped = views.unscoped.told_through(last).await;
     assert_eq!(summary(&unscoped), summary(&owner));
-    host.finish();
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -1924,7 +1910,6 @@ async fn kr_req_10_51_a_transition_of_another_run_is_decided_by_the_filter_alone
     for control in [&mut views.owner, &mut views.unscoped] {
         assert_eq!(told_as(&control.told_through(last).await), told_as(&every));
     }
-    host.finish();
 }
 
 /// KR-REQ-10.51: a transition whose resource the broker cannot read reaches only a view that was
@@ -2022,5 +2007,4 @@ async fn kr_req_10_51_a_resource_the_broker_cannot_read_reaches_only_a_view_show
     for control in [&mut views.owner, &mut views.unscoped] {
         assert_eq!(told_as(&control.told_through(last).await), told_as(&every));
     }
-    host.finish();
 }
