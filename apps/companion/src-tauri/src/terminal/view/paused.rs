@@ -272,6 +272,7 @@ fn paired(prefix: bool) -> (View, Arc<Writer>) {
         resubscription: None,
         serves_launch_surface: None,
         launch_reads: BTreeMap::new(),
+        deferred_reads: Default::default(),
         launches: BTreeMap::new(),
         replaced_stream: false,
         recoveries: 0,
@@ -1768,37 +1769,44 @@ async fn a_native_pause_wakes_a_snapshot_without_a_page_callback() {
     blocked_snapshot(false, true).await;
 }
 
-async fn blocked_refresh(prefix: bool, before_take: bool) {
+async fn blocked_refresh(prefix: bool, probe: bool) {
     let _serial = FOREGROUND.lock().await;
     let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
     let (mut view, writer) = paired(prefix);
     let (_end, mut commands) = register(&views, 1, "main", &view);
     let guard = guard_for(&view);
-    let id = RequestId::new(9);
-    if !before_take {
-        prepare_acquire(&mut view);
-        view.lease.sent(Owed::Acquire, id);
-    }
     let (reply, answer) = oneshot::channel();
+    let read = async {
+        if probe {
+            writer.resume.notify_one();
+            assert!(view.launch_surface(reply).await.is_none());
+            writer.waiting.notified().await;
+            assert_eq!(writer.writes.swap(0, Ordering::SeqCst), 1);
+            writer.bytes.lock().unwrap().clear();
+            view.response(Response {
+                request_id: RequestId::new(view.next_request),
+                outcome: Outcome::Error(ProtocolError::new(ErrorCode::PermissionDenied, "refused")),
+            })
+            .await
+        } else {
+            view.launch_surface(reply).await
+        }
+    };
     let cancel = async {
         writer.waiting.notified().await;
-        if before_take {
-            queue(views.input(
-                "1",
-                Input::Take {
-                    number: 1,
-                    shortcut: Some(guard),
-                },
-            ))
-            .await;
-        }
+        queue(views.input(
+            "1",
+            Input::Take {
+                number: 1,
+                shortcut: Some(guard),
+            },
+        ))
+        .await;
         views.cancel_shortcut("1", 1);
     };
-    let (end, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(view.launch_surface(reply), cancel)
-    })
-    .await
-    .expect("surface refresh blocked cancellation");
+    let (end, ()) = timeout(Duration::from_secs(5), async { tokio::join!(read, cancel) })
+        .await
+        .expect("surface refresh blocked cancellation");
     assert_eq!(end.map(|end| end.cause), prefix.then_some(Cause::Lost));
     assert_eq!(writer.is_closed(), prefix);
     assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
@@ -1811,47 +1819,77 @@ async fn blocked_refresh(prefix: bool, before_take: bool) {
         answer.await.unwrap().unwrap_err().code,
         ErrorCode::TerminalUnavailable
     );
-    if before_take {
-        let Command::Input(input, taken) = commands.try_recv().unwrap() else {
-            panic!("missing take")
-        };
-        assert!(view.input(input, taken).await.is_none());
-    }
+    let Command::Input(input, taken) = commands.try_recv().unwrap() else {
+        panic!("missing take")
+    };
+    assert!(view.input(input, taken).await.is_none());
     assert!(view.dispatch().await.is_none());
     assert_eq!(view.lease.control().number, 1);
-    assert_eq!(view.lease.control().state, ControlState::Watching);
-    if !before_take {
-        let granted = crate::terminal::input::tests::acquired(5).unwrap();
-        assert!(
-            view.response(Response {
-                request_id: id,
-                outcome: Outcome::Ok(granted)
-            })
-            .await
-            .is_none()
-        );
-        assert!(view.dispatch().await.is_none());
-        let ordered = writer.ordered.lock().unwrap();
-        let [ControlFrame::Mutation(release)] = ordered.as_slice() else {
-            panic!("missing release")
-        };
-        assert_eq!(release.method.method(), Some(Method::InputRelease));
-        assert_eq!(
-            release
-                .params
-                .to_typed::<InputReleaseParams>()
-                .unwrap()
-                .epoch
-                .get(),
-            5
-        );
-    }
     assert_eq!(view.lease.control().state, ControlState::Watching);
 }
 
 #[tokio::test(start_paused = true)]
 async fn cancelling_during_a_surface_refresh_returns_the_late_grant() {
-    blocked_refresh(false, false).await;
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_end, _commands) = register(&views, 1, "main", &view);
+    let id = RequestId::new(9);
+    prepare_acquire(&mut view);
+    view.lease.sent(Owed::Acquire, id);
+    let (reply, _answer) = oneshot::channel();
+    assert!(
+        timeout(Duration::from_secs(5), view.launch_surface(reply))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    views.cancel_shortcut("1", 1);
+    assert!(
+        timeout(Duration::from_secs(5), view.dispatch())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(writer.bytes.lock().unwrap().is_empty());
+    assert_eq!(view.lease.control().number, 1);
+    assert_eq!(view.lease.control().state, ControlState::Watching);
+    let granted = crate::terminal::input::tests::acquired(5).unwrap();
+    assert!(
+        view.response(Response {
+            request_id: id,
+            outcome: Outcome::Ok(granted)
+        })
+        .await
+        .is_none()
+    );
+    let check_order = async {
+        writer.waiting.notified().await;
+        assert_eq!(writer.ordered.lock().unwrap().len(), 1);
+        writer.resume.notify_one();
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.dispatch(), check_order)
+    })
+    .await
+    .expect("the refresh must resume after the release");
+    assert!(end.is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+    let ordered = writer.ordered.lock().unwrap();
+    let [ControlFrame::Mutation(release)] = ordered.as_slice() else {
+        panic!("missing release")
+    };
+    assert_eq!(release.method.method(), Some(Method::InputRelease));
+    assert_eq!(
+        release
+            .params
+            .to_typed::<InputReleaseParams>()
+            .unwrap()
+            .epoch
+            .get(),
+        5
+    );
+    assert_eq!(view.lease.control().state, ControlState::Watching);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1861,7 +1899,7 @@ async fn cancelling_a_partial_surface_refresh_ends_the_view() {
 
 #[tokio::test(start_paused = true)]
 async fn an_earlier_surface_refresh_cannot_hold_a_cancelled_take_in_the_queue() {
-    blocked_refresh(false, true).await;
+    blocked_refresh(false, false).await;
 }
 
 #[derive(Clone, Copy)]
@@ -2035,73 +2073,10 @@ async fn a_snapshot_must_settle_before_a_surface_refresh() {
 
 #[tokio::test(start_paused = true)]
 async fn a_grant_can_settle_before_the_stalled_refresh_has_room() {
-    let _serial = FOREGROUND.lock().await;
-    let (mut view, writer) = paired(false);
-    prepare_acquire(&mut view);
-    writer.resume.notify_one();
-    assert!(view.dispatch().await.is_none());
-    writer.waiting.notified().await;
-    let id = RequestId::new(view.next_request);
-    assert!(view.lease.owns(id));
-    assert_eq!(writer.writes.swap(0, Ordering::SeqCst), 1);
-    writer.bytes.lock().unwrap().clear();
-    let grant = async {
-        writer.waiting.notified().await;
-        writer
-            .deliver
-            .send(ControlFrame::Response(Response {
-                request_id: id,
-                outcome: Outcome::Ok(crate::terminal::input::tests::acquired(5).unwrap()),
-            }))
-            .unwrap();
-    };
-    let (reply, answer) = oneshot::channel();
-    let (end, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(view.launch_surface(reply), grant)
-    })
-    .await
-    .expect("the refresh held the grant");
-    assert!(end.is_none());
-    assert_eq!(
-        answer.await.unwrap().unwrap_err().code,
-        ErrorCode::TerminalUnavailable
-    );
-    let frame = timeout(Duration::from_secs(5), view.wire.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let ControlFrame::Response(response) = frame else {
-        panic!("the grant must stay in the queue")
-    };
-    assert!(view.response(response).await.is_none());
-    assert!(view.lease.controls(1));
-    assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
-    assert!(!writer.is_closed());
+    grant_before_refresh(PendingLease::Conditional, false, false).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_session_read_fallback_yields_to_a_cancelled_shortcut() {
-    let _serial = FOREGROUND.lock().await;
-    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
-    let (mut view, writer) = paired(false);
-    let (_ending, _commands) = register(&views, 1, "main", &view);
-    prepare_acquire(&mut view);
-    view.lease.sent(Owed::Acquire, RequestId::new(9));
-    let cancel = async {
-        writer.waiting.notified().await;
-        views.cancel_shortcut("1", 1);
-    };
-    let params = SessionReadParams {
-        session_id: view.session_id,
-    };
-    let (request, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(view.ask(Method::SessionRead, &params), cancel)
-    })
-    .await
-    .expect("the fallback held the cancelled take");
-    assert!(matches!(request, Err(None)));
-    assert!(view.dispatch().await.is_none());
-    assert_eq!(view.lease.control().state, ControlState::Watching);
-    assert!(writer.bytes.lock().unwrap().is_empty());
-    assert!(!writer.is_closed());
+    blocked_refresh(false, true).await;
 }
