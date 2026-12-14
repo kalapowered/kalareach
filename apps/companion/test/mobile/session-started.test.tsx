@@ -980,13 +980,16 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
 
 describe('delayed shortcut events', () => {
   for (const loss of ['host', 'session', 'input rights'] as const) {
-    it.each(['Chat', 'Terminal', 'acquisition'])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
+    it.each(['Chat', 'Terminal', 'acquisition', 'live return'])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
       const { port, controls } = fakeHost()
       const person = userEvent.setup()
       const events: (() => void)[] = []
       let delay = false
       let send!: () => void
       const gate = new Promise<void>((resolve) => { send = resolve })
+      let resume!: () => void
+      const live = new Promise<void>((resolve) => { resume = resolve })
+      let returning = false
       let pending = false
       let reads = 0
       const cancelled: number[] = []
@@ -1005,6 +1008,13 @@ describe('delayed shortcut events', () => {
           const view = await port.openTerminalView(...args)
           return {
             ...view,
+            move: async (move) => {
+              if (source === 'live return' && 'live' in move) {
+                returning = true
+                await live
+              }
+              await view.move(move)
+            },
             launchSurface: async () => {
               const answer = await view.launchSurface()
               reads += 1
@@ -1054,7 +1064,17 @@ describe('delayed shortcut events', () => {
       await waitFor(() => { expect(reads).toBeGreaterThan(before) }, WAIT)
       await pressFirstStart(person)
       if (source === 'acquisition') await waitFor(() => { expect(takes(controls)).toBe(1) }, WAIT)
-      else await waitFor(() => { expect(pending).toBe(true) }, WAIT)
+      else if (source === 'live return') {
+        await waitFor(() => { expect(document.activeElement?.hasAttribute('data-program-keyboard')).toBe(true) }, WAIT)
+        expect(returning).toBe(true)
+        expect(pending).toBe(false)
+      } else await waitFor(() => { expect(pending).toBe(true) }, WAIT)
+      const finishReturn = async () => {
+        if (source !== 'live return') return
+        await act(async () => { resume() })
+        await waitFor(() => { expect(pending).toBe(true) }, WAIT)
+        expect(controls.terminalViews[0].control.state).toBe('controlling')
+      }
       delay = false
       if (loss !== 'host') expect(events).toHaveLength(2)
       if (loss === 'host') {
@@ -1065,14 +1085,16 @@ describe('delayed shortcut events', () => {
           screenView.rerender(draw(false))
         })
         expect(port.connectionLatest()?.connected).toBe(false)
+        await finishReturn()
         expect(cancelled).toEqual([])
       }
       act(() => {
         publish()
         screenView.rerender(draw(true))
       })
-      for (const event of events) {
+      for (const [index, event] of events.entries()) {
         act(event)
+        if (index === 0) await finishReturn()
         expect(cancelled).toEqual([])
         expect(controls.terminalViews[0].inputs).toHaveLength(1)
       }
