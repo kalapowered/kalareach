@@ -940,10 +940,9 @@ impl TransferService {
     #[cfg(not(feature = "testing"))]
     fn hold(&self, _point: OfferPoint) {}
 
-    /// Sets the largest file a snapshot of an offered file may hold.
-    ///
-    /// The default is [`kr_protocol::offer::OFFER_MAX_BYTES`]. A host sets none; a case sets a small one, since the
-    /// default cannot be met by a file small enough to copy in a case.
+    /// Lets tests exercise the [file size limit](kr_protocol::offer::OFFER_MAX_BYTES)
+    /// with small files.
+    #[cfg(feature = "testing")]
     pub fn set_offer_cap(&self, bytes: u64) {
         self.offer_cap.store(bytes, Ordering::Relaxed);
     }
