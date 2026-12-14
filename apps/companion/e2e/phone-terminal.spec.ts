@@ -129,6 +129,116 @@ function seeCursor(page: Page) {
   })
 }
 
+test.describe('the viewport notice in the terminal tray', () => {
+  test.use({ hasTouch: true })
+  const sentence = 'This view is shown a viewport because the terminal profile its client declared is not one this build has qualified.'
+
+  test('returns focus to More after the notice and More open the tray in turn', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    const notice = page.getByTestId('terminal-presentation')
+    await notice.press('Enter')
+    await expect(page.getByTestId('terminal-presentation-whole')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(notice).toBeFocused()
+    const more = page.getByRole('button', { name: 'More keys and options' })
+    await more.tap()
+    await expect(more).toHaveAttribute('aria-expanded', 'true')
+    await page.getByTestId('tray-output').focus()
+    await page.keyboard.press('Escape')
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    await expect(more).toBeFocused()
+  })
+
+  test('a tap keeps the program field focused with its keyboard up', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const program = page.getByLabel('Type to the program')
+    await program.focus()
+    await keyboard(page, 260)
+    const notice = page.getByTestId('terminal-presentation')
+    await notice.tap()
+    await expect(page.getByTestId('terminal-presentation-whole')).toHaveText(sentence)
+    await expect(program).toBeFocused()
+    await expect(page.getByTestId('tray-hide-keyboard')).toBeAttached()
+    await page.keyboard.press('Escape')
+    await expect(notice).toHaveAttribute('aria-expanded', 'false')
+    await expect(program).toBeFocused()
+    await afterTasks(page)
+    expect(await programInputs(page)).toEqual([])
+  })
+
+  for (const [screen, scale] of [[SCREENS[0], 1], [SCREENS[1], LARGEST]] as const) {
+    for (const action of ['tap', 'Enter'] as const) {
+      test(`shows the reason after ${action} at ${screen.name}`, async ({ page, browserName }) => {
+        const surface = browserName === 'webkit' ? 'ios' : 'android'
+        await page.emulateMedia({ reducedMotion: action === 'Enter' ? 'reduce' : 'no-preference' })
+        await page.addInitScript((dark) => {
+          window.kalareachSettings = { colour_mode: dark ? 'dark' : 'light' }
+        }, browserName === 'webkit')
+        await withSystemTextScale(page, scale)
+        await page.setViewportSize({ width: screen.width, height: screen.height })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+        await page.getByRole('tab', { name: 'Terminal' }).click()
+        await waitForTheFoot(page)
+        const notice = page.getByRole('button', { name: `${sentence} Show all of it.`, exact: true })
+        if (action === 'tap') await notice.tap()
+        else await notice.press('Enter')
+        await expect(notice).toHaveAttribute('aria-expanded', 'true')
+        const whole = page.getByTestId('terminal-presentation-whole')
+        await expect(whole).toHaveText(sentence)
+        const edges = () => whole.evaluate(async (node) => {
+          const tray = node.closest('.ms-tray')
+          const grip = tray?.querySelector('.ms-tray-grab')
+          if (!tray || !grip) throw new Error('Missing tray or grip')
+          await Promise.all(tray.getAnimations().map((animation) => animation.finished))
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const lines = Array.from(range.getClientRects()).filter((box) => box.width > 0)
+          const first = lines[0]
+          const last = lines.at(-1)
+          if (!first || !last) throw new Error('Missing notice text')
+          const box = tray.getBoundingClientRect()
+          const handle = grip.getBoundingClientRect()
+          const top = Math.max(0, handle.bottom)
+          const mode = node.previousElementSibling?.getBoundingClientRect()
+          if (!mode) throw new Error('Missing terminal mode')
+          const bottom = Math.min(window.innerHeight, box.bottom - tray.clientTop)
+          return {
+            noFragments: handle.top <= box.top + tray.clientTop + 0.5 && (mode.bottom <= top + 0.5 || mode.top >= top - 0.5),
+            first: first.top >= top - 0.5 && first.bottom <= bottom + 0.5,
+            last: last.top >= top - 0.5 && last.bottom <= bottom + 0.5,
+            across: lines.every((line) => line.left >= Math.max(0, box.left) - 0.5 && line.right <= Math.min(innerWidth, box.right) + 0.5),
+            top, bottom, start: first.top, end: last.bottom
+          }
+        })
+        const opening = await edges()
+        await page.screenshot({ path: screenshotPath(`viewport-${surface}-${String(screen.width)}-${action}`) })
+        expect(opening.first, JSON.stringify(opening)).toBe(true)
+        expect(opening.across).toBe(true)
+        expect(opening.noFragments, JSON.stringify(opening)).toBe(true)
+        if (action === 'Enter') {
+          await expect(whole).toBeFocused()
+          await expect(whole).toHaveCSS('outline-style', 'solid')
+          expect(await whole.evaluate((node) => node.getClientRects().length)).toBe(1)
+        }
+        if (!opening.last) {
+          if (action === 'Enter') await page.keyboard.press('End')
+          else {
+            await page.locator('.ms-tray').hover()
+            await page.mouse.wheel(0, 1000)
+          }
+          await expect.poll(async () => (await edges()).last).toBe(true)
+        }
+        await page.keyboard.press('Escape')
+        await expect(notice).toHaveAttribute('aria-expanded', 'false')
+        await expect(whole).toHaveCount(0)
+        if (action === 'Enter') await expect(notice).toBeFocused()
+        expect(await page.evaluate(() => window.krTestHost?.terminalViews.flatMap((view) => view.inputs))).toEqual([])
+      })
+    }
+  }
+})
+
 test.describe('the cursor', () => {
   test('is drawn on the cell the frame names, in the frame’s own shape', async ({ page }) => {
     await openTerminal(page, 390, 844)

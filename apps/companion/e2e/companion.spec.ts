@@ -2115,6 +2115,9 @@ test.describe('how the host presents a raw view', () => {
         const tray = node.closest<HTMLElement>('.ms-tray')
         if (tray === null) throw new Error('the sentence is not inside the tray')
         await Promise.all(tray.getAnimations().map((animation) => animation.finished))
+        const grip = tray.querySelector('.ms-tray-grab')
+        if (grip === null) throw new Error('missing tray grip')
+        const top = () => grip.getBoundingClientRect().bottom
         const cut: string[] = []
         for (let around: Element | null = node; around !== null && around !== tray.parentElement; around = around.parentElement) {
           const style = getComputedStyle(around)
@@ -2129,12 +2132,12 @@ test.describe('how the host presents a raw view', () => {
           return (
             line.left >= Math.max(0, box.left) - 0.5 &&
             line.right <= Math.min(window.innerWidth, box.right) + 0.5 &&
-            line.top >= Math.max(0, box.top) - 0.5 &&
+            line.top >= Math.max(0, top()) - 0.5 &&
             line.bottom <= Math.min(window.innerHeight, box.bottom) + 0.5
           )
         }
         const toTop = (line: DOMRect | undefined): void => {
-          if (line !== undefined) tray.scrollTop += line.top - (tray.getBoundingClientRect().top + tray.clientTop)
+          if (line !== undefined) tray.scrollTop += line.top - top()
         }
         const count = lines().length
         const rect = (box: DOMRect | undefined): string =>
@@ -2148,15 +2151,14 @@ test.describe('how the host presents a raw view', () => {
         // Right after the press, before this case scrolls anything: the first line is whole in the tray, and where the
         // whole sentence is not taller than the tray's box, all of its lines are whole in view at once.
         const firstWhole = inside(lines()[0])
-        const taller = (lines()[count - 1]?.bottom ?? 0) - (lines()[0]?.top ?? 0) > tray.clientHeight
+        const taller = (lines()[count - 1]?.bottom ?? 0) - (lines()[0]?.top ?? 0) > startBox.bottom - tray.clientTop - top()
         const together = taller ? null : lines().every((line) => inside(line))
         const unreached: number[] = []
         for (let index = 0; index < count; index += 1) {
           toTop(lines()[index])
           if (!inside(lines()[index])) unreached.push(index)
         }
-        // Put the sentence's first line at the top again, so that the picture shows the tray as the press leaves it.
-        toTop(lines()[0])
+        tray.scrollTop = start
         // The tray's row of keys: each key is whole inside the tray, or the row scrolls sideways by itself and a scroll
         // brings each key whole into view. A key that the tray cuts and that no scroll reaches is the worse fault.
         const strip = tray.querySelector<HTMLElement>('.ms-keys')
@@ -2190,6 +2192,7 @@ test.describe('how the host presents a raw view', () => {
             inTray: stripBox !== undefined && stripBox.left >= startBox.left - 0.5 && stripBox.right <= startBox.right + 0.5,
             numbers: `${String(keys.length)} keys, ${String(wholeAtRest)} whole at rest, ${keyHolds}; row x${String(Math.round(stripBox?.left ?? 0))}-${String(Math.round(stripBox?.right ?? 0))} across ${String(strip?.scrollWidth ?? 0)} in ${String(strip?.clientWidth ?? 0)}; lost ${JSON.stringify(lost)}`
           },
+          start,
           cut,
           lines: count,
           unreached,
@@ -2250,14 +2253,10 @@ test.describe('how the host presents a raw view', () => {
         await strip.evaluate((row) => {
           row.scrollLeft = 0
         })
-        // The tray goes back to the sentence's first line, as the press leaves it, for the picture below.
-        await whole.evaluate((node) => {
+        await whole.evaluate((node, start) => {
           const tray = node.closest<HTMLElement>('.ms-tray')
-          const range = document.createRange()
-          range.selectNodeContents(node)
-          const first = Array.from(range.getClientRects()).find((box) => box.width > 0)
-          if (tray !== null && first !== undefined) tray.scrollTop += first.top - (tray.getBoundingClientRect().top + tray.clientTop)
-        })
+          if (tray !== null) tray.scrollTop = start
+        }, held.start)
       }
       expect(held.unreached, `${held.numbers}: lines of ${String(held.lines)} that the tray's scroll does not bring into view`).toEqual([])
       expect(held.firstWhole, `${held.numbers}: right after the press the first line is whole in the tray`).toBe(true)

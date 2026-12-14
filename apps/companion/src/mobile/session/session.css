@@ -757,7 +757,7 @@
 
 .ms-tray {
   z-index: 3;
-  padding: var(--gap-2);
+  padding: 0 var(--gap-2) var(--gap-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-card, 16px);
   background: var(--raised, var(--surface));
@@ -783,7 +783,9 @@
   z-index: 1;
   display: grid;
   place-items: center;
-  min-block-size: var(--gap-4);
+  /* Keep the top padding inside the sticky grip so no text scrolls above it. */
+  padding-block-start: var(--gap-2);
+  min-block-size: calc(var(--gap-4) + var(--gap-2));
   background: var(--raised, var(--surface));
   touch-action: none;
 }
@@ -1345,6 +1347,12 @@
 .ms-tray-status p {
   margin: 0;
   line-height: 1.4;
+}
+
+/* Give the notice its own line and one focus outline for the whole sentence. */
+.ms-tray-status [data-presentation][tabindex] {
+  display: block;
+  margin-block-start: var(--gap-2);
 }
 
 /* What the tray tells is whole at any width and text size: a badge's words wrap inside the tray. */
