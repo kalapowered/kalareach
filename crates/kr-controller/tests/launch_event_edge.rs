@@ -251,7 +251,7 @@ async fn a_host_ceiling_that_removes_the_subscribe_right_refuses_a_queued_write_
     .await;
 
     let (arrived, go) = adopted.host.controller().pause_after_the_feed_is_read();
-    let _holder = within(
+    let holder = within(
         "the worker did not hand the input to a second connection",
         the_worker_changes_its_view(&adopted),
     )
@@ -284,6 +284,7 @@ async fn a_host_ceiling_that_removes_the_subscribe_right_refuses_a_queued_write_
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    drop(holder);
     within("the daemon did not stop", adopted.stop()).await;
 }
 
@@ -318,7 +319,7 @@ async fn after_a_host_ceiling_removes_the_subscribe_right_no_event_reaches_the_d
         the_ceiling_leaves_out_the_subscribe_right(&adopted),
     )
     .await;
-    let _holder = within(
+    let holder = within(
         "the worker did not hand the input to a second connection",
         the_worker_changes_its_view(&adopted),
     )
@@ -333,6 +334,7 @@ async fn after_a_host_ceiling_removes_the_subscribe_right_no_event_reaches_the_d
             );
         }
     }
+    drop(holder);
     within("the daemon did not stop", adopted.stop()).await;
 }
 
