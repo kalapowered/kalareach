@@ -27,14 +27,11 @@ use kr_client::services::{ServiceFuture, ServiceHeader, ServiceHttp, ServiceHttp
 use kr_controller::service::Controller;
 use kr_crypto::keys::DeviceKeys;
 use kr_crypto::store::open_store_in;
-use kr_ipc::endpoint::Listener;
-use kr_ipc::verify::{ControllerIdentity, WorkerIdentity};
 use kr_protocol::envelope::ActionTarget;
-use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
 use kr_protocol::ids::{
-    ActionId, AuthorityRevision, BuildId, ConnectionId, ControllerGeneration, EnvironmentId,
-    InstallationId, PushSenderRecordId, PushSenderRevision, SessionEpoch, SessionId,
+    ActionId, ConnectionId, EnvironmentId, InstallationId, PushSenderRecordId, PushSenderRevision,
+    SessionEpoch, SessionId,
 };
 use kr_protocol::method::Method;
 use kr_protocol::push::{
@@ -49,13 +46,10 @@ use kr_protocol::scalars::{
     AuthorisationKey, EndpointKey, Nonce256, Nullable, SecretBytes32, TimestampMs, Uuid,
 };
 use kr_protocol::service::{ServiceRequestSignature, ServiceRequestSigner};
-use kr_protocol::session::{Dimensions, DisplayNumber, SessionState, ShellMode};
-use kr_protocol::worker::WorkerDescriptor;
+use kr_protocol::session::{Dimensions, DisplayNumber, ShellMode};
 use kr_worker::broker::channel_fixture::{Channel, Package, launched, register};
 use kr_worker::broker::connectors::fixture;
-use kr_worker::runtime::SessionRuntime;
-use kr_worker::service::{ServiceBinding, WorkerService};
-use kr_worker::session::{Session, SessionConfig};
+use kr_worker::session::SessionConfig;
 
 use net_support::{Device, Host, Moved, RawDevice, pair_with, proposal};
 
@@ -75,10 +69,6 @@ const OTHER: &str = "https://push.other.example";
 
 /// How long a credential the stand-in gateway issues lasts.
 const LIFETIME_MS: u64 = 30 * 24 * 60 * 60 * 1000 - 1_000;
-
-fn build() -> BuildId {
-    BuildId::new("kr-test/0").expect("a build identifier")
-}
 
 fn now() -> u64 {
     kr_ipc::now_ms().get()
@@ -814,9 +804,8 @@ impl kr_controller::push::transport::DeliveryTransports for Through {
 
 /// A worker for one session, in this process, on an environment tree a daemon of it serves.
 struct Worker {
-    service: Arc<WorkerService>,
+    owned: net_support::worker::Worker,
     session_id: SessionId,
-    _runtime: Arc<SessionRuntime>,
 }
 
 impl Worker {
@@ -825,33 +814,10 @@ impl Worker {
     async fn start(tree: &kr_ipc::testing::TempHost, display: u64) -> Self {
         let environment = tree.environment();
         let environment_id = tree.environment_id();
-        let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
-        let controller_key = {
-            let store = open_store_in(&environment.secrets_dir()).expect("a secret store");
-            *ControllerIdentity::open(store.store.as_ref(), environment_id, false)
-                .expect("the daemon's identity")
-                .public_key()
-        };
         let session_id = SessionId::new(kr_ipc::new_uuid());
         let display_number = DisplayNumber::new(display);
-        let process =
-            kr_ipc::identity::current_process_start_identity().expect("a process identity");
-        let identity = Arc::new(
-            WorkerIdentity::generate(
-                session_id,
-                SessionEpoch::V1,
-                boot.clone(),
-                process.clone(),
-                PROTOCOL_VERSION,
-            )
-            .expect("a session key"),
-        );
         let project: PathBuf = tree.root().join("delivery-project");
         std::fs::create_dir_all(&project).expect("the project directory");
-        let journal_path = environment.journal_database(session_id);
-        if let Some(parent) = journal_path.parent() {
-            std::fs::create_dir_all(parent).expect("the journal directory");
-        }
         let config = SessionConfig {
             session_id,
             session_epoch: SessionEpoch::V1,
@@ -865,7 +831,7 @@ impl Worker {
             worker_profile: WorkerProfile::HeadlessUser,
             desktop: DesktopBinding::none(),
             dimensions: Dimensions::new(80, 24),
-            journal_path: Some(journal_path.clone()),
+            journal_path: Some(environment.journal_database(session_id)),
             spool_directory: Some(environment.session_spool(session_id)),
             worker_endpoint: None,
             send_queue_bytes: 1024 * 1024,
@@ -873,77 +839,15 @@ impl Worker {
             time: kr_worker::action::time::TimeSources::system(),
             launch_profile: kr_protocol::session::LaunchProfile::default(),
         };
-        let mut session = Session::open(config).expect("opens the session");
-        session.launch().expect("launches the shell");
-        let runtime = Arc::new(
-            SessionRuntime::start(session, Arc::new(kr_ipc::clock::SystemSharedClock))
-                .expect("starts the runtime"),
-        );
-        let endpoint = environment
-            .worker_endpoint(display_number)
-            .expect("an endpoint");
-        let listener = Listener::bind(&endpoint).expect("binds the endpoint");
-        let public_key = *identity.public_key();
-        let service = Arc::new(
-            WorkerService::new(
-                Arc::clone(&runtime),
-                identity,
-                endpoint.clone(),
-                ServiceBinding {
-                    environment_id,
-                    boot_identity: boot.clone(),
-                    controller_public_key: controller_key,
-                    controller_generation: ControllerGeneration::new(1),
-                    journal_path: Some(journal_path),
-                    build_id: build(),
-                },
-            )
-            .expect("a worker service"),
-        );
-        tokio::spawn(Arc::clone(&service).serve(listener));
-        let mut registry = kr_controller::registry::Registry::open(
-            environment.registry_database(),
-            environment_id,
+        let (owned, ()) = net_support::worker::Worker::start_configured(
+            tree,
+            config,
+            None,
+            Arc::new(kr_ipc::clock::SystemSharedClock),
+            |_| (),
         )
-        .expect("the registry");
-        registry
-            .adopt_worker(
-                &kr_controller::registry::WorkerRecord {
-                    session_id,
-                    display_number,
-                    public_key,
-                    process_identity: process.clone(),
-                    endpoint: endpoint.as_text(),
-                    profile: WorkerProfile::HeadlessUser,
-                    state: SessionState::Live,
-                    acknowledged_revision: AuthorityRevision::new(0),
-                },
-                Some(&DesktopBinding::none()),
-            )
-            .expect("the worker is recorded");
-        drop(registry);
-        kr_ipc::descriptor::publish(
-            &environment,
-            &WorkerDescriptor {
-                session_id,
-                session_epoch: SessionEpoch::V1,
-                environment_id,
-                display_number,
-                boot_identity: boot,
-                process_start_identity: process,
-                protocol_version: PROTOCOL_VERSION,
-                endpoint: endpoint.as_text(),
-                worker_public_key: public_key,
-                worker_profile: WorkerProfile::HeadlessUser,
-                published_at_ms: kr_ipc::now_ms(),
-            },
-        )
-        .expect("the worker's descriptor is published");
-        Self {
-            service,
-            session_id,
-            _runtime: runtime,
-        }
+        .await;
+        Self { owned, session_id }
     }
 
     /// Opens a Claude Code channel on this worker's own broker for the application instance
@@ -952,7 +856,7 @@ impl Worker {
     /// an approval a person can answer; without it a relayed request is recorded and has no
     /// meaning here, and the application's own dialog answers it.
     fn open_channel(&self, number: u8, bound: bool) -> OpenChannel {
-        let broker = self.service.broker();
+        let broker = self.owned.service.broker();
         register(broker, number);
         let package = Package::laid_out();
         if bound {
@@ -973,7 +877,7 @@ impl Worker {
     /// Waits until the broker holds the request one channel relayed, and, when `interpreted`,
     /// until it has interpreted it.
     async fn until_relayed(&self, channel: &OpenChannel, request_id: &str, interpreted: bool) {
-        let broker = Arc::clone(self.service.broker());
+        let broker = Arc::clone(self.owned.service.broker());
         let number = channel.number;
         let quoted = format!("\"{request_id}\"");
         until("the broker holding the relayed request", move || {
@@ -989,7 +893,8 @@ impl Worker {
 
     /// Asks a question from inside the session, as a verified source bound to it does.
     fn ask(&self, request: &str, question: &str) {
-        self.service
+        self.owned
+            .service
             .questions()
             .create(
                 &kr_worker::questions::VerifiedSource {
@@ -1047,6 +952,10 @@ struct Phone {
 }
 
 impl Environment {
+    async fn stop(self) {
+        net_support::worker::stop_with_workers(self.host, [self._worker.owned]).await;
+    }
+
     /// Starts a daemon on a fresh environment, bootstraps its owner, stops it, starts a worker on
     /// the tree, and starts the daemon again, which adopts the worker. The daemon delivers through
     /// the stand-in gateway.
@@ -1584,6 +1493,7 @@ fn pending_approvals(environment: &Environment) -> usize {
 async fn until_the_approvals_are_settled(environment: &Environment) {
     let announced = environment
         ._worker
+        .owned
         .service
         .broker()
         .resource_snapshot()
@@ -1731,6 +1641,7 @@ async fn a_paired_device_that_registers_is_told_of_the_next_question_and_still_i
     })
     .await;
     assert_eq!(environment.gateway.state().bearers_refused, 0);
+    environment.stop().await;
 }
 
 /// KR-REQ-10.08: every completed pairing is a notification to the owner's devices that may manage
@@ -1811,6 +1722,7 @@ async fn a_completed_pairing_reaches_the_owners_device_and_no_device_that_may_no
             .deliveries_to(&viewer.device_id().to_string())
             .is_empty()
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.11: a device that registers again with previews off, after it registered with them on,
@@ -1866,6 +1778,7 @@ async fn a_device_that_registers_again_with_previews_off_is_delivered_no_preview
     );
     assert_eq!(without.hints.alert, PushAlert::QuestionWaiting);
     assert_eq!(without.sender_record_id, sender);
+    environment.stop().await;
 }
 
 /// KR-REQ-26.42: a person who pairs a phone with a host that has no account is told of a question
@@ -1924,6 +1837,7 @@ async fn kr_req_26_42_a_phone_paired_with_a_host_that_has_no_account_is_told_thr
     );
 
     environment.host.assert_it_needs_no_account().await;
+    environment.stop().await;
 }
 
 /// KR-REQ-16.08: a daemon takes a credential only from the gateway its managed service stands at.
@@ -1964,6 +1878,7 @@ async fn a_daemon_takes_a_credential_only_from_the_gateway_its_service_stands_at
         .expect("a credential naming the service's origin is registered");
     assert_eq!(registered.sender_record_id, sender);
     assert!(environment.destination(phone.device_id()).is_some());
+    environment.stop().await;
 }
 
 /// KR-REQ-09.07, KR-REQ-16.08: a device whose registration answer was lost on the way back repeats
@@ -2032,6 +1947,7 @@ async fn a_registration_whose_answer_was_lost_is_answered_again_over_a_new_conne
         .await
         .expect_err("an action identity reused in another window");
     assert_eq!(reused.code, kr_protocol::error::ErrorCode::IdConflict);
+    environment.stop().await;
 }
 
 /// KR-REQ-09.09, the answer recorded for a device's push registration: an attempt of the
@@ -2153,6 +2069,8 @@ async fn a_push_registration_recorded_before_an_attempt_claims_it_is_not_given_b
         asked,
         "the gateway was not asked again"
     );
+    drop(owner);
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2247,6 +2165,7 @@ async fn an_approval_a_worker_relays_through_its_channel_is_delivered_as_an_appr
         1,
         "the end of an approval raises nothing"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-18.01, KR-REQ-14.35: a turn that ends in a session is told to a paired device as work
@@ -2273,7 +2192,7 @@ async fn a_turn_that_ends_is_delivered_as_a_work_complete_alert() {
     );
 
     let gateway = gateway_support::Gateway::over(
-        &environment._worker.service,
+        &environment._worker.owned.service,
         environment._worker.session_id,
     );
     let mut terminal = gateway.run_a_turn("turn");
@@ -2298,6 +2217,7 @@ async fn a_turn_that_ends_is_delivered_as_a_work_complete_alert() {
 
     terminal.ends().await;
     gateway.finish().await;
+    environment.stop().await;
 }
 
 /// KR-REQ-16.17, KR-REQ-25.01: twenty-two distinct approvals relayed at once are all retained by
@@ -2390,6 +2310,7 @@ async fn twenty_two_approvals_at_once_are_all_retained_and_sent_within_the_burst
             .count(),
         1
     );
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2722,6 +2643,7 @@ async fn a_registration_is_kept_only_when_the_gateway_confirms_it_to_the_hosts_o
         assert!(!secret_store_holds(&environment, refused));
         assert!(state_holds(&environment, refused).is_empty());
     }
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: unpairing a device ends its destination, forgets the credential held for it, in
@@ -2798,6 +2720,7 @@ async fn unpairing_a_device_ends_its_destination_and_the_gateway_revokes_the_aut
     until_the_questions_are_settled(&environment, 2).await;
     assert_eq!(environment.deliveries(), written);
     assert_eq!(environment.gateway.delivered().len(), delivered);
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: unpairing ends the device's destination before it answers, even when the device's
@@ -2846,6 +2769,7 @@ async fn unpairing_ends_the_destination_even_when_the_device_record_cannot_be_wr
     .await
     .expect_err("the record cannot be marked revoked");
     drop(refused);
+    drop(client);
 
     assert!(
         environment
@@ -2891,6 +2815,9 @@ async fn unpairing_ends_the_destination_even_when_the_device_record_cannot_be_wr
             .all(|device| device.device_id != phone.device_id()),
         "the device is unpaired"
     );
+    drop(client);
+    drop(registry);
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: a device whose grant runs out while the daemon runs is no longer paired, and its
@@ -2959,6 +2886,7 @@ async fn a_devices_destination_ends_when_its_grant_runs_out_while_the_daemon_run
             .any(|debt| debt.sender_record_id == sender),
         "the authorisation is owed a revocation"
     );
+    environment.stop().await;
 }
 
 /// The daemon's watch over paired devices looks every fifty milliseconds, and the test waits until
@@ -3031,6 +2959,7 @@ async fn the_watch_over_paired_devices_ends_the_destination_nothing_is_delivered
             .any(|debt| debt.sender_record_id == sender),
         "the authorisation is owed a revocation"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: an ending that failed is tried again by the daemon's own watch. The expiry is on
@@ -3119,6 +3048,7 @@ async fn an_ending_that_failed_when_the_grant_ran_out_is_tried_again() {
             .iter()
             .any(|debt| debt.sender_record_id == sender)
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: a revocation the gateway has not taken is owed, and is still owed after the
@@ -3201,6 +3131,7 @@ async fn a_revocation_owed_when_no_gateway_can_be_reached_is_made_when_one_can()
     })
     .await;
     until("the debt being settled", || owed(&environment).is_empty()).await;
+    environment.stop().await;
 }
 
 /// KR-REQ-16.09: the daemon keeps the credential current with no phone awake or connected. One
@@ -3321,6 +3252,7 @@ async fn the_daemon_renews_what_it_holds_with_the_phone_away_and_remembers_the_r
         0,
         "the daemon remembered every renewal"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10, KR-REQ-23.27: a device that registers a new authorisation for its installation
@@ -3409,6 +3341,7 @@ async fn a_new_authorisation_replaces_the_earlier_one_and_the_gateway_revokes_it
             .map(|(sender, _)| *sender),
         Some(new)
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: while the host owes the gateway a revocation of an authorisation, a device cannot
@@ -3518,6 +3451,7 @@ async fn an_authorisation_the_host_is_revoking_cannot_be_registered_again() {
             .map(|(sender, _)| *sender),
         Some(new)
     );
+    environment.stop().await;
 }
 
 /// A daemon with no way to reach a gateway cannot confirm a credential, and keeps none.
@@ -3540,6 +3474,7 @@ async fn a_daemon_that_cannot_reach_a_gateway_registers_nothing() {
     );
     assert!(environment.destination(phone.device_id()).is_none());
     assert!(!secret_store_holds(&environment, bytes_of(&credential)));
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: a device revoked while the daemon was not serving it leaves a destination and a
@@ -3587,6 +3522,7 @@ async fn a_device_revoked_while_the_daemon_was_down_is_ended_at_the_next_start()
             .is_some_and(|held| held.state == PushSenderState::Revoked)
     })
     .await;
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: a destination in service whose rule has ended is sent nothing, and its credential
@@ -3659,6 +3595,7 @@ async fn a_destination_whose_rule_ended_gives_up_its_credential_at_the_next_star
         ),
         "and removed the one the secret store kept"
     );
+    environment.stop().await;
 }
 
 /// A destination in service with no credential kept for it, which is what a stop between writing a
@@ -3734,6 +3671,7 @@ async fn a_destination_with_no_credential_delivers_nothing_until_the_device_regi
         !environment.gateway.delivered().is_empty()
     })
     .await;
+    environment.stop().await;
 }
 
 /// A device that registers over and over has the gateway asked only a few times an hour: the
@@ -3794,6 +3732,7 @@ async fn a_device_that_registers_over_and_over_is_not_confirmed_with_the_gateway
         .register(&environment, &theirs)
         .await
         .expect("another device is confirmed");
+    environment.stop().await;
 }
 
 /// What a device registers a destination with: a credential from the gateway for the authorisation
@@ -3850,6 +3789,7 @@ async fn a_change_of_previews_is_taken_after_the_device_has_spent_its_allowance_
             .previews_enabled,
         "the destination records the choice"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.11: a device that changes the choice of previews over and over is stopped like one
@@ -3895,6 +3835,7 @@ async fn a_device_that_changes_its_previews_over_and_over_is_not_confirmed_with_
             .previews_enabled,
         "the destination keeps the choice it had"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.08, KR-REQ-16.11: changes of previews do not widen what new credentials may spend. After
@@ -3930,6 +3871,7 @@ async fn changes_of_previews_do_not_let_a_device_register_more_new_credentials()
         .expect_err("the fourth new credential in a row is not put to the gateway");
     assert_eq!(refused.code, kr_protocol::error::ErrorCode::RateLimited);
     assert_eq!(probes(), 5, "and the gateway was not asked");
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4048,6 +3990,7 @@ async fn only_the_gateways_own_success_confirms_a_bearer() {
         .await
         .expect("the gateway's success confirms the bearer");
     assert_eq!(environment.gateway.answers_on(RENEW_ROUTE), vec![200]);
+    environment.stop().await;
 }
 
 /// KR-REQ-16.08: the nonce a registration asks for is the gateway's to give or to refuse, and only
@@ -4112,6 +4055,7 @@ async fn a_refusal_of_the_nonce_that_is_not_the_gateways_blames_nobody() {
         .register(&environment, &credential)
         .await
         .expect("the gateway's nonce confirms the authorisation");
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4173,6 +4117,7 @@ async fn devices_registering_cannot_spend_the_gateways_allowance_for_renewing_an
         "its bearer was put to the first question, which spends a larger allowance"
     );
     assert!(environment.destination(phones[2].device_id()).is_none());
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4248,6 +4193,7 @@ async fn a_registration_leaves_the_bearer_a_renewal_stored_while_the_gateway_was
     })
     .await;
     assert_eq!(environment.gateway.state().bearers_refused, 0);
+    environment.stop().await;
 }
 
 /// KR-REQ-16.09: a renewal whose answer comes late does not put its bearer over the one the device
@@ -4314,6 +4260,7 @@ async fn a_renewal_leaves_the_bearer_a_device_registered_while_the_gateway_was_a
     })
     .await;
     assert_eq!(environment.gateway.state().bearers_refused, 0);
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4395,6 +4342,7 @@ async fn a_second_sweep_does_not_ask_about_a_debt_the_first_is_asking_about() {
             PushSenderState::Revoked
         );
     }
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4456,6 +4404,7 @@ async fn a_renewal_ahead_of_need_that_fails_does_not_hold_a_notification_back() 
         asked,
         "the host waits before it asks for the renewal again"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.09: the gateway renews a credential, and the device's installation issues another,
@@ -4531,6 +4480,7 @@ async fn a_bearer_confirmed_before_a_renewal_that_retired_it_does_not_outlast_th
     })
     .await;
     assert_eq!(environment.gateway.state().bearers_refused, 0);
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4584,6 +4534,7 @@ async fn a_registration_waiting_for_the_gateway_is_refused_once_a_feed_refusal_r
             registered.expect("the registration is accepted");
             assert!(environment.destination(phone.device_id()).is_some());
         }
+        environment.stop().await;
     }
 }
 
@@ -4743,6 +4694,7 @@ async fn a_webhook_the_owner_creates_is_told_of_the_next_question_and_not_after_
         .remove("ops")
         .await
         .expect("removing twice is removing once");
+    environment.stop().await;
 }
 
 /// KR-REQ-25.23: the grant a destination is made under is asked again where the row is written, after
@@ -4762,8 +4714,7 @@ async fn a_grant_that_runs_out_while_a_configuration_waits_to_be_written_configu
             .delivery()
             .pause_before_destination_write();
         let params = webhook("ops", "https://hooks.example.test/in/ops", None, grant);
-        let configuring = environment.configure(&params);
-        tokio::pin!(configuring);
+        let mut configuring = Box::pin(environment.configure(&params));
         let arrival = tokio::task::spawn_blocking(move || arrived.recv_timeout(PATIENCE));
         // The write has to reach the pause before the configuration answers: one that is refused
         // first fails here with its answer, and a write that never arrives fails at the deadline.
@@ -4789,6 +4740,7 @@ async fn a_grant_that_runs_out_while_a_configuration_waits_to_be_written_configu
             configured.expect("the control is made");
             assert!(environment.destination_named("ops").is_some());
         }
+        environment.stop().await;
     }
 }
 
@@ -4896,6 +4848,7 @@ async fn a_destination_is_refused_unless_the_owner_may_make_it_under_a_grant_tha
         .await
         .expect("the control: the same webhook, under a grant that stands, is made");
     assert!(environment.destination_named("ops").is_some());
+    environment.stop().await;
 }
 
 /// KR-REQ-18.08, KR-REQ-25.23: what an external message names is checked against the grant of the
@@ -4951,6 +4904,7 @@ async fn an_external_message_names_only_the_sessions_its_grant_reaches() {
         environment.deliveries_to("elsewhere").is_empty(),
         "nothing was written for the webhook whose grant does not reach the session"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-25.23: a grant with no history bound reaches what was first seen at or after its own
@@ -5000,6 +4954,7 @@ async fn an_external_message_under_a_grant_with_no_history_bound_leaves_nothing_
             "{name}: and nothing the grant reaches is said to be left out: {text}"
         );
     }
+    environment.stop().await;
 }
 
 /// KR-REQ-25.23: the credentialed kinds are configured through the same method, with their
@@ -5125,6 +5080,7 @@ async fn each_credentialed_kind_is_made_after_its_credential_and_sends_to_its_ow
         .await
         .expect("an email destination is made the same way");
     environment.remove("mail").await.expect("removed");
+    environment.stop().await;
 }
 
 /// KR-REQ-25.23: a configuration the host refuses changes nothing, the credential in it included. A
@@ -5210,6 +5166,7 @@ async fn a_refused_configuration_leaves_the_destination_and_its_credential_as_th
             .iter()
             .all(|posted| posted.url != SECOND)
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-24.12, KR-REQ-25.24: after an attempt whose outcome nobody knows, a destination that said
@@ -5293,6 +5250,7 @@ async fn a_webhook_that_deduplicates_is_retried_after_an_unknown_outcome_and_one
         1,
         "and the one that deduplicates by nothing was not sent it again"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-24.12: privacy mode turned on while an external message waits to be sent takes it back,
@@ -5348,6 +5306,8 @@ async fn privacy_mode_turned_on_while_an_external_message_waits_cancels_it() {
     let posts = environment.gateway.posted().len();
     until_the_questions_are_settled(&environment, 1).await;
     assert_eq!(environment.gateway.posted().len(), posts);
+    drop(client);
+    environment.stop().await;
 }
 
 /// KR-REQ-16.10: removing a paired device's destination ends its delivery and owes the gateway a
@@ -5436,6 +5396,7 @@ async fn removing_a_paired_devices_destination_ends_its_delivery_and_leaves_it_p
     // The destination the removal ended stays in the journal as history, and registering again
     // does not owe the gateway the revocation it already took.
     assert!(owed(&environment).is_empty());
+    environment.stop().await;
 }
 
 /// KR-REQ-16.12: a bearer past its expiry is not presented because a renewal failed, and the
@@ -5514,6 +5475,7 @@ async fn a_renewal_that_fails_leaves_a_bearer_past_its_expiry_unpresented() {
         asked, 1,
         "the gateway was asked to renew once and not again while the wait holds"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-24.12: removing a destination takes back what waits for it, unsent, and says how much.
@@ -5568,6 +5530,7 @@ async fn removing_a_destination_takes_back_what_waits_for_it_and_says_so() {
     until_the_questions_are_settled(&environment, 2).await;
     assert_eq!(environment.deliveries_to("slow").len(), records);
     assert_eq!(environment.gateway.posted().len(), posts);
+    environment.stop().await;
 }
 
 /// KR-REQ-24.12: removing a destination while a message is on the wire says so. The attempt is
@@ -5611,6 +5574,7 @@ async fn removing_a_destination_with_a_message_on_the_wire_counts_the_attempt() 
     assert!(removed.found);
     assert_eq!(removed.fenced.get(), 1, "the attempt on the wire");
     held.release();
+    environment.stop().await;
 }
 
 /// What a paired device reads of where privacy mode stands, from `host.info`.
@@ -5709,6 +5673,7 @@ async fn host_info_answers_while_a_privacy_change_waits_for_a_message_on_the_wir
             changing: false,
         }
     );
+    environment.stop().await;
 }
 
 /// The authority a notice is produced under: the one the daemon's own delivery asks, so that what
@@ -5863,6 +5828,7 @@ async fn a_detail_that_does_not_fit_is_in_the_devices_mailbox_before_the_push_th
         kr_cbor::from_canonical_slice(opened.payload.as_slice(), &kr_cbor::Limits::DEFAULT)
             .expect("the whole body");
     assert_eq!(detail.summary, words, "nothing was trimmed");
+    environment.stop().await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6055,6 +6021,7 @@ async fn a_credential_naming_a_listed_gateway_registers_renews_and_posts() {
         row.effect,
         kr_protocol::hostinfo::configuration::ValueEffect::Immediately
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.04: a credential naming an origin the document does not list is refused before the
@@ -6116,6 +6083,7 @@ async fn a_credential_naming_an_origin_the_document_does_not_list_is_refused_bef
         Some(LISTED.to_owned())
     );
     assert!(owed(&environment).is_empty());
+    environment.stop().await;
 }
 
 /// KR-REQ-16.04: taking a gateway out of the list retires what the host holds for it, at once. The
@@ -6231,6 +6199,7 @@ async fn taking_a_gateway_out_of_the_list_retires_its_credentials_and_the_gatewa
             .iter()
             .any(|url| url == &format!("{LISTED}/api/push/sender/revoke"))
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.04: a revocation the removed gateway does not take is asked for again, further apart
@@ -6347,6 +6316,7 @@ async fn a_revocation_the_removed_gateway_does_not_take_is_owed_across_restarts_
     })
     .await;
     until("the debt being settled", || owed(&environment).is_empty()).await;
+    environment.stop().await;
 }
 
 /// KR-REQ-16.04: a registration the removed gateway confirmed while the gateway was being taken
@@ -6404,6 +6374,7 @@ async fn a_registration_confirmed_while_its_gateway_is_taken_out_of_the_list_wri
             .all(|debt| debt.sender_record_id != sender),
         "the host never held the authorisation, so it owes nothing for it"
     );
+    environment.stop().await;
 }
 
 /// KR-REQ-16.04: a document this host cannot use decides nothing, and so retires nothing: not one
@@ -6491,6 +6462,7 @@ async fn a_document_the_host_cannot_use_retires_nothing() {
         .expect("the list changes");
     assert_eq!(owed(&environment).len(), 1);
     assert_eq!(reported_gateways(&environment).await, OTHER);
+    environment.stop().await;
 }
 
 /// KR-REQ-16.04: a registry that records the accepted document without the section, as a release
@@ -6569,6 +6541,7 @@ async fn a_registry_copy_without_the_section_does_not_retire_a_listed_gateway() 
         environment.gateway.delivered().len() == 1
     })
     .await;
+    environment.stop().await;
 }
 
 /// KR-REQ-16.04: a host that starts over a document it has already accepted, which no longer
@@ -6659,6 +6632,7 @@ async fn a_start_over_an_accepted_document_that_does_not_list_a_gateway_lets_go_
     let debts = owed(&environment);
     assert_eq!(debts.len(), 1, "one revocation is owed");
     assert_eq!(debts[0].gateway_origin, LISTED);
+    environment.stop().await;
 }
 
 /// KR-REQ-16.04: a debt the host cannot write down leaves the credential unusable, and the
@@ -6730,4 +6704,5 @@ async fn a_retirement_that_cannot_write_its_debt_leaves_the_credential_unusable_
     drop(environment.controller().effective_configuration().await);
     assert_eq!(owed(&environment).len(), 1);
     assert!(stored_credential(&environment, sender).is_none());
+    environment.stop().await;
 }
