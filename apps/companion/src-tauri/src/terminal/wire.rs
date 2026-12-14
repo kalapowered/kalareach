@@ -10,6 +10,7 @@
 //! renewal of the action window; the view reads the frames itself, so this does what the session
 //! would for the one frame that is not the view's: it keeps the window current.
 
+use super::view::Cause;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,8 +47,11 @@ const OWN_REQUESTS: u64 = 1;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Delivery {
     Sent,
-    Unsent { reason: &'static str, closed: bool },
-    Lost,
+    Unsent {
+        reason: &'static str,
+        end: Option<Cause>,
+    },
+    Ended(Cause),
 }
 
 pub(super) struct Shortcut<'a> {
@@ -218,7 +222,7 @@ impl Wire {
             };
             let deadline = tokio::time::Instant::now() + lifetime;
             let mut send = paired.transport.send_before(&frame, deadline, &wanted);
-            let (result, expired) = std::future::poll_fn(|cx| {
+            let (result, expired, end) = std::future::poll_fn(|cx| {
                 // The same poll checks permission and writes. Neither lock spans a wait.
                 let _writing = crate::launch::shortcut_poll();
                 let request = expected
@@ -226,12 +230,12 @@ impl Wire {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 superseded.store(
-                    request.closed || request.number > expected.number,
+                    request.end.is_some() || request.number > expected.number,
                     Ordering::Relaxed,
                 );
                 send.as_mut()
                     .poll(cx)
-                    .map(|result| (result, tokio::time::Instant::now() >= deadline))
+                    .map(|result| (result, tokio::time::Instant::now() >= deadline, request.end))
             })
             .await;
             return match result {
@@ -243,16 +247,17 @@ impl Wire {
                     let reason = veto.get().copied();
                     Delivery::Unsent {
                         reason: reason.unwrap_or("This view's request could not be written."),
-                        closed: !(reason.is_some() || expired) || !paired.transport.can_send(),
+                        end: (!(reason.is_some() || expired) || !paired.transport.can_send())
+                            .then_some(end.unwrap_or(Cause::Lost)),
                     }
                 }
-                Ok(SendOutcome::PartWent) | Err(_) => Delivery::Lost,
+                Ok(SendOutcome::PartWent) | Err(_) => Delivery::Ended(end.unwrap_or(Cause::Lost)),
             };
         }
         if self.send(&frame).await {
             Delivery::Sent
         } else {
-            Delivery::Lost
+            Delivery::Ended(Cause::Lost)
         }
     }
 
