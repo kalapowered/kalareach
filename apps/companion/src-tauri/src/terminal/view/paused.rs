@@ -27,6 +27,7 @@ struct Writer {
     resume: Notify,
     bytes: std::sync::Mutex<Vec<u8>>,
     writes: AtomicUsize,
+    ordered: std::sync::Mutex<Vec<ControlFrame>>,
     detaches: AtomicUsize,
     closed: AtomicBool,
     refuse: AtomicBool,
@@ -132,6 +133,12 @@ impl ControlTransport for Writer {
                 self.detaches.fetch_add(1, Ordering::SeqCst);
                 return Ok(());
             }
+            if matches!(frame, ControlFrame::Request(call) if call.method.method()==Some(Method::InputWrite))
+                || matches!(frame, ControlFrame::Mutation(call) if call.method.method()==Some(Method::InputRelease))
+            {
+                self.ordered.lock().unwrap().push(frame.clone());
+                return Ok(());
+            }
             self.write(frame, &|| true).await;
             Ok(())
         })
@@ -193,6 +200,7 @@ fn paired(prefix: bool) -> (View, Arc<Writer>) {
         resume: Notify::new(),
         bytes: Default::default(),
         writes: AtomicUsize::new(0),
+        ordered: Default::default(),
         detaches: AtomicUsize::new(0),
         closed: AtomicBool::new(false),
         refuse: AtomicBool::new(false),
@@ -1161,11 +1169,13 @@ async fn release_behind_unanswered_typing_stops_the_pending_launch() {
     );
     let (tx, _rx) = oneshot::channel();
     let typing_then_release = async {
-        let input = serde_json::from_value(serde_json::json!({
-            "kind": "text", "take": 1, "text": "x"
-        }))
-        .unwrap();
-        views.input("1", input).await.unwrap();
+        for text in ["a", "b"] {
+            let input = serde_json::from_value(serde_json::json!({
+                "kind": "text", "take": 1, "text": text
+            }))
+            .unwrap();
+            views.input("1", input).await.unwrap();
+        }
         views
             .input("1", Input::Release { number: 2 })
             .await
@@ -1192,16 +1202,43 @@ async fn release_behind_unanswered_typing_stops_the_pending_launch() {
         "launch overtook release intent"
     );
     assert!(writer.bytes.lock().unwrap().is_empty());
-    let Command::Input(Input::Text { .. }, ack) = commands.try_recv().unwrap() else {
-        panic!("text must precede release");
-    };
-    ack.send(Ok(())).unwrap();
-    queue(typing_then_release.as_mut()).await;
-    let Command::Input(Input::Release { number: 2 }, ack) = commands.try_recv().unwrap() else {
+    // This fixture has no grid. Continue at the ordered input writer after key encoding.
+    for expected in [b'a', b'b'] {
+        let Command::Input(Input::Text { take, text }, ack) = commands.try_recv().unwrap() else {
+            panic!("text must precede release");
+        };
+        let bytes = text.into_bytes();
+        assert_eq!(bytes, [expected]);
+        assert!(view.write_input(take, bytes, ack).await.is_none());
+        queue(typing_then_release.as_mut()).await;
+    }
+    let Command::Input(release @ Input::Release { number: 2 }, ack) = commands.try_recv().unwrap()
+    else {
         panic!("the release must still follow the text");
     };
-    ack.send(Ok(())).unwrap();
+    assert!(view.input(release, ack).await.is_none());
     typing_then_release.await;
+    assert!(view.dispatch().await.is_none());
+    let ordered = writer.ordered.lock().unwrap();
+    let [
+        ControlFrame::Request(first),
+        ControlFrame::Request(second),
+        ControlFrame::Mutation(last),
+    ] = ordered.as_slice()
+    else {
+        panic!("the program did not receive two characters followed by release");
+    };
+    for (call, number, byte) in [(first, 0, b'a'), (second, 1, b'b')] {
+        let input: InputWriteParams = call.params.to_typed().unwrap();
+        assert_eq!(input.epoch.get(), 5);
+        assert_eq!(input.sequence.get(), number);
+        let InputContent::Bytes { bytes } = input.input else {
+            panic!("expected terminal text")
+        };
+        assert_eq!(bytes.as_slice(), [byte]);
+    }
+    let release: InputReleaseParams = last.params.to_typed().unwrap();
+    assert_eq!(release.epoch.get(), 5);
 }
 
 async fn reconnect_during_shortcut(launch: bool) {
@@ -1430,5 +1467,184 @@ async fn a_late_grant_or_refusal_cannot_settle_a_different_shortcut() {
         }
         assert_eq!(view.lease.owed(), Some(Owed::ReadLease));
         assert_eq!(view.lease.control().state, ControlState::Taking);
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_take_still_publishes_its_control_number() {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let (tx, mut states) = unbounded_channel();
+    view.publish = Arc::new(move |state| tx.send(state).unwrap());
+    let mut shortcut = guard_for(&view);
+    shortcut.number = 7;
+    views.cancel_shortcut("1", 7);
+    views.cancel_shortcut("1", 3);
+    let request = views.input(
+        "1",
+        Input::Take {
+            number: 4,
+            shortcut: Some(shortcut),
+        },
+    );
+    tokio::pin!(request);
+    queue(request.as_mut()).await;
+    let Command::Input(input, ack) = commands.try_recv().unwrap() else {
+        panic!("take was dropped")
+    };
+    assert!(view.input(input, ack).await.is_none());
+    request.await.unwrap();
+    assert!(view.dispatch().await.is_none());
+    let mut last = None;
+    while let Ok(state) = states.try_recv() {
+        last = Some(state);
+    }
+    let Some(TerminalViewState::Waiting { control, .. }) = last else {
+        panic!("missing final state")
+    };
+    assert_eq!(control.number, 4);
+    assert_eq!(control.state, ControlState::Watching);
+    assert!(control.ended.is_some());
+    assert!(writer.bytes.lock().unwrap().is_empty());
+    assert_eq!(view.lease.owed(), None);
+}
+
+#[tokio::test]
+async fn a_mark_during_a_partial_write_keeps_the_launch_outcome_unknown() {
+    let _serial = FOREGROUND.lock().await;
+    for launch in [false, true] {
+        let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+        let (mut view, writer) = paired(true);
+        let (_ending, _commands) = register(&views, 1, "main", &view);
+        prepare_acquire(&mut view);
+        let (tx, rx) = oneshot::channel();
+        let send = async {
+            if launch {
+                controlled_launch(&mut view, true, tx).await
+            } else {
+                view.dispatch().await
+            }
+        };
+        let cancel = async {
+            writer.waiting.notified().await;
+            views.cancel_shortcut("1", 1);
+        };
+        let (end, ()) = timeout(Duration::from_secs(5), async { tokio::join!(send, cancel) })
+            .await
+            .unwrap();
+        assert_eq!(end.map(|e| e.cause), Some(Cause::Lost));
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
+        assert_eq!(writer.bytes.lock().unwrap().len(), 1);
+        assert!(writer.is_closed());
+        if launch {
+            view.end_launches();
+            assert_eq!(
+                rx.await.unwrap().unwrap_err().code,
+                ErrorCode::OutcomeUnknown
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_manual_take_and_direct_launch_ignore_the_highest_shortcut_mark() {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_end, _commands) = register(&views, 1, "main", &view);
+    views.cancel_shortcut("1", 9_007_199_254_740_991);
+    assert!(view.lease.request(1, true));
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    let id = RequestId::new(view.next_request);
+    assert!(
+        view.lease
+            .answered(id, crate::terminal::input::tests::acquired(5))
+    );
+    let (tx, _rx) = oneshot::channel();
+    assert!(view.launch(press(false), tx).await.is_none());
+    assert!(view.lease.controls(1));
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn a_shortcut_number_cannot_be_reissued_after_a_pause() {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_end, mut commands) = register(&views, 1, "main", &view);
+    assert!(view.lease.request(1, true));
+    view.lease.sent(Owed::Acquire, RequestId::new(8));
+    assert!(view.lease.answered(
+        RequestId::new(8),
+        crate::terminal::input::tests::acquired(5)
+    ));
+    for index in 0..2 {
+        let pending = views.launch("1", press(true));
+        tokio::pin!(pending);
+        queue(pending.as_mut()).await;
+        if index == 0 {
+            crate::launch::pause_shortcuts_for_test();
+        }
+        let Command::Launch(action, reply) = commands.try_recv().unwrap() else {
+            panic!("launch missing")
+        };
+        assert!(
+            timeout(Duration::from_secs(5), view.launch(action, reply))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            pending.await.unwrap_err().code,
+            ErrorCode::TerminalUnavailable
+        );
+        assert!(view.lease.controls(1));
+        assert!(view.launches.is_empty());
+    }
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
+    assert!(writer.bytes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_shortcut_launch_requires_all_four_local_fields() {
+    let _serial = FOREGROUND.lock().await;
+    let valid = serde_json::json!({
+        "command":{"arguments":["example"]},
+        "expected_prompt_generation":"5",
+        "expected_buffer_revision":"2",
+        "expected_foreground":0,
+        "expected_take":1,
+        "shortcut":1,
+        "expected_contact":kr_protocol::scalars::Uuid::NIL
+    });
+    let decode = |value| serde_json::from_value::<Press>(value);
+    assert!(decode(valid.clone()).is_ok());
+    for field in [
+        "expected_foreground",
+        "expected_contact",
+        "expected_take",
+        "shortcut",
+    ] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(decode(missing).is_err(), "{field}");
+        let mut null = valid.clone();
+        null[field] = serde_json::Value::Null;
+        assert!(decode(null).is_err(), "{field}");
+    }
+    for n in [
+        serde_json::json!(0),
+        serde_json::json!(-1),
+        serde_json::json!(1.5),
+        serde_json::json!(9_007_199_254_740_992_u64),
+    ] {
+        for field in ["expected_take", "shortcut"] {
+            let mut invalid = valid.clone();
+            invalid[field] = n.clone();
+            assert!(decode(invalid).is_err(), "{field}");
+        }
     }
 }
