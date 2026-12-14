@@ -687,6 +687,31 @@ mod tests {
         assert_eq!(read.parent_path, "/home/owner/work");
     }
 
+    #[test]
+    fn the_item_and_source_decoders_limit_absolute_paths_to_4096_utf8_bytes() {
+        use crate::question::ItemInput;
+
+        let input = |path: &str| {
+            serde_json::from_value::<ItemInput>(json!({ "form": "file", "path": path }))
+        };
+        let path = "/éx".repeat(1024);
+        assert_eq!(path.len(), 4096);
+        assert!(input(&path).is_ok());
+        assert!(read_answer("parent_path", json!(path)).is_ok());
+
+        let over = format!("{path}x");
+        assert!(input(&over).is_err());
+        assert!(read_answer("parent_path", json!(over)).is_err());
+    }
+
+    #[test]
+    fn the_source_decoder_limits_one_file_name_to_255_utf8_bytes() {
+        let name = "éx".repeat(85);
+        assert_eq!(name.len(), 255);
+        assert!(read_answer("name", json!(name)).is_ok());
+        assert!(read_answer("name", json!(format!("{name}x"))).is_err());
+    }
+
     /// A directory is an absolute path of at most the path bound and holds no NUL.
     #[test]
     fn an_offer_source_answer_refuses_a_directory_that_is_not_an_absolute_path_within_its_bound() {
@@ -770,6 +795,22 @@ mod tests {
         assert_eq!(cleaned("CONIN$1.txt"), "CONIN$1.txt");
         assert_eq!(cleaned("conin"), "conin");
         assert_eq!(cleaned("my CONIN$.txt"), "my CONIN$.txt");
+    }
+
+    #[test]
+    fn the_destination_refuses_console_stems_and_accepts_the_cleaned_names() {
+        for raw in ["CoNiN$.txt", "CONOUT$.tar.gz"] {
+            assert!(!super::destination_accepts(raw), "{raw}");
+            assert!(super::check_offered_name(raw).is_err(), "{raw}");
+            let repaired = cleaned(raw);
+            assert_eq!(repaired, format!("_{raw}"));
+            assert!(super::destination_accepts(&repaired));
+            assert_eq!(super::check_offered_name(&repaired), Ok(()));
+        }
+        for plain in ["CONIN$1.txt", "MYCONOUT$.txt"] {
+            assert!(super::destination_accepts(plain), "{plain}");
+            assert_eq!(super::check_offered_name(plain), Ok(()));
+        }
     }
 
     #[test]
