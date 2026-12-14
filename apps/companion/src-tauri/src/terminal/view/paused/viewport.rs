@@ -188,3 +188,161 @@ async fn a_fresh_return_does_not_wait_for_a_manual_grant() {
     );
     assert!(view.lease.controls(1));
 }
+
+async fn manual_report(prefix: bool) -> (View, Arc<Writer>, RequestId) {
+    let (mut view, writer) = paired(prefix);
+    history(&mut view);
+    assert!(view.lease.request(1, true));
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    let id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(id));
+    writer.waiting.notified().await;
+    assert_eq!(writer.writes.swap(0, Ordering::SeqCst), 1);
+    writer.bytes.lock().unwrap().clear();
+    view.window.take(Move::Live { number: 1 });
+    (view, writer, id)
+}
+
+fn grant(id: RequestId) -> ControlFrame {
+    ControlFrame::Response(Response {
+        request_id: id,
+        outcome: Outcome::Ok(crate::terminal::input::tests::acquired(6).unwrap()),
+    })
+}
+
+async fn grant_during_report(prefix: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer, id) = manual_report(prefix).await;
+    let (published, mut states) = unbounded_channel();
+    view.publish = Arc::new(move |state| published.send(state).unwrap());
+    let peer = async {
+        writer.waiting.notified().await;
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+        writer.deliver.send(grant(id)).unwrap();
+        let Some(TerminalViewState::Showing { control, .. }) = states.recv().await else {
+            panic!("missing grant publication")
+        };
+        assert_eq!(control.state, ControlState::Controlling);
+        assert_eq!(control.number, 1);
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+        writer.resume.notify_one();
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.dispatch(), peer)
+    })
+    .await
+    .expect("a fresh viewport blocked the manual grant");
+    assert!(end.is_none());
+    assert!(!writer.is_closed());
+    assert!(view.lease.controls(1));
+    let sent = writer.ordered.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    returned(&sent[0]);
+    assert_eq!(
+        *writer.bytes.lock().unwrap(),
+        kr_cbor::to_canonical_vec(&sent[0]).unwrap()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_manual_grant_does_not_wait_for_the_first_viewport_byte() {
+    grant_during_report(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_manual_grant_preserves_the_viewport_prefix() {
+    grant_during_report(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_healthy_viewport_deadline_preserves_the_pending_grant() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer, id) = manual_report(false).await;
+    writer.expire.store(true, Ordering::SeqCst);
+    assert!(
+        view.dispatch().await.is_none(),
+        "a zero-byte deadline ended a healthy view"
+    );
+    assert!(view.window.unsent());
+    assert!(!writer.is_closed());
+    let ControlFrame::Response(reply) = grant(id) else {
+        unreachable!()
+    };
+    assert!(view.response(reply).await.is_none());
+    assert!(view.lease.controls(1));
+    writer.expire.store(false, Ordering::SeqCst);
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    returned(&writer.ordered.lock().unwrap()[0]);
+}
+
+async fn withdraw_restore(live: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    let screen = view.projection.screen().unwrap();
+    let anchor = Anchor::of(screen).expect("history position");
+    assert!(anchor.position().is_some());
+    view.window = WindowReports::new(Dimensions::new(80, 24), Some(anchor));
+    view.window.installed(screen);
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let submit = async {
+        writer.waiting.notified().await;
+        if live {
+            views.move_window("1", Move::Live { number: 1 });
+        }
+        queue(views.input(
+            "1",
+            Input::Take {
+                number: 1,
+                shortcut: None,
+            },
+        ))
+        .await;
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.dispatch(), submit)
+    })
+    .await
+    .unwrap();
+    assert!(end.is_none());
+    assert!(writer.bytes.lock().unwrap().is_empty());
+    if live {
+        let Command::Move(ask) = commands.try_recv().unwrap() else {
+            panic!("missing return")
+        };
+        view.window.take(ask);
+        assert!(view.dispatch().await.is_none());
+    }
+    let Command::Input(take, ack) = commands.try_recv().unwrap() else {
+        panic!("missing take")
+    };
+    assert!(view.input(take, ack).await.is_none());
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    let id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(id));
+    let ControlFrame::Response(reply) = grant(id) else {
+        unreachable!()
+    };
+    assert!(view.response(reply).await.is_none());
+    assert!(view.dispatch().await.is_none());
+    assert!(
+        writer.ordered.lock().unwrap().is_empty(),
+        "a withdrawn restore reached the worker"
+    );
+    assert!(!view.window.holds_restore());
+    assert!(view.lease.controls(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_and_take_drop_the_unsent_history_restore() {
+    withdraw_restore(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn take_alone_drops_the_unsent_history_restore() {
+    withdraw_restore(false).await;
+}
