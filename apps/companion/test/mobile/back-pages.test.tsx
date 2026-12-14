@@ -665,7 +665,7 @@ describe('the terminal’s key tray', () => {
   }
 
   /** The dock under the stack, with the tray open or shut. */
-  function dock(trayOpen: boolean, onTray: (open: boolean) => void): FakeHostControls {
+  function dock(trayOpen: boolean, onTray: (opener: HTMLButtonElement | null) => void): FakeHostControls {
     const { port, controls } = fakeHost()
     render(
       <BackStackProvider source={port}>
@@ -678,7 +678,7 @@ describe('the terminal’s key tray', () => {
           control={control}
           stop={null}
           trayId="tray"
-          trayOpen={trayOpen}
+          trayOpener={trayOpen ? document.createElement('button') : null}
           onTray={onTray}
           tray={null}
         />
@@ -692,7 +692,7 @@ describe('the terminal’s key tray', () => {
     const controls = dock(true, onTray)
     pressBack(controls)
     expect(onTray).toHaveBeenCalledTimes(1)
-    expect(onTray).toHaveBeenCalledWith(false)
+    expect(onTray).toHaveBeenCalledWith(null)
     expect(controls.appLeft.count).toBe(0)
   })
 

@@ -95,7 +95,7 @@ export function TerminalDock({
   control,
   stop,
   trayId,
-  trayOpen,
+  trayOpener,
   onTray,
   tray
 }: {
@@ -115,11 +115,12 @@ export function TerminalDock({
   /** The control that stops the agent's turn, present only while the host says the agent works: the tray's first item. */
   readonly stop: ReactNode
   readonly trayId: string
-  readonly trayOpen: boolean
-  readonly onTray: (open: boolean) => void
+  readonly trayOpener: HTMLButtonElement | null
+  readonly onTray: (opener: HTMLButtonElement | null) => void
   /** What the tray holds besides the rest of the keys. */
   readonly tray: ReactNode
 }): ReactNode {
+  const trayOpen = trayOpener !== null
   const label = 'Take control'
   const more = useRef<HTMLButtonElement | null>(null)
   const dock = useRef<HTMLDivElement | null>(null)
@@ -180,7 +181,7 @@ export function TerminalDock({
     // The speed is read at the moment of release: a finger that stopped before it lifted has none.
     drag.samples.push({ y: event.clientY, t: event.timeStamp })
     const closes = dismissByDrag({ offset: drag.offset, height: box.offsetHeight, speed: speedOf(drag.samples) })
-    if (closes) onTray(false)
+    if (closes) onTray(null)
     else box.style.removeProperty('transform')
   }
   // A pointer that the system takes away (a scroll, a call) decides nothing: the tray goes back to its place.
@@ -235,23 +236,14 @@ export function TerminalDock({
     }
   }, [trayOpen])
 
-  // Remember which button opened this tray before the notice takes keyboard focus.
-  const opener = useRef<HTMLButtonElement | null>(null)
-  useLayoutEffect(() => {
-    const active = document.activeElement
-    opener.current = trayOpen && active instanceof HTMLButtonElement && active.getAttribute('aria-controls') === trayId
-      ? active
-      : null
-  }, [trayOpen, trayId])
   const restoreFocus = useCallback(() => {
-    const target = opener.current
-    if (target?.isConnected) target.focus()
+    if (trayOpener?.isConnected) trayOpener.focus()
     else more.current?.focus()
-  }, [])
+  }, [trayOpener])
 
   // The platform's Back closes the tray and gives the focus back to the control that opened it.
   const closeTray = useCallback(() => {
-    onTray(false)
+    onTray(null)
     restoreFocus()
   }, [onTray, restoreFocus])
   useBackItem(BACK_LAYER.page, trayOpen, closeTray)
@@ -278,7 +270,7 @@ export function TerminalDock({
       const inside = dock.current?.querySelector('.ms-tray')?.contains(document.activeElement) ?? false
       heldEscape.current?.()
       heldEscape.current = consumeHeldEscape()
-      onTray(false)
+      onTray(null)
       if (inside) restoreFocus()
     }
     document.addEventListener('keydown', close, true)
@@ -313,8 +305,8 @@ export function TerminalDock({
               onMouseDown={(event) => {
                 event.preventDefault()
               }}
-              onClick={() => {
-                onTray(!trayOpen)
+              onClick={(event) => {
+                onTray(trayOpen ? null : event.currentTarget)
               }}
             >
               <span aria-hidden="true">&middot;&middot;&middot;</span>

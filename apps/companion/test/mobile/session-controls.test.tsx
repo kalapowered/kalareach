@@ -469,7 +469,7 @@ describe('the keys of the row, on their own', () => {
         control={control}
         stop={null}
         trayId="tray"
-        trayOpen={true}
+        trayOpener={document.createElement('button')}
         onTray={() => undefined}
         tray={null}
       />
@@ -504,7 +504,7 @@ describe('the keys of the row, on their own', () => {
       onTray: () => undefined,
       tray: null
     } as const
-    const shown = render(<TerminalDock {...props} trayOpen={true} />)
+    const shown = render(<TerminalDock {...props} trayOpener={document.createElement('button')} />)
     const element = shown.container.querySelector<HTMLElement>('.ms-dock')
     if (element === null) throw new Error('the dock is not in the page')
     // jsdom lays nothing out: the dock's box is given by hand, 300 px below the top of the window.
@@ -524,7 +524,7 @@ describe('the keys of the row, on their own', () => {
       window.dispatchEvent(new Event('resize'))
     })
     expect(element.style.getPropertyValue('--tray-room')).toBe('300px')
-    shown.rerender(<TerminalDock {...props} trayOpen={false} />)
+    shown.rerender(<TerminalDock {...props} trayOpener={null} />)
     expect(element.style.getPropertyValue('--tray-room')).toBe('')
   })
 
@@ -628,7 +628,7 @@ describe('the keys of the row, on their own', () => {
         control={control}
         stop={null}
         trayId="tray"
-        trayOpen={false}
+        trayOpener={null}
         onTray={() => undefined}
         tray={null}
       />
@@ -736,9 +736,9 @@ describe('the tray that a finger draws down', () => {
           control={control}
           stop={null}
           trayId="tray"
-          trayOpen={true}
-          onTray={(open) => {
-            closed.push(!open)
+          trayOpener={document.createElement('button')}
+          onTray={(opener) => {
+            closed.push(opener === null)
           }}
           tray={null}
         />

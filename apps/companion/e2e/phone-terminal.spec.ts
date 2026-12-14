@@ -133,14 +133,48 @@ test.describe('the viewport notice in the terminal tray', () => {
   test.use({ hasTouch: true })
   const sentence = 'This view is shown a viewport because the terminal profile its client declared is not one this build has qualified.'
 
+  test('returns focus to More after the notice and More open the tray in turn', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    const notice = page.getByTestId('terminal-presentation')
+    await notice.press('Enter')
+    await expect(page.getByTestId('terminal-presentation-whole')).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(notice).toBeFocused()
+    const more = page.getByRole('button', { name: 'More keys and options' })
+    await more.tap()
+    await expect(more).toHaveAttribute('aria-expanded', 'true')
+    await page.getByTestId('tray-output').focus()
+    await page.keyboard.press('Escape')
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    await expect(more).toBeFocused()
+  })
+
+  test('a tap keeps the program field focused with its keyboard up', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const program = page.getByLabel('Type to the program')
+    await program.focus()
+    await keyboard(page, 260)
+    const notice = page.getByTestId('terminal-presentation')
+    await notice.tap()
+    await expect(page.getByTestId('terminal-presentation-whole')).toHaveText(sentence)
+    await expect(program).toBeFocused()
+    await expect(page.getByTestId('tray-hide-keyboard')).toBeAttached()
+    await page.keyboard.press('Escape')
+    await expect(notice).toHaveAttribute('aria-expanded', 'false')
+    await expect(program).toBeFocused()
+    await afterTasks(page)
+    expect(await programInputs(page)).toEqual([])
+  })
+
   for (const [screen, scale] of [[SCREENS[0], 1], [SCREENS[1], LARGEST]] as const) {
     for (const action of ['tap', 'Enter'] as const) {
       test(`shows the reason after ${action} at ${screen.name}`, async ({ page, browserName }) => {
         const surface = browserName === 'webkit' ? 'ios' : 'android'
         await page.emulateMedia({ reducedMotion: action === 'Enter' ? 'reduce' : 'no-preference' })
-        await page.addInitScript((mode: 'dark' | 'light') => {
-          window.kalareachSettings = { colour_mode: mode }
-        }, browserName === 'webkit' ? 'dark' : 'light')
+        await page.addInitScript((dark) => {
+          window.kalareachSettings = { colour_mode: dark ? 'dark' : 'light' }
+        }, browserName === 'webkit')
         await withSystemTextScale(page, scale)
         await page.setViewportSize({ width: screen.width, height: screen.height })
         await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)

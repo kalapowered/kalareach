@@ -332,13 +332,14 @@ export function MobileSession({
   const busy = busyUnder === (token ?? '')
   // Whether an interrupt is on its way: a second press while it is names the turn it is ending.
   const interrupting = useRef(false)
-  // Whether the tray over the terminal's foot is open: the rest of the keys and what the view says.
-  const [trayOpen, setTrayOpen] = useState(false)
+  // Both buttons can open the tray without taking focus. Remember the actual button for Escape and Back.
+  const [trayOpener, setTrayOpener] = useState<HTMLButtonElement | null>(null)
+  const trayOpen = trayOpener !== null
   const trayId = useId()
   // A press on the host's statement asks for the tray at the sentence: the statement's line cuts the sentence and the
   // tray holds all of it, so the tray opens scrolled to it (no motion). The control that opens the tray from the keys
   // opens it at its top.
-  const sentenceAsked = useRef<HTMLButtonElement | null>(null)
+  const noticeButton = useRef<HTMLButtonElement | null>(null)
   const sentenceRef = useRef<HTMLSpanElement | null>(null)
   const showSentence = useCallback((opener: HTMLButtonElement) => {
     const words = sentenceRef.current
@@ -354,10 +355,8 @@ export function MobileSession({
   }, [trayId])
   // After the dock has set the tray's greatest height, which its own layout effect does first in the same commit.
   useLayoutEffect(() => {
-    const opener = sentenceAsked.current
-    sentenceAsked.current = null
-    if (trayOpen && opener !== null) showSentence(opener)
-  }, [trayOpen, showSentence])
+    if (trayOpener !== null && trayOpener === noticeButton.current) showSentence(trayOpener)
+  }, [trayOpener, showSentence])
   // What a press on the mark of more lines does, said to a screen reader as the mark's description.
   const markHint = useId()
   const modeButtonId = useId()
@@ -1982,6 +1981,7 @@ export function MobileSession({
           // The line is one line and cuts a long sentence; the control that it is opens the tray, which holds all of it.
           <button
             type="button"
+            ref={noticeButton}
             className="ms-thin-line ms-thin-statement ms-thin-opener"
             data-testid="terminal-presentation"
             data-presentation={presented.state}
@@ -1997,8 +1997,7 @@ export function MobileSession({
               if (trayOpen) {
                 showSentence(event.currentTarget)
               } else {
-                sentenceAsked.current = event.currentTarget
-                setTrayOpen(true)
+                setTrayOpener(event.currentTarget)
               }
             }}
           >
@@ -2698,8 +2697,8 @@ export function MobileSession({
                 ) : null
               }
               trayId={trayId}
-              trayOpen={trayOpen}
-              onTray={setTrayOpen}
+              trayOpener={trayOpener}
+              onTray={setTrayOpener}
               tray={
                 <TerminalTray
                   zoom={zoom}
@@ -2726,12 +2725,12 @@ export function MobileSession({
                     // A person who lowers the keyboard wants to read the terminal: the tray goes with it, and the
                     // focus rests on the pane, so a screen reader and a hardware keyboard keep a place and no keyboard comes back.
                     leaveField()
-                    setTrayOpen(false)
+                    setTrayOpener(null)
                     paneRef.current?.focus({ preventScroll: true })
                   }}
                   onOutput={() => {
                     remember()
-                    setTrayOpen(false)
+                    setTrayOpener(null)
                     openOutput()
                     paneRef.current?.focus({ preventScroll: true })
                   }}
