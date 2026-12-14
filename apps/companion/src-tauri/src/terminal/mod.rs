@@ -196,24 +196,22 @@ impl Held {
     }
 
     fn send(&self, command: view::Command) -> bool {
-        let (wake, sent) = {
+        let wake = {
             let mut request = self.requested();
             let number = request.number;
             let prior = request.latest;
             if !request.admit(&command) {
                 return false;
             }
-            let wake =
-                (prior != request.latest || number != request.number || request.end.is_some())
-                    .then(|| Arc::clone(&request.changed));
-            // The actor must find the command in its queue as soon as it sees the mark.
-            (wake, self.commands.send(command))
+            (prior != request.latest || number != request.number || request.end.is_some())
+                .then(|| Arc::clone(&request.changed))
         };
-        // A change of control must also wake a blocked guarded write.
+        // Either wake can re-enter this registry. The actor sees the admission
+        // mark before enqueue and rechecks it before settling a restore.
         if let Some(changed) = wake {
             changed.notify_one();
         }
-        sent.is_ok()
+        self.commands.send(command).is_ok()
     }
 }
 
