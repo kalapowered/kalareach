@@ -444,6 +444,11 @@ impl Lease {
         self.reading.is_some() || self.acquiring.is_some()
     }
 
+    /// A late acquisition after release must go straight back to the worker.
+    pub(super) const fn returning_grant(&self) -> bool {
+        self.acquiring.is_some() && !self.wanted
+    }
+
     pub(super) const fn awaiting_shortcut(&self) -> bool {
         self.reading.is_some() || self.quoting.is_some()
     }
@@ -624,6 +629,18 @@ impl Lease {
     #[must_use]
     pub fn controls(&self, take: u64) -> bool {
         self.held.is_some() && self.wanted && take == self.asked
+    }
+
+    /// Refuse input under a stale take even when the writer has no capacity.
+    pub(super) fn stale(&self, input: &Input) -> Option<Refused> {
+        let (Input::Key { take, .. }
+        | Input::Text { take, .. }
+        | Input::Paste { take, .. }
+        | Input::Wheel { take, .. }) = input
+        else {
+            return None;
+        };
+        (!self.controls(*take)).then(|| Refused::NotControlling(NOT_CONTROLLING.to_owned()))
     }
 
     /// Records the press `pressed` of the key `identity`, written under the page's take `take`,

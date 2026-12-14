@@ -456,3 +456,240 @@ async fn a_connection_loss_stops_the_report_without_publishing_a_queued_grant() 
         assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
     }
 }
+
+fn text_input() -> Input {
+    serde_json::from_value(serde_json::json!({"kind":"text","take":1,"text":"a"})).unwrap()
+}
+
+async fn held_report(prefix: bool) -> (View, Arc<Writer>) {
+    let (mut view, writer, id) = manual_report(prefix).await;
+    let ControlFrame::Response(answer) = grant(id) else {
+        unreachable!()
+    };
+    assert!(view.response(answer).await.is_none());
+    assert!(view.lease.controls(1));
+    (view, writer)
+}
+
+async fn loss_before_capacity(prefix: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = held_report(prefix).await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let (tx, rx) = oneshot::channel();
+    assert!(view.input(text_input(), tx).await.is_none());
+    rx.await.unwrap().unwrap();
+    let id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(id));
+    let (tx, mut published) = unbounded_channel();
+    view.publish = Arc::new(move |state| tx.send(state).unwrap());
+    let peer = async {
+        writer.waiting.notified().await;
+        writer
+            .deliver
+            .send(ControlFrame::Response(Response {
+                request_id: id,
+                outcome: Outcome::Error(ProtocolError::new(ErrorCode::LeaseLost, "lost")),
+            }))
+            .unwrap();
+        let Some(TerminalViewState::Showing { control, .. }) = published.recv().await else {
+            panic!("missing loss")
+        };
+        assert_eq!(control.state, ControlState::Watching);
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+        assert!(matches!(
+            views.input("1", text_input()).await,
+            Err(Refused::NotControlling(_))
+        ));
+        assert_eq!(writer.ordered.lock().unwrap().len(), 1);
+        writer.resume.notify_one();
+        while writer.writes.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.serve(&mut commands), peer)
+    })
+    .await
+    .expect("a blocked report hid the loss of input");
+    assert_eq!(end.cause, Cause::Lost);
+    assert!(!writer.is_closed());
+    let writes = writer.ordered.lock().unwrap();
+    assert_eq!(writes.len(), 2);
+    returned(&writes[1]);
+    assert_eq!(
+        *writer.bytes.lock().unwrap(),
+        kr_cbor::to_canonical_vec(&writes[1]).unwrap()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn loss_of_input_precedes_capacity_for_a_fresh_report() {
+    loss_before_capacity(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn loss_of_input_preserves_the_report_prefix() {
+    loss_before_capacity(true).await;
+}
+
+async fn launch_before_capacity(prefix: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = held_report(prefix).await;
+    let (tx, rx) = oneshot::channel();
+    writer.resume.notify_one();
+    assert!(view.launch(press(false), tx).await.is_none());
+    writer.waiting.notified().await;
+    assert_eq!(writer.writes.swap(0, Ordering::SeqCst), 1);
+    writer.bytes.lock().unwrap().clear();
+    let id = RequestId::new(view.next_request);
+    assert!(view.launches.contains_key(&id));
+    let peer = async {
+        writer.waiting.notified().await;
+        writer
+            .deliver
+            .send(ControlFrame::Response(Response {
+                request_id: id,
+                outcome: Outcome::Error(ProtocolError::new(ErrorCode::EditorBusy, "busy")),
+            }))
+            .unwrap();
+        assert_eq!(rx.await.unwrap().unwrap_err().code, ErrorCode::EditorBusy);
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+        writer.resume.notify_one();
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.dispatch(), peer)
+    })
+    .await
+    .expect("a viewport stalled the launch answer");
+    assert!(end.is_none());
+    assert!(view.launches.is_empty());
+    assert!(!writer.is_closed());
+    returned(&writer.ordered.lock().unwrap()[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_answer_precedes_the_first_viewport_byte() {
+    launch_before_capacity(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_answer_preserves_the_viewport_prefix() {
+    launch_before_capacity(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn live_alone_replaces_a_restore_after_a_healthy_deadline() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let screen = view.projection.screen().unwrap();
+    let mut saved = serde_json::to_value(Anchor::of(screen).unwrap()).unwrap();
+    saved["column"] = serde_json::json!(3);
+    let anchor: Anchor = serde_json::from_value(saved).unwrap();
+    assert!(anchor.position().is_some());
+    view.window = WindowReports::new(Dimensions::new(80, 24), Some(anchor));
+    view.window.installed(screen);
+    writer.expire.store(true, Ordering::SeqCst);
+    let page = async {
+        views.move_window("1", Move::Live { number: 1 });
+        writer.expire.store(false, Ordering::SeqCst);
+        writer.resume.notify_one();
+        writer.waiting.notified().await;
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(180), async {
+        tokio::join!(biased;view.serve(&mut commands),page)
+    })
+    .await
+    .unwrap();
+    assert_eq!(end.cause, Cause::Lost);
+    let writes = writer.ordered.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    let ControlFrame::Mutation(call) = &writes[0] else {
+        panic!("missing return")
+    };
+    let params = call.params.to_typed::<AttachmentViewportParams>().unwrap();
+    assert_eq!(params.column.get(), 3);
+    assert!(
+        params.position.0.is_none(),
+        "a healthy retry sent an obsolete history restore"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_healthy_deadline_retries_without_a_new_event() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    view.window.take(Move::Live { number: 1 });
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    writer.expire.store(true, Ordering::SeqCst);
+    let capacity = async {
+        writer.expire.store(false, Ordering::SeqCst);
+        writer.resume.notify_one();
+        writer.waiting.notified().await;
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(180), async {
+        tokio::join!(biased;view.serve(&mut commands),capacity)
+    })
+    .await
+    .expect("healthy retry waited for another event");
+    assert_eq!(end.cause, Cause::Lost);
+    let writes = writer.ordered.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    returned(&writes[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_healthy_retry_gives_both_ready_sources_a_bounded_turn() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    view.window.take(Move::Live { number: 1 });
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let (tx, rx) = oneshot::channel();
+    view.launches.insert(RequestId::new(7), tx);
+    writer.expire.store(true, Ordering::SeqCst);
+    let capacity = async {
+        views.move_window(
+            "1",
+            Move::Pan {
+                number: 2,
+                across: 1,
+                down: 0,
+            },
+        );
+        writer.expire.store(false, Ordering::SeqCst);
+        writer
+            .deliver
+            .send(ControlFrame::Response(Response {
+                request_id: RequestId::new(7),
+                outcome: Outcome::Error(ProtocolError::new(ErrorCode::EditorBusy, "busy")),
+            }))
+            .unwrap();
+        assert_eq!(rx.await.unwrap().unwrap_err().code, ErrorCode::EditorBusy);
+        writer.waiting.notified().await;
+        writer.resume.notify_one();
+        while writer.writes.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(180), async {
+        tokio::join!(biased;view.serve(&mut commands),capacity)
+    })
+    .await
+    .expect("healthy retry starved a ready frame or command");
+    assert_eq!(end.cause, Cause::Lost);
+    assert_eq!(view.window.taken(), 2);
+    let writes = writer.ordered.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    returned(&writes[0]);
+}
