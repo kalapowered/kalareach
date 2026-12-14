@@ -333,10 +333,11 @@ export function MobileSession({
   const busy = busyUnder === (token ?? '')
   // Whether an interrupt is on its way: a second press while it is names the turn it is ending.
   const interrupting = useRef(false)
+  const dockStands = pane === 'terminal' && showsLiveScreen
   // Both buttons can open the tray without taking focus. Remember the actual button for Escape and Back.
   const [trayOpener, setTrayOpener] = useState<HTMLButtonElement | null>(null)
-  // Leaving Terminal removes the opener. Keep focus on the new pane's chosen control.
-  if (pane !== 'terminal' && trayOpener !== null) setTrayOpener(null)
+  // A refusal can remove the dock while Terminal stays selected. A replacement starts closed.
+  if (!dockStands && trayOpener !== null) setTrayOpener(null)
   const trayOpen = trayOpener !== null
   const trayId = useId()
   // A press on the host's statement asks for the tray at the sentence: the statement's line cuts the sentence and the
@@ -2007,9 +2008,6 @@ export function MobileSession({
           unsent: typingToProgram ? unsent : null,
           waiting: waitingWords
         })
-  // The dock stands under the live screen; where there is none (not reached, opening over, no live screen to
-  // share) the line stands at the foot of the body, in the same place for the person.
-  const dockStands = pane === 'terminal' && liveScreen !== false && showsLiveScreen
   // Where the host offers a way to send, the terminal view has the composer above the keys, one draft with the
   // conversation. Where it offers none, the composer's facts stand in the same place without the field: why nothing
   // can be sent, what became of the earlier sends, the actions that remain and the control that opens the whole form.
