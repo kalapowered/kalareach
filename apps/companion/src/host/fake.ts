@@ -2107,8 +2107,10 @@ export function fakeHost(
     if (last !== undefined && JSON.stringify({ ...last, revision: 0 }) === JSON.stringify(unchanged)) return
     connectionRevision += 1
     const state = connectionNow()
-    if (last.link !== state.link || last.connected !== state.connected || last.contact.state !== state.contact.state ||
-        JSON.stringify(last.host) !== JSON.stringify(state.host)) {
+    const replaced = last.host?.kind !== state.host?.kind ||
+      (last.host?.kind === 'paired' && state.host?.kind === 'paired' && last.host.reference !== state.host.reference)
+    if (replaced || last.link !== state.link || last.connected !== state.connected ||
+        (last.contact.state === 'out_of_contact') !== (state.contact.state === 'out_of_contact')) {
       hostEpoch = connectionRevision
       pairingEpoch = connectionRevision
     } else if (last.rights?.includes('terminal.input') !== state.rights?.includes('terminal.input')) {
