@@ -591,6 +591,7 @@ pub const NATIVE_METHODS: &[(&str, &[Method])] = &[
     (
         "terminal_view_input",
         &[
+            Method::EventsSnapshot,
             Method::InputAcquire,
             Method::InputRelease,
             Method::InputWrite,
@@ -5742,11 +5743,10 @@ mod tests {
                 "terminal_view_resize"
             ])
         );
-        // A session's agent instances and pending requests are read by one command, which follows
-        // every page of one snapshot itself.
+        // A conditional take reads the lease epoch. The agent list follows every snapshot page.
         assert_eq!(
             performing(Method::EventsSnapshot),
-            BTreeSet::from(["session_agents"])
+            BTreeSet::from(["session_agents", "terminal_view_input"])
         );
         // Whether the host serves a conversation is read by one command, which builds the read.
         assert_eq!(
