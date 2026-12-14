@@ -150,6 +150,52 @@ const KEY: ProgramInput = {
 /** A launch as a chip presses it: the host decides what it makes of it. */
 const PRESS = { command: 'claude', expected_prompt_generation: 1, expected_buffer_revision: 1 } as never
 
+it('cancels a queued shortcut take before dispatch and lets a later manual take through', async () => {
+  const { port, controls } = fakeHost()
+  let answer!: () => void
+  const gate = new Promise<void>((resolve) => { answer = resolve })
+  const cancelled: number[] = []
+  const wrapped: HostPort = {
+    ...port,
+    openTerminalView: async (...args) => {
+      const view = await port.openTerminalView(...args)
+      return {
+        ...view,
+        input: async (input) => {
+          if (input.kind === 'release') await gate
+          await view.input(input)
+        },
+        cancelShortcut: (through) => {
+          cancelled.push(through)
+          return view.cancelShortcut(through)
+        }
+      }
+    }
+  }
+  const view = renderHook(() =>
+    useTerminalView(wrapped, SESSION_MAIN, () => ({ columns: 80, rows: 24 }), true, undefined, true, kept)
+  )
+  await waitFor(() => { expect(view.result.current.frame).not.toBeNull() })
+  act(() => { view.result.current.takeControl() })
+  await waitFor(() => { expect(view.result.current.controlTake()).toBe(1) })
+  act(() => {
+    view.result.current.lookAround()
+    view.result.current.takeControl({ shortcut: 17, expected_foreground: 0, expected_contact: '00000000-0000-4000-8000-000000000001' })
+    view.result.current.cancelShortcut()
+  })
+  const host = controls.terminalViews[0]
+  expect(cancelled).toEqual([17])
+  expect(view.result.current.control?.state).toBe('watching')
+  expect(host.inputs).toEqual([{ kind: 'take', number: 1 }])
+  await act(async () => { answer() })
+  await waitFor(() => { expect(view.result.current.control?.state).toBe('watching') })
+  expect(host.inputs).toEqual([{ kind: 'take', number: 1 }, { kind: 'release', number: 2 }])
+  act(() => { view.result.current.takeControl() })
+  await waitFor(() => { expect(view.result.current.controlTake()).toBe(4) })
+  expect(host.inputs.at(-1)).toEqual({ kind: 'take', number: 4 })
+  view.unmount()
+})
+
 describe('what is sent to the program from a window above the live screen', () => {
   for (const [name, input] of [
     ['text', TEXT],

@@ -172,6 +172,7 @@ describe('the buttons that start something', () => {
 
     await person.click(within(surface).getByRole('button', { name: 'Claude Code' }))
     expect(await screen.findByText('Submitted the command for "Claude Code" at the prompt.')).toBeInTheDocument()
+    expect(controls.shortcutPresses).toEqual([null])
     expect(controls.launches).toEqual([
       expect.objectContaining({ sessionId: SESSION_MAIN, command: { arguments: ['claude'] } })
     ])

@@ -234,6 +234,7 @@ interface Opening {
   /** The person's newest control request: its number, and whether it takes control. */
   asked: ControlRequest
   shortcut: PhoneShortcut | null
+  queuedTake: ControlRequest | null
   cancelledThrough: number
   /** How many of its inputs native code has not yet answered. */
   unanswered: number
@@ -464,6 +465,7 @@ export function useTerminalView(
       ended: false,
       asked: NOTHING_ASKED,
       shortcut: null,
+      queuedTake: null,
       cancelledThrough: 0,
       unanswered: 0,
       sending: Promise.resolve(),
@@ -665,8 +667,13 @@ export function useTerminalView(
     const open = opening.current
     if (!open?.view || open.ended || !open.shortcut) return
     if (foreground !== undefined && open.shortcut.expected_foreground >= foreground) return
-    open.cancelledThrough = open.shortcut.shortcut
+    open.cancelledThrough = Math.max(open.cancelledThrough, open.shortcut.shortcut)
     open.shortcut = null
+    // A take still behind another input has no native state to settle the switch.
+    if (open.queuedTake === open.asked) {
+      open.asked = { number: open.asked.number, take: false }
+      setAskedControl({ sessionId: open.sessionId, attempt: open.attempt, asked: open.asked })
+    }
     void open.view.cancelShortcut(open.cancelledThrough).catch(() => {
       // A closed view cancels its own work. The launch reports its own outcome.
     })
@@ -680,21 +687,18 @@ export function useTerminalView(
     const asked = { number: open.asked.number + 1, take }
     open.asked = asked
     setAskedControl({ sessionId: open.sessionId, attempt: open.attempt, asked })
-    if (shortcut) open.shortcut = shortcut
+    if (shortcut) {
+      open.shortcut = shortcut
+      open.queuedTake = asked
+    }
     const input: TerminalInput = !take
       ? { kind: 'release', number: asked.number }
       : shortcut === undefined
         ? { kind: 'take', number: asked.number }
         : { kind: 'take', number: asked.number, only_if_free: true, ...shortcut }
     void inTurn(open, () => {
-      if (shortcut && (opening.current !== open || open.ended || open.shortcut !== shortcut)) {
-        // Native code never saw this queued take, so settle it here unless another request replaced it.
-        if (opening.current === open && open.asked === asked) {
-          open.asked = { number: asked.number, take: false }
-          setAskedControl({ sessionId: open.sessionId, attempt: open.attempt, asked: open.asked })
-        }
-        return Promise.resolve()
-      }
+      if (open.queuedTake === asked) open.queuedTake = null
+      if (shortcut && (opening.current !== open || open.ended || open.shortcut !== shortcut)) return Promise.resolve()
       return view.input(input)
     }).catch(() => {
       // A failed call is a view that has gone; its end says so.

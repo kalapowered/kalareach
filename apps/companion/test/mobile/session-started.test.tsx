@@ -975,7 +975,7 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
 }, 25_000)
 
 describe('a shortcut waiting for the terminal writer', () => {
-  const interruptions = ['none', 'manual release', 'contact loss', 'disconnect', 'pagehide', 'input permission loss'] as const
+  const interruptions = ['none', 'tray', 'release', 'manual release', 'contact loss', 'disconnect', 'pagehide', 'input permission loss'] as const
   for (const interruption of interruptions) {
     it.each(['Chat', 'Terminal'])('%s checks the pending write after ' + interruption, async (source) => {
       const person = userEvent.setup()
@@ -1039,7 +1039,17 @@ describe('a shortcut waiting for the terminal writer', () => {
         expect(view.inputs[0]).toEqual({ kind: 'take', number: 1 })
       }
       expect(controls.launches).toEqual([])
-      if (interruption === 'manual release') {
+      const shouldLaunch = interruption === 'none' || interruption === 'tray'
+      if (interruption === 'tray') {
+        await person.click(screen.getByRole('button', { name: 'More keys and options' }))
+        const output = screen.getByTestId('tray-output')
+        act(() => { output.focus() })
+        await person.keyboard('{Escape}')
+        expect(screen.queryByTestId('tray-output')).toBeNull()
+      } else if (interruption === 'release') {
+        await person.click(toggle)
+        expect(toggle).not.toBeChecked()
+      } else if (interruption === 'manual release') {
         const field = screen.getByLabelText<HTMLTextAreaElement>('Type to the program')
         act(() => {
           for (const data of ['a', 'b']) {
@@ -1072,23 +1082,23 @@ describe('a shortcut waiting for the terminal writer', () => {
           controls.setConnected(true)
         })
       }
-      expect(cancellations).toEqual(interruption === 'none' ? [] : [press.shortcut])
+      expect(cancellations).toEqual(shouldLaunch ? [] : [press.shortcut])
       expect(controls.terminalViews).toHaveLength(1)
       expect(view.closed).toBe(false)
-      expect(view.control.state).toBe('controlling')
+      expect(view.control.state).toBe(interruption === 'release' ? 'watching' : 'controlling')
       await act(async () => { writable() })
       await waitFor(() => { expect(calls).toContain('answered') }, WAIT)
-      expect(calls).not.toContain('release')
+      if (interruption !== 'release') expect(calls).not.toContain('release')
       await act(async () => { answerInput() })
       if (interruption === 'manual release') {
         await waitFor(() => { expect(calls).toEqual(['take', 'launch', 'text', 'answered', 'text', 'release']) }, WAIT)
         expect(view.inputs.slice(1)).toEqual([
           { kind: 'text', take: 1, text: 'a' }, { kind: 'text', take: 1, text: 'b' }, { kind: 'release', number: 2 }
         ])
-      } else {
+      } else if (interruption !== 'release') {
         expect(view.control.state).toBe('controlling')
       }
-      expect(controls.launches).toHaveLength(interruption === 'none' ? 1 : 0)
+      expect(controls.launches).toHaveLength(shouldLaunch ? 1 : 0)
       expect(controls.submissions).toBe(0)
     }, 15_000)
   }

@@ -29,7 +29,7 @@ import { chipsDrawing, chipsPlace, type ChipsDrawing } from './launch-chips'
 let lastShortcut = 0
 export function newShortcut(reading: LaunchSurfaceReading | null): PhoneShortcut | null {
   if (reading?.state !== 'served' || !reading.contact || !Number.isSafeInteger(reading.foreground) ||
-      lastShortcut >= Number.MAX_SAFE_INTEGER) return null
+      document.visibilityState === 'hidden' || lastShortcut >= Number.MAX_SAFE_INTEGER) return null
   return { shortcut: ++lastShortcut, expected_foreground: reading.foreground, expected_contact: reading.contact }
 }
 
@@ -120,9 +120,10 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   })
   const place = drawn.kind === 'row' ? null : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal })
 
+  const lit = connected && !dark && reading?.state === 'served' && Boolean(reading.contact)
   const start = useCallback(
     (offer: LaunchOffer, armed?: PhoneShortcut): boolean => {
-      if (pressing.current || launch === null || drawn.kind !== 'row' || controlNumber === null || !connected) return false
+      if (pressing.current || launch === null || drawn.kind !== 'row' || controlNumber === null || !lit) return false
       const attempt = armed ?? newShortcut(reading)
       if (!attempt) return false
       pressing.current = true
@@ -153,8 +154,8 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
         })
       return true
     },
-    [launch, drawn, newest, again, say, controlNumber, connected, reading]
+    [launch, drawn, newest, again, say, controlNumber, lit, reading]
   )
 
-  return { drawing: drawn, place, lit: connected && !dark, reading: readSince ? reading : null, flying: inFlight, start }
+  return { drawing: drawn, place, lit, reading: readSince ? reading : null, flying: inFlight, start }
 }

@@ -903,13 +903,9 @@ for (const cause of ['hidden', 'pagehide', 'pause', 'native', 'rights', 'connect
       await expect.poll(launches, { timeout: 6000 }).toBe(1)
     } else {
       const chip = page.getByTestId('launch-chips').getByRole('button', { name: 'Try Claude Code' })
-      if (cause === 'native') {
-        await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state)).toBe('watching')
-        await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeChecked()
-        await expect(chip).toBeDisabled({ timeout: 6000 })
-      } else {
-        await expect(chip).toBeEnabled({ timeout: 6000 })
-      }
+      await expect.poll(() => page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.control.state)).toBe('watching')
+      await expect(page.getByRole('switch', { name: 'Take control' })).not.toBeChecked()
+      await expect(chip).toBeDisabled({ timeout: 6000 })
       expect(Date.now() - began).toBeLessThan(10_000)
       await page.waitForTimeout(350)
       expect(await launches()).toBe(0)

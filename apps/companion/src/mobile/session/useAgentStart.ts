@@ -217,6 +217,9 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       const reading = chips.reading
       if (reading?.state === 'not_served') return 'unmade'
       if (reading !== null) {
+        if (reading.contact !== armed.attempt.expected_contact || reading.foreground !== armed.attempt.expected_foreground) {
+          return 'unmade'
+        }
         const { editor } = reading.surface
         if (editor.state === 'unverified') {
           if (
@@ -243,7 +246,10 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       // A launch that the row made while this start waited is the person's own: this start ends with no words and
       // makes none, so one press gives at most one launch.
       if (chips.flying) return 'spent'
-      if (Date.now() >= armed.deadline) return 'unmade'
+      if (Date.now() >= armed.deadline) {
+        cancelShortcut()
+        return 'unmade'
+      }
       if (!took.current) {
         if (control.state === 'controlling') {
           took.current = true

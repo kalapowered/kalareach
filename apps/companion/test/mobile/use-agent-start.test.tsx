@@ -347,6 +347,26 @@ describe('a Chat shortcut interrupted before submission', () => {
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
   })
 
+  it('requires the original contact before taking control and before launch', () => {
+    const offered = reading('free_no_fence')
+    const ready = reading('verified_held_here')
+    if (offered.state !== 'served' || ready.state !== 'served') throw new Error('Missing offer')
+    const contact = '00000000-0000-4000-8000-000000000002'
+    const missing = screen({ paletteReading: { ...offered, contact: undefined } })
+    expect(missing.press()).toBe(false)
+    const before = screen()
+    before.press()
+    before.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(before.calls.start, false, { ...offered, contact }) })
+    expect(before.calls.takeControl).not.toHaveBeenCalled()
+    const after = screen()
+    after.press()
+    after.set({ pane: 'terminal', control: WATCHING })
+    expect(after.calls.takeControl).toHaveBeenCalledTimes(1)
+    after.set({ control: CONTROLLING, chips: chipsOf(after.calls.start, true, { ...ready, contact }) })
+    expect(after.calls.start).not.toHaveBeenCalled()
+    expect(after.hook.result.current.armed).toBeNull()
+  })
+
   it('a delayed native pause cannot cancel a later press', () => {
     const read = reading('free_no_fence')
     if (read.state !== 'served') throw new Error('missing palette')
@@ -357,12 +377,14 @@ describe('a Chat shortcut interrupted before submission', () => {
     expect(view.press()).toBe(false)
     view.set({ paletteReading: { ...read, foreground: 8 } })
     expect(view.press()).toBe(true)
-    view.set({ pane: 'terminal', control: WATCHING })
+    view.set({ pane: 'terminal', control: WATCHING, chips: chipsOf(view.calls.start, false, { ...read, foreground: 8 }) })
     act(() => {
       view.hook.result.current.interrupt(8)
       view.hook.result.current.interrupt(7)
     })
-    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, reading('verified_held_here')) })
+    const ready = reading('verified_held_here')
+    if (ready.state !== 'served') throw new Error('missing terminal')
+    view.set({ control: CONTROLLING, chips: chipsOf(view.calls.start, true, { ...ready, foreground: 8 }) })
     expect(view.calls.takeControl).toHaveBeenCalledTimes(1)
     expect(view.calls.start).toHaveBeenCalledTimes(1)
     expect(view.calls.start).toHaveBeenCalledWith(FIRST, quote(8))
