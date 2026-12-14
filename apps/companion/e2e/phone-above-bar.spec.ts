@@ -11,6 +11,7 @@
  * against the screen.
  */
 
+import { platform } from 'node:os'
 import type { CDPSession, Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
@@ -542,6 +543,10 @@ test.describe('reading session sheets', () => {
         await atRest(page)
         const sheet = page.locator(OPEN)
         const close = scene.name === 'close-question'
+        // The sheet wraps at the first and last stops. Between them WebKit on macOS needs Option for buttons.
+        const option = browserName === 'webkit' && platform() === 'darwin'
+        const nextButton = option ? 'Alt+Tab' : 'Tab'
+        const previousButton = option ? 'Alt+Shift+Tab' : 'Shift+Tab'
         const words = page.getByTestId(close ? 'close-session-words' : 'new-session-computer')
         const action = sheet.getByRole('button', { name: close ? 'Close session' : 'Start', exact: true })
         const safe = sheet.getByRole('button', { name: close ? 'Cancel' : 'Close new session', exact: true })
@@ -575,16 +580,16 @@ test.describe('reading session sheets', () => {
           expect(first.visible.every(Boolean)).toBe(true)
           await page.keyboard.press('Shift+Tab')
           await expect(action).toBeFocused()
-          await page.keyboard.press('Shift+Tab')
+          await page.keyboard.press(previousButton)
           const toggle = sheet.getByRole('switch', { name: 'Window on the computer' })
           await expect(toggle).toBeFocused()
           await aboveInset(toggle, combo.inset)
         }
         await page.screenshot({ path: screenshotPath(pictureOf(scene.name + '-end', surface, combo)) })
-        await page.keyboard.press(close ? 'Shift+Tab' : 'Tab')
+        await page.keyboard.press(close ? previousButton : nextButton)
         await expect(action).toBeFocused()
         await aboveInset(action, combo.inset)
-        await page.keyboard.press('Tab')
+        await page.keyboard.press(close ? nextButton : 'Tab')
         await expect(safe).toBeFocused()
         await aboveInset(safe, combo.inset)
         await page.keyboard.press('Enter')
