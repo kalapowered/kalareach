@@ -1994,7 +1994,7 @@ export function MobileSession({
               event.preventDefault()
             }}
             onClick={(event) => {
-              if (trayOpen) {
+              if (trayOpener === event.currentTarget) {
                 showSentence(event.currentTarget)
               } else {
                 setTrayOpener(event.currentTarget)

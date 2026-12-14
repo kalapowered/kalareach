@@ -193,7 +193,7 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
     const { port, controls } = fakeHost()
     controls.presentTerminal('viewport', 'size_mismatch')
     const person = await openTerminal(port)
-    // jsdom lays nothing out: the tray's top is at 100 and the sentence's at 220, so the sentence is 120 px down in it.
+    // The grip covers the first 20 pixels of the tray. The sentence starts 100 pixels below it.
     const at = (top: number): DOMRect => ({
       x: 0,
       y: top,
@@ -206,13 +206,13 @@ describe("the phone's raw view says the same (KR-REQ-08.02)", () => {
       toJSON: () => ({})
     })
     const box = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this.matches('.ms-tray')) return at(100)
+      if (this.matches('.ms-tray, .ms-tray-grab')) return at(100)
       if (this.matches('[data-testid="terminal-presentation-whole"]')) return at(220)
       return at(0)
     })
     try {
       await person.click(await screen.findByRole('button', { name: /Show all of it\.$/ }))
-      expect(document.querySelector<HTMLElement>('.ms-tray')?.scrollTop, 'the tray is scrolled to the sentence').toBe(120)
+      expect(document.querySelector<HTMLElement>('.ms-tray')?.scrollTop, 'the sentence clears the grip').toBe(100)
 
       // The control of the keys shuts the tray and opens it again at its top.
       await person.click(screen.getByRole('button', { name: 'More keys and options' }))
