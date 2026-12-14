@@ -151,10 +151,24 @@ export function TerminalDock({
     }
   }, [trayOpen])
 
+  // Restore focus if the tray held it. Keep an active program field and its keyboard undisturbed.
+  const closeTray = useCallback((back: boolean) => {
+    const active = document.activeElement
+    const restore = trayBox.current?.contains(active) || (back && active === document.body)
+    onTray(null)
+    if (restore) {
+      if (trayOpener?.isConnected) trayOpener.focus()
+      else more.current?.focus()
+    }
+  }, [onTray, trayOpener])
+  useBackItem(BACK_LAYER.page, trayOpen, () => { closeTray(true) })
+
   // The tray follows a finger that drags down from its grip, and a second finger changes nothing; the release
   // closes it for a quick flick or a long drag and lets it back to its place otherwise.
   const grab = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (dragging.current !== null || trayBox.current === null) return
+    // Keep the grip from taking focus before the release decides whether to dismiss.
+    event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     dragging.current = {
       pointer: event.pointerId,
@@ -181,7 +195,7 @@ export function TerminalDock({
     // The speed is read at the moment of release: a finger that stopped before it lifted has none.
     drag.samples.push({ y: event.clientY, t: event.timeStamp })
     const closes = dismissByDrag({ offset: drag.offset, height: box.offsetHeight, speed: speedOf(drag.samples) })
-    if (closes) onTray(null)
+    if (closes) closeTray(false)
     else box.style.removeProperty('transform')
   }
   // A pointer that the system takes away (a scroll, a call) decides nothing: the tray goes back to its place.
@@ -236,18 +250,6 @@ export function TerminalDock({
     }
   }, [trayOpen])
 
-  const restoreFocus = useCallback(() => {
-    if (trayOpener?.isConnected) trayOpener.focus()
-    else more.current?.focus()
-  }, [trayOpener])
-
-  // The platform's Back closes the tray and gives the focus back to the control that opened it.
-  const closeTray = useCallback(() => {
-    onTray(null)
-    restoreFocus()
-  }, [onTray, restoreFocus])
-  useBackItem(BACK_LAYER.page, trayOpen, closeTray)
-
   // Escape closes the tray and nothing else: the tray takes the key before the program's field would
   // send it to the program. The focus goes back to the control that opened the tray only where it was
   // inside the tray; a field that has it keeps it, and the keyboard stays up.
@@ -267,17 +269,15 @@ export function TerminalDock({
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
-      const inside = dock.current?.querySelector('.ms-tray')?.contains(document.activeElement) ?? false
       heldEscape.current?.()
       heldEscape.current = consumeHeldEscape()
-      onTray(null)
-      if (inside) restoreFocus()
+      closeTray(false)
     }
     document.addEventListener('keydown', close, true)
     return () => {
       document.removeEventListener('keydown', close, true)
     }
-  }, [trayOpen, onTray, restoreFocus])
+  }, [trayOpen, closeTray])
 
   return (
     <div ref={dock} className="ms-dock" data-held={control.held ? '' : undefined}>
@@ -306,7 +306,8 @@ export function TerminalDock({
                 event.preventDefault()
               }}
               onClick={(event) => {
-                onTray(trayOpen ? null : event.currentTarget)
+                if (trayOpen) closeTray(false)
+                else onTray(event.currentTarget)
               }}
             >
               <span aria-hidden="true">&middot;&middot;&middot;</span>

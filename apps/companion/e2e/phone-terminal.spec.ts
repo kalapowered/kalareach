@@ -149,7 +149,27 @@ test.describe('the viewport notice in the terminal tray', () => {
     await expect(more).toBeFocused()
   })
 
+  for (const close of ['Escape', 'Back', 'More'] as const) {
+    test(`returns to the notice after opening More first and closing with ${close}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.goto(`/harness.html?surface=android&session=${SESSION}`)
+      await page.getByRole('tab', { name: 'Terminal' }).click()
+      const more = page.getByRole('button', { name: 'More keys and options' })
+      await more.press('Enter')
+      await expect(more).toHaveAttribute('aria-expanded', 'true')
+      const notice = page.getByTestId('terminal-presentation')
+      await notice.press('Enter')
+      await expect(page.getByTestId('terminal-presentation-whole')).toBeFocused()
+      if (close === 'Escape') await page.keyboard.press('Escape')
+      else if (close === 'Back') await page.evaluate(() => window.krTestHost?.pressBack())
+      else await more.tap()
+      await expect(notice).toHaveAttribute('aria-expanded', 'false')
+      await expect(notice).toBeFocused()
+    })
+  }
+
   test('a tap keeps the program field focused with its keyboard up', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
     await openTerminal(page, 390, 844)
     await takeControl(page)
     const program = page.getByLabel('Type to the program')
@@ -220,6 +240,8 @@ test.describe('the viewport notice in the terminal tray', () => {
           await expect(whole).toBeFocused()
           await expect(whole).toHaveCSS('outline-style', 'solid')
           expect(await whole.evaluate((node) => node.getClientRects().length)).toBe(1)
+        } else {
+          await expect(whole).not.toBeFocused()
         }
         if (!opening.last) {
           if (action === 'Enter') await page.keyboard.press('End')
@@ -713,9 +735,8 @@ test.describe("the composer's short form in the terminal view", () => {
 // The drag is driven by distance: a pull up never closes the tray, and a pull down of more than two fifths of its height
 // does, at any speed (the speed rule is tested on the pure function).
 test.describe('the tray under a finger', () => {
-  /** Opens the tray and draws it by `share` of its height from its grip, down positive; the pointer is let go after. */
+  /** Draws the open tray by `share` of its height from its grip, down positive; the pointer is let go after. */
   async function draw(page: Page, share: number): Promise<void> {
-    await page.getByRole('button', { name: 'More keys and options' }).click()
     const tray = page.locator('.ms-tray')
     await expect(tray).toBeVisible()
     const grip = await page.locator('.ms-tray-grab').boundingBox()
@@ -729,8 +750,19 @@ test.describe('the tray under a finger', () => {
     await page.mouse.up()
   }
 
+  test('returns focus to the notice after a drag closes the tray', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    const notice = page.getByTestId('terminal-presentation')
+    await notice.press('Enter')
+    await expect(page.getByTestId('terminal-presentation-whole')).toBeFocused()
+    await draw(page, 0.6)
+    await expect(notice).toHaveAttribute('aria-expanded', 'false')
+    await expect(notice).toBeFocused()
+  })
+
   test('stays open and returns to its place after a pull up', async ({ page }) => {
     await openTerminal(page, 390, 844)
+    await page.getByRole('button', { name: 'More keys and options' }).click()
     await draw(page, -0.3)
     await expect(page.locator('.ms-tray')).toBeVisible()
     await expect.poll(() => page.locator('.ms-tray').evaluate((node) => (node as HTMLElement).style.transform)).toBe('')
@@ -739,6 +771,7 @@ test.describe('the tray under a finger', () => {
 
   test('closes after a pull down of more than two fifths of its height', async ({ page }) => {
     await openTerminal(page, 390, 844)
+    await page.getByRole('button', { name: 'More keys and options' }).click()
     await draw(page, 0.6)
     await expect(page.locator('.ms-tray')).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'More keys and options' })).toHaveAttribute('aria-expanded', 'false')
