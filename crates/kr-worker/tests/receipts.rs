@@ -2859,6 +2859,123 @@ fn assert_refused_naming(outcome: Outcome, action_id: ActionId, context: &str) {
     );
 }
 
+/// Build only the stored form. No source path is needed to test journal recovery.
+fn retained_file_item(client: &Client<impl Codec>, host: &Host) -> MutationRequest {
+    use kr_protocol::question::{ItemCreateParams, ItemInput};
+
+    let params = ItemCreateParams {
+        session_id: host.session_id,
+        request_id: "prior-item".to_owned(),
+        agent_name: Nullable::null(),
+        item: ItemInput::File {
+            path: String::new(),
+        },
+    };
+    let kept = ParamsValue::from_typed(&params.redacted()).expect("encodes the retained item");
+    assert!(
+        kept.to_typed::<ItemCreateParams>().is_err(),
+        "an empty path is invalid on the wire"
+    );
+    MutationRequest {
+        method: Method::ItemCreate.into(),
+        params: kept,
+        ..close_mutation(
+            client,
+            host,
+            DEFAULT_MUTATION_TTL.get(),
+            ParamsValue::empty(),
+        )
+    }
+}
+
+fn keep_uncertain_item(host: &Host, request: &MutationRequest) {
+    let caller = actor(&format!("local:{}", kr_ipc::paths::current_uid()));
+    let intent = kr_cbor::to_canonical_vec(request).expect("the retained envelope");
+    let digest = kr_protocol::digest::mutation_digest(request, &caller).expect("payload digest");
+    an_uncertain_outcome_holding(
+        host,
+        &caller,
+        request.action_id,
+        request,
+        intent.clone(),
+        digest,
+        kr_ipc::now_ms(),
+    );
+    assert_eq!(
+        host.service
+            .runtime()
+            .session()
+            .journal_mut()
+            .expect("the journal")
+            .read_intent(&caller, request.action_id)
+            .expect("reads the item"),
+        Some(intent)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_uncertain_file_item_holds_back_only_its_own_request_id() {
+    let host = host().await;
+    bound_to_the_session(&host);
+    let mut client = cli(&host).await;
+    let lost = retained_file_item(&client, &host);
+    keep_uncertain_item(&host, &lost);
+    let same = identity(&host, "prior-item");
+    let other = identity(&host, "other-item");
+    let repeated = Sourced::Item.request(&client, &host, &same, ParamsValue::empty());
+    assert_ne!(repeated.action_id, lost.action_id);
+    assert_refused_naming(
+        send_mutation(&mut client, repeated).await,
+        lost.action_id,
+        "same item request",
+    );
+    let fresh = Sourced::Item.request(&client, &host, &other, ParamsValue::empty());
+    assert_eq!(
+        kr_protocol::action::subject_digest(&fresh).expect("subject"),
+        kr_protocol::action::subject_digest(&lost).expect("subject")
+    );
+    let outcome = send_mutation(&mut client, fresh).await;
+    if let Outcome::Error(error) = &outcome {
+        assert_ne!(
+            error.code,
+            ErrorCode::DraftConflict,
+            "the unrelated link must not inherit the file item's uncertain outcome"
+        );
+    }
+    Sourced::Item.assert_taken(outcome, &other);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unreadable_retained_file_item_still_holds_back_another_request() {
+    use kr_cbor::{CanonicalMap, CanonicalValue};
+    for field in ["request_id", "item"] {
+        let host = host().await;
+        bound_to_the_session(&host);
+        let mut client = cli(&host).await;
+        let mut lost = retained_file_item(&client, &host);
+        let CanonicalValue::Map(params) = lost.params.into_value() else {
+            panic!("item parameters are a map");
+        };
+        let mut entries = params.into_entries();
+        entries.retain(|(key, _)| key != field);
+        lost.params = ParamsValue::new(CanonicalValue::Map(
+            CanonicalMap::from_sorted_entries(entries).expect("the remaining fields are ordered"),
+        ));
+        keep_uncertain_item(&host, &lost);
+        let fresh = Sourced::Item.request(
+            &client,
+            &host,
+            &identity(&host, "other-item"),
+            ParamsValue::empty(),
+        );
+        assert_refused_naming(
+            send_mutation(&mut client, fresh).await,
+            lost.action_id,
+            field,
+        );
+    }
+}
+
 /// KR-REQ-11.63: a question's source whose request has an uncertain outcome is held back in nothing
 /// it asks of another identity. The host used to refuse every later cancellation, question and alert
 /// of the actor in the session, so one lost reply stopped the source asking or reporting anything
