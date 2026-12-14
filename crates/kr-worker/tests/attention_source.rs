@@ -62,7 +62,9 @@ struct Host {
 impl Host {
     fn close_after_pin(&mut self) -> Option<shutdown::Shutdown> {
         // Keep the Windows job's existing ownership of the shell.
-        cfg!(unix).then(|| shutdown::Shutdown::new(self.service.runtime(), self.serving.take()))
+        cfg!(unix).then(|| {
+            shutdown::Shutdown::new(&self._temp, self.service.runtime(), self.serving.take())
+        })
     }
 }
 

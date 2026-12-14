@@ -1251,7 +1251,7 @@ async fn question_asked_from_inside_a_session() -> Asked {
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     #[cfg(unix)]
-    let serving = shutdown::Shutdown::new(&runtime, Some(serving));
+    let serving = shutdown::Shutdown::new(&temp, &runtime, Some(serving));
 
     let outcome = folder.path().join("outcome");
     let started = Instant::now();
@@ -2245,7 +2245,7 @@ fn service_over_a_waiting_session(clock: Arc<dyn SharedClock>) -> Served {
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     #[cfg(unix)]
-    let serving = shutdown::Shutdown::new(&runtime, Some(serving));
+    let serving = shutdown::Shutdown::new(&temp, &runtime, Some(serving));
     Served {
         _serving: serving,
         service,

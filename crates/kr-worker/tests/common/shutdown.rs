@@ -5,30 +5,23 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use kr_ipc::testing::{Serving, TempHost};
+use kr_ipc::testing::{PrivateTempDir, Serving, TempHost};
 use kr_protocol::session::ClosureReason;
 use kr_worker::runtime::SessionRuntime;
 
 /// Drop before the temporary host and after all clients and test stalls.
 pub struct Shutdown {
     workers: Vec<(Arc<SessionRuntime>, Option<Serving>)>,
-    trees: Vec<Arc<TempHost>>,
+    trees: Vec<Arc<PrivateTempDir>>,
 }
 
 impl Shutdown {
     #[must_use]
-    pub fn new(runtime: &Arc<SessionRuntime>, serving: Option<Serving>) -> Self {
+    pub fn new(tree: &TempHost, runtime: &Arc<SessionRuntime>, serving: Option<Serving>) -> Self {
         Self {
             workers: vec![(Arc::clone(runtime), serving)],
-            trees: Vec::new(),
+            trees: vec![tree.retain_root()],
         }
-    }
-
-    #[allow(dead_code, reason = "only fixtures with private trees need this")]
-    #[must_use]
-    pub fn with_tree(mut self, tree: &Arc<TempHost>) -> Self {
-        self.trees.push(Arc::clone(tree));
-        self
     }
 
     #[allow(

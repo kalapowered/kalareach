@@ -110,7 +110,7 @@ struct Host {
     #[cfg(not(unix))]
     _serving: kr_ipc::testing::Serving,
     // Declared last: the directory is removed after every field above has let go of its files.
-    _temp: Arc<kr_ipc::testing::TempHost>,
+    _temp: kr_ipc::testing::TempHost,
 }
 
 #[cfg(not(unix))]
@@ -141,7 +141,7 @@ async fn host(script: &str) -> Host {
 }
 
 async fn host_sized(script: &str, canonical: Dimensions) -> Host {
-    let temp = Arc::new(kr_ipc::testing::TempHost::create());
+    let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
     let session_id = SessionId::new(kr_ipc::new_uuid());
@@ -216,7 +216,7 @@ async fn host_sized(script: &str, canonical: Dimensions) -> Host {
         #[cfg(not(unix))]
         _serving: serving,
         #[cfg(unix)]
-        _shutdown: shutdown::Shutdown::new(&runtime, Some(serving)).with_tree(&temp),
+        _shutdown: shutdown::Shutdown::new(&temp, &runtime, Some(serving)),
         _temp: temp,
         _service: service,
         runtime,

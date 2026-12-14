@@ -251,7 +251,7 @@ async fn worker_serving(apart: bool) -> Worker {
         closing.disarm();
         (
             closing,
-            Some(shutdown::Shutdown::new(&runtime, serving.take())),
+            Some(shutdown::Shutdown::new(&temp, &runtime, serving.take())),
         )
     };
     Worker {
