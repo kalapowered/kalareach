@@ -3399,15 +3399,19 @@ async fn device_window_at(
     .map(|value| value.to_typed().expect("decodes"))
 }
 
-/// A session of numbered lines that has scrolled, so that there are rows above its live screen.
-async fn host_with_rows_above() -> Host {
-    let host = host_with(
+async fn numbered_host() -> Host {
+    host_with(
         &numbered(300),
         Dimensions::new(CANONICAL.0, CANONICAL.1),
         None,
         1024 * 1024,
     )
-    .await;
+    .await
+}
+
+/// A session of numbered lines that has scrolled, so that there are rows above its live screen.
+async fn host_with_rows_above() -> Host {
+    let host = numbered_host().await;
     produced(&host.runtime, b"line 299\r\r\n").await;
     host
 }
@@ -3538,7 +3542,7 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
     use kr_protocol::scalars::U64;
 
     let host = host_with_rows_above().await;
-    let second = host_with_rows_above().await;
+    let second = numbered_host().await;
     #[cfg(unix)]
     let (host, second) = {
         let (mut host, mut second) = (host, second);
@@ -3546,6 +3550,7 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
         second.shutdown.also_stop(&mut host.shutdown);
         (host, second)
     };
+    produced(&second.runtime, b"line 299\r\r\n").await;
     let basis = Some(ScreenBasis::Pairing);
     let mut device = device_connection(&host).await;
     let attachment_id = device_attach_under(&host, &mut device, history_from(Some(0), true), basis)
@@ -3598,11 +3603,8 @@ async fn a_report_for_an_attachment_of_another_session_moves_no_window() {
         kr_protocol::error::ErrorCode::AmbiguousAttachment,
         "the refusal is the one an attachment that is not held is given: {refusal:?}"
     );
-    assert_eq!(
-        host.runtime.session().history_window(attachment_id),
-        before,
-        "and the window that is held did not move"
-    );
+    let after = host.runtime.session().history_window(attachment_id);
+    assert_eq!(after, before, "and the window that is held did not move");
 }
 
 /// A report from another paired device that names an attachment of the first one's is refused as
