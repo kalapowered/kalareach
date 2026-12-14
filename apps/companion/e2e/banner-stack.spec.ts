@@ -192,7 +192,11 @@ async function openWithEndedShare(page: Page, phone: Phone, behind = false): Pro
   await page.evaluate((session) => {
     window.krTestHost?.standings.say(session, { state: 'ended', reason: 'revoked' })
   }, SESSION)
-  await expect(page.getByTestId('standing-banner')).toBeVisible()
+  const notice = page.getByTestId('standing-banner')
+  await expect(notice).toBeVisible()
+  // The banner can have a box before the stack counts it and before its title fades in.
+  if (behind) await expect(page.locator('.ms-banners-toggle')).toHaveText('1 more')
+  await expect(notice).toHaveCSS('opacity', '1')
 }
 
 /** The notice of the restart, in the stack's list. */
