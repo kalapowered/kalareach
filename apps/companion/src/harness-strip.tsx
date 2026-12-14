@@ -206,6 +206,10 @@ export function TapAwayPutsTheKeyboardAway(): ReactNode {
       const control = target instanceof Element && target.closest('textarea, input, select, button, a, [contenteditable]')
       away = control === null || control === false
     }
+    const finishTouch = (event: TouchEvent) => {
+      // A cancelled touchend sends no click. The next click can belong to the keyboard.
+      if (event.defaultPrevented) away = false
+    }
     const pressed = (event: Event) => {
       claimed = event.defaultPrevented
     }
@@ -219,11 +223,13 @@ export function TapAwayPutsTheKeyboardAway(): ReactNode {
     document.addEventListener('pointerdown', remember)
     document.addEventListener('pointerup', lifted)
     document.addEventListener('mousedown', pressed)
+    window.addEventListener('touchend', finishTouch)
     window.addEventListener('click', clicked, true)
     return () => {
       document.removeEventListener('pointerdown', remember)
       document.removeEventListener('pointerup', lifted)
       document.removeEventListener('mousedown', pressed)
+      window.removeEventListener('touchend', finishTouch)
       window.removeEventListener('click', clicked, true)
     }
   }, [])
