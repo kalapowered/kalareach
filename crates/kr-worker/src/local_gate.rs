@@ -861,12 +861,17 @@ mod tests {
         }
     }
 
+    enum DuringDelay {
+        Unchanged,
+        PauseAfterRead,
+        Tighten,
+    }
+
     async fn delayed_lease(
         boot_limit: u64,
         utc_limit: u64,
         lookup_ms: u64,
-        sample_ms: u64,
-        tighten: bool,
+        change: DuringDelay,
     ) -> Result<Allowed, Refused> {
         use std::time::Duration;
 
@@ -911,10 +916,15 @@ mod tests {
         clock.boot.advance(elapsed);
         active.advance(elapsed);
         clock.wall.advance(elapsed);
-        if tighten {
+        if matches!(change, DuringDelay::Tighten) {
             gate.apply(generation(1), statement(2, until(boot_limit - 1)));
         }
-        clock.pause_ms.store(sample_ms, Ordering::Release);
+        if matches!(change, DuringDelay::PauseAfterRead) {
+            // Keep UTC ahead of any projection from the previous reading. The last
+            // millisecond then elapses after the wall sample, before the final check.
+            clock.wall.advance(Duration::from_millis(100));
+            clock.pause_ms.store(1, Ordering::Release);
+        }
         drop(release);
         result.await.expect("lease check")
     }
@@ -922,7 +932,7 @@ mod tests {
     #[tokio::test]
     async fn a_two_second_lookup_leaves_one_second_of_a_three_second_lease() {
         assert_eq!(
-            delayed_lease(3_000, 13_000, 2_000, 0, false).await,
+            delayed_lease(3_000, 13_000, 2_000, DuringDelay::Unchanged).await,
             Ok(Allowed {
                 end_boot_ms: Some(3_000),
                 end_utc_ms: Some(13_000),
@@ -935,7 +945,7 @@ mod tests {
     async fn a_delayed_lease_keeps_the_earlier_absolute_end() {
         for (boot, utc) in [(3_000, 16_000), (6_000, 13_000)] {
             assert_eq!(
-                delayed_lease(boot, utc, 2_000, 0, false).await,
+                delayed_lease(boot, utc, 2_000, DuringDelay::Unchanged).await,
                 Ok(Allowed {
                     end_boot_ms: Some(3_000),
                     end_utc_ms: Some(utc),
@@ -943,7 +953,7 @@ mod tests {
                 "the earlier deadline must win"
             );
             assert_eq!(
-                delayed_lease(boot, utc, 3_000, 0, false).await,
+                delayed_lease(boot, utc, 3_000, DuringDelay::Unchanged).await,
                 Err(Refused::Ended),
                 "the deadline was reached during lookup"
             );
@@ -953,7 +963,7 @@ mod tests {
     #[tokio::test]
     async fn a_pause_after_the_utc_read_cannot_extend_the_lease() {
         assert_eq!(
-            delayed_lease(6_000, 13_000, 2_999, 1, false).await,
+            delayed_lease(6_000, 13_000, 2_899, DuringDelay::PauseAfterRead).await,
             Err(Refused::Ended),
             "the clock sample consumed the last millisecond"
         );
@@ -962,7 +972,7 @@ mod tests {
     #[tokio::test]
     async fn a_tighter_bound_during_lookup_invalidates_the_original_check() {
         assert_eq!(
-            delayed_lease(6_000, 16_000, 2_000, 0, true).await,
+            delayed_lease(6_000, 16_000, 2_000, DuringDelay::Tighten).await,
             Err(Refused::Ended),
             "the controller shortened a live lease"
         );
