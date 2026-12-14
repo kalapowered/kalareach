@@ -204,7 +204,6 @@ fn harness_with_a_small_cap() -> Harness {
 #[test]
 fn an_offered_file_is_staged_confirmed_and_served_in_two_chunks_from_a_row_with_no_scope() {
     let harness = harness_with_a_small_cap();
-    harness.service.copy_snapshots(true);
     let bytes = pattern(ONE_MIB + 17);
     let mut offer = offer_of(&harness, &bytes);
     let cancel = AtomicBool::new(false);
@@ -235,6 +234,10 @@ fn an_offered_file_is_staged_confirmed_and_served_in_two_chunks_from_a_row_with_
     else {
         panic!("the copy was ended");
     };
+    assert_eq!(
+        result.immutability,
+        kr_protocol::transfer::DownloadImmutability::StagedSnapshot
+    );
     assert_eq!(result.chunks.len(), 2);
     assert!(!result.resumed);
     assert_eq!(
@@ -455,6 +458,120 @@ fn a_file_that_is_not_the_one_offered_makes_no_row_for_identity_size_or_time() {
     assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
     assert_eq!(payloads_on_disk(&harness), 0);
     harness.service.clear_offer_hold();
+}
+
+fn append_byte(path: &Path) {
+    use std::io::Write as _;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .expect("opens the source")
+        .write_all(b"x")
+        .expect("changes it in place");
+}
+
+#[test]
+fn growth_between_copy_blocks_stops_the_offer_and_releases_the_charge() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, &pattern(ONE_MIB));
+    harness.service.set_offer_cap(offer.offered.byte_len);
+    let path = offer.path();
+    let blocks = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&blocks);
+    harness.service.set_offer_hold(move |point| {
+        if point == OfferPoint::CopyBlock && observed.fetch_add(1, Ordering::SeqCst) == 1 {
+            append_byte(&path);
+        }
+    });
+    let result = stage(&harness, &mut offer, &AtomicBool::new(false));
+    harness.service.clear_offer_hold();
+    assert!(blocks.load(Ordering::SeqCst) >= 2);
+    assert!(
+        matches!(result, Err(TransferError::SourceChanged { .. })),
+        "{result:?}"
+    );
+    assert_eq!(payloads_on_disk(&harness), 0);
+    assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
+    assert_eq!(
+        harness.service.offer_work_outstanding().expect("counts"),
+        kr_transfer::store::OfferWork::default()
+    );
+}
+
+#[cfg(unix)]
+fn block_removal(area: &Path) -> (PathBuf, PathBuf) {
+    let mut entries = std::fs::read_dir(area).expect("reads the snapshot area");
+    let payload = entries.next().expect("one payload").expect("entry").path();
+    assert!(entries.next().is_none());
+    // File removal fails while a directory occupies the payload name.
+    let held = area.join("held-aside");
+    std::fs::rename(&payload, &held).expect("sets the file aside");
+    std::fs::create_dir(&payload).expect("blocks removal");
+    (payload, held)
+}
+
+#[cfg(unix)]
+#[test]
+fn growth_after_reservation_cannot_leave_an_oversized_payload_when_cleanup_fails() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, &pattern(ONE_MIB));
+    let admitted = offer.offered.byte_len;
+    harness.service.set_offer_cap(admitted);
+    let source = offer.path();
+    let area = harness
+        .service
+        .staging()
+        .snapshots()
+        .display_path()
+        .to_path_buf();
+    let blocked = Arc::new(std::sync::OnceLock::new());
+    let saved = Arc::clone(&blocked);
+    harness.service.set_offer_hold(move |point| match point {
+        OfferPoint::Reserved => append_byte(&source),
+        OfferPoint::CopyFailed => {
+            saved.set(block_removal(&area)).expect("one failed copy");
+        }
+        _ => {}
+    });
+    let result = stage(&harness, &mut offer, &AtomicBool::new(false));
+    harness.service.clear_offer_hold();
+    assert!(
+        matches!(result, Err(TransferError::SourceChanged { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        std::fs::metadata(offer.path()).expect("source").len(),
+        admitted + 1
+    );
+    let (payload, held) = blocked.get().expect("cleanup was blocked");
+    let raw: [u8; 16] = journal(&harness)
+        .query_row("SELECT transfer_id FROM snapshots", [], |row| row.get(0))
+        .expect("the failed reservation");
+    let id = TransferId::new(Uuid::from_bytes(raw));
+    let failed = facts(&harness, id);
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.cleanup_pending, 1);
+    assert_eq!(u64::try_from(failed.reserved).expect("charge"), admitted);
+    assert_eq!(harness.service.staged_byte_len().expect("sums"), admitted);
+    assert!(chunk(&harness, id, 0).is_err());
+    let retained = std::fs::metadata(held).expect("retained payload").len();
+    assert!(
+        retained <= admitted,
+        "retained {retained} bytes under a charge of {admitted}"
+    );
+
+    std::fs::remove_dir(payload).expect("unblocks removal");
+    std::fs::rename(held, payload).expect("restores the payload");
+    harness
+        .service
+        .release_ended_offer_snapshots()
+        .expect("retries cleanup");
+    assert_eq!(payloads_on_disk(&harness), 0);
+    let cleared = facts(&harness, id);
+    assert_eq!(cleared.state, "failed");
+    assert_eq!(cleared.cleanup_pending, 0);
+    assert_eq!(cleared.reserved, 0);
+    assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
 }
 
 /// A change made in place between the copy and the compare is found, whichever way the copy was
@@ -1120,22 +1237,7 @@ fn a_failed_removal_keeps_its_charge_and_the_pass_retries_it() {
     let harness = harness_with_a_small_cap();
     let mut offer = offer_of(&harness, &pattern(1000));
     let begun = begun(&harness, &mut offer);
-    let area = harness
-        .service
-        .staging()
-        .snapshots()
-        .display_path()
-        .to_path_buf();
-    let names: Vec<PathBuf> = std::fs::read_dir(&area)
-        .expect("reads the snapshot area")
-        .map(|entry| entry.expect("an entry").path())
-        .collect();
-    assert_eq!(names.len(), 1);
-    let payload = names[0].clone();
-    // The payload's name now holds a directory, which the removal of a file refuses.
-    let held_aside = area.join("held-aside");
-    std::fs::rename(&payload, &held_aside).expect("sets the file aside");
-    std::fs::create_dir(&payload).expect("puts a directory at the name");
+    let (payload, held_aside) = block_removal(harness.service.staging().snapshots().display_path());
 
     harness.clock.advance(16 * MINUTE);
     assert_eq!(

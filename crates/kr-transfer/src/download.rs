@@ -787,6 +787,9 @@ pub enum OfferPoint {
     SourceDigest,
     /// Before each chunk of the chunk digests.
     ChunkDigests,
+    /// The failed copy's writer has stopped. Cleanup has not started.
+    #[cfg(feature = "testing")]
+    CopyFailed,
     /// After a chunk passes its digest check and before the service renews the snapshot.
     #[cfg(feature = "testing")]
     ChunkRead,
@@ -1095,6 +1098,8 @@ impl TransferService {
                 Ok(Staged::Cancelled)
             }
             Err(error) => {
+                #[cfg(feature = "testing")]
+                self.hold(OfferPoint::CopyFailed);
                 let reason = match &error {
                     TransferError::SourceChanged { .. } => {
                         "the offered file changed while it was being staged"
