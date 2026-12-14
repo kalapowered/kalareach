@@ -17,6 +17,7 @@ use tokio::time::{Duration, Instant, timeout};
 use super::*;
 use crate::terminal::screen::ControlState;
 
+mod interleavings;
 mod viewport;
 
 static FOREGROUND: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -55,7 +56,12 @@ impl Writer {
             ControlFrame::Request(call) => {
                 assert!(matches!(
                     call.method.method(),
-                    Some(Method::EventsSnapshot | Method::ShellLaunchSurface | Method::SessionRead)
+                    Some(
+                        Method::EventsSnapshot
+                            | Method::ShellLaunchSurface
+                            | Method::SessionRead
+                            | Method::EventsSubscribe
+                    )
                 ))
             }
             _ => panic!("unexpected control frame"),
@@ -107,6 +113,7 @@ impl Writer {
             .unwrap()
             .extend_from_slice(&encoded[split..]);
         if matches!(frame, ControlFrame::Mutation(call) if call.method.method() == Some(Method::AttachmentViewport))
+            || matches!(frame, ControlFrame::Request(call) if matches!(call.method.method(), Some(Method::EventsSubscribe | Method::SessionRead)))
         {
             self.ordered.lock().unwrap().push(frame.clone());
         }
@@ -171,6 +178,7 @@ impl ControlTransport for Writer {
                         call.method.method(),
                         Some(
                             Method::EventsSnapshot
+                                | Method::EventsSubscribe
                                 | Method::ShellLaunchSurface
                                 | Method::SessionRead
                         )
