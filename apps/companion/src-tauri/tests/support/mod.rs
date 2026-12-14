@@ -1451,9 +1451,10 @@ impl Companion {
                 }
                 assert!(
                     view["state"]["state"] != "ended",
-                    "the attempt ended before it got there: {} ({:?})",
+                    "the attempt ended before it got there: {} ({:?}); recent link calls relative to the start of the wait: {}",
                     view["state"],
-                    self.device().view().state
+                    self.device().view().state,
+                    self.trace.recent(began)
                 );
                 let name = view["state"]["state"].as_str().unwrap_or("?");
                 if seen.last().is_none_or(|(last, _)| last != name) {
@@ -3897,6 +3898,19 @@ impl LinkTrace {
             asked.took = Some(at.elapsed());
             asked.came = came;
         }
+    }
+
+    // A direct request can finish before the first read of the pairing screen.
+    fn recent(&self, began: std::time::Instant) -> String {
+        self.lock()
+            .kept
+            .iter()
+            .rev()
+            .take(TRACE_PRINTED)
+            .rev()
+            .map(|asked| asked.line(began))
+            .collect::<Vec<_>>()
+            .join(" | ")
     }
 
     /// Says what the link was asked for in the time since `began`, the asks that ended before it
