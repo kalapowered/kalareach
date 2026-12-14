@@ -69,6 +69,7 @@ site crates/kr-worker/src/action/time.rs pure_proven_ms lock 1
 site crates/kr-worker/src/action/time.rs read_unbracketed lock 1
 # The gate's own lock: the bound is copied out and the lock is let go before any clock is read.
 site crates/kr-worker/src/local_gate.rs check_bound lock 1
+site crates/kr-worker/src/local_gate.rs recheck lock 1
 # The authority state, which `check_authority` takes through `lock_authority`: the take, and, where
 # this host's own tests are built in, a `try_lock` that only finds out whether the lock is held and
 # lets go of it at once.
@@ -418,6 +419,7 @@ calls crates/kr-worker/src/input_domain.rs new new crates/kr-worker/src/input_do
 calls crates/kr-worker/src/input_domain.rs new new crates/kr-worker/src/runtime.rs
 calls crates/kr-worker/src/input_domain.rs new pump crates/kr-worker/src/input_room.rs
 calls crates/kr-worker/src/journal.rs faulted observe crates/kr-worker/src/persistence/fault.rs
+calls crates/kr-worker/src/local_gate.rs check_bound recheck crates/kr-worker/src/local_gate.rs
 calls crates/kr-worker/src/persistence/fault.rs is_healthy is_healthy crates/kr-worker/src/persistence/fault.rs
 calls crates/kr-worker/src/persistence/fault.rs note_fault is_healthy crates/kr-worker/src/persistence/fault.rs
 calls crates/kr-worker/src/questions/mod.rs check_create key crates/kr-worker/src/questions/binding.rs

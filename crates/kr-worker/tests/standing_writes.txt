@@ -248,6 +248,8 @@ calls crates/kr-worker/src/input_domain.rs new new crates/kr-worker/src/runtime.
 calls crates/kr-worker/src/input_domain.rs new pump crates/kr-worker/src/input_room.rs
 calls crates/kr-worker/src/journal.rs faulted observe crates/kr-worker/src/persistence/fault.rs
 calls crates/kr-worker/src/local_gate.rs check_bound lock crates/kr-worker/src/local_gate.rs
+calls crates/kr-worker/src/local_gate.rs check_bound recheck crates/kr-worker/src/local_gate.rs
+calls crates/kr-worker/src/local_gate.rs recheck lock crates/kr-worker/src/local_gate.rs
 calls crates/kr-worker/src/persistence/fault.rs is_healthy is_healthy crates/kr-worker/src/persistence/fault.rs
 calls crates/kr-worker/src/questions/mod.rs check_create key crates/kr-worker/src/questions/binding.rs
 calls crates/kr-worker/src/questions/mod.rs check_create locked crates/kr-worker/src/questions/mod.rs
