@@ -1033,7 +1033,7 @@ describe('delayed shortcut events', () => {
     expect(takes(controls)).toBe(1)
   }, 25_000)
 
-  for (const loss of ['host', 'session', 'input rights'] as const) {
+  for (const loss of ['host', 'session', 'input rights', 'pairing rights'] as const) {
     it.each(['Chat', 'Terminal', 'acquisition', 'live return'])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
       const { port, controls } = fakeHost()
       const person = userEvent.setup()
@@ -1087,10 +1087,13 @@ describe('delayed shortcut events', () => {
         }
       }
       if (source === 'acquisition') controls.holdTerminalControl()
+      const pairing = loss === 'pairing rights'
+      if (pairing) controls.reachAsPhone({ rights: ['session.view', 'terminal.input'] })
       const id = controls.addShellSession()
-      controls.standings.answerOpens(id, SHARE_STANDING)
+      // Keep the standing unchanged while only the pairing's own host rights change.
+      controls.standings.answerOpens(id, pairing ? { ...SHARE_STANDING, via: 'pairing' } : SHARE_STANDING)
       const draw = (connected: boolean) => (
-        <AppProvider port={held}><OnSession sessionId={id} grantId={SHARE} connected={connected} /></AppProvider>
+        <AppProvider port={held}><OnSession sessionId={id} grantId={pairing ? null : SHARE} connected={connected} /></AppProvider>
       )
       const screenView = render(draw(true))
       await litPalette()
@@ -1107,6 +1110,9 @@ describe('delayed shortcut events', () => {
         if (loss === 'host') {
           controls.setConnected(false)
           controls.setConnected(true)
+        } else if (pairing) {
+          controls.setRights(['session.view'])
+          controls.setRights(['session.view', 'terminal.input'])
         } else {
           controls.standings.say(id, loss === 'session'
             ? { state: 'reconnecting', reason: 'Offline', capacity: false }
@@ -1130,15 +1136,17 @@ describe('delayed shortcut events', () => {
         expect(controls.terminalViews[0].control.state).toBe('controlling')
       }
       delay = false
-      if (loss !== 'host') expect(events).toHaveLength(2)
-      if (loss === 'host') {
-        const offline = controls.connectionHistory().at(-2)
-        if (!offline || offline.connected) throw new Error('Missing host interruption')
+      const hostEvent = loss === 'host' || pairing
+      expect(events).toHaveLength(hostEvent ? 0 : 2)
+      if (hostEvent) {
+        const lossNotice = controls.connectionHistory().at(-2)
+        if (!lossNotice || lossNotice.connected !== pairing) throw new Error('Missing host interruption')
         act(() => {
-          controls.tellConnection(offline)
-          screenView.rerender(draw(false))
+          controls.tellConnection(lossNotice)
+          screenView.rerender(draw(lossNotice.connected))
         })
-        expect(port.connectionLatest()?.connected).toBe(false)
+        expect(port.connectionLatest()?.connected).toBe(pairing)
+        if (pairing) expect(port.connectionLatest()?.rights).toEqual(['session.view'])
         await finishReturn()
         expect(cancelled).toEqual([])
       }
