@@ -139,6 +139,26 @@ describe('the palette of starts', () => {
     expect(view.onStart).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['touch', 'pen', 'mouse'])('keeps release and cancellation separate for %s', (pointerType) => {
+    const view = draw(STARTS)
+    settle()
+    const start = screen.getByRole('button', { name: chipName(FIRST) })
+    const send = (kind: string, clientX = 0) => fireEvent(start, dated(kind, { pointerType, clientX }))
+    send('pointerdown')
+    send('pointermove', 80)
+    send('pointerup', 80)
+    fireEvent(start, dated('click', { detail: 1 }))
+    send('pointerdown')
+    send('pointercancel')
+    send('pointerup')
+    expect(view.onStart).not.toHaveBeenCalled()
+    send('pointerdown')
+    expect(view.onStart).not.toHaveBeenCalled()
+    send('pointerup')
+    fireEvent(start, dated('click', { detail: 1 }))
+    expect(view.onStart).toHaveBeenCalledExactlyOnceWith(FIRST)
+  })
+
   it('commits_nothing_for_a_pointer_press_that_began_live_and_met_a_dimmed_interval_before_its_release', () => {
     const view = draw(STARTS)
     settle()
