@@ -279,6 +279,66 @@ describe('Android hardware keys with unmarked repeats', () => {
     expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Before' }), enter)).toBe(true)
   })
 
+  it('protects an interrupted hardware press without intercepting another control', () => {
+    const record = recorder()
+    render(<Harness record={record} android />)
+    const button = screen.getByRole('button', { name: 'Before' })
+    const other = screen.getByRole('button', { name: 'After' })
+    const x = { key: 'x', code: 'KeyX', repeat: false }
+    button.focus()
+    fireEvent.keyDown(button, space)
+    other.focus()
+    expect(fireEvent.keyDown(other, space)).toBe(true)
+    fireEvent.keyUp(other, space)
+    field().focus()
+    fireEvent.keyDown(field(), x)
+    other.focus()
+    expect(fireEvent.keyDown(other, x)).toBe(true)
+    field().focus()
+    expect(fireEvent.keyDown(field(), x)).toBe(false)
+    other.focus()
+    fireEvent.keyUp(other, x)
+    field().focus()
+    fireEvent.keyDown(field(), x)
+    record.take = 2
+    expect(fireEvent.keyDown(field(), x)).toBe(false)
+    fireEvent.keyUp(field(), x)
+    fireEvent.keyDown(field(), x)
+    fireEvent.blur(window)
+    fireEvent.keyDown(field(), x)
+    fireEvent.keyDown(field(), x)
+    fireEvent.keyUp(field(), x)
+    expect(record.sent).toEqual([
+      key('x', 'press'), key('x', 'press'), key('x', 'press'),
+      key('x', 'press'), key('x', 'repeat'), key('x', 'release')
+    ])
+  })
+
+  it('does not infer a hardware repeat from software edits, IME events or an unknown code', () => {
+    const record = recorder()
+    render(<Harness record={record} android />)
+    field().focus()
+    for (const code of ['', 'Unidentified']) {
+      const init = { key: 'Backspace', code }
+      fireEvent.keyDown(field(), init)
+      fireEvent.keyDown(field(), init)
+      fireEvent.keyUp(field(), init)
+    }
+    const back = { key: 'Backspace', code: 'Backspace' }
+    fireEvent.keyDown(field(), back)
+    expect(fireEvent.keyDown(field(), { ...back, keyCode: 229 })).toBe(true)
+    expect(fireEvent.keyDown(field(), { ...back, key: 'Unidentified' })).toBe(true)
+    edit('', 'deleteContentBackward')
+    edit('', 'deleteContentBackward')
+    fireEvent.keyDown(field(), back)
+    fireEvent.keyUp(field(), back)
+    const press = key('Backspace', 'press')
+    const release = key('Backspace', 'release')
+    expect(record.sent).toEqual([
+      press, press, release, press, press, release, press, press, press, key('Backspace', 'repeat'), release
+    ])
+  })
+
   it('leaves IME input, text edits, keypad Enter and ordinary letters independent', () => {
     const record = recorder()
     render(<Harness record={record} android />)

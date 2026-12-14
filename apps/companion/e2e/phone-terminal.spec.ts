@@ -858,8 +858,9 @@ test.describe('Android terminal switch state', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
   // Android WebView can report repeat=false for a held hardware key. Only the second down is synthetic.
-  for (const code of ['Space', 'Enter'] as const) {
-    const key = code === 'Space' ? ' ' : code
+  for (const code of ['Space', 'Enter', 'KeyX', 'Backspace'] as const) {
+    const press = code === 'KeyX' ? 'x' : code
+    const key = code === 'Space' ? ' ' : press
     const unmarkedDown = (page: Page) => page.getByLabel('Type to the program').dispatchEvent('keydown', {
       key, code, repeat: false, bubbles: true, cancelable: true
     })
@@ -871,26 +872,28 @@ test.describe('Android terminal switch state', () => {
       return take
     }
 
-    test(`keeps an unmarked ${code} repeat on the switch after a terminal tap`, async ({ page }) => {
-      const take = await open(page)
-      if (code === 'Space') await take.tap()
-      await take.focus()
-      await page.keyboard.down(code)
-      await expect(take).toBeChecked()
-      expect(await inputs(page)).toEqual(['take'])
-      await page.getByTestId('mobile-terminal').tap()
-      await expect(page.getByLabel('Type to the program')).toBeFocused()
-      await unmarkedDown(page)
-      await page.keyboard.up(code)
-      await afterTasks(page)
-      await expect(take).toBeChecked()
-      expect(await inputs(page)).toEqual(['take'])
-      await page.keyboard.press(code)
-      await expect.poll(() => inputs(page)).toEqual(['take', 'key', 'key'])
-      await take.press(code)
-      await expect(take).not.toBeChecked()
-      await expect.poll(() => inputs(page)).toEqual(['take', 'key', 'key', 'release'])
-    })
+    if (code === 'Space' || code === 'Enter') {
+      test(`keeps an unmarked ${code} repeat on the switch after a terminal tap`, async ({ page }) => {
+        const take = await open(page)
+        if (code === 'Space') await take.tap()
+        await take.focus()
+        await page.keyboard.down(code)
+        await expect(take).toBeChecked()
+        expect(await inputs(page)).toEqual(['take'])
+        await page.getByTestId('mobile-terminal').tap()
+        await expect(page.getByLabel('Type to the program')).toBeFocused()
+        await unmarkedDown(page)
+        await page.keyboard.up(code)
+        await afterTasks(page)
+        await expect(take).toBeChecked()
+        expect(await inputs(page)).toEqual(['take'])
+        await page.keyboard.press(code)
+        await expect.poll(() => inputs(page)).toEqual(['take', 'key', 'key'])
+        await take.press(code)
+        await expect(take).not.toBeChecked()
+        await expect.poll(() => inputs(page)).toEqual(['take', 'key', 'key', 'release'])
+      })
+    }
 
     test(`sends an unmarked ${code} repeat only for an uninterrupted field press`, async ({ page }) => {
       const take = await open(page)
@@ -905,22 +908,22 @@ test.describe('Android terminal switch state', () => {
           input.kind === 'key' ? [input.key, input.event] : input.kind
         )
       )
-      await page.keyboard.down(code)
+      await page.keyboard.down(press)
       await unmarkedDown(page)
-      await page.keyboard.up(code)
+      await page.keyboard.up(press)
       await afterTasks(page)
       const held = ['take', [key, 'press'], [key, 'repeat'], [key, 'release']]
       expect(await sent()).toEqual(held)
 
-      await page.keyboard.down(code)
+      await page.keyboard.down(press)
       await take.focus()
       await field.focus()
       await unmarkedDown(page)
-      await page.keyboard.up(code)
+      await page.keyboard.up(press)
       await afterTasks(page)
       expect(await sent()).toEqual([...held, [key, 'press']])
 
-      await page.keyboard.down(code)
+      await page.keyboard.down(press)
       await page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.loseControl())
       await expect(field).toHaveCount(0)
       await take.tap()
@@ -928,10 +931,10 @@ test.describe('Android terminal switch state', () => {
       await terminal.tap()
       await expect(field).toBeFocused()
       await unmarkedDown(page)
-      await page.keyboard.up(code)
+      await page.keyboard.up(press)
       await afterTasks(page)
       expect(await sent()).toEqual([...held, [key, 'press'], [key, 'press'], 'take'])
-      await page.keyboard.press(code)
+      await page.keyboard.press(press)
       await expect.poll(sent).toEqual([...held, [key, 'press'], [key, 'press'], 'take', [key, 'press'], [key, 'release']])
     })
   }
