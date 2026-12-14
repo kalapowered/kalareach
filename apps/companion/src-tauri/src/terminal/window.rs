@@ -765,6 +765,16 @@ impl WindowReports {
         Some(sending)
     }
 
+    /// Nothing reached the host. A restore is still optional until its first
+    /// byte goes. Other reports retain the exact gesture chosen by `next`.
+    pub(super) fn withdrawn(&mut self) {
+        debug_assert!(self.unsent());
+        if let Restore::Sent { anchor, .. } = &self.restore {
+            self.restore = Restore::Queued(anchor.clone());
+            self.in_flight = None;
+        }
+    }
+
     /// The view sent the report `next` handed it, under this request.
     pub const fn sent(&mut self, request: RequestId) {
         if let Some(in_flight) = self.in_flight.as_mut() {

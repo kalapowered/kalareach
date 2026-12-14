@@ -273,6 +273,7 @@ pub(super) async fn run(
         window,
         lease,
         resubscription: None,
+        needs_subscription: false,
         serves_launch_surface: opened.serves_launch_surface,
         launch_reads: BTreeMap::new(),
         deferred_reads: VecDeque::new(),
@@ -723,6 +724,8 @@ struct View {
     lease: Lease,
     /// The resubscription waiting for its answer.
     resubscription: Option<RequestId>,
+    /// A recovery requested while a report still owns the writer.
+    needs_subscription: bool,
     /// Whether the worker stated that it serves the launch surface, when one answered the hello.
     serves_launch_surface: Option<bool>,
     /// The launch surface reads waiting for their answers, and how far each has come.
@@ -815,10 +818,6 @@ impl View {
                 () = async { if let Some(changes)=&mut changes {changes.wait().await;} }, if changes.is_some() => Next::ShortcutChanged,
                 frame = self.wire.recv() => Next::Frame(frame),
             };
-            // Whatever the session says lets a size it did not take for now go again.
-            if matches!(next, Next::Frame(Ok(_))) {
-                self.window.heard();
-            }
             let ended = match next {
                 Next::ShortcutChanged => continue,
                 Next::Command(Some(Command::Resize(size))) => {
@@ -841,12 +840,7 @@ impl View {
                 }
                 Next::Command(Some(Command::Lose)) => Some(self.lost()),
                 Next::Command(Some(Command::Close) | None) => Some(Ending::CLOSED),
-                Next::Frame(Ok(ControlFrame::Notification(notification))) => {
-                    self.notification(notification).await
-                }
-                Next::Frame(Ok(ControlFrame::Response(response))) => self.response(response).await,
-                Next::Frame(Ok(_)) => None,
-                Next::Frame(Err(_)) => Some(self.lost()),
+                Next::Frame(frame) => self.receive(frame).await,
             };
             if let Some(ended) = ended {
                 return ended;
@@ -854,7 +848,20 @@ impl View {
         }
     }
 
-    async fn notification(&mut self, notification: Notification) -> Option<Ending> {
+    /// Both the main loop and a pending viewport write consume the same ordered frames.
+    async fn receive(&mut self, frame: Result<ControlFrame, Lost>) -> Option<Ending> {
+        let Ok(frame) = frame else {
+            return Some(self.lost());
+        };
+        self.window.heard();
+        match frame {
+            ControlFrame::Notification(note) => self.notification(note),
+            ControlFrame::Response(response) => self.response(response).await,
+            _ => None,
+        }
+    }
+
+    fn notification(&mut self, notification: Notification) -> Option<Ending> {
         let event_type = notification.event_type.as_str();
         // Neither is ever dropped: whichever stream carries them, the attachment is over.
         if event_type == SESSION_CLOSED_EVENT {
@@ -862,6 +869,9 @@ impl View {
         }
         if event_type == DETACHED_EVENT {
             return Some(Ending::over("This view was detached from the session."));
+        }
+        if self.needs_subscription {
+            return None;
         }
         if self.replaced_stream {
             // Every delivery on this connection starts its sequence at 0, and a recovery begins
@@ -874,7 +884,7 @@ impl View {
             self.replaced_stream = false;
         }
         if event_type == RESYNC_EVENT {
-            return self.recover().await;
+            return self.recover();
         }
         if !is_projection_event(event_type) {
             // The output of a direct presentation and a gap's notice: neither draws anything in a
@@ -882,7 +892,7 @@ impl View {
             return None;
         }
         let Some(event) = decode(event_type, &notification.payload) else {
-            return self.recover().await;
+            return self.recover();
         };
         match self.projection.apply(event) {
             // A reset waits for the snapshot that follows it. Asking again would loop, because
@@ -910,7 +920,7 @@ impl View {
                 self.screen_changed();
                 None
             }
-            Applied::Refused(_) => self.recover().await,
+            Applied::Refused(_) => self.recover(),
         }
     }
 
@@ -1032,7 +1042,7 @@ impl View {
     }
 
     /// Discards the screen and asks the session for a fresh one on this link, once.
-    async fn recover(&mut self) -> Option<Ending> {
+    fn recover(&mut self) -> Option<Ending> {
         if self.recoveries >= RECOVERIES {
             return Some(Ending::ended("The session's screen could not be read."));
         }
@@ -1049,6 +1059,11 @@ impl View {
         self.window.recovering();
         self.waiting();
         self.weighed();
+        self.needs_subscription = true;
+        None
+    }
+
+    async fn resubscribe(&mut self) -> Option<Ending> {
         let mut streams = CanonicalSet::new();
         streams.insert(EventStream::Output);
         let params = EventsSubscribeParams {
@@ -1067,8 +1082,23 @@ impl View {
             method_version: MethodVersion::V1,
             params,
         };
-        if !self.wire.send(&ControlFrame::Request(request)).await {
-            return Some(self.lost());
+        let guard = super::wire::Guard {
+            shortcut: None,
+            number: self.lease.requested(),
+            control: &self.control,
+        };
+        match self
+            .wire
+            .send_guarded(ControlFrame::Request(request), Some(guard))
+            .await
+        {
+            Delivery::Sent => self.needs_subscription = false,
+            Delivery::Unsent { end: None, .. } if self.control_queued() => return None,
+            Delivery::Unsent { end: None, .. } => return Some(self.lost()),
+            Delivery::Ended(cause)
+            | Delivery::Unsent {
+                end: Some(cause), ..
+            } => return Some(self.interrupted(cause)),
         }
         self.resubscription = Some(request_id);
         self.replaced_stream = true;
@@ -1085,9 +1115,12 @@ impl View {
     }
 
     /// The window keeps a report until the writer accepts it. Only a withdrawal
-    /// before its first byte can leave this connection usable.
-    async fn report_window(&mut self) -> Option<Ending> {
-        let sending = self.window.next(self.projection.screen())?;
+    /// before its first byte can leave this connection usable. A true result
+    /// asks the loop to retry after a healthy send deadline.
+    async fn report_window(&mut self) -> Result<bool, Ending> {
+        let Some(sending) = self.window.next(self.projection.screen()) else {
+            return Ok(false);
+        };
         let params = AttachmentViewportParams {
             attachment_id: self.attachment.attachment_id,
             dimensions: sending.dimensions,
@@ -1095,24 +1128,60 @@ impl View {
             column: U64::new(sending.column),
         };
         let request_id = self.next_id();
-        match self
-            .mutation(request_id, Method::AttachmentViewport, &params, None)
-            .await
-        {
-            Delivery::Sent => self.window.sent(request_id),
-            Delivery::Unsent { end: None, .. } if self.control_queued() => {}
-            Delivery::Unsent { end: None, .. } => return Some(self.lost()),
+        let Ok(call) = self.wire.mutation(
+            request_id,
+            Method::AttachmentViewport,
+            self.target.clone(),
+            &params,
+        ) else {
+            return Err(self.lost());
+        };
+        let frame = ControlFrame::Mutation(Box::new(call));
+        let delivery = if matches!(self.wire, Wire::Paired(_)) {
+            let control = std::sync::Arc::clone(&self.control);
+            let guard = super::wire::Guard {
+                shortcut: None,
+                number: self.lease.requested(),
+                control: &control,
+            };
+            let writing = self.wire.paired_report(frame, guard);
+            tokio::pin!(writing);
+            loop {
+                tokio::select! {
+                    biased;
+                    sent = &mut writing => break sent,
+                    frame = self.wire.recv(), if self.lease.awaiting_lease() => {
+                        // A grant does not withdraw a prefix. Only the writer decides
+                        // whether a real cancellation still leaves a usable link.
+                        if let Some(mut end)=self.receive(frame).await {
+                            end.detach=false;
+                            return Err(end);
+                        }
+                    }
+                }
+            }
+        } else {
+            self.wire.send_guarded(frame, None).await
+        };
+        match delivery {
+            Delivery::Sent => {
+                self.window.sent(request_id);
+                Ok(false)
+            }
+            Delivery::Unsent { end: None, .. } => {
+                self.window.withdrawn();
+                Ok(!self.lease.awaiting_lease() && !self.control_queued())
+            }
             Delivery::Ended(cause)
             | Delivery::Unsent {
                 end: Some(cause), ..
-            } => return Some(self.interrupted(cause)),
+            } => Err(self.interrupted(cause)),
         }
-        None
     }
 
     /// Return any late grant before sending another report. A partial refresh
     /// cannot be withdrawn safely, so wait for the lease before starting one.
-    async fn dispatch(&mut self) -> Option<Ending> {
+    async fn dispatch_lease(&mut self) -> Option<Ending> {
         if self.cancel_pending_take() {
             self.control_changed();
         }
@@ -1185,23 +1254,43 @@ impl View {
                 }
             }
         }
-        let waiting = self.lease.awaiting_lease();
-        let conditional = self.lease.pending().is_some() || self.lease.awaiting_shortcut();
-        if !waiting && !conditional {
-            while !self.control_queued()
-                && let Some(read) = self.deferred_reads.pop_front()
-            {
-                if let Some(end) = self.send_read(read).await {
+        None
+    }
+
+    async fn dispatch(&mut self) -> Option<Ending> {
+        loop {
+            if let Some(end) = self.dispatch_lease().await {
+                return Some(end);
+            }
+            let waiting = self.lease.awaiting_lease();
+            let conditional = self.lease.pending().is_some() || self.lease.awaiting_shortcut();
+            if !waiting && !conditional {
+                if self.needs_subscription
+                    && !self.control_queued()
+                    && let Some(end) = self.resubscribe().await
+                {
                     return Some(end);
                 }
+                while !self.control_queued()
+                    && let Some(read) = self.deferred_reads.pop_front()
+                {
+                    if let Some(end) = self.send_read(read).await {
+                        return Some(end);
+                    }
+                }
             }
-        }
-        // A manual take leaves fresh pans and returns available. A report that
-        // already stalled must let the take it yielded to settle before retrying.
-        if !(conditional || waiting && self.window.unsent() || self.control_queued())
-            && let Some(end) = self.report_window().await
-        {
-            return Some(end);
+            if conditional || waiting && self.window.unsent() || self.control_queued() {
+                break;
+            }
+            let retry = match self.report_window().await {
+                Ok(retry) => retry,
+                Err(end) => return Some(end),
+            };
+            // A grant read during the write may have freed a deferred probe
+            // or left a release to send. A healthy deadline retains the report.
+            if !retry && (!waiting || self.lease.awaiting_lease()) {
+                break;
+            }
         }
         // A restore that was settled while the next report was chosen has no event of its own.
         self.weighed();
@@ -1731,14 +1820,6 @@ impl View {
             return Delivery::Ended(Cause::Lost);
         };
         let frame = ControlFrame::Mutation(Box::new(mutation));
-        if method == Method::AttachmentViewport {
-            let report = super::wire::Guard {
-                shortcut: None,
-                number: self.lease.requested(),
-                control: &self.control,
-            };
-            return self.wire.send_guarded(frame, Some(report)).await;
-        }
         self.send_guarded(frame, guard).await
     }
 

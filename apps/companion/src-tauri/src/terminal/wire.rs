@@ -13,6 +13,7 @@
 use super::view::Cause;
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use kr_client::shown::Shown;
@@ -204,84 +205,104 @@ impl Wire {
         frame: ControlFrame,
         guard: Option<Guard<'_>>,
     ) -> Delivery {
-        let lifetime = Duration::from_millis(match &frame {
-            ControlFrame::Mutation(mutation) => mutation.requested_ttl_ms.get(),
-            _ => kr_protocol::limits::DEFAULT_MUTATION_TTL.get(),
-        });
         if let (Self::Paired(paired), Some(expected)) = (&*self, guard) {
-            use std::sync::atomic::{AtomicBool, Ordering};
-            let superseded = AtomicBool::new(false);
-            let veto = std::sync::OnceLock::new();
-            let wanted = || {
-                let reason = if expected
-                    .shortcut
-                    .is_some_and(|guard| crate::launch::foreground() != guard.foreground)
-                {
-                    "Start cancelled because the app paused."
-                } else if superseded.load(Ordering::Relaxed) {
-                    "Start cancelled because control changed."
-                } else {
-                    return true;
-                };
-                let _ = veto.set(reason);
-                false
-            };
-            let deadline = tokio::time::Instant::now() + lifetime;
-            let mut send = paired.transport.send_before(&frame, deadline, &wanted);
-            let mut changes = expected
-                .control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .changes();
-            let mut writing = std::pin::pin!(std::future::poll_fn(|cx| {
-                // The same poll checks permission and writes. Neither lock spans a wait.
-                let _writing = crate::launch::shortcut_poll();
-                let request = expected
-                    .control
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut poll = |valid: bool| {
-                    superseded.store(
-                        !valid || request.number > expected.number,
-                        Ordering::Relaxed,
-                    );
-                    send.as_mut().poll(cx).map(|result| {
-                        (result, tokio::time::Instant::now() >= deadline, request.end)
-                    })
-                };
-                match expected.shortcut {
-                    Some(shortcut) => request.during(shortcut, poll),
-                    None => poll(request.end.is_none()),
-                }
-            }));
-            // Repoll the same send, so the transport still knows whether a prefix left.
-            let (result, expired, end) = loop {
-                tokio::select! {
-                    biased;
-                    result = &mut writing => break result,
-                    () = changes.wait() => {},
-                }
-            };
-            return match result {
-                Ok(SendOutcome::Whole) => Delivery::Sent,
-                Ok(SendOutcome::NoneWent) => {
-                    // A stopped control stream can leave the connection open.
-                    // Only a veto the writer saw or a deadline explains a
-                    // healthy withdrawal. A later pause proves neither.
-                    let reason = veto.get().copied();
-                    Delivery::Unsent {
-                        reason: reason.unwrap_or("This view's request could not be written."),
-                        end: (!(reason.is_some() || expired) || !paired.transport.can_send())
-                            .then_some(end.unwrap_or(Cause::Lost)),
-                    }
-                }
-                Ok(SendOutcome::PartWent) | Err(_) => Delivery::Ended(end.unwrap_or(Cause::Lost)),
-            };
+            return Self::write_guarded(&*paired.transport, frame, expected).await;
         }
         if self.send(&frame).await {
             Delivery::Sent
         } else {
             Delivery::Ended(Cause::Lost)
+        }
+    }
+
+    /// A report may need to keep reading the connection while the same send is pending.
+    pub(super) fn paired_report<'a>(
+        &self,
+        frame: ControlFrame,
+        guard: Guard<'a>,
+    ) -> impl Future<Output = Delivery> + use<'a> {
+        let Self::Paired(paired) = self else {
+            unreachable!("paired writer")
+        };
+        let transport = Arc::clone(&paired.transport);
+        async move { Self::write_guarded(&*transport, frame, guard).await }
+    }
+
+    async fn write_guarded(
+        transport: &dyn ControlTransport,
+        frame: ControlFrame,
+        expected: Guard<'_>,
+    ) -> Delivery {
+        let lifetime = Duration::from_millis(match &frame {
+            ControlFrame::Mutation(mutation) => mutation.requested_ttl_ms.get(),
+            _ => kr_protocol::limits::DEFAULT_MUTATION_TTL.get(),
+        });
+        let superseded = AtomicBool::new(false);
+        let veto = std::sync::OnceLock::new();
+        let wanted = || {
+            let reason = if expected
+                .shortcut
+                .is_some_and(|guard| crate::launch::foreground() != guard.foreground)
+            {
+                "Start cancelled because the app paused."
+            } else if superseded.load(Ordering::Relaxed) {
+                "Start cancelled because control changed."
+            } else {
+                return true;
+            };
+            let _ = veto.set(reason);
+            false
+        };
+        let deadline = tokio::time::Instant::now() + lifetime;
+        let mut send = transport.send_before(&frame, deadline, &wanted);
+        let mut changes = expected
+            .control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .changes();
+        let mut writing = std::pin::pin!(std::future::poll_fn(|cx| {
+            // The same poll checks permission and writes. Neither lock spans a wait.
+            let _writing = crate::launch::shortcut_poll();
+            let request = expected
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut poll = |valid: bool| {
+                superseded.store(
+                    !valid || request.number > expected.number,
+                    Ordering::Relaxed,
+                );
+                send.as_mut()
+                    .poll(cx)
+                    .map(|result| (result, tokio::time::Instant::now() >= deadline, request.end))
+            };
+            match expected.shortcut {
+                Some(shortcut) => request.during(shortcut, poll),
+                None => poll(request.end.is_none()),
+            }
+        }));
+        // Repoll the same send, so the transport still knows whether a prefix left.
+        let (result, expired, end) = loop {
+            tokio::select! {
+                biased;
+                result = &mut writing => break result,
+                () = changes.wait() => {},
+            }
+        };
+        match result {
+            Ok(SendOutcome::Whole) => Delivery::Sent,
+            Ok(SendOutcome::NoneWent) => {
+                // A stopped control stream can leave the connection open.
+                // Only a veto the writer saw or a deadline explains a
+                // healthy withdrawal. A later pause proves neither.
+                let reason = veto.get().copied();
+                Delivery::Unsent {
+                    reason: reason.unwrap_or("This view's request could not be written."),
+                    end: (!(reason.is_some() || expired) || !transport.can_send())
+                        .then_some(end.unwrap_or(Cause::Lost)),
+                }
+            }
+            Ok(SendOutcome::PartWent) | Err(_) => Delivery::Ended(end.unwrap_or(Cause::Lost)),
         }
     }
 

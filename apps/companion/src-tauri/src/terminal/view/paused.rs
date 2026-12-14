@@ -270,6 +270,7 @@ fn paired(prefix: bool) -> (View, Arc<Writer>) {
         window: WindowReports::new(size, None),
         lease: Lease::default(),
         resubscription: None,
+        needs_subscription: false,
         serves_launch_surface: None,
         launch_reads: BTreeMap::new(),
         deferred_reads: Default::default(),

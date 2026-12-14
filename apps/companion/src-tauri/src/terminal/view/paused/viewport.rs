@@ -346,3 +346,113 @@ async fn live_and_take_drop_the_unsent_history_restore() {
 async fn take_alone_drops_the_unsent_history_restore() {
     withdraw_restore(false).await;
 }
+
+async fn release_before_grant(prefix: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer, id) = manual_report(prefix).await;
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let release = async {
+        writer.waiting.notified().await;
+        queue(views.input("1", Input::Release { number: 2 })).await;
+        writer.deliver.send(grant(id)).unwrap();
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.dispatch(), release)
+    })
+    .await
+    .unwrap();
+    assert_eq!(end.map(|e| e.cause), prefix.then_some(Cause::Lost));
+    assert_eq!(writer.is_closed(), prefix);
+    assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+    if prefix {
+        return;
+    }
+    assert!(view.window.unsent());
+    let Command::Input(input, ack) = commands.try_recv().unwrap() else {
+        panic!("release missing");
+    };
+    assert!(view.input(input, ack).await.is_none());
+    assert!(view.dispatch().await.is_none());
+    let frame = view.wire.recv().await;
+    assert!(view.receive(frame).await.is_none());
+    writer.resume.notify_one();
+    assert!(view.dispatch().await.is_none());
+    assert_eq!(view.lease.control().state, ControlState::Watching);
+    let writes = writer.ordered.lock().unwrap();
+    let [ControlFrame::Mutation(release), report] = writes.as_slice() else {
+        panic!("release and retry missing");
+    };
+    assert_eq!(release.method.method(), Some(Method::InputRelease));
+    assert_eq!(
+        release
+            .params
+            .to_typed::<InputReleaseParams>()
+            .unwrap()
+            .epoch
+            .get(),
+        6
+    );
+    returned(report);
+}
+
+#[tokio::test(start_paused = true)]
+async fn manual_release_returns_the_late_grant_before_the_report_retry() {
+    release_before_grant(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn manual_release_after_a_viewport_prefix_ends_the_link() {
+    release_before_grant(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_conditional_grant_precedes_even_a_fresh_return() {
+    let _serial = FOREGROUND.lock().await;
+    for prefix in [false, true] {
+        let (mut view, writer) = paired(prefix);
+        history(&mut view);
+        prepare_acquire(&mut view);
+        let id = RequestId::new(9);
+        view.lease.sent(Owed::Acquire, id);
+        view.window.take(Move::Live { number: 1 });
+        assert!(
+            timeout(Duration::from_secs(5), view.dispatch())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(writer.bytes.lock().unwrap().is_empty());
+        let ControlFrame::Response(reply) = grant(id) else {
+            unreachable!()
+        };
+        assert!(view.response(reply).await.is_none());
+        assert!(view.lease.controls(1));
+        writer.resume.notify_one();
+        assert!(view.dispatch().await.is_none());
+        returned(&writer.ordered.lock().unwrap()[0]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_connection_loss_stops_the_report_without_publishing_a_queued_grant() {
+    let _serial = FOREGROUND.lock().await;
+    for prefix in [false, true] {
+        let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+        let (mut view, writer, id) = manual_report(prefix).await;
+        let (_ending, mut commands) = register(&views, 1, "main", &view);
+        let lost = async {
+            writer.waiting.notified().await;
+            views.lose_connection("1");
+            writer.deliver.send(grant(id)).unwrap();
+        };
+        let (end, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(view.serve(&mut commands), lost)
+        })
+        .await
+        .unwrap();
+        assert_eq!(end.cause, Cause::Lost);
+        assert!(!view.lease.controls(1));
+        assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+    }
+}
