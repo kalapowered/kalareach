@@ -1034,7 +1034,7 @@ describe('delayed shortcut events', () => {
   }, 25_000)
 
   for (const loss of ['host', 'session', 'input rights', 'pairing rights'] as const) {
-    it.each(['Chat', 'Terminal', 'acquisition', 'live return'])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
+    it.each(['Chat', 'Terminal', 'acquisition', 'live return', ...(loss === 'pairing rights' ? ['focus moved'] : [])])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
       const { port, controls } = fakeHost()
       const person = userEvent.setup()
       const events: (() => void)[] = []
@@ -1135,6 +1135,14 @@ describe('delayed shortcut events', () => {
         await waitFor(() => { expect(pending).toBe(true) }, WAIT)
         expect(controls.terminalViews[0].control.state).toBe('controlling')
       }
+      const checkFocus = (source === 'Chat' || source === 'focus moved') && (pairing || loss === 'input rights')
+      const fieldFocused = () => document.activeElement?.hasAttribute('data-program-keyboard')
+      if (checkFocus) await waitFor(() => { expect(fieldFocused()).toBe(true) }, WAIT)
+      const afterLoss = () => {
+        if (!checkFocus) return
+        expect(document.querySelector('[data-program-keyboard]')).toBeNull()
+        if (source === 'focus moved') screen.getByRole('tab', { name: 'Chat' }).focus()
+      }
       delay = false
       const hostEvent = loss === 'host' || pairing
       expect(events).toHaveLength(hostEvent ? 0 : 2)
@@ -1147,6 +1155,7 @@ describe('delayed shortcut events', () => {
         })
         expect(port.connectionLatest()?.connected).toBe(pairing)
         if (pairing) expect(port.connectionLatest()?.rights).toEqual(['session.view'])
+        afterLoss()
         await finishReturn()
         expect(cancelled).toEqual([])
       }
@@ -1156,6 +1165,7 @@ describe('delayed shortcut events', () => {
       })
       for (const [index, event] of events.entries()) {
         act(event)
+        if (index === 0) afterLoss()
         if (index === 0) await finishReturn()
         expect(cancelled).toEqual([])
         expect(controls.terminalViews[0].inputs).toHaveLength(1)
@@ -1167,6 +1177,12 @@ describe('delayed shortcut events', () => {
       expect(controls.terminalViews).toHaveLength(1)
       expect(controls.terminalViews[0].closed).toBe(false)
       expect(cancelled).toEqual([])
+      if (checkFocus) {
+        await waitFor(() => { expect(document.querySelector('[data-program-keyboard]')).not.toBeNull() }, WAIT)
+        if (source === 'focus moved') expect(document.activeElement).toBe(screen.getByRole('tab', { name: 'Chat' }))
+        else expect(fieldFocused()).toBe(true)
+        expect(controls.terminalViews[0].inputs.map((input) => input.kind)).toEqual(['take'])
+      }
       await act(async () => { send() })
       await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
     }, 25_000)
