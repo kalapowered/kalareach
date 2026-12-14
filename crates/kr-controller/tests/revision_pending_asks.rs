@@ -20,7 +20,7 @@ use kr_protocol::local::ControllerConnectionRole;
 use kr_protocol::method::Method;
 use kr_protocol::scalars::Nullable;
 use kr_protocol::sharing::{RoleSelection, SessionRole};
-use net_support::worker::{Adopted, Worker, share};
+use net_support::worker::{Adopted, Worker, share, stop_with_workers, stop_with_workers_after};
 use net_support::{Host, Stopped, on_the_host, recipient};
 use rusqlite::params;
 
@@ -210,8 +210,7 @@ async fn an_ask_after_a_boundary_refusal_uses_the_same_link() {
         connections,
         "the acknowledgement came over the same link"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: a refusal on a live link is asked again after one pass, and no sooner.
@@ -248,8 +247,7 @@ async fn a_refusal_on_a_live_link_is_asked_again_at_each_pass_and_no_sooner() {
         );
     }
     held.release();
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: an ask that timed out doubles its interval, from five seconds towards a minute.
@@ -307,8 +305,7 @@ async fn an_ask_that_timed_out_doubles_its_interval() {
         asks[2] - asks[1]
     );
     drop(link);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: any answer puts the interval back to five seconds.
@@ -376,8 +373,7 @@ async fn an_answer_puts_the_interval_back_to_five_seconds() {
         asks[2] - asks[1]
     );
     held.release();
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// How much before its time the pass may ask a worker again, so that a worker that is due at the
@@ -503,8 +499,7 @@ async fn asked_again_at_a_doubling_interval(first_ask_takes: Duration) {
         reconciled,
         "an acknowledgement is not a worker that may have ended"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: an acknowledgement that carries the names, after one that did not, clears the
@@ -564,8 +559,7 @@ async fn an_acknowledgement_with_the_names_after_one_without_clears_the_pending_
             .is_none(),
         "the pass settled the fence once nobody was pending"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: a worker whose ask is stuck does not hold up the ask of another pending worker.
@@ -643,8 +637,7 @@ async fn a_stuck_ask_does_not_hold_up_the_ask_of_another_pending_worker() {
         "the worker acknowledged once its connection was free",
     )
     .await;
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: the asks end when the worker has acknowledged the revision.
@@ -681,8 +674,7 @@ async fn the_asks_end_when_the_worker_acknowledged() {
         asked,
         "a worker that acknowledged is not asked again"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: the asks end when a worker is confirmed ended, and only then.
@@ -776,8 +768,7 @@ async fn the_asks_end_when_the_worker_is_confirmed_ended() {
     )
     .await;
     held_ended.release();
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: a pending worker outside the directory is not asked, and the pass itself asks
@@ -815,8 +806,7 @@ async fn a_pending_worker_outside_the_directory_is_reconciled_by_the_pass_itself
         "nothing is sent to a worker outside the directory"
     );
     held.release();
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-10.45, KR-REQ-09.13: the names that other workers owe are collected while one worker's
@@ -903,8 +893,7 @@ async fn the_names_other_workers_owe_are_collected_while_one_ask_is_stuck() {
         "the worker acknowledged once its connection was free",
     )
     .await;
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-REQ-10.45: nothing reports a restriction complete while a worker is pending,
@@ -965,8 +954,7 @@ async fn the_fence_is_owed_while_a_worker_is_pending_and_settled_when_the_pass_h
         "the daemon made no announcement of its own: each one after the restriction's was an ask \
          of the pass"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-ACC-022: at most one presentation of the host waits at a worker's held
@@ -1043,8 +1031,7 @@ async fn a_worker_whose_boundary_is_held_through_twenty_passes_holds_one_present
         0,
         "the one authority presentation was decided once the boundary was free"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-REQ-10.45: after a restart the pass asks the worker that the barrier counts
@@ -1152,8 +1139,7 @@ async fn after_a_restart_the_pass_asks_a_worker_the_barrier_counts_pending() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// The revocation of a share that `session_id`'s worker has an undispatched intent of, composed
@@ -1259,8 +1245,7 @@ async fn a_repeat_of_a_revocation_names_the_actions_of_a_worker_that_acknowledge
         "the repeat names the actions the fence took back at this worker: {repeated:?}"
     );
     drop(client);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-REQ-10.45: a repeat of a revocation asks a worker that is still pending, and
@@ -1292,8 +1277,7 @@ async fn a_repeat_of_a_revocation_asks_the_worker_that_is_still_pending() {
         "the repeat asked the worker and carries what it named: {repeated:?}"
     );
     drop(client);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-ACC-022: a repeat of a revocation does not ask a worker whose presentation of the
@@ -1358,8 +1342,7 @@ async fn a_repeat_of_a_revocation_does_not_wait_for_a_presentation_that_is_under
     )
     .await;
     drop(client);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-ACC-022: a presentation of another role that waits at a held boundary before the
@@ -1439,8 +1422,7 @@ async fn a_presentation_of_another_role_waiting_first_is_not_taken_for_the_autho
         .await
         .expect("the other role's presentation was decided once the boundary was free");
     drop(link);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-REQ-10.45: a repeat of a revocation says so when the worker no longer holds the
@@ -1481,8 +1463,7 @@ async fn a_repeat_of_a_revocation_says_so_when_the_worker_no_longer_holds_the_na
         "the entry says that the worker no longer holds the names: {repeated:?}"
     );
     drop(client);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-REQ-10.45: a repeat of a revocation gives the ask of a pending worker the bound
@@ -1541,8 +1522,7 @@ async fn a_repeat_of_a_revocation_whose_ask_has_more_pages_than_its_time_leaves_
         "the repeat carries the worker's answer: {repeated:?}"
     );
     drop(client);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: an ask with more pages of names than its time holds is over within its bound,
@@ -1598,8 +1578,7 @@ async fn an_ask_with_more_pages_of_names_than_its_time_holds_is_over_within_its_
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: an ask that has too little time left for another page of names gives the link back
@@ -1700,8 +1679,7 @@ async fn an_ask_with_too_little_time_for_another_page_leaves_the_renewal_of_the_
             .is_empty(),
         "the worker stays acknowledged"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: a long names step does not bring an ask of a refused worker forward.
@@ -1758,8 +1736,7 @@ async fn a_long_names_step_does_not_bring_the_next_ask_of_a_refused_worker_forwa
         asks[1] - asks[0]
     );
     held.release();
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-ACC-022: two openings that wait at held boundaries do not keep a stopped daemon
@@ -1821,17 +1798,18 @@ async fn two_openings_waiting_at_held_boundaries_do_not_keep_a_stopped_daemon_al
 
     // The owner lets the daemon go, which is all a stop does, and keeps no handle to it.
     let daemon = Arc::downgrade(host.controller());
-    host.stop().await;
-    until(
-        Duration::from_secs(10),
-        "the daemon let go with two openings waiting at held boundaries",
-        || daemon.strong_count() == 0,
-    )
+    stop_with_workers_after(host, workers, async move {
+        until(
+            Duration::from_secs(10),
+            "the daemon let go with two openings waiting at held boundaries",
+            || daemon.strong_count() == 0,
+        )
+        .await;
+        for held in held {
+            held.release();
+        }
+    })
     .await;
-    for held in held {
-        held.release();
-    }
-    drop(workers);
 }
 
 /// KR-REQ-09.12, KR-REQ-10.45: a repeat of a revocation resolves the entry of a worker that was
@@ -1885,8 +1863,7 @@ async fn a_repeat_of_a_revocation_resolves_a_pending_worker_that_has_ended_since
         "the revocation is complete once its only worker has ended: {result:?}"
     );
     drop(client);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-REQ-10.45: the fence stays owed while the registry says a worker has not
@@ -1969,8 +1946,7 @@ async fn the_fence_stays_owed_while_a_row_says_pending_though_the_barrier_holds(
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12: the pass looks at whether a worker has ended while a presentation of the host is
@@ -2043,8 +2019,7 @@ async fn the_pass_looks_at_a_worker_whose_presentation_is_waiting_and_asks_it_no
         "the worker acknowledged once its boundary was free",
     )
     .await;
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// A daemon that starts again while one worker's dispatch boundary is held. The start meets the
@@ -2211,8 +2186,7 @@ async fn a_list_polled_while_a_boundary_is_held_leaves_one_presentation_at_it() 
          the lists after it"
     );
     held.release();
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-ACC-022: the answer of a presentation that outlived the look that made it is
@@ -2273,8 +2247,7 @@ async fn the_answer_of_a_presentation_that_outlived_its_look_is_used_when_the_bo
         1,
         "the read adopted the worker on the answer that waited, and presented no second challenge"
     );
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// What the doctor says of the workers: the check's status, the line that counts them, and its
@@ -2392,8 +2365,7 @@ async fn doctor_readings_across_two_late_adoptions(
         "the read of the second worker's session reaches it once its boundary is let go"
     );
     let after_the_second = workers_check(&mut client).await;
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
     [at_the_start, after_the_first, after_the_second]
 }
 
@@ -2575,8 +2547,7 @@ async fn a_paired_devices_link_is_refused_while_the_worker_is_out_and_adopts_it_
         "the worker holds the device's attachment"
     );
     drop(link);
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-ACC-022: a closure while a presentation waits at a held boundary ends the
@@ -2624,9 +2595,10 @@ async fn a_closure_while_a_presentation_waits_ends_its_task() {
             .presentation_in_flight_for_tests(session_id),
         "the closure took the opening away"
     );
-    host.stop().await;
-    held.release();
-    drop(workers);
+    stop_with_workers_after(host, workers, async move {
+        held.release();
+    })
+    .await;
 }
 
 /// KR-REQ-09.12, KR-ACC-022: a daemon's stop does not wait for a presentation that waits at a held
@@ -2647,15 +2619,16 @@ async fn a_stop_while_a_presentation_waits_does_not_wait_for_it() {
         "the start's look left its presentation under way"
     );
     let daemon = Arc::downgrade(host.controller());
-    host.stop().await;
-    until(
-        Duration::from_secs(10),
-        "the daemon let go with the boundary still held",
-        || daemon.strong_count() == 0,
-    )
+    stop_with_workers_after(host, workers, async move {
+        until(
+            Duration::from_secs(10),
+            "the daemon let go with the boundary still held",
+            || daemon.strong_count() == 0,
+        )
+        .await;
+        held.release();
+    })
     .await;
-    held.release();
-    drop(workers);
 }
 
 /// KR-REQ-09.12, KR-ACC-022: a look at the claim of a worker that the start could not reach is
@@ -2697,8 +2670,7 @@ async fn a_claim_whose_presentation_waits_is_looked_at_again_at_once() {
         "nothing is added at the held boundary"
     );
     held.release();
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }
 
 /// KR-REQ-09.12, KR-ACC-022: a list that arrives while another look's presentation waits is
@@ -2748,6 +2720,5 @@ async fn a_list_is_answered_while_another_look_holds_the_reservation_through_its
     );
     held.release();
     first_list.await.expect("the first list ends");
-    host.stop().await;
-    drop(workers);
+    stop_with_workers(host, workers).await;
 }

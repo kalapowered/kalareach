@@ -303,10 +303,7 @@ impl Scene {
     /// Stops the daemon, once, and the workers it ran over.
     async fn stop_host(&mut self) {
         if let Some(host) = self.host.take() {
-            host.stop().await;
-        }
-        for worker in self.workers.drain(..) {
-            worker.stop().await;
+            net_support::worker::stop_with_workers(host, std::mem::take(&mut self.workers)).await;
         }
     }
 

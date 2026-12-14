@@ -537,8 +537,7 @@ async fn a_device_revocation_is_pending_for_a_held_worker_until_the_worker_fence
         "the action the device had in the worker is named: {fenced:?}"
     );
     drop(client);
-    host.stop().await;
-    drop(workers);
+    net_support::worker::stop_with_workers(host, workers).await;
 }
 
 /// Every file under `directory`, in a stable order; nothing when it does not exist.
@@ -591,8 +590,7 @@ async fn a_refusal_the_feed_raises_releases_what_a_remote_device_holds_at_its_wo
     .await
     .expect("the worker lets go of what the device held");
     drop(session);
-    host.stop().await;
-    drop(workers);
+    net_support::worker::stop_with_workers(host, workers).await;
 }
 
 /// How long the helper is watched after the frame is at the worker's lane, while the lane has not
@@ -671,6 +669,5 @@ async fn typing_returns_once_the_host_has_accepted_the_frame_and_not_before() {
     }
     drop(input);
     drop(typist);
-    host.stop().await;
-    drop(workers);
+    net_support::worker::stop_with_workers(host, workers).await;
 }

@@ -607,10 +607,7 @@ async fn a_phone_is_paired_and_runs_a_call_against_a_real_host() {
         }),
     });
     write_private(&directory.join("report.json"), &report.to_string());
-    host.stop().await;
-    for worker in workers {
-        worker.stop().await;
-    }
+    net_support::worker::stop_with_workers(host, workers).await;
 }
 
 // ---------------------------------------------------------------------------------------------
