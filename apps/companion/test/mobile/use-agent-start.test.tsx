@@ -73,10 +73,12 @@ function screen(given: Partial<AgentStartInput> = {}) {
     say: vi.fn(),
     start: vi.fn((): boolean => true)
   }
+  const visit = Symbol()
   let current: AgentStartInput = {
     session: 'session-a',
     opening: 'opening-a',
     openingKey: 'view-a',
+    currentVisit: () => visit,
     pane: 'semantic',
     over: false,
     viewEnded: false,
@@ -337,6 +339,20 @@ describe('a Chat shortcut interrupted before submission', () => {
       })
     }
   }
+
+  it.each(['tab', 'replacement', 'end'])('checks the terminal visit before waiting on an old loss: %s', (cause) => {
+    const view = screen({ olderLoss: () => true })
+    expect(view.press()).toBe(true)
+    view.set({ pane: 'terminal', connected: false, canControl: false })
+    expect(view.hook.result.current.armed).toBe(FIRST.plugin_id)
+    if (cause === 'tab') view.set({ pane: 'semantic' })
+    else if (cause === 'replacement') view.set({ currentVisit: () => Symbol() })
+    else view.set({ viewEnded: true })
+    expect(view.hook.result.current.armed).toBeNull()
+    view.set({ pane: 'terminal', connected: true, canControl: true, control: WATCHING })
+    expect(view.calls.takeControl).not.toHaveBeenCalled()
+    expect(view.calls.start).not.toHaveBeenCalled()
+  })
 
   it('replacing the terminal while taking cannot move a shortcut to its new view', () => {
     const view = screen()

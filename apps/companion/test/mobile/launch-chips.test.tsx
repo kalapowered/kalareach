@@ -309,6 +309,18 @@ describe('the row of agent controls', () => {
     expect(host.pressed).toEqual([])
   })
 
+  it('refreshes on grant without forcing a second read when the take starts', async () => {
+    const host = scripted()
+    const view = draw(host.link, { typing: false, controlState: 'watching' })
+    await surfaceRead(host)
+    const before = host.reads.count
+    view.redraw({ typing: false, controlState: 'taking' })
+    await act(async () => undefined)
+    expect(host.reads.count).toBe(before)
+    view.redraw({ controlState: 'controlling' })
+    await waitFor(() => { expect(host.reads.count).toBeGreaterThan(before) })
+  })
+
   it('goes live where it stands when control is taken: the same row and controls, none added or moved', async () => {
     const host = scripted()
     host.now.reading = reading('free_no_fence', 2)

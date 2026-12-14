@@ -79,6 +79,8 @@ export interface TerminalViewing {
    * with it.
    */
   readonly openingKey: string
+  /** Each visit owns a different link, even when the same tab opens twice. */
+  readonly currentVisit: () => symbol | null
   /**
    * What native code says of the place this opening restored, when it is not the place the person
    * left; null once a move is made after it, and when none was restored.
@@ -203,6 +205,7 @@ export const FALLBACK_GRID: TerminalGrid = { columns: 80, rows: 24 }
 
 /** One opening of a view: what the page last reported, and the view once native code holds it. */
 interface Opening {
+  readonly visit: symbol
   /**
    * The place native code last said the window is at, and where a return to the live screen would
    * put it: what is kept when the pane is left. It starts as the place the opening restores.
@@ -454,6 +457,7 @@ export function useTerminalView(
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the opening's own flag, set once from the place it read
     setRestoreOpening(restored?.anchor != null ? { sessionId: scope, attempt } : null)
     const open: Opening = {
+      visit: Symbol(),
       place: restored ?? { anchor: null, live: null },
       liveNumber: null,
       grid: measuring.current(),
@@ -557,6 +561,11 @@ export function useTerminalView(
       setUnsentInput(null)
     }
   }, [port, sessionId, scope, attempt, showing, keepMoves, token, kept])
+
+  const currentVisit = useCallback(() => {
+    const open = opening.current
+    return open && !open.ended ? open.visit : null
+  }, [])
 
   const resize = useCallback((grid: TerminalGrid) => {
     const open = opening.current
@@ -993,6 +1002,7 @@ export function useTerminalView(
     resize,
     again,
     openingKey: `${scope}:${attempt}`,
+    currentVisit,
     note: state?.state === 'showing' ? state.note : null,
     restoring:
       restoreOpening?.sessionId === scope &&

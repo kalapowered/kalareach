@@ -48,6 +48,7 @@ export interface AgentStartInput {
   readonly opening: string | null
   /** The terminal attempt that the shortcut will open. */
   readonly openingKey: string
+  readonly currentVisit: TerminalViewing['currentVisit']
   /** Which view the screen shows. */
   readonly pane: 'semantic' | 'terminal' | 'output'
   /** Whether the opening has ended or been refused. */
@@ -112,7 +113,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
   const armedNow = useRef<Armed | null>(null)
   // Whether the terminal has shown since the offer was armed, whether control has been asked for, and the
   // inputs the person had made through the view when it was first ready (a view counts its own).
-  const seen = useRef(false)
+  const firstVisit = useRef<symbol | null>(null)
   const took = useRef(false)
   const prompt = useRef<Extract<ShellLaunchSurfaceResult['editor'], { state: 'verified' }> | null>(null)
   const baseline = useRef<number | null>(null)
@@ -170,7 +171,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
     const editor = palette?.state === 'served' ? palette.surface.editor : null
     prompt.current = editor?.state === 'verified' ? editor : null
     armedNow.current = next
-    seen.current = false
+    firstVisit.current = null
     took.current = false
     baseline.current = null
     setArmed(next)
@@ -211,12 +212,15 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
       // Another session or another opening than the one it was pressed under: nothing of it is taken or made.
       if (armed.session !== session || armed.opening !== opening || armed.openingKey !== input.openingKey) return 'spent'
       if (document.visibilityState === 'hidden' || over) return 'spent'
+      // A late loss can delay the original visit. It cannot carry a press across a tab change or a new link.
+      if (pane === 'terminal') {
+        const visit = input.currentVisit()
+        if (viewEnded || visit === null || (firstVisit.current !== null && firstVisit.current !== visit)) return 'spent'
+        firstVisit.current = visit
+      } else if (firstVisit.current !== null) return 'spent'
       if ((!input.connected || !canControl) && input.olderLoss()) return 'wait'
       if (!input.connected) return 'unmade'
       if (!canControl) return 'spent'
-      if (pane === 'terminal') seen.current = true
-      // Gone from the terminal, or the view or the opening ended: the person's own move, or no terminal to start in.
-      if (seen.current && (pane !== 'terminal' || viewEnded)) return 'spent'
       if (pane !== 'terminal') return 'wait'
       // A take can temporarily remove the fence. It cannot move the press to a new prompt.
       const reading = chips.reading
