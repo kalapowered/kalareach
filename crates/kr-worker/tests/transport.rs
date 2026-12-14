@@ -31,6 +31,8 @@ use kr_worker::persistence::JournalHealth;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::LIVENESS_DEADLINE;
 
@@ -6055,6 +6057,7 @@ async fn service_and_attached_client(
     shell: &str,
     send_queue_bytes: usize,
 ) -> (
+    shutdown::Shutdown,
     Arc<kr_worker::service::WorkerService>,
     Arc<kr_worker::runtime::SessionRuntime>,
     kr_ipc::client::LocalClient,
@@ -6125,7 +6128,8 @@ async fn service_and_attached_client(
         )
         .expect("a worker service"),
     );
-    tokio::spawn(Arc::clone(&service).serve(listener));
+    let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+    let shutdown = shutdown::Shutdown::new(host, &runtime, Some(serving));
     let mut client = kr_ipc::client::LocalClient::connect(
         &endpoint,
         kr_protocol::local::LocalClientKind::Cli,
@@ -6160,7 +6164,13 @@ async fn service_and_attached_client(
         .expect("the attach succeeds")
         .to_typed()
         .expect("decodes");
-    (service, runtime, client, attached.attachment.attachment_id)
+    (
+        shutdown,
+        service,
+        runtime,
+        client,
+        attached.attachment.attachment_id,
+    )
 }
 
 /// KR-REQ-12.11: a subscription whose answer cannot reach its peer is refused, and refused whole.
@@ -6174,13 +6184,14 @@ async fn service_and_attached_client(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_12_11_a_subscription_its_peer_could_not_receive_is_refused_whole() {
     let host = kr_ipc::testing::TempHost::create();
-    let (service, _runtime, _client, _attachment_id) =
+    let (_shutdown, service, _runtime, _client, _attachment_id) =
         service_and_attached_client(session(), &host, "sleep 120", 1 << 20).await;
     let broker = Arc::clone(service.broker());
     let connection = prepare_broker(&broker, rich());
     let served = duplex_watched_on(&broker, connection).await;
+    let _writer = kr_ipc::testing::Serving::guarding(&served.drained);
     let owner = Arc::clone(&served.owner);
-    let forwarded = tokio::spawn(async move {
+    let forwarded = kr_ipc::testing::Serving::spawn(async move {
         let mut client = served.client;
         let mut chunk = [0_u8; 8192];
         while let Ok(bytes) = tokio::io::AsyncReadExt::read(&mut client, &mut chunk).await {
@@ -6345,7 +6356,7 @@ async fn kr_req_12_11_a_subscription_its_peer_could_not_receive_is_refused_whole
         "the same frame cannot carry a snapshot either"
     );
 
-    forwarded.abort();
+    drop(forwarded);
 }
 
 /// Attaches one client to a session as a terminal observer and returns its attachment.
@@ -6950,7 +6961,7 @@ async fn kr_req_12_13_a_resynchronised_view_is_given_the_brokers_state_and_its_p
     // history rather than queue. And the view subscribes again only once all of it is in the
     // session's history, because the second half of this test is about what a view receives once
     // it has resynchronised, and output still on its way would overflow it again.
-    let (service, runtime, mut client, attachment_id) = service_and_attached_client(
+    let (_shutdown, service, runtime, mut client, attachment_id) = service_and_attached_client(
         session(),
         &host,
         "read line; i=0; while [ $i -lt 5000 ]; do printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n'; i=$((i+1)); done; printf 'all written\\n'; sleep 120",
@@ -6985,6 +6996,7 @@ async fn kr_req_12_13_a_resynchronised_view_is_given_the_brokers_state_and_its_p
     let broker = Arc::clone(service.broker());
     let connection = prepare_broker(&broker, rich());
     let served = duplex_watched_on(&broker, connection).await;
+    let _writer = kr_ipc::testing::Serving::guarding(&served.drained);
     let owner = Arc::clone(&served.owner);
     let mut upstream_client = tokio::io::BufReader::new(served.client);
 
@@ -6994,7 +7006,7 @@ async fn kr_req_12_13_a_resynchronised_view_is_given_the_brokers_state_and_its_p
         "nothing is pending before anything is forwarded"
     );
 
-    let carrying = tokio::spawn(kr_worker::broker::attach::deliver_to_views(
+    let carrying = kr_ipc::testing::Serving::spawn(kr_worker::broker::attach::deliver_to_views(
         served.observations,
         Arc::clone(&broker),
         session(),
@@ -7186,7 +7198,7 @@ async fn kr_req_12_13_a_resynchronised_view_is_given_the_brokers_state_and_its_p
     );
     assert_eq!(received.session_id, session());
 
-    carrying.abort();
+    drop(carrying);
     served.drained.abort();
 }
 
@@ -7227,15 +7239,16 @@ async fn kr_req_12_11_a_recovery_larger_than_one_control_frame_is_given_back_in_
     let host = kr_ipc::testing::TempHost::create();
     // A quiet application and a generous queue: this test is about the size of the state, not
     // about a view falling behind on output.
-    let (service, _runtime, mut client, attachment_id) =
+    let (_shutdown, service, _runtime, mut client, attachment_id) =
         service_and_attached_client(session(), &host, "sleep 120", 1 << 20).await;
     let broker = Arc::clone(service.broker());
     let connection = prepare_broker(&broker, rich());
     let served = duplex_watched_on(&broker, connection).await;
+    let _writer = kr_ipc::testing::Serving::guarding(&served.drained);
     let owner = Arc::clone(&served.owner);
     // What this host forwards to the agent is read and discarded: the forwarding is how the
     // resources are made, and this test is about the state they add up to.
-    let forwarded = tokio::spawn(async move {
+    let forwarded = kr_ipc::testing::Serving::spawn(async move {
         let mut client = served.client;
         let mut chunk = [0_u8; 8192];
         while let Ok(bytes) = tokio::io::AsyncReadExt::read(&mut client, &mut chunk).await {
@@ -7503,7 +7516,7 @@ async fn kr_req_12_11_a_recovery_larger_than_one_control_frame_is_given_back_in_
     again.sort_unstable();
     assert_eq!(again, expected, "the retry installs the whole state");
 
-    forwarded.abort();
+    drop(forwarded);
 }
 
 /// KR-REQ-12.11: two views recover at once, and neither reads the other's copy.
@@ -7516,13 +7529,14 @@ async fn kr_req_12_11_a_recovery_larger_than_one_control_frame_is_given_back_in_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_12_11_two_views_recover_out_of_their_own_copies() {
     let host = kr_ipc::testing::TempHost::create();
-    let (service, _runtime, mut client, _attachment_id) =
+    let (_shutdown, service, _runtime, mut client, _attachment_id) =
         service_and_attached_client(session(), &host, "sleep 120", 1 << 20).await;
     let broker = Arc::clone(service.broker());
     let connection = prepare_broker(&broker, rich());
     let served = duplex_watched_on(&broker, connection).await;
+    let _writer = kr_ipc::testing::Serving::guarding(&served.drained);
     let owner = Arc::clone(&served.owner);
-    let forwarded = tokio::spawn(async move {
+    let forwarded = kr_ipc::testing::Serving::spawn(async move {
         let mut client = served.client;
         let mut chunk = [0_u8; 8192];
         while let Ok(bytes) = tokio::io::AsyncReadExt::read(&mut client, &mut chunk).await {
@@ -7675,7 +7689,7 @@ async fn kr_req_12_11_two_views_recover_out_of_their_own_copies() {
         "and the copy taken after it does not"
     );
 
-    forwarded.abort();
+    drop(forwarded);
 }
 
 /// KR-REQ-12.11: a recovery is cut to what the peer said it can receive, answer and all.
@@ -7689,13 +7703,14 @@ async fn kr_req_12_11_two_views_recover_out_of_their_own_copies() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kr_req_12_11_a_recovery_fits_a_peer_that_receives_little() {
     let host = kr_ipc::testing::TempHost::create();
-    let (service, _runtime, _client, _attachment_id) =
+    let (_shutdown, service, _runtime, _client, _attachment_id) =
         service_and_attached_client(session(), &host, "sleep 120", 1 << 20).await;
     let broker = Arc::clone(service.broker());
     let connection = prepare_broker(&broker, rich());
     let served = duplex_watched_on(&broker, connection).await;
+    let _writer = kr_ipc::testing::Serving::guarding(&served.drained);
     let owner = Arc::clone(&served.owner);
-    let forwarded = tokio::spawn(async move {
+    let forwarded = kr_ipc::testing::Serving::spawn(async move {
         let mut client = served.client;
         let mut chunk = [0_u8; 8192];
         while let Ok(bytes) = tokio::io::AsyncReadExt::read(&mut client, &mut chunk).await {
@@ -7794,7 +7809,7 @@ async fn kr_req_12_11_a_recovery_fits_a_peer_that_receives_little() {
         "and the pages together are the whole state"
     );
 
-    forwarded.abort();
+    drop(forwarded);
 }
 
 /// What one page of a recovery says each of its resources is.
