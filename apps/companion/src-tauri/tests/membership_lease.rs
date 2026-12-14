@@ -442,7 +442,6 @@ impl LeaseTimer for HeldWaits {
 
 /// Everything one test holds.
 struct Rig {
-    fixture: Fixture,
     served: Served,
     signing: Arc<Signing>,
     waits: Arc<HeldWaits>,
@@ -453,6 +452,7 @@ struct Rig {
     control: Arc<LinkControl>,
     /// The sessions the host serves, which stop with the rig.
     workers: Vec<Worker>,
+    fixture: Fixture,
 }
 
 /// The path the device asks the organisation's service for a lease on.
@@ -464,6 +464,17 @@ fn lease_path(fixture: &Fixture) -> String {
 }
 
 impl Rig {
+    async fn stop(self) {
+        let Self {
+            fixture,
+            workers,
+            phone,
+            ..
+        } = self;
+        drop(phone);
+        net_support::worker::stop_with_workers(fixture.host, workers).await;
+    }
+
     /// A host enrolled in an organisation, the organisation's service, and a device signed in as a
     /// member that has paired with the host under a grant that answers to the organisation.
     async fn start() -> Self {
@@ -2229,6 +2240,7 @@ async fn a_session_read_after_a_sign_out_is_sent_with_the_sign_in_words_and_no_a
         }),
         native_part(&sent)
     );
+    rig.stop().await;
 }
 
 /// KR-REQ-17.53 and KR-REQ-17.48: a session read over a link of its own, which sends its first
@@ -2268,6 +2280,7 @@ async fn a_session_read_after_a_wait_stop_is_sent_with_its_own_wait_and_no_actio
         }),
         native_part(&sent)
     );
+    rig.stop().await;
 }
 
 /// KR-REQ-17.53: a visit that cannot give the host the device's lease says why. A host that is
@@ -2721,6 +2734,7 @@ async fn a_session_link_to_a_member_host_closes_at_a_sign_out() {
     let again = open(rig.companion(), session, "second-screen").expect("the opening stands");
     assert_eq!(again["state"], "reconnecting", "{again}");
     assert!(asks_to_sign_in(&again), "{again}");
+    rig.stop().await;
 }
 
 /// KR-REQ-17.53: a link that serves commands made outside a session screen is kept idle for a
@@ -2749,6 +2763,7 @@ async fn an_ambient_link_to_a_member_host_is_not_used_after_a_sign_out() {
         .await;
     let refused = read().expect_err("the link of the account that left answers nothing");
     assert!(asks_to_sign_in(&refused), "{refused}");
+    rig.stop().await;
 }
 
 /// KR-REQ-17.53: a command that has reached the idle link when the account signs out is told to
@@ -2781,6 +2796,7 @@ async fn a_command_on_an_ambient_link_when_the_account_signs_out_is_told_to_sign
         .expect("the call ran")
         .expect_err("the link of the account that left answers nothing");
     assert!(asks_to_sign_in(&refused), "{refused}");
+    rig.stop().await;
 }
 
 /// KR-REQ-17.53: a raw terminal view of a member's host is a connection of its own, bound to the
@@ -2835,6 +2851,7 @@ async fn a_terminal_view_of_a_member_host_ends_at_a_sign_out_and_takes_no_more_i
             json!({ "view": view, "input": { "kind": "text", "take": 1, "text": "typed-after" } }),
         )
         .expect_err("the view that ended takes no input");
+    rig.stop().await;
 }
 
 /// KR-REQ-17.53: after a switch to a member whose lease the host refuses (the host binds the device
@@ -2855,6 +2872,7 @@ async fn a_link_does_not_open_again_for_a_switch_to_an_account_the_host_refuses(
     rig.down_because("account_mismatch").await;
     let again = open(rig.companion(), session, "second-screen").expect("the opening stands");
     assert_eq!(again["state"], "reconnecting", "{again}");
+    rig.stop().await;
 }
 
 /// KR-REQ-17.53: a link rides on the lease the application's connection keeps. A link that opens
@@ -2878,6 +2896,7 @@ async fn a_link_opened_before_the_host_has_taken_the_lease_says_it_is_still_bein
     assert!(said.contains("presenting"), "{said}");
     assert!(!said.contains("service"), "{said}");
     rig.control.release_request();
+    rig.stop().await;
 }
 
 /// What a host asks its owner to confirm: an invitation for a viewer, offered on its network.
@@ -4010,6 +4029,7 @@ async fn a_bind_of_a_transfer_no_record_of_the_account_holds_is_refused_and_the_
         0,
         "the host saw no bind"
     );
+    rig.stop().await;
 }
 
 /// KR-REQ-23.41: on a member host each command of a draft, and the prompt that names a draft, is
@@ -4148,4 +4168,5 @@ async fn each_draft_command_and_a_draft_prompt_is_refused_at_its_entry_for_an_ea
             "{command} under the account in force is not refused as a sign-out: {answer:?}"
         );
     }
+    rig.stop().await;
 }

@@ -9916,4 +9916,5 @@ async fn a_forget_removes_the_transfer_from_both_the_upload_and_the_draft() {
         .expect("cleanup finished");
     assert!(!desk.holds(&who, id));
     assert!(!drafts.holds(&who, id));
+    adopted.stop().await;
 }

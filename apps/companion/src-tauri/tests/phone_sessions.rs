@@ -6900,6 +6900,7 @@ async fn an_ambient_call_skips_an_opening_of_another_pairing() {
         .expect("bounded")
         .expect("other pairing");
     assert!(ambient.same_as(&different));
+    adopted.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -6956,4 +6957,5 @@ async fn the_step_closes_a_live_link_when_the_choice_ends_without_a_previous_pai
         .expect("the choice completed");
     assert_eq!(links.ambient(), 0);
     assert!(tokio::time::timeout(WATCHDOG, link.closed()).await.is_ok());
+    adopted.stop().await;
 }

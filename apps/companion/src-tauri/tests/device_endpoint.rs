@@ -180,6 +180,12 @@ struct Rig {
 }
 
 impl Rig {
+    async fn stop(self) {
+        drop(self.companion);
+        self.first.stop().await;
+        self.second.stop().await;
+    }
+
     async fn start() -> Self {
         let owner = DeviceKeys::generate().expect("owner keys");
         let first = host_with_a_session(&owner, FIRST_RESOLVER).await;
@@ -304,6 +310,7 @@ async fn owned_hosts_that_cannot_be_listed_are_not_asked_and_the_answer_says_so(
         "no owned host was asked: {:?}",
         unread.lists.len()
     );
+    rig.stop().await;
 }
 
 /// A host in use keeps its terminal view while the member check asks another owned host, one on the
@@ -435,6 +442,7 @@ async fn a_host_in_use_keeps_its_terminal_view_while_the_member_check_asks_a_hos
         relays(&[RELAY]),
         "both hosts named one relay, and the one endpoint holds it once"
     );
+    rig.stop().await;
 }
 
 /// What the relays `urls` name are, as the device's endpoint holds them in its relay map.
