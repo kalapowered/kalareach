@@ -6959,3 +6959,126 @@ async fn the_step_closes_a_live_link_when_the_choice_ends_without_a_previous_pai
     assert!(tokio::time::timeout(WATCHDOG, link.closed()).await.is_ok());
     adopted.stop().await;
 }
+
+/// Both phone rows must see the same contact on a real opening, even though the
+/// terminal has a second connection. Replacing only the first invalidates both quotes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn both_phone_shortcut_rows_quote_the_opening_that_supplied_the_take() {
+    use tauri::Manager as _;
+
+    let adopted = Adopted::start_managed().await;
+    let worker = &adopted.workers[0];
+    let session = worker.session_id;
+    reader_enters_the_prompt(worker).await;
+    let opening = "shortcut-contact";
+    let channel = 68;
+    let (phone, view) = phone_viewing(
+        &adopted,
+        &[ActionRight::SessionView, ActionRight::TerminalInput],
+        opening,
+        channel,
+    )
+    .await;
+    let paired_read = || {
+        let chat = phone
+            .companion
+            .call(
+                "launch_surface",
+                json!({
+                    "params":{"session_id":session}, "opening":opening
+                }),
+            )
+            .expect("the opening serves the Chat offer");
+        let terminal = launch_surface(&phone, &view);
+        for read in [&chat, &terminal] {
+            assert_eq!(read["state"], "served");
+            let contact = read["contact"]
+                .as_str()
+                .expect("a paired contact")
+                .parse::<kr_protocol::scalars::Uuid>()
+                .unwrap();
+            assert_ne!(contact, kr_protocol::scalars::Uuid::NIL);
+            assert!(read["host_revision"].as_u64().is_some_and(|n| n > 0));
+            assert!(read["session_revision"].is_u64());
+            assert!(read["foreground"].is_u64());
+        }
+        assert_eq!(chat["contact"], terminal["contact"]);
+        assert_eq!(chat["foreground"], terminal["foreground"]);
+        assert_eq!(chat["session_revision"], terminal["session_revision"]);
+        terminal
+    };
+    let first = paired_read();
+    assert_eq!(first["surface"]["input"], "free");
+    let taking=phone.companion.start_call("terminal_view_input",json!({
+        "view":view,"input":{"kind":"take","number":1,"only_if_free":true,
+            "expected_foreground":first["foreground"],"shortcut":1,"expected_contact":first["contact"]}
+    }));
+    reader_proves_a_fence(worker).await;
+    answered_within(taking)
+        .await
+        .expect("the conditional take is accepted");
+    phone
+        .companion
+        .state_where(channel, |state| {
+            state["control"]["state"] == "controlling" && state["control"]["number"] == 1
+        })
+        .await;
+    let held = paired_read();
+    assert_eq!(held["contact"], first["contact"]);
+    assert_eq!(held["surface"]["input"], "held_here");
+    let editor = &held["surface"]["editor"];
+    assert_eq!(editor["state"], "verified");
+    let press =
+        |attempt: u64| {
+            phone.companion.start_call("terminal_view_launch",json!({
+        "view":view,"press":{"command":{"arguments":["example"]},
+            "expected_prompt_generation":editor["prompt_generation"],
+            "expected_buffer_revision":editor["buffer_revision"],
+            "expected_foreground":first["foreground"],"expected_contact":first["contact"],
+            "expected_take":1,"shortcut":attempt}
+    }))
+        };
+    let sent = press(1);
+    let asked = tokio::time::timeout(WATCHDOG, async {
+        worker.reader().await.install_asked().await
+    })
+    .await
+    .expect("the worker received the launch")
+    .expect("a request");
+    assert_eq!(
+        asked.command,
+        kr_protocol::root::LaunchCommand::Arguments(vec!["example".to_owned()])
+    );
+    worker
+        .reader()
+        .await
+        .installs(&asked)
+        .await
+        .expect("the reader installs once");
+    answered_within(sent)
+        .await
+        .expect("the worker acknowledged the launch");
+    assert_eq!(worker.launches_received(), 1);
+
+    phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .paired_links()
+        .lose_connection(session);
+    let loss = heard(&phone.companion, opening, |s| s["state"] == "reconnecting").await;
+    let lost_at = loss["session_revision"].as_u64().unwrap();
+    assert!(lost_at > first["session_revision"].as_u64().unwrap());
+    heard(&phone.companion, opening, |s| s["state"] == "open").await;
+    let fresh = paired_read();
+    assert!(fresh["session_revision"].as_u64().unwrap() > lost_at);
+    assert_ne!(first["contact"], fresh["contact"]);
+    assert_eq!(first["foreground"], fresh["foreground"]);
+    assert_eq!(fresh["surface"]["input"], "held_here");
+    let refused = answered_within(press(2))
+        .await
+        .expect_err("the old contact cannot launch again");
+    assert_eq!(code(&refused), "TERMINAL_UNAVAILABLE");
+    assert_eq!(worker.launches_received(), 1);
+    adopted.stop().await;
+}
