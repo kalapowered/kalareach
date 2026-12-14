@@ -43,13 +43,16 @@ impl Writer {
         frame: &ControlFrame,
         wanted: &(dyn Fn() -> bool + Send + Sync),
     ) -> SendOutcome {
-        let ControlFrame::Mutation(call) = frame else {
-            panic!("unexpected read")
-        };
-        assert!(matches!(
-            call.method.method(),
-            Some(Method::InputAcquire | Method::ShellLaunch)
-        ));
+        match frame {
+            ControlFrame::Mutation(call) => assert!(matches!(
+                call.method.method(),
+                Some(Method::InputAcquire | Method::ShellLaunch)
+            )),
+            ControlFrame::Request(call) => {
+                assert_eq!(call.method.method(), Some(Method::EventsSnapshot))
+            }
+            _ => panic!("unexpected control frame"),
+        }
         assert!(
             wanted(),
             "the generation must be current when transmission begins"
@@ -150,10 +153,15 @@ impl ControlTransport for Writer {
         wanted: &'a (dyn Fn() -> bool + Send + Sync),
     ) -> TransportFuture<'a, SendOutcome> {
         Box::pin(async move {
-            let ControlFrame::Mutation(call) = frame else {
-                panic!("unexpected read")
-            };
-            let ttl = Duration::from_millis(call.requested_ttl_ms.get());
+            let ttl = Duration::from_millis(match frame {
+                ControlFrame::Mutation(call) => call.requested_ttl_ms.get(),
+                ControlFrame::Request(call)
+                    if call.method.method() == Some(Method::EventsSnapshot) =>
+                {
+                    kr_protocol::limits::DEFAULT_MUTATION_TTL.get()
+                }
+                _ => panic!("unexpected control frame"),
+            });
             assert!(not_after > Instant::now() && not_after <= Instant::now() + ttl);
             if self.fault.load(Ordering::SeqCst) {
                 return Err(kr_client::ClientError::ConnectionEnded);
@@ -1647,4 +1655,94 @@ async fn a_shortcut_launch_requires_all_four_local_fields() {
             assert!(decode(invalid).is_err(), "{field}");
         }
     }
+}
+
+async fn blocked_snapshot(prefix: bool, pause: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(prefix);
+    let (_end, mut commands) = register(&views, 1, "main", &view);
+    let (tx, mut states) = unbounded_channel();
+    view.publish = Arc::new(move |state| tx.send(state).unwrap());
+    let take = views.input(
+        "1",
+        Input::Take {
+            number: 7,
+            shortcut: Some(guard_for(&view)),
+        },
+    );
+    tokio::pin!(take);
+    queue(take.as_mut()).await;
+    let Command::Input(input, ack) = commands.try_recv().unwrap() else {
+        panic!("take was dropped")
+    };
+    assert!(view.input(input, ack).await.is_none());
+    take.await.unwrap();
+    let stop = async {
+        writer.waiting.notified().await;
+        if pause {
+            crate::launch::pause_shortcuts_for_test();
+        } else {
+            views.cancel_shortcut("1", 1);
+        }
+        // The transport never announces fresh capacity for this read.
+    };
+    let (end, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.dispatch(), stop)
+    })
+    .await
+    .expect("blocked snapshot did not settle");
+    assert_eq!(
+        end.map(|ending| ending.cause),
+        prefix.then_some(Cause::Lost)
+    );
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 0);
+    assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+    assert_eq!(writer.is_closed(), prefix);
+    if !prefix {
+        let mut last = None;
+        while let Ok(state) = states.try_recv() {
+            last = Some(state);
+        }
+        let Some(TerminalViewState::Waiting { control, .. }) = last else {
+            panic!("missing control")
+        };
+        assert_eq!(control.state, ControlState::Watching);
+        assert_eq!(control.number, 7);
+        assert!(control.ended.is_some());
+        assert_eq!(view.lease.owed(), None);
+        let manual = views.input(
+            "1",
+            Input::Take {
+                number: 8,
+                shortcut: None,
+            },
+        );
+        tokio::pin!(manual);
+        queue(manual.as_mut()).await;
+        let Command::Input(input, ack) = commands.try_recv().unwrap() else {
+            panic!("manual take missing")
+        };
+        assert!(view.input(input, ack).await.is_none());
+        manual.await.unwrap();
+        writer.resume.notify_one();
+        assert!(view.dispatch().await.is_none());
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+        assert!(view.lease.shortcut().is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_snapshot_settles_the_control_without_write_capacity() {
+    blocked_snapshot(false, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_snapshot_prefix_ends_only_the_affected_view() {
+    blocked_snapshot(true, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_native_pause_wakes_a_snapshot_without_a_page_callback() {
+    blocked_snapshot(false, true).await;
 }
