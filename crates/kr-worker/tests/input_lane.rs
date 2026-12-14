@@ -325,6 +325,10 @@ fn refusal(outcome: &Outcome) -> Option<ErrorCode> {
 /// A worker with a session whose application keeps what it receives, the control daemon's proxy
 /// link to it, and the identities that the daemon speaks for.
 struct Rig {
+    // Drop the client, then wait for its lane writers before stopping the service.
+    proxy: Option<BoundLink>,
+    _writers: WaitForLaneWriters,
+    _shutdown: shutdown::Shutdown,
     _kept: tempfile::TempDir,
     received: std::path::PathBuf,
     /// The pipe that an application which waits to read its terminal is let go through.
@@ -336,13 +340,27 @@ struct Rig {
     endpoint: kr_ipc::paths::Endpoint,
     controller: Arc<ControllerIdentity>,
     boot: kr_protocol::identity::BootIdentity,
-    serving: tokio::task::JoinHandle<kr_worker::Result<()>>,
-    proxy: Option<BoundLink>,
     proxy_connection: ConnectionId,
     grant: GrantId,
     device: DeviceId,
     /// The runtime directory, declared last so that it is removed after the files in it are closed.
     _temp: kr_ipc::testing::TempHost,
+}
+
+// The writer runs outside the server's task set. Keep the server alive after the clients
+// drop so its connection tasks can close the queue, including when an assertion fails.
+struct WaitForLaneWriters(Arc<WorkerService>);
+
+impl Drop for WaitForLaneWriters {
+    fn drop(&mut self) {
+        let started = std::time::Instant::now();
+        while self.0.lane_writers() != 0 && started.elapsed() < GONE {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if !std::thread::panicking() {
+            assert_eq!(self.0.lane_writers(), 0, "the lane writer did not stop");
+        }
+    }
 }
 
 impl Rig {
@@ -485,13 +503,15 @@ impl Rig {
             Some(bound) => service.with_lane_close_bound(bound),
             None => service,
         });
-        let serving = tokio::spawn(Arc::clone(&service).serve(listener));
+        let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
         common::produced(&runtime, b"kr-ready.").await;
         let mut rig = Self {
             _temp: temp,
             _kept: kept,
             received,
             go,
+            _writers: WaitForLaneWriters(Arc::clone(&service)),
+            _shutdown: shutdown::Shutdown::new(&runtime, Some(serving)),
             service,
             runtime,
             session_id,
@@ -499,7 +519,6 @@ impl Rig {
             endpoint,
             controller,
             boot,
-            serving,
             proxy: None,
             proxy_connection: ConnectionId::new(kr_ipc::new_uuid()),
             grant: GrantId::new(kr_ipc::new_uuid()),
@@ -980,7 +999,7 @@ impl Rig {
         .expect("the worker's writer was done with everything it held");
     }
 
-    async fn finish(self) {
+    async fn finish(&self) {
         self.runtime
             .close(ClosureReason::CloseRequested)
             .1
@@ -3432,35 +3451,14 @@ async fn the_close_counts_what_the_root_editors_machine_holds_in_the_notice() {
     );
 }
 
-// The writer runs outside the server's task set. Keep the server alive after the clients
-// drop so its connection tasks can close the queue, including when an assertion fails.
-struct WaitForLaneWriter(Arc<WorkerService>);
-
-impl Drop for WaitForLaneWriter {
-    fn drop(&mut self) {
-        let started = std::time::Instant::now();
-        while self.0.lane_writers() != 0 && started.elapsed() < GONE {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if !std::thread::panicking() {
-            assert_eq!(self.0.lane_writers(), 0, "the lane writer did not stop");
-        }
-    }
-}
-
 /// KR-REQ-23.36: the root editor's own gesture that detaches the view whose fence it holds ends
 /// the view's lease with the machine's share already dropped. The notice counts the keys held
 /// behind the launch, and the next acquire reports them once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_roots_end_counts_what_the_machine_dropped_with_the_attachment_in_the_notice() {
     let mut rig = Rig::start_fenced().await;
-    let _shutdown = shutdown::Shutdown::new(
-        &rig.runtime,
-        Some(kr_ipc::testing::Serving::guarding(&rig.serving)),
-    );
     let attachment = rig.attach().await;
     let epoch = rig.acquire(attachment).await;
-    let _writer = WaitForLaneWriter(Arc::clone(&rig.service));
     let mut lane = rig.lane(attachment).await;
     let fence_id = rig.at_a_prompt();
     let launching = rig.launching(Some(barrier(attachment, epoch, 0, Some(5))));
