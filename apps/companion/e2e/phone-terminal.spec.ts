@@ -823,6 +823,83 @@ test.describe('the tray under a finger', () => {
   })
 })
 
+test.describe('Android terminal switch state', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  for (const action of ['tap', 'Space', 'Enter'] as const) {
+    test(`keeps the switch off until grant and clears it after release with ${action}`, async ({ page, browserName }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.goto(`/harness.html?surface=android&session=${SESSION}`)
+      await page.evaluate(() => window.krTestHost?.holdTerminalControl())
+      await page.getByRole('tab', { name: 'Terminal' }).tap()
+      const toggle = page.getByRole('switch', { name: 'Take control', exact: true })
+      await expect(toggle).toBeEnabled()
+      const tree = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
+      await tree?.send('Accessibility.enable')
+      const frames = await toggle.evaluateHandle((control) => {
+        const dock = control.closest('.ms-dock')
+        const track = dock?.querySelector('.ms-take-switch')
+        const thumb = track?.querySelector('.switch-thumb')
+        if (!dock || !track || !thumb) throw new Error('Missing switch')
+        const sequence: string[] = []
+        let frame = 0
+        let ticks = 0
+        const sample = () => {
+          const box = track.getBoundingClientRect()
+          const dot = thumb.getBoundingClientRect()
+          const right = dot.left + dot.width / 2 > box.left + box.width / 2
+          const checked = control instanceof HTMLInputElement ? control.checked : control.getAttribute('aria-checked') === 'true'
+          const busy = control.getAttribute('aria-busy') === 'true'
+          const held = dock.hasAttribute('data-held')
+          const state = !control.isConnected || checked !== held || checked !== right || (busy && checked)
+            ? 'inconsistent' : checked ? 'on' : busy ? 'pending' : 'off'
+          if (sequence.at(-1) !== state) sequence.push(state)
+          ticks += 1
+          frame = requestAnimationFrame(sample)
+        }
+        sample()
+        return { sequence, ticks: () => ticks, stop: () => cancelAnimationFrame(frame) }
+      })
+      const check = async (on: boolean, pending: boolean) => {
+        const start = await frames.evaluate((f) => f.ticks())
+        await expect.poll(() => frames.evaluate((f) => f.ticks())).toBeGreaterThan(start + 2)
+        await expect(toggle).toBeChecked({ checked: on })
+        expect((await toggle.ariaSnapshot()).includes('[checked]')).toBe(on)
+        expect(await toggle.getAttribute('aria-busy')).toBe(pending ? 'true' : null)
+        await expect(page.getByLabel('Type to the program')).toHaveCount(on ? 1 : 0)
+        if (tree) {
+          const { nodes } = await tree.send('Accessibility.getFullAXTree')
+          const switches = nodes.filter((node) => !node.ignored && node.role?.value === 'switch' && node.name?.value === 'Take control')
+          expect(switches).toHaveLength(1)
+          expect(String(switches[0].properties?.find((prop) => prop.name === 'checked')?.value.value)).toBe(String(on))
+        }
+      }
+      const activate = async () => {
+        if (action === 'tap') await toggle.tap()
+        else await toggle.press(action)
+      }
+      try {
+        await check(false, false)
+        await activate()
+        await expect(toggle).toHaveAttribute('aria-busy', 'true')
+        await check(false, true)
+        expect(await frames.evaluate((f) => f.sequence)).toEqual(['off', 'pending'])
+        await page.evaluate(() => window.krTestHost?.terminalViews[0]?.grantControl())
+        await expect(toggle).toBeChecked()
+        await check(true, false)
+        await activate()
+        await expect(toggle).not.toBeChecked()
+        await check(false, false)
+        expect(await frames.evaluate((f) => f.sequence)).toEqual(['off', 'pending', 'on', 'off'])
+        expect(await inputs(page)).toEqual(['take', 'release'])
+      } finally {
+        await frames.evaluate((f) => { f.stop() })
+        await tree?.detach()
+      }
+    })
+  }
+})
+
 test.describe('terminal dock targets', () => {
   test.use({ hasTouch: true })
   for (const surface of ['android', 'ios'] as const) {

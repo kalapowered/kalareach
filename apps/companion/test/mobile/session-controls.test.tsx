@@ -216,6 +216,45 @@ describe("the phone's Stop", () => {
 })
 
 describe("the phone's terminal control switch", () => {
+  it('never reports a grant for a cancelled take, a late answer or a refusal', async () => {
+    const { host, person } = await open(undefined, (each) => { each.controls.holdTerminalControl() })
+    await onTerminal(person)
+    const view = host.controls.terminalViews[0]
+    const control = screen.getByRole('switch', { name: 'Take control' })
+    const transitions: (string | null)[] = []
+    const observer = new MutationObserver((changes) => {
+      for (const change of changes) transitions.push(change.oldValue)
+    })
+    observer.observe(control, { attributeFilter: ['aria-checked'], attributeOldValue: true })
+    const pending = async () => {
+      await person.click(control)
+      await waitFor(() => { expect(control).toHaveAttribute('aria-busy', 'true') })
+      expect(control).not.toBeChecked()
+      expect(screen.queryByLabelText('Type to the program')).toBeNull()
+    }
+    try {
+      await pending()
+      await person.click(control)
+      await waitFor(() => { expect(control).not.toHaveAttribute('aria-busy') })
+      act(() => { view.grantControl() })
+      expect(view.control.state).toBe('watching')
+      await pending()
+      act(() => { view.refuseControl('Another person has control.') })
+      await waitFor(() => { expect(control).not.toHaveAttribute('aria-busy') })
+      await pending()
+      expect(transitions).toEqual([])
+      act(() => { view.grantControl() })
+      await waitFor(() => { expect(control).toBeChecked() })
+      await person.click(control)
+      await waitFor(() => { expect(control).not.toBeChecked() })
+      expect(transitions).toEqual(['false', 'true'])
+      expect(view.inputs.map((input) => input.kind)).toEqual(['take', 'release', 'take', 'take', 'release'])
+      expect(screen.getByRole('switch', { name: 'Take control' })).toBe(control)
+    } finally {
+      observer.disconnect()
+    }
+  })
+
   it('is on only once the host has granted the control, and off again when it ends', async () => {
     const { host, person } = await open(undefined, (each) => {
       each.controls.holdTerminalControl()
