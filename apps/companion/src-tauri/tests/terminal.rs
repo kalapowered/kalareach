@@ -5830,3 +5830,60 @@ async fn a_late_local_launch_refusal_leaves_the_new_epoch_in_control() {
 async fn a_busy_editor_keeps_local_input_active() {
     launch_refusal_controls(false, ErrorCode::EditorBusy).await;
 }
+
+async fn surface_input(
+    input: kr_protocol::root::LaunchInput,
+    reacquire: bool,
+    expect_control: bool,
+) {
+    let mut worker = ScriptedWorker::start(Challenge::Answered);
+    let page = Page::new(worker.paths());
+    let mut lease = WorkerLease::at(4);
+    let (view, mut link) =
+        controlling(&page, &mut worker, 3, &reporting(Mouse::Sgr), &mut lease).await;
+    let reading = page.invoke_later("terminal_view_launch_surface", json!({"view":view}));
+    let read = link.expect(Method::ShellLaunchSurface).await;
+    if reacquire {
+        page.release(&view, 2);
+        page.take(&view, 3);
+        let release = link.expect(Method::InputRelease).await;
+        let acquire = link.expect(Method::InputAcquire).await;
+        lease.answer(&mut link, &release).await;
+        lease.answer(&mut link, &acquire).await;
+        page.newest(3, |state| control(state) == (3, "controlling".to_owned()))
+            .await;
+    }
+    let mut surface = a_surface_held_here(worker.session_id);
+    surface.input = input;
+    link.answer(&read, &surface).await;
+    let result = reading.await.unwrap().unwrap();
+    assert_eq!(result["surface"], serde_json::to_value(surface).unwrap());
+    let take = if reacquire { 3 } else { 1 };
+    let next = page.text(&view, take, "q");
+    if expect_control {
+        next.expect("the surface left the current lease intact");
+        let write = link.expect(Method::InputWrite).await;
+        lease.answer(&mut link, &write).await;
+    } else {
+        let refused = next.expect_err("the surface denied ownership but text was still active");
+        assert_eq!(code(&refused), "LEASE_LOST");
+        assert!(link.quiet_for(QUIET).await);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_free_surface_ends_the_views_held_epoch() {
+    surface_input(kr_protocol::root::LaunchInput::Free, false, false).await;
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_surface_held_elsewhere_ends_the_views_held_epoch() {
+    surface_input(kr_protocol::root::LaunchInput::HeldElsewhere, false, false).await;
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withheld_holder_does_not_end_control() {
+    surface_input(kr_protocol::root::LaunchInput::Withheld, false, true).await;
+}
+#[tokio::test(flavor = "multi_thread")]
+async fn the_surface_of_a_previous_epoch_cannot_end_a_new_take() {
+    surface_input(kr_protocol::root::LaunchInput::HeldElsewhere, true, true).await;
+}
