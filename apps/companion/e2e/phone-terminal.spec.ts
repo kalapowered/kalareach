@@ -933,6 +933,68 @@ test.describe('Android terminal switch state', () => {
 
 test.describe('terminal dock targets', () => {
   test.use({ hasTouch: true })
+
+  test('a repeated Space changes control once and an interrupted press changes nothing', async ({ page }) => {
+    await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+    await page.evaluate(() => window.krTestHost?.holdTerminalControl())
+    await page.getByRole('tab', { name: 'Terminal' }).tap()
+    const take = page.getByRole('switch', { name: 'Take control', exact: true })
+    const more = page.getByRole('button', { name: 'More keys and options' })
+    await expect(take).toBeEnabled()
+    await take.focus()
+    await page.keyboard.down('Space')
+    await page.keyboard.down('Space')
+    expect(await inputs(page)).toEqual([])
+    await page.keyboard.up('Space')
+    await expect(take).toHaveAttribute('aria-busy', 'true')
+    await page.keyboard.down('Space')
+    await page.evaluate(() => window.krTestHost?.terminalViews[0]?.grantControl())
+    await expect(take).toHaveAttribute('aria-checked', 'true')
+    await page.keyboard.up('Space')
+    await expect(take).toBeFocused()
+    await page.keyboard.down('Space')
+    await more.focus()
+    await take.focus()
+    await page.keyboard.up('Space')
+    await expect(take).toHaveAttribute('aria-checked', 'true')
+    expect(await inputs(page)).toEqual(['take'])
+    await take.press('Enter')
+    await expect(take).toHaveAttribute('aria-checked', 'false')
+    await expect.poll(() => inputs(page)).toEqual(['take', 'release'])
+  })
+
+  test('a touch followed by a held Space releases control once per press', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await withSystemTextScale(page, LARGEST)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto(`/harness.html?surface=ios&session=${SESSION}`)
+    await page.getByRole('tab', { name: 'Terminal' }).click()
+    const take = page.getByRole('switch', { name: 'Take control', exact: true })
+    await expect(take).toBeEnabled()
+    await expect(take).toHaveAttribute('aria-checked', 'false')
+    await take.focus()
+    const point = await take.evaluate((node) => {
+      const box = node.getBoundingClientRect()
+      return { x: box.left + box.width / 2, y: box.bottom - 4 }
+    })
+    const expected: string[] = []
+    // Vary the length of the key press so that the previous tap can finish during it.
+    for (const delay of [0, 4, 12, 22, 40, 90, 130, 160, 0, 4, 12, 22, 40, 90, 130, 160]) {
+      await page.touchscreen.tap(point.x, point.y)
+      await page.waitForFunction(
+        () => document.querySelector('.ms-take')?.getAttribute('aria-checked') === 'true',
+        undefined,
+        { polling: 'raf', timeout: 5000 }
+      )
+      await take.focus()
+      await page.keyboard.press('Space', { delay })
+      expected.push('take', 'release')
+      await expect(take).toHaveAttribute('aria-checked', 'false')
+      await expect(take).toBeFocused()
+      await expect.poll(() => inputs(page)).toEqual(expected)
+    }
+  })
+
   for (const surface of ['android', 'ios'] as const) {
     for (const scale of [1, LARGEST]) {
       const size = scale === 1 ? 'default' : 'largest'

@@ -24,8 +24,9 @@ import {
 } from 'react'
 
 import { BACK_LAYER, useBackItem } from '../../components/back-stack'
+import { ownedByInputMethod, readingOf } from '../../terminal/keys'
 import { AccessoryRow } from '../components/keys'
-import { MORE_KEYS, ROW_KEYS, type AccessoryKey, type Latch, type PressOrigin } from '../model/accessory'
+import { MORE_KEYS, ROW_KEYS, sameOrigin, type AccessoryKey, type Latch, type PressOrigin } from '../model/accessory'
 import { dismissByDrag, dragOffset, ignoresPointer, speedOf, type Sample } from '../model/tray-drag'
 import type { Surface } from '../platform'
 
@@ -86,6 +87,12 @@ export interface ControlSwitch {
   readonly onRelease: () => void
 }
 
+function plainSpace(event: KeyboardEvent): boolean {
+  if (event.key !== ' ' || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false
+  const key = readingOf(event)
+  return !key.altGraph && !ownedByInputMethod(key)
+}
+
 export function TerminalDock({
   surface,
   latch,
@@ -122,6 +129,23 @@ export function TerminalDock({
 }): ReactNode {
   const trayOpen = trayOpener !== null
   const label = 'Take control'
+  const space = useRef<PressOrigin | null>(null)
+  const cancelSpace = useCallback(() => {
+    space.current = null
+  }, [])
+  useLayoutEffect(() => {
+    cancelSpace()
+  }, [cancelSpace, control.id, control.held, control.asking, control.disabled])
+  useEffect(() => {
+    window.addEventListener('blur', cancelSpace)
+    document.addEventListener('pointerdown', cancelSpace, true)
+    document.addEventListener('visibilitychange', cancelSpace)
+    return () => {
+      window.removeEventListener('blur', cancelSpace)
+      document.removeEventListener('pointerdown', cancelSpace, true)
+      document.removeEventListener('visibilitychange', cancelSpace)
+    }
+  }, [cancelSpace])
   const more = useRef<HTMLButtonElement | null>(null)
   const dock = useRef<HTMLDivElement | null>(null)
   const trayBox = useRef<HTMLDivElement | null>(null)
@@ -325,7 +349,36 @@ export function TerminalDock({
           aria-describedby={control.reason === null ? undefined : control.reasonId}
           aria-busy={control.asking || undefined}
           disabled={control.disabled}
+          onBlur={cancelSpace}
+          onCompositionStart={cancelSpace}
+          onKeyDown={(event) => {
+            if (!plainSpace(event.nativeEvent) || event.defaultPrevented) {
+              cancelSpace()
+              return
+            }
+            if (!event.repeat && !control.disabled) space.current = origin()
+          }}
+          onKeyUp={(event) => {
+            if (event.key !== ' ') return
+            const began = space.current
+            cancelSpace()
+            const button = event.currentTarget
+            if (
+              !began || !plainSpace(event.nativeEvent) || event.defaultPrevented ||
+              button.disabled || button !== document.activeElement || !sameOrigin(began, origin())
+            ) {
+              event.preventDefault()
+              return
+            }
+            // Chromium can clear :active when a recent touch ends during Space. On that path
+            // it skips the native click. Finish the same press once through the button.
+            if (!button.matches(':active')) {
+              event.preventDefault()
+              button.click()
+            }
+          }}
           onClick={() => {
+            cancelSpace()
             if (control.held || control.asking) control.onRelease()
             else control.onTake()
           }}
