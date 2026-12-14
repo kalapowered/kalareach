@@ -235,11 +235,25 @@ export function TerminalDock({
     }
   }, [trayOpen])
 
+  // Remember which button opened this tray before the notice takes keyboard focus.
+  const opener = useRef<HTMLButtonElement | null>(null)
+  useLayoutEffect(() => {
+    const active = document.activeElement
+    opener.current = trayOpen && active instanceof HTMLButtonElement && active.getAttribute('aria-controls') === trayId
+      ? active
+      : null
+  }, [trayOpen, trayId])
+  const restoreFocus = useCallback(() => {
+    const target = opener.current
+    if (target?.isConnected) target.focus()
+    else more.current?.focus()
+  }, [])
+
   // The platform's Back closes the tray and gives the focus back to the control that opened it.
   const closeTray = useCallback(() => {
     onTray(false)
-    more.current?.focus()
-  }, [onTray])
+    restoreFocus()
+  }, [onTray, restoreFocus])
   useBackItem(BACK_LAYER.page, trayOpen, closeTray)
 
   // Escape closes the tray and nothing else: the tray takes the key before the program's field would
@@ -265,13 +279,13 @@ export function TerminalDock({
       heldEscape.current?.()
       heldEscape.current = consumeHeldEscape()
       onTray(false)
-      if (inside) more.current?.focus()
+      if (inside) restoreFocus()
     }
     document.addEventListener('keydown', close, true)
     return () => {
       document.removeEventListener('keydown', close, true)
     }
-  }, [trayOpen, onTray])
+  }, [trayOpen, onTray, restoreFocus])
 
   return (
     <div ref={dock} className="ms-dock" data-held={control.held ? '' : undefined}>

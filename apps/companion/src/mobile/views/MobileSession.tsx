@@ -338,24 +338,25 @@ export function MobileSession({
   // A press on the host's statement asks for the tray at the sentence: the statement's line cuts the sentence and the
   // tray holds all of it, so the tray opens scrolled to it (no motion). The control that opens the tray from the keys
   // opens it at its top.
-  const sentenceAsked = useRef(false)
+  const sentenceAsked = useRef<HTMLButtonElement | null>(null)
   const sentenceRef = useRef<HTMLSpanElement | null>(null)
-  const showSentence = useCallback(() => {
+  const showSentence = useCallback((opener: HTMLButtonElement) => {
     const words = sentenceRef.current
     const tray = document.getElementById(trayId)
     if (words === null || tray === null) return
     const padding = Number.parseFloat(getComputedStyle(tray).paddingTop) || 0
-    tray.scrollTop += words.getBoundingClientRect().top - (tray.getBoundingClientRect().top + tray.clientTop + padding)
+    // The sticky grip covers the top of the scroll area. Keep the first line below it.
+    const grip = tray.querySelector('.ms-tray-grab')
+    const top = Math.max(tray.getBoundingClientRect().top + tray.clientTop, grip?.getBoundingClientRect().bottom ?? 0)
+    tray.scrollTop += words.getBoundingClientRect().top - (top + padding)
+    // Keyboard activation moves the reading position into the tray. A tap leaves the program field alone.
+    if (document.activeElement === opener) words.focus({ preventScroll: true })
   }, [trayId])
   // After the dock has set the tray's greatest height, which its own layout effect does first in the same commit.
   useLayoutEffect(() => {
-    if (!trayOpen) {
-      sentenceAsked.current = false
-      return
-    }
-    if (!sentenceAsked.current) return
-    sentenceAsked.current = false
-    showSentence()
+    const opener = sentenceAsked.current
+    sentenceAsked.current = null
+    if (trayOpen && opener !== null) showSentence(opener)
   }, [trayOpen, showSentence])
   // What a press on the mark of more lines does, said to a screen reader as the mark's description.
   const markHint = useId()
@@ -1992,11 +1993,11 @@ export function MobileSession({
             onMouseDown={(event) => {
               event.preventDefault()
             }}
-            onClick={() => {
+            onClick={(event) => {
               if (trayOpen) {
-                showSentence()
+                showSentence(event.currentTarget)
               } else {
-                sentenceAsked.current = true
+                sentenceAsked.current = event.currentTarget
                 setTrayOpen(true)
               }
             }}

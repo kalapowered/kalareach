@@ -172,12 +172,12 @@ test.describe('the viewport notice in the terminal tray', () => {
         })
         const opening = await edges()
         await page.screenshot({ path: screenshotPath(`viewport-${surface}-${String(screen.width)}-${action}`) })
-        expect.soft(opening.first, JSON.stringify(opening)).toBe(true)
+        expect(opening.first, JSON.stringify(opening)).toBe(true)
         expect(opening.across).toBe(true)
         if (!opening.last) {
           if (action === 'Enter') await page.keyboard.press('End')
           else {
-            await whole.hover()
+            await page.locator('.ms-tray').hover()
             await page.mouse.wheel(0, 1000)
           }
           await expect.poll(async () => (await edges()).last).toBe(true)
@@ -185,6 +185,7 @@ test.describe('the viewport notice in the terminal tray', () => {
         await page.keyboard.press('Escape')
         await expect(notice).toHaveAttribute('aria-expanded', 'false')
         await expect(whole).toHaveCount(0)
+        if (action === 'Enter') await expect(notice).toBeFocused()
         expect(await page.evaluate(() => window.krTestHost?.terminalViews.flatMap((view) => view.inputs))).toEqual([])
       })
     }

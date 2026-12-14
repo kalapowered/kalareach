@@ -152,6 +152,7 @@ export function TerminalTray({
             // whether this tray is open or shut, says any other than a direct one on one line that may cut.
             <span
               ref={sentenceRef}
+              tabIndex={-1}
               data-testid={presented.state === 'direct' ? 'terminal-presentation' : 'terminal-presentation-whole'}
               data-presentation={presented.state}
             >
