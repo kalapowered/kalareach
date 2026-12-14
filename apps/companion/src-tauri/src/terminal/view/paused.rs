@@ -573,6 +573,7 @@ enum Change {
 fn register(
     views: &TerminalViews,
     id: u64,
+    page: &str,
     view: &View,
 ) -> (tokio::sync::watch::Sender<bool>, UnboundedReceiver<Command>) {
     let (commands, receiver) = unbounded_channel();
@@ -580,7 +581,7 @@ fn register(
     views.lock().insert(
         id,
         Arc::new(Held {
-            page: id.to_string(),
+            page: page.to_owned(),
             control: Arc::clone(&view.control),
             commands,
             ended,
@@ -640,8 +641,8 @@ async fn blocked_change(change: Change, launch: bool, prefix: bool) {
     let (mut view, writer) = paired(prefix);
     let (other, _other_writer) = paired(false);
     let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
-    let (_ending, mut pending) = register(&views, 1, &view);
-    let (_other_ending, mut other_pending) = register(&views, 2, &other);
+    let (_ending, mut pending) = register(&views, 1, "1", &view);
+    let (_other_ending, mut other_pending) = register(&views, 2, "2", &other);
     prepare_acquire(&mut view);
     if launch {
         let id = RequestId::new(10);
@@ -681,6 +682,23 @@ async fn blocked_change(change: Change, launch: bool, prefix: bool) {
         "shortcut survived a control change: {change:?}"
     );
     assert_eq!(ending.is_some(), prefix && cancelled);
+    if let Some(ending) = ending {
+        let closed = matches!(change, Change::Close | Change::Closer | Change::Reload);
+        assert_eq!(
+            ending.cause,
+            if closed { Cause::Closed } else { Cause::Lost },
+            "wrong end after prefix: {change:?}"
+        );
+        assert!(!ending.detach);
+        assert_eq!(ending.reason.is_none(), closed);
+        let reported = Arc::new(AtomicBool::new(false));
+        let mark = Arc::clone(&reported);
+        crate::terminal::notify_loss(
+            ending.cause,
+            Some(Box::new(move || mark.store(true, Ordering::SeqCst))),
+        );
+        assert_eq!(reported.load(Ordering::SeqCst), !closed);
+    }
     assert_eq!(writer.is_closed(), prefix && cancelled);
     if cancelled {
         assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
@@ -770,7 +788,7 @@ async fn a_command_wake_can_close_and_remove_the_same_view() {
     }
     let (view, _) = paired(false);
     let views = Arc::new(TerminalViews::with(Arc::new(|| Err("no host".into()))));
-    let (_ending, mut pending) = register(&views, 1, &view);
+    let (_ending, mut pending) = register(&views, 1, "1", &view);
     let waker = std::task::Waker::from(Arc::new(CloseOnWake(Arc::clone(&views))));
     assert!(
         pending
@@ -791,4 +809,125 @@ async fn a_late_older_request_cannot_restore_a_superseded_write() {
             blocked_change(Change::Late, launch, prefix).await;
         }
     }
+}
+
+struct ResumeOnWake<F>(std::sync::Mutex<Option<F>>);
+impl<F: FnOnce() + Send> std::task::Wake for ResumeOnWake<F> {
+    fn wake(self: Arc<Self>) {
+        let resume = self.0.lock().unwrap().take().unwrap();
+        resume();
+    }
+}
+
+#[tokio::test]
+async fn a_reload_marks_every_view_before_the_first_receiver_wakes() {
+    let _serial = FOREGROUND.lock().await;
+    for launch in [false, true] {
+        for prefix in [false, true] {
+            let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+            let (first, _) = paired(false);
+            let (mut second, writer) = paired(prefix);
+            let (_first_end, mut first_commands) = register(&views, 1, "main", &first);
+            let (_second_end, mut second_commands) = register(&views, 2, "main", &second);
+            prepare_acquire(&mut second);
+            let mut send = Box::pin(async move {
+                let (reply, mut answer) = oneshot::channel();
+                let end = if launch {
+                    second.launch(press(true), reply).await
+                } else {
+                    second.dispatch().await
+                };
+                second.end_launches();
+                if launch {
+                    let failure = answer.try_recv().unwrap().unwrap_err();
+                    assert_eq!(
+                        failure.code,
+                        if prefix {
+                            ErrorCode::OutcomeUnknown
+                        } else {
+                            ErrorCode::TerminalUnavailable
+                        }
+                    );
+                }
+                end
+            });
+            assert!(
+                send.as_mut()
+                    .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_pending()
+            );
+            let (done, mut finished) = oneshot::channel();
+            let resume = move || {
+                writer.resume.notify_one();
+                let result = send
+                    .as_mut()
+                    .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+                let std::task::Poll::Ready(ending) = result else {
+                    panic!("writer did not resume")
+                };
+                assert_eq!(
+                    writer.bytes.lock().unwrap().len(),
+                    usize::from(prefix),
+                    "another view sent bytes during reload"
+                );
+                assert_eq!(ending.map(|end| end.cause), prefix.then_some(Cause::Closed));
+                done.send(()).unwrap();
+            };
+            let waker =
+                std::task::Waker::from(Arc::new(ResumeOnWake(std::sync::Mutex::new(Some(resume)))));
+            assert!(
+                first_commands
+                    .poll_recv(&mut std::task::Context::from_waker(&waker))
+                    .is_pending()
+            );
+            views.page_load("main", tauri::webview::PageLoadEvent::Started);
+            finished
+                .try_recv()
+                .expect("the first wake resumed the second writer");
+            assert!(matches!(first_commands.try_recv(), Ok(Command::Close)));
+            assert!(matches!(second_commands.try_recv(), Ok(Command::Close)));
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_actor_processes_the_replacement_after_an_unsent_shortcut() {
+    let _serial = FOREGROUND.lock().await;
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (mut view, writer) = paired(false);
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    prepare_acquire(&mut view);
+    let replace = async {
+        writer.waiting.notified().await;
+        let request = views.input(
+            "1",
+            Input::Take {
+                number: 3,
+                expected_foreground: None,
+            },
+        );
+        tokio::pin!(request);
+        std::future::poll_fn(|cx| {
+            assert!(request.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        writer.resume.notify_one();
+        request.await.expect("the actor took the replacement");
+        writer.waiting.notified().await;
+        assert!(writer.bytes.lock().unwrap().is_empty());
+        writer.resume.notify_one();
+        views.lose_connection("1");
+    };
+    let (ended, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(view.serve(&mut commands), replace)
+    })
+    .await
+    .expect("the replacement takeover stalled");
+    assert_eq!(ended.cause, Cause::Lost);
+    assert_eq!(view.lease.control().number, 3);
+    assert!(view.lease.shortcut().is_none());
+    assert!(view.lease.expected_epoch().is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+    assert!(view.lease.owns(RequestId::new(view.next_request)));
 }

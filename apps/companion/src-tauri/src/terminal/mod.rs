@@ -94,10 +94,18 @@ struct Held {
 #[derive(Debug, Default)]
 struct Requested {
     number: u64,
-    closed: bool,
+    end: Option<view::Cause>,
 }
 
 impl Held {
+    fn mark_end(&self, cause: view::Cause) {
+        self.control
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .end
+            .get_or_insert(cause);
+    }
+
     fn send(&self, command: view::Command) -> bool {
         // Never hold the registry or the control lock when waking the receiver.
         match &command {
@@ -105,15 +113,19 @@ impl Held {
                 let mut request = self.control.lock().unwrap_or_else(PoisonError::into_inner);
                 request.number = request.number.max(*number);
             }
-            view::Command::Close | view::Command::Lose => {
-                self.control
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .closed = true;
-            }
+            view::Command::Close => self.mark_end(view::Cause::Closed),
+            view::Command::Lose => self.mark_end(view::Cause::Lost),
             _ => {}
         }
         self.commands.send(command).is_ok()
+    }
+}
+
+fn notify_loss(cause: view::Cause, on_lost: Option<Box<dyn FnOnce() + Send>>) {
+    if cause == view::Cause::Lost
+        && let Some(on_lost) = on_lost
+    {
+        on_lost();
     }
 }
 
@@ -230,11 +242,7 @@ impl TerminalViews {
             )
             .await;
             // Before the view is told over, so whoever waits for its end finds it done.
-            if cause == view::Cause::Lost
-                && let Some(on_lost) = on_lost
-            {
-                on_lost();
-            }
+            notify_loss(cause, on_lost);
             // Not held once it has ended, and only then is every close waiting for it told.
             held.lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -424,8 +432,12 @@ impl TerminalViews {
             .filter(|entry| entry.page == page)
             .cloned()
             .collect();
+        // A receiver can wake synchronously and resume another writer on this page.
+        for entry in &closing {
+            entry.mark_end(view::Cause::Closed);
+        }
         for entry in closing {
-            entry.send(view::Command::Close);
+            let _ = entry.commands.send(view::Command::Close);
         }
     }
 

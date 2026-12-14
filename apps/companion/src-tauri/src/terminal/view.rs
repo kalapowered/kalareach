@@ -770,6 +770,18 @@ impl View {
         Ending::lost(self.wire.ended_by_this_device())
     }
 
+    // A cut frame ends the link. A requested close needs neither a detach nor recovery.
+    fn interrupted(&self, cause: Cause) -> Ending {
+        if cause == Cause::Closed {
+            Ending {
+                detach: false,
+                ..Ending::CLOSED
+            }
+        } else {
+            self.lost()
+        }
+    }
+
     /// Reads the link and the page's commands until the view ends.
     async fn serve(&mut self, commands: &mut UnboundedReceiver<Command>) -> Ending {
         loop {
@@ -1067,12 +1079,12 @@ impl View {
                         .await
                     {
                         Delivery::Sent => true,
-                        Delivery::Lost => false,
-                        Delivery::Unsent { reason, closed } => {
+                        Delivery::Ended(cause) => return Some(self.interrupted(cause)),
+                        Delivery::Unsent { reason, end } => {
                             self.lease.cancel_shortcut(reason);
                             self.control_changed();
-                            if closed {
-                                return Some(self.lost());
+                            if let Some(cause) = end {
+                                return Some(self.interrupted(cause));
                             }
                             continue;
                         }
@@ -1502,8 +1514,8 @@ impl View {
             .await
         {
             Delivery::Sent => None,
-            Delivery::Lost => Some(self.lost()),
-            Delivery::Unsent { reason, closed } => {
+            Delivery::Ended(cause) => Some(self.interrupted(cause)),
+            Delivery::Unsent { reason, end } => {
                 let reply = self
                     .launches
                     .remove(&request_id)
@@ -1512,7 +1524,7 @@ impl View {
                     ErrorCode::TerminalUnavailable,
                     reason,
                 )));
-                closed.then(|| self.lost())
+                end.map(|cause| self.interrupted(cause))
             }
         }
     }
@@ -1577,7 +1589,7 @@ impl View {
             .wire
             .mutation(request_id, method, self.target.clone(), params)
         else {
-            return Delivery::Lost;
+            return Delivery::Ended(Cause::Lost);
         };
         let shortcut = foreground.map(|foreground| super::wire::Shortcut {
             foreground,
