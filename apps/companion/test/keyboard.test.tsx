@@ -32,7 +32,7 @@ function recorder(): Recorder {
 }
 
 /** What the program's keyboard is told, recorded in `record`; with the terminal keys' latch when told. */
-function optionsFor(record: Recorder, latching: boolean): ProgramKeyboardOptions {
+function optionsFor(record: Recorder, latching: boolean, android: boolean): ProgramKeyboardOptions {
   return {
     controlTake: () => record.take,
     toProgram: (input) => {
@@ -43,6 +43,7 @@ function optionsFor(record: Recorder, latching: boolean): ProgramKeyboardOptions
       record.refused.push(words)
     },
     apple: false,
+    androidSwitchId: android ? 'test-switch' : null,
     ...(latching
       ? {
           latched: () => {
@@ -61,7 +62,8 @@ function Harness({
   record,
   latching = false,
   alone = false,
-  dropping = false
+  dropping = false,
+  android = false
 }: {
   readonly record: Recorder
   /** Whether the phone's terminal keys hold modifiers for it. */
@@ -70,15 +72,16 @@ function Harness({
   readonly alone?: boolean
   /** Whether a composition that is left is dropped, as the phone asks. */
   readonly dropping?: boolean
+  readonly android?: boolean
 }): ReactNode {
   const [shown, setShown] = useState(true)
-  const [options] = useState(() => ({ ...optionsFor(record, latching), dropLeftComposition: dropping }))
+  const [options] = useState(() => ({ ...optionsFor(record, latching, android), dropLeftComposition: dropping }))
   const { attach, composing, drop } = useProgramKeyboard(options)
   return (
     <div>
       {alone ? null : (
         <>
-          <button type="button">Before</button>
+          <button type="button" id="test-switch">Before</button>
           <button type="button" disabled>
             Disabled
           </button>
@@ -172,6 +175,190 @@ function atRest(): boolean {
   const element = field()
   return element.value === SENTINEL && element.selectionStart === 1 && element.selectionEnd === 1
 }
+
+describe('Android hardware keys with unmarked repeats', () => {
+  const space = { key: ' ', code: 'Space', repeat: false }
+  const enter = { key: 'Enter', code: 'Enter', repeat: false }
+
+  it('keeps one latch for a press, its unmarked repeats and its release', () => {
+    const record = recorder()
+    render(<Harness record={record} latching android />)
+    record.latch = { control: true, alt: false }
+    const element = field()
+    element.focus()
+    fireEvent.keyDown(element, space)
+    record.latch = { control: false, alt: true }
+    fireEvent.keyDown(element, space)
+    fireEvent.keyUp(element, space)
+    fireEvent.keyDown(element, space)
+    fireEvent.keyUp(element, space)
+    expect(record.taken).toBe(2)
+    expect(record.sent).toEqual([
+      key(' ', 'press', { control: true }), key(' ', 'repeat', { control: true }),
+      key(' ', 'release', { control: true }), key(' ', 'press', { alt: true }), key(' ', 'release', { alt: true })
+    ])
+  })
+
+  it('tracks each switch key up to its own release anywhere in the document', () => {
+    const record = recorder()
+    render(<Harness record={record} android />)
+    const button = screen.getByRole('button', { name: 'Before' })
+    const other = screen.getByRole('button', { name: 'After' })
+    button.focus()
+    expect(fireEvent.keyDown(button, space)).toBe(true)
+    expect(fireEvent.keyDown(button, enter)).toBe(true)
+    other.focus()
+    fireEvent.keyUp(other, enter)
+    field().focus()
+    expect(fireEvent.keyDown(field(), space)).toBe(false)
+    fireEvent.keyDown(field(), enter)
+    fireEvent.keyUp(field(), enter)
+    button.focus()
+    expect(fireEvent.keyDown(button, space)).toBe(false)
+    other.focus()
+    fireEvent.keyUp(other, space)
+    field().focus()
+    fireEvent.keyDown(field(), space)
+    fireEvent.keyUp(field(), space)
+    expect(record.sent).toEqual([
+      key('Enter', 'press'), key('Enter', 'release'), key(' ', 'press'), key(' ', 'release')
+    ])
+  })
+
+  it('does not carry a held key into the next take or back from another control', () => {
+    const record = recorder()
+    render(<Harness record={record} android />)
+    const element = field()
+    element.focus()
+    fireEvent.keyDown(element, space)
+    record.take = 2
+    fireEvent.keyDown(element, space)
+    fireEvent.keyUp(element, space)
+    fireEvent.keyDown(element, enter)
+    element.blur()
+    element.focus()
+    fireEvent.keyDown(element, enter)
+    fireEvent.keyUp(element, enter)
+    expect(record.sent).toEqual([key(' ', 'press'), key('Enter', 'press')])
+  })
+
+  it('forgets lost releases after window blur or page hide and removes the listeners on unmount', () => {
+    const record = recorder()
+    const { unmount } = render(<Harness record={record} android />)
+    const button = screen.getByRole('button', { name: 'Before' })
+    const element = field()
+    const previous = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+    try {
+      for (const leave of [
+        () => fireEvent.blur(window),
+        () => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+          document.dispatchEvent(new Event('visibilitychange'))
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+        }
+      ]) {
+        button.focus()
+        fireEvent.keyDown(button, space)
+        element.focus()
+        fireEvent.keyDown(element, enter)
+        leave()
+        fireEvent.keyDown(element, enter)
+        fireEvent.keyUp(element, enter)
+        fireEvent.keyDown(element, space)
+        fireEvent.keyUp(element, space)
+      }
+    } finally {
+      if (previous) Object.defineProperty(document, 'visibilityState', previous)
+      else Reflect.deleteProperty(document, 'visibilityState')
+    }
+    const one = [key('Enter', 'press'), key('Enter', 'press'), key('Enter', 'release'), key(' ', 'press'), key(' ', 'release')]
+    expect(record.sent).toEqual([...one, ...one])
+    fireEvent.keyDown(button, enter)
+    unmount()
+    render(<Harness record={record} android />)
+    expect(fireEvent.keyDown(screen.getByRole('button', { name: 'Before' }), enter)).toBe(true)
+  })
+
+  it('protects an interrupted hardware press without intercepting another control', () => {
+    const record = recorder()
+    render(<Harness record={record} android />)
+    const button = screen.getByRole('button', { name: 'Before' })
+    const other = screen.getByRole('button', { name: 'After' })
+    const x = { key: 'x', code: 'KeyX', repeat: false }
+    button.focus()
+    fireEvent.keyDown(button, space)
+    other.focus()
+    expect(fireEvent.keyDown(other, space)).toBe(true)
+    fireEvent.keyUp(other, space)
+    field().focus()
+    fireEvent.keyDown(field(), x)
+    other.focus()
+    expect(fireEvent.keyDown(other, x)).toBe(true)
+    field().focus()
+    expect(fireEvent.keyDown(field(), x)).toBe(false)
+    other.focus()
+    fireEvent.keyUp(other, x)
+    field().focus()
+    fireEvent.keyDown(field(), x)
+    record.take = 2
+    expect(fireEvent.keyDown(field(), x)).toBe(false)
+    fireEvent.keyUp(field(), x)
+    fireEvent.keyDown(field(), x)
+    fireEvent.blur(window)
+    fireEvent.keyDown(field(), x)
+    fireEvent.keyDown(field(), x)
+    fireEvent.keyUp(field(), x)
+    expect(record.sent).toEqual([
+      key('x', 'press'), key('x', 'press'), key('x', 'press'),
+      key('x', 'press'), key('x', 'repeat'), key('x', 'release')
+    ])
+  })
+
+  it('does not infer a hardware repeat from software edits, IME events or an unknown code', () => {
+    const record = recorder()
+    render(<Harness record={record} android />)
+    field().focus()
+    for (const code of ['', 'Unidentified']) {
+      const init = { key: 'Backspace', code }
+      fireEvent.keyDown(field(), init)
+      fireEvent.keyDown(field(), init)
+      fireEvent.keyUp(field(), init)
+    }
+    const back = { key: 'Backspace', code: 'Backspace' }
+    fireEvent.keyDown(field(), back)
+    expect(fireEvent.keyDown(field(), { ...back, keyCode: 229 })).toBe(true)
+    expect(fireEvent.keyDown(field(), { ...back, key: 'Unidentified' })).toBe(true)
+    edit('', 'deleteContentBackward')
+    edit('', 'deleteContentBackward')
+    fireEvent.keyDown(field(), back)
+    fireEvent.keyUp(field(), back)
+    const press = key('Backspace', 'press')
+    const release = key('Backspace', 'release')
+    expect(record.sent).toEqual([
+      press, press, release, press, press, release, press, press, press, key('Backspace', 'repeat'), release
+    ])
+  })
+
+  it('leaves IME input, text edits, keypad Enter and ordinary letters independent', () => {
+    const record = recorder()
+    render(<Harness record={record} android />)
+    const button = screen.getByRole('button', { name: 'Before' })
+    fireEvent.keyDown(button, enter)
+    field().focus()
+    expect(fireEvent.keyDown(field(), { ...enter, isComposing: true })).toBe(true)
+    edit(`${SENTINEL} `, 'insertText')
+    edit(`${SENTINEL} `, 'insertText')
+    for (const init of [{ ...enter, code: 'NumpadEnter' }, { key: 'a', code: 'KeyA' }]) {
+      fireEvent.keyDown(field(), init)
+      fireEvent.keyUp(field(), init)
+    }
+    expect(record.sent).toEqual([
+      { kind: 'text', text: ' ' }, { kind: 'text', text: ' ' },
+      key('Enter', 'press', { keypad: 'NumpadEnter' }), key('Enter', 'release', { keypad: 'NumpadEnter' }),
+      key('a', 'press'), key('a', 'release')
+    ])
+  })
+})
 
 describe('a key reaches the program named, and inserts nothing (KR-REQ-13.17, 08.59)', () => {
   it('sends each key as its press and its release, and leaves the field as it was', async () => {
