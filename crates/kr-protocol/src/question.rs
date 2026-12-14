@@ -1797,9 +1797,10 @@ mod tests {
     /// name that is null stays null.
     #[test]
     fn a_file_item_refuses_a_name_the_cleaner_would_change_or_that_is_too_long() {
-        let at_limit = "n".repeat(crate::offer::OFFER_NAME_MAX_BYTES);
+        let at_limit = "é".repeat(60);
+        assert_eq!(at_limit.len(), 120);
         assert!(read_file_item("name", serde_json::json!(at_limit)).is_ok());
-        let over = "n".repeat(crate::offer::OFFER_NAME_MAX_BYTES + 1);
+        let over = format!("{at_limit}x");
         assert!(read_file_item("name", serde_json::json!(over)).is_err());
         assert!(read_file_item("name", serde_json::Value::Null).is_ok());
         for changed in [
@@ -1847,7 +1848,7 @@ mod tests {
     /// A file item's size is at most the offer's cap, and the cap itself is read.
     #[test]
     fn a_file_item_refuses_a_size_above_the_offer_cap() {
-        let cap = crate::offer::OFFER_MAX_BYTES;
+        let cap = 256_u64 * 1024 * 1024;
         assert!(read_file_item("byte_len", serde_json::json!(cap.to_string())).is_ok());
         assert!(read_file_item("byte_len", serde_json::json!((cap + 1).to_string())).is_err());
         assert!(read_file_item("byte_len", serde_json::json!(u64::MAX.to_string())).is_err());
