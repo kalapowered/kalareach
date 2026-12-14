@@ -918,16 +918,19 @@ impl Served {
             session_id,
             _temp,
         } = self;
+        // Cancellation during takeover must stop the worker before removing its tree.
+        let standing = Standing { _stopping, _temp };
         drop(controller);
-        let controller = crate::testing::taken_over(|| Controller::start(world::setup(&_temp)))
-            .await
-            .expect("the daemon starts again");
+        let controller =
+            crate::testing::taken_over(|| Controller::start(world::setup(&standing._temp)))
+                .await
+                .expect("the daemon starts again");
         Self {
-            _stopping,
+            _stopping: standing._stopping,
             controller,
             worker,
             session_id,
-            _temp,
+            _temp: standing._temp,
         }
     }
 
