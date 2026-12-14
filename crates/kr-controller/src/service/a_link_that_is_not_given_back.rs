@@ -11,6 +11,9 @@
 //! has begun by the frame reaching the worker, and learns what was given up from the daemon's own
 //! records: the slot, the lease issuer and the next link the daemon opens.
 
+#[path = "../../../kr-worker/tests/common/shutdown.rs"]
+mod shutdown;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -582,7 +585,7 @@ pub(super) struct Served {
     pub(super) worker: crate::directory::KnownWorker,
     pub(super) session_id: SessionId,
     /// Declared last, so the tree is removed after the fixture's own handles to it are gone.
-    _temp: kr_ipc::testing::TempHost,
+    _temp: Arc<kr_ipc::testing::TempHost>,
 }
 
 /// What is left of a [`Served`] once its daemon is taken from it ([`Served::into_daemon`]): the
@@ -591,36 +594,32 @@ pub(super) struct Standing {
     /// Declared first, so the worker is stopped before anything else is let go.
     _stopping: Stopping,
     /// Declared last, so the tree is removed after the worker's handles to it are gone.
-    _temp: kr_ipc::testing::TempHost,
+    _temp: Arc<kr_ipc::testing::TempHost>,
 }
 
 /// What stops the worker of a [`Served`] when the fixture goes.
 struct Stopping {
     service: Arc<kr_worker::service::WorkerService>,
-    worker_runtime: Option<tokio::runtime::Runtime>,
+    worker: Option<(tokio::runtime::Runtime, shutdown::Shutdown)>,
 }
 
 impl Drop for Stopping {
-    /// Signals the shell the worker runs to stop, and then ends every task of the worker and waits
-    /// for them to be gone, whether the test ended or failed, so that the worker's session no
-    /// longer holds the tree when it is removed. The shell is not waited for: the worker offers
-    /// nothing that joins its child, so it may stay unreaped until the test process ends, as with
-    /// the other fixtures that run a real worker. A poisoned session lock means the worker has
-    /// already panicked: the shell is then not signalled.
     fn drop(&mut self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut session = self.service.runtime().session();
-            let _ = session.request_stop();
-            let _ = session.force_close();
-        }));
-        // Dropped on a thread of its own, because a runtime may not be dropped inside the context
-        // of another. Dropping it waits for every task and thread of the worker to be gone, with no
-        // bound, so the tree is never released while the worker still holds it. Nothing on this
-        // fixture's path runs blocking work that does not end.
-        if let Some(runtime) = self.worker_runtime.take() {
-            std::thread::scope(|scope| {
-                scope.spawn(move || drop(runtime));
-            });
+        let Some((runtime, shutdown)) = self.worker.take() else {
+            return;
+        };
+        // A worker owns a separate runtime. Keep its timers running until the
+        // close, ownership writer and service tasks finish, then join the runtime
+        // outside the daemon's executor. The fixture still holds the host tree.
+        let stopped = std::thread::spawn(move || {
+            runtime.block_on(async move { drop(shutdown) });
+            drop(runtime);
+        })
+        .join();
+        if let Err(error) = stopped
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(error);
         }
     }
 }
@@ -749,7 +748,7 @@ impl Served {
             .enable_all()
             .build()
             .expect("a runtime of the worker's own");
-        let (service, endpoint) = {
+        let (service, endpoint, serving) = {
             let identity = Arc::clone(&identity);
             let environment = environment.clone();
             let boot_identity = controller.boot_identity.clone();
@@ -806,11 +805,18 @@ impl Served {
                         )
                         .expect("a worker service"),
                     );
-                    tokio::spawn(Arc::clone(&service).serve(listener));
-                    (service, endpoint)
+                    let serving =
+                        kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
+                    (service, endpoint, serving)
                 })
                 .await
                 .expect("the worker is started")
+        };
+        let temp = Arc::new(temp);
+        let shutdown = shutdown::Shutdown::new(service.runtime(), Some(serving)).with_tree(&temp);
+        let stopping = Stopping {
+            service,
+            worker: Some((worker_runtime, shutdown)),
         };
         let worker = crate::directory::KnownWorker {
             level: kr_protocol::retained::Level::this(),
@@ -838,10 +844,7 @@ impl Served {
             .insert(worker.clone(), None);
         world::acknowledged(&controller, session_id);
         Self {
-            _stopping: Stopping {
-                service,
-                worker_runtime: Some(worker_runtime),
-            },
+            _stopping: stopping,
             controller,
             worker,
             session_id,
