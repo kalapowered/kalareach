@@ -1229,6 +1229,11 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       expect(SurfaceWatch.watching(first).length).toBeGreaterThan(0)
 
+      const more = screen.getByRole('button', { name: 'More keys and options' })
+      await person.click(more)
+      expect(more).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByTestId('tray-output')).toBeVisible()
+
       // The host refuses the opening: the surface goes, the pane stays, and nothing watches the surface that went.
       act(() => {
         controls.standings.say(SESSION_MAIN, {
@@ -1242,6 +1247,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       })
       expect(document.querySelector('[data-pane]')).toHaveAttribute('data-pane', 'terminal')
       expect(SurfaceWatch.watching(first)).toHaveLength(0)
+      expect(more).not.toBeInTheDocument()
+      expect(screen.queryByTestId('tray-output')).toBeNull()
 
       // A new opening: the surface is drawn again, at another size, and the host is told that grid.
       surface.height = 340
@@ -1255,6 +1262,13 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       expect(controls.terminalViews[1]?.grids.at(-1)).toEqual({ columns: 40, rows: 20 })
       expect(SurfaceWatch.watching(second).length).toBeGreaterThan(0)
 
+      const replacement = screen.getByRole('button', { name: 'More keys and options' })
+      expect(replacement).not.toBe(more)
+      expect(replacement).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByTestId('tray-output')).toBeNull()
+      await person.click(replacement)
+      expect(screen.getByTestId('tray-output')).toBeVisible()
+
       surface.height = 260
       act(() => {
         SurfaceWatch.say(second)
@@ -1262,6 +1276,8 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       await waitFor(() => {
         expect(controls.terminalViews[1]?.grids.at(-1)).toEqual({ columns: 40, rows: 15 })
       })
+      expect(replacement).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByTestId('tray-output')).toBeVisible()
     } finally {
       restoreObserver()
       restoreLayout()
