@@ -2140,3 +2140,136 @@ async fn a_reset_heard_with_no_room_for_a_frame_carries_the_devices_code() {
 
     harness.finish().await;
 }
+
+#[derive(Debug, Clone, Copy)]
+enum BetweenInputs {
+    Read,
+    Pause,
+    DropWatch,
+}
+
+// A serial worker takes frame zero and refuses frame one. Frame two is
+// drained without forwarding. The device sees one refusal and a clean end.
+async fn finish_input_after_refusal(between: BetweenInputs) {
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::ids::{InputLeaseEpoch, InputSequence};
+    use kr_protocol::input::{InputAck, InputFrame};
+
+    let mut harness = Harness::start(&[StreamKind::TerminalInput], Taking::Forward).await;
+    let header = input_header(harness.authorised.connection_id, 1);
+    let device = awaited(
+        "input open",
+        harness.device.open(&harness.connection, header),
+    )
+    .await
+    .expect("input stream");
+    let (mut incoming, mut typing) = device.split();
+    let (mut reader, mut replies) = harness.next().await.split();
+    let epoch = InputLeaseEpoch::new(1);
+    let frame = |sequence| InputFrame {
+        epoch,
+        sequence: InputSequence::new(sequence),
+        bytes: vec![b'k'].into(),
+    };
+    for sequence in 0..3 {
+        awaited("input write", typing.write_message(&frame(sequence)))
+            .await
+            .expect("write");
+    }
+    drop(typing);
+    for sequence in 0..2 {
+        let read = awaited("input read", reader.read_message::<InputFrame>())
+            .await
+            .expect("read");
+        assert_eq!(read, Some(frame(sequence)));
+    }
+    let (room, mut available) = tokio::sync::watch::channel(false);
+    let mut watch = Box::pin(reader.read_message_when::<InputFrame>(&mut available));
+    if !matches!(between, BetweenInputs::Read) {
+        assert!(futures::poll!(&mut watch).is_pending());
+    }
+
+    let accepted = InputAck::Accepted {
+        epoch,
+        through: InputSequence::new(0),
+    };
+    let refused = InputAck::Refused {
+        epoch,
+        sequence: InputSequence::new(1),
+        accepted_through: Nullable::some(InputSequence::new(0)),
+        error: ProtocolError::new(ErrorCode::LeaseLost, "lease ended"),
+    };
+    for answer in [&accepted, &refused] {
+        awaited("reply write", replies.write_message(answer))
+            .await
+            .expect("write");
+        let heard = awaited("device reply", incoming.read_message::<InputAck>())
+            .await
+            .expect("reply");
+        assert_eq!(heard.as_ref(), Some(answer));
+    }
+    room.send_replace(true);
+    let last = if matches!(between, BetweenInputs::Pause) {
+        awaited("resume the pending read", watch).await
+    } else {
+        drop(watch);
+        awaited(
+            "read after the decision",
+            reader.read_message::<InputFrame>(),
+        )
+        .await
+    };
+    assert_eq!(last.expect("last frame"), Some(frame(2)));
+    assert_eq!(
+        awaited("input end", reader.read_message::<InputFrame>())
+            .await
+            .expect("input FIN"),
+        None
+    );
+    assert!(!reader.is_revoked());
+    drop(replies);
+    assert_eq!(
+        awaited("reply end", incoming.read_message::<InputAck>())
+            .await
+            .expect("reply FIN"),
+        None
+    );
+    println!("both directions finished before dropping the host reader: {between:?}");
+    drop(reader);
+    drop(incoming);
+    harness.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_complete_read_after_refusal_finishes_both_directions() {
+    finish_input_after_refusal(BetweenInputs::Read).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resumed_reset_watch_after_refusal_finishes_both_directions() {
+    finish_input_after_refusal(BetweenInputs::Pause).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_reset_watch_after_refusal_finishes_both_directions() {
+    finish_input_after_refusal(BetweenInputs::DropWatch).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cancelling_an_active_frame_read_revokes_both_directions() {
+    let mut harness = Harness::start(&[StreamKind::TerminalInput], Taking::Forward).await;
+    let header = input_header(harness.authorised.connection_id, 1);
+    let (_sending, mut receiving) = harness.raw(&header).await;
+    let (mut reader, replies) = harness.next().await.split();
+    let (_room, mut available) = tokio::sync::watch::channel(true);
+    let mut pending =
+        Box::pin(reader.read_message_when::<kr_protocol::input::InputFrame>(&mut available));
+    assert!(futures::poll!(&mut pending).is_pending());
+    drop(pending);
+    assert!(reader.is_revoked());
+    assert!(replies.is_revoked());
+    drop(reader);
+    drop(replies);
+    assert_eq!(reset_code(&mut receiving).await, u64::from(STREAM_REVOKED));
+    harness.finish().await;
+}
