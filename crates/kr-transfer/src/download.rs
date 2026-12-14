@@ -142,6 +142,8 @@ impl TransferService {
             // Only a chunk that was read and matches its digest gives an offered file's snapshot
             // more life, and the row's state and life are tested again: an end that came while the
             // chunk was read wins, and no byte is delivered.
+            #[cfg(feature = "testing")]
+            self.hold(OfferPoint::ChunkRead);
             self.renew_offer_row(params.transfer_id, &reading)?;
         }
         Ok(DownloadChunkResult {
@@ -773,7 +775,7 @@ impl TransferService {
 /// The reason a snapshot is closed with when its life has ended.
 const EXPIRED_REASON: &str = "this snapshot outlived its expiry";
 
-/// A point in the staging of an offered file's copy at which a case holds, with no lock held.
+/// A point where a test can pause work on an offered file without holding a lock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OfferPoint {
     /// The row is reserved and nothing is copied yet.
@@ -788,9 +790,12 @@ pub enum OfferPoint {
     SourceDigest,
     /// Before each chunk of the chunk digests.
     ChunkDigests,
+    /// After a chunk passes its digest check and before the service renews the snapshot.
+    #[cfg(feature = "testing")]
+    ChunkRead,
 }
 
-/// What a case does at a point of the staging of an offered file's copy.
+/// What a test does while work on an offered file is paused.
 #[cfg(feature = "testing")]
 #[derive(Clone)]
 pub(crate) struct OfferHold(std::sync::Arc<dyn Fn(OfferPoint) + Send + Sync>);
@@ -907,7 +912,7 @@ pub enum Confirmed {
 }
 
 impl TransferService {
-    /// Sets what a case does at each point of the staging of an offered file's copy. It runs with
+    /// Sets what a test does at each hold point for an offered file. It runs with
     /// no lock held, so it may end the offer, change the source or read the store.
     #[cfg(feature = "testing")]
     pub fn set_offer_hold<F>(&self, hook: F)

@@ -734,7 +734,104 @@ fn the_life_is_fifteen_minutes_after_each_chunk_and_never_past_two_hours() {
 }
 
 #[test]
-fn a_snapshot_with_no_chunk_ends_after_fifteen_minutes_and_not_before() {
+fn a_snapshot_with_no_chunk_ends_at_fifteen_minutes() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let id = begun(&harness, &mut offer).transfer_id;
+    harness.clock.advance(15 * MINUTE - 1);
+    assert_eq!(
+        harness
+            .service
+            .release_ended_offer_snapshots()
+            .expect("sweeps"),
+        0
+    );
+    assert_eq!(facts(&harness, id).state, "open");
+    assert_eq!(payloads_on_disk(&harness), 1);
+    harness.clock.advance(1);
+    assert_eq!(
+        harness
+            .service
+            .release_ended_offer_snapshots()
+            .expect("sweeps"),
+        1
+    );
+    assert_expired(&harness, id);
+}
+
+fn assert_expired(harness: &Harness, id: TransferId) {
+    let row = facts(harness, id);
+    assert_eq!(row.state, "expired");
+    assert_eq!(row.reserved, 0);
+    assert_eq!(payloads_on_disk(harness), 0);
+    assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
+}
+
+#[test]
+fn a_chunk_renews_the_idle_life_from_the_end_of_its_read() {
+    let harness = harness_with_a_small_cap();
+    let bytes = pattern(1000);
+    let mut offer = offer_of(&harness, &bytes);
+    let id = begun(&harness, &mut offer).transfer_id;
+    let clock = Arc::clone(&harness.clock);
+    harness.service.set_offer_hold(move |point| {
+        assert_eq!(point, OfferPoint::ChunkRead);
+        clock.set(START_MS + 2 * MINUTE);
+        clock.advance_boot_only(3 * MINUTE);
+    });
+    assert_eq!(chunk(&harness, id, 0).expect("served"), bytes);
+    let wall = u64::try_from(facts(&harness, id).expires_at_ms).expect("positive");
+    assert_eq!(wall, START_MS + 17 * MINUTE);
+    assert_eq!(
+        u64::try_from(boot_expiry(&harness, id)).expect("positive"),
+        18 * MINUTE
+    );
+}
+
+#[test]
+fn a_chunk_read_that_reaches_the_boot_idle_deadline_serves_no_bytes() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, b"x");
+    let id = begun(&harness, &mut offer).transfer_id;
+    harness.clock.advance(15 * MINUTE - 1);
+    let clock = Arc::clone(&harness.clock);
+    harness.service.set_offer_hold(move |point| {
+        assert_eq!(point, OfferPoint::ChunkRead);
+        clock.advance_boot_only(1);
+    });
+    let refused = chunk(&harness, id, 0).expect_err("the idle deadline passed during the read");
+    assert!(
+        matches!(refused, TransferError::SourceChanged { .. }),
+        "{refused:?}"
+    );
+    assert_expired(&harness, id);
+}
+
+#[test]
+fn a_chunk_read_that_reaches_the_wall_clock_ceiling_serves_no_bytes() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, b"x");
+    let id = begun(&harness, &mut offer).transfer_id;
+    for _ in 0..9 {
+        harness.clock.advance(12 * MINUTE);
+        chunk(&harness, id, 0).expect("served before the ceiling");
+    }
+    harness.clock.advance(12 * MINUTE - 1);
+    let clock = Arc::clone(&harness.clock);
+    harness.service.set_offer_hold(move |point| {
+        assert_eq!(point, OfferPoint::ChunkRead);
+        clock.set(START_MS + 120 * MINUTE);
+    });
+    let refused = chunk(&harness, id, 0).expect_err("the ceiling was reached during the read");
+    assert!(
+        matches!(refused, TransferError::SourceChanged { .. }),
+        "{refused:?}"
+    );
+    assert_expired(&harness, id);
+}
+
+#[test]
+fn each_served_chunk_restarts_the_fifteen_minute_idle_life() {
     let harness = harness_with_a_small_cap();
     let mut offer = offer_of(&harness, &pattern(1000));
     let begun = begun(&harness, &mut offer);
