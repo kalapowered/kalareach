@@ -457,7 +457,23 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
             continue
           }
           try {
-            await control.click({ trial: true, timeout: PRESENTATION_DEADLINE })
+            // A wrapped link's centre can lie between lines. Only the label takes a direct mouse click.
+            const lines = await control.evaluate((node) => {
+              const words = node.querySelector('.md-link-label')
+              if (!node.matches('.m-node .md-link') || !words) return null
+              const box = node.getBoundingClientRect()
+              return Array.from(words.getClientRects())
+                .filter((line) => line.width > 0 && line.height > 0)
+                .map((line) => ({
+                  x: line.left + line.width / 2 - box.left - node.clientLeft,
+                  y: line.top + line.height / 2 - box.top - node.clientTop
+                }))
+            })
+            if (lines === null) await control.click({ trial: true, timeout: PRESENTATION_DEADLINE })
+            else {
+              expect(lines.length, 'the link has visible words').toBeGreaterThan(0)
+              for (const position of lines) await control.click({ position, trial: true, timeout: PRESENTATION_DEADLINE })
+            }
           } catch (failure) {
             unreachable.push(`${label || 'a control with no name'}: ${String(failure)}`)
           }

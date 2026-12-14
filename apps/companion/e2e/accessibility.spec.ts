@@ -3544,6 +3544,50 @@ test.describe('the words of a link', () => {
   test.describe.configure({ timeout: 300_000 })
 
   for (const surface of SURFACES) {
+    for (const held of [false, true]) {
+      test(`a tap on each line and the centre of a wrapped link opens it once on ${surface}, held send ${String(held)}`, async ({ page }) => {
+        await withTextScale(page, 1.5)
+        await page.setViewportSize({ width: 320, height: 720 })
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+        await page.getByRole('tab', { name: 'Chat' }).click()
+        if (held) {
+          await page.evaluate(() => window.krTestHost?.leaveNextSendUnconfirmed())
+          await page.getByLabel('Message this session').fill('run the migration')
+          await page.getByRole('button', { name: 'Send', exact: true }).click()
+          await expect(page.getByRole('button', { name: 'I checked; send anyway' })).toBeVisible()
+        }
+        const href = 'https://docs.example.org/reconnect'
+        const link = page.locator(`.m-node .md-link[title="${href}"]`)
+        await expect(link).toBeVisible()
+        await link.evaluate(async (node) => {
+          await document.fonts.ready
+          node.scrollIntoView({ block: 'center' })
+        })
+        await settle(page)
+        await watchClicks(page)
+        const sends = () => page.evaluate(() => window.krTestHost?.submissions)
+        const before = await sends()
+        const count = (await textLinesOf(page, href)).length
+        expect(count, 'the label wraps').toBeGreaterThan(1)
+        const box = await link.boundingBox()
+        if (!box) throw new Error('the link has no box')
+        const centre = await tapAndRead(page, box.x + box.width / 2, box.y + box.height / 2)
+        expect(centre.opened).toEqual([href])
+        expect(lookDisagrees(centre)).toBeNull()
+        for (let index = 0; index < count; index++) {
+          const line = (await textLinesOf(page, href))[index]
+          if (!line) throw new Error('the label lost a line')
+          const tap = await tapAndRead(page, (line[0] + line[2]) / 2, (line[1] + line[3]) / 2)
+          expect(tap.lit).toEqual([href])
+          expect(tap.opened).toEqual([href])
+          expect(lookDisagrees(tap)).toBeNull()
+        }
+        await expect.poll(() => pressedLooks(page)).toBe(0)
+        expect(await openedLinks(page)).toEqual(Array<string>(count + 1).fill(href))
+        expect(await sends()).toBe(before)
+      })
+    }
+
     test(`of a label in an inline box are the lines of its text, in the press and in the harness's record, on ${surface}`, async ({ page }) => {
       await pressPage(page, surface, { width: 320, only: [PLAIN, PLAIN, WORDS_MESSAGES.boxed, PLAIN, PLAIN] })
       await putInBox(page, WORDS_BOXED, true)
