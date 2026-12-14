@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! A queued response may require a further request while the viewport owns the writer.
 use super::*;
 use kr_protocol::ids::{EventSequence, EventType, StreamId};

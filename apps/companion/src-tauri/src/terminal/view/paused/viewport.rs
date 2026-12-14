@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! A page returns from history before it asks for control.
 use super::*;
 use crate::terminal::window::Move;
