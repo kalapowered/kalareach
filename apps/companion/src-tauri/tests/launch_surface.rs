@@ -197,6 +197,9 @@ async fn the_command_gives_the_page_the_workers_answer_or_that_the_host_does_not
     .expect("the surface is read");
     assert_eq!(told["state"], "served", "{told}");
     assert_eq!(told["foreground"], 0, "{told}");
+    assert_eq!(told["contact"], kr_protocol::scalars::Uuid::NIL.to_string());
+    assert_eq!(told["host_revision"], 0);
+    assert_eq!(told["session_revision"], 0);
     assert_eq!(told["surface"]["editor"]["reason"], "stock_shell", "{told}");
     assert_eq!(told["surface"]["input"], "free", "{told}");
 

@@ -198,13 +198,15 @@ impl Wire {
 
     /// For paired shortcuts the generation must still hold after waiting for
     /// capacity and before every write, including the last piece of the frame.
-    pub(super) async fn send_mutation(
+    pub(super) async fn send_guarded(
         &mut self,
-        mutation: MutationRequest,
+        frame: ControlFrame,
         shortcut: Option<Shortcut<'_>>,
     ) -> Delivery {
-        let lifetime = Duration::from_millis(mutation.requested_ttl_ms.get());
-        let frame = ControlFrame::Mutation(Box::new(mutation));
+        let lifetime = Duration::from_millis(match &frame {
+            ControlFrame::Mutation(mutation) => mutation.requested_ttl_ms.get(),
+            _ => kr_protocol::limits::DEFAULT_MUTATION_TTL.get(),
+        });
         if let (Self::Paired(paired), Some(expected)) = (&*self, shortcut) {
             use std::sync::atomic::{AtomicBool, Ordering};
             let superseded = AtomicBool::new(false);
