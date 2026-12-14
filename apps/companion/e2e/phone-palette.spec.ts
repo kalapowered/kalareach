@@ -949,24 +949,29 @@ test('leaving a pending manual take keeps the next shell and the return visit in
     await expect(toggle).not.toBeChecked()
     await expect(toggle).not.toHaveAttribute('aria-busy', 'true')
   }
-  const switchSession = async (id: string) => {
-    await page.getByRole('button', { name: /^Back to sessions/ }).click()
+  const back = page.getByRole('button', { name: /^Back to sessions/ })
+  const openRow = async (id: string) => {
     await page.locator(`.pl-row[data-session="${id}"]`).click()
     await showTerminal()
   }
+  const ask = async () => {
+    await toggle.click()
+    await expect(toggle).toHaveAttribute('aria-busy', 'true')
+    await expect(toggle).not.toBeChecked()
+  }
 
   await showTerminal()
-  await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-busy', 'true')
+  await ask()
   const take = { kind: 'take', number: 1 }
   const original = { sessionId: first, closed: false, inputs: [take] }
   await expect.poll(views).toEqual([original])
-
-  await switchSession(second)
+  await back.click()
   const left = { ...original, closed: true }
+  await expect.poll(views).toEqual([left])
+
+  await openRow(second)
   await expect.poll(views).toEqual([left, { sessionId: second, closed: false, inputs: [] }])
-  await toggle.click()
-  await expect(toggle).toHaveAttribute('aria-busy', 'true')
+  await ask()
   await expect.poll(views).toEqual([left, { sessionId: second, closed: false, inputs: [take] }])
   await page.evaluate(() => window.krTestHost?.terminalViews[1]?.grantControl())
   await expect(toggle).toBeChecked()
@@ -975,8 +980,12 @@ test('leaving a pending manual take keeps the next shell and the return visit in
   const released = { sessionId: second, closed: false, inputs: [take, { kind: 'release', number: 2 }] }
   await expect.poll(views).toEqual([left, released])
 
-  await switchSession(first)
-  await expect.poll(views).toEqual([left, { ...released, closed: true }, { sessionId: first, closed: false, inputs: [] }])
+  await back.click()
+  const previous = [left, { ...released, closed: true }]
+  await expect.poll(views).toEqual(previous)
+
+  await openRow(first)
+  await expect.poll(views).toEqual([...previous, { sessionId: first, closed: false, inputs: [] }])
   expect(await page.evaluate(() => window.krTestHost?.sessionCreates)).toEqual([])
   expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
   expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
