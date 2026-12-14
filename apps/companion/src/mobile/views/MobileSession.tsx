@@ -335,6 +335,8 @@ export function MobileSession({
   const interrupting = useRef(false)
   // Both buttons can open the tray without taking focus. Remember the actual button for Escape and Back.
   const [trayOpener, setTrayOpener] = useState<HTMLButtonElement | null>(null)
+  // Leaving Terminal removes the opener. Keep focus on the new pane's chosen control.
+  if (pane !== 'terminal' && trayOpener !== null) setTrayOpener(null)
   const trayOpen = trayOpener !== null
   const trayId = useId()
   // A press on the host's statement asks for the tray at the sentence: the statement's line cuts the sentence and the
@@ -2801,7 +2803,6 @@ export function MobileSession({
                   }}
                   onOutput={() => {
                     remember()
-                    setTrayOpener(null)
                     openOutput()
                     paneRef.current?.focus({ preventScroll: true })
                   }}

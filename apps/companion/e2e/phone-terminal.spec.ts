@@ -135,6 +135,29 @@ test.describe('the viewport notice in the terminal tray', () => {
   test.use({ hasTouch: true })
   const sentence = 'This view is shown a viewport because the terminal profile its client declared is not one this build has qualified.'
 
+  test('leaves the tray behind on a Chat visit and keeps the unsent draft reachable', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    const more = page.getByRole('button', { name: 'More keys and options' })
+    const terminal = page.getByRole('tab', { name: 'Terminal' })
+    const draft = page.getByLabel('Message this session')
+    await more.tap()
+    await expect(more).toHaveAttribute('aria-expanded', 'true')
+    await terminal.press('ArrowLeft')
+    const chat = page.getByRole('tab', { name: 'Chat' })
+    await expect(chat).toBeFocused()
+    await expect(page.locator('.ms-tray')).toHaveCount(0)
+    await draft.fill('Keep this draft')
+    await chat.press('ArrowRight')
+    await expect(page.getByTestId('mobile-terminal-line').first()).toBeVisible()
+    await expect(terminal).toBeFocused()
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    await expect(page.locator('.ms-tray')).toHaveCount(0)
+    await expect(draft).toHaveValue('Keep this draft')
+    await draft.tap({ trial: true })
+    expect(await page.evaluate(() => window.krTestHost?.terminalViews.flatMap((view) => view.inputs))).toEqual([])
+    expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+  })
+
   test('returns focus to More after the notice and More open the tray in turn', async ({ page }) => {
     await openTerminal(page, 390, 844)
     const notice = page.getByTestId('terminal-presentation')
