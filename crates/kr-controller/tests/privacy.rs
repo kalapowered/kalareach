@@ -1090,6 +1090,7 @@ async fn kr_req_24_27_turning_privacy_on_records_the_generation_and_takes_every_
         }
     );
     environment.delivery_answered(delivery);
+    drop(store);
     environment.stop().await;
 }
 
@@ -2147,6 +2148,7 @@ async fn kr_req_23_34_the_session_name_is_a_filtered_read_and_a_pinned_write_at_
         (local.title.as_str(), local.source),
         ("Release prep", LabelSource::Pinned)
     );
+    drop(store);
     environment.stop().await;
 }
 
@@ -2436,6 +2438,7 @@ async fn kr_req_24_28_a_repeated_clearing_is_answered_from_its_record_without_ge
     holds_no_generated_text(&again_owner, &first_owner);
     holds_no_generated_text(&again_device, &first_device);
     connection.close();
+    drop(store);
     environment.stop().await;
 }
 
@@ -2533,6 +2536,7 @@ async fn a_rename_a_device_made_is_answered_as_applied_when_its_receipt_cannot_b
     assert_eq!(title_now().await, "Later", "the retry renamed nothing");
 
     device.connection.close();
+    drop(registry);
     environment.stop().await;
 }
 

@@ -3048,6 +3048,7 @@ async fn an_ending_that_failed_when_the_grant_ran_out_is_tried_again() {
             .iter()
             .any(|debt| debt.sender_record_id == sender)
     );
+    drop(journal);
     environment.stop().await;
 }
 

@@ -2217,6 +2217,7 @@ async fn voice_context_carries_what_the_host_holds_of_a_session_each_at_its_own_
         after.generated.is_none() && after.active_application.is_none(),
         "{after:?}"
     );
+    drop(controller);
     environment.stop().await;
 }
 
@@ -2769,6 +2770,8 @@ async fn a_summary_is_served_to_a_device_that_reaches_every_moment_and_to_none_w
                 .is_none()
         );
     }
+    drop(reach);
+    drop(controller);
     environment.stop().await;
 }
 
@@ -3406,6 +3409,7 @@ async fn a_daemon_started_over_a_document_it_cannot_use_fetches_no_model_file() 
         "and the address the profile names heard nothing"
     );
     assert!(!environment.marker() && environment.partials().is_empty());
+    environment.stop().await;
 }
 
 /// KR-REQ-26.42: the default local model downloads at host setup on a host that has no account and
@@ -3778,6 +3782,7 @@ async fn a_fetch_is_not_cancelled_after_a_change_to_authority_whose_fence_was_no
     );
     assert!(environment.marker());
     assert_eq!(fixture.requests().len(), 1, "the file was fetched once");
+    drop(registry);
     environment.stop().await;
 }
 
