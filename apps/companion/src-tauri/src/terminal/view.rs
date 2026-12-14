@@ -756,11 +756,58 @@ struct View {
     publish: Publish,
 }
 
-/// What the loop reads next.
+/// Commands keep their order. One can wait here while a viewport owns the writer.
+/// Reverse the first choice after each event so neither ready source can starve.
+struct Inbox<'a> {
+    commands: Option<&'a mut UnboundedReceiver<Command>>,
+    held: Option<Command>,
+    frame_first: bool,
+    retry_turns: usize,
+}
+
 enum Next {
-    ShortcutChanged,
     Command(Option<Command>),
     Frame(Result<ControlFrame, Lost>),
+}
+
+impl Inbox<'_> {
+    async fn next(&mut self, wire: &mut Wire) -> Next {
+        let Some(commands) = self.commands.as_mut().filter(|_| self.held.is_none()) else {
+            return Next::Frame(wire.recv().await);
+        };
+        let next = if self.frame_first {
+            tokio::select! {
+                biased;
+                frame = wire.recv() => Next::Frame(frame),
+                command = commands.recv() => Next::Command(command),
+            }
+        } else {
+            tokio::select! {
+                biased;
+                command = commands.recv() => Next::Command(command),
+                frame = wire.recv() => Next::Frame(frame),
+            }
+        };
+        self.frame_first = matches!(next, Next::Command(_));
+        next
+    }
+
+    fn before_retry(&mut self) {
+        // Cover the current queue and one frame per command. Later arrivals
+        // cannot extend this turn. With no ready work the retry goes at once.
+        let commands = self.commands.as_ref().map_or(0, |queue| queue.len())
+            + usize::from(self.held.is_some());
+        self.retry_turns = commands.saturating_mul(2).saturating_add(1);
+    }
+
+    fn reject_stale(&mut self, lease: &Lease) {
+        if let Some(Command::Input(input, _)) = &self.held
+            && let Some(error) = lease.stale(input)
+            && let Some(Command::Input(_, reply)) = self.held.take()
+        {
+            let _ = reply.send(Err(error));
+        }
+    }
 }
 
 impl View {
@@ -795,10 +842,14 @@ impl View {
 
     /// Reads the link and the page's commands until the view ends.
     async fn serve(&mut self, commands: &mut UnboundedReceiver<Command>) -> Ending {
+        let mut inbox = Inbox {
+            commands: Some(commands),
+            held: None,
+            frame_first: false,
+            retry_turns: 0,
+        };
         loop {
-            // What goes next is asked after every event, so nothing owed waits on an event that
-            // does not come.
-            if let Some(ended) = self.dispatch().await {
+            if let Some(ended) = self.dispatch_ready(&mut inbox).await {
                 return ended;
             }
             let mut changes = self.lease.pending().map(|_| {
@@ -811,40 +862,54 @@ impl View {
                 self.control_changed();
                 continue;
             }
-            let next = tokio::select! {
-                // The page first: a close is answered before anything more is read or drawn.
-                biased;
-                command = commands.recv() => Next::Command(command),
-                () = async { if let Some(changes)=&mut changes {changes.wait().await;} }, if changes.is_some() => Next::ShortcutChanged,
-                frame = self.wire.recv() => Next::Frame(frame),
-            };
-            let ended = match next {
-                Next::ShortcutChanged => continue,
-                Next::Command(Some(Command::Resize(size))) => {
-                    self.window.measured(size);
-                    None
-                }
-                Next::Command(Some(Command::Move(asked))) => {
-                    self.window.take(asked);
-                    if self.note.is_some_and(|(_, taken)| asked.number() > taken) {
-                        self.note = None;
+            // Respect a close or replacement already admitted by the page.
+            if self.control_queued() {
+                inbox.frame_first = false;
+            }
+            let next = if let Some(held) = inbox.held.take() {
+                Next::Command(Some(held))
+            } else {
+                let retry = inbox.retry_turns != 0;
+                tokio::select! {
+                    biased;
+                    () = async { if let Some(changes)=&mut changes {changes.wait().await;} }, if changes.is_some() => continue,
+                    event = inbox.next(&mut self.wire) => event,
+                    () = std::future::ready(()), if retry => {
+                        inbox.retry_turns=0;
+                        continue;
                     }
-                    None
                 }
-                Next::Command(Some(Command::Input(input, taken))) => self.input(input, taken).await,
-                Next::Command(Some(Command::LaunchSurface(reply))) => {
-                    self.launch_surface(reply).await
-                }
-                Next::Command(Some(Command::Launch(press, reply))) => {
-                    self.launch(press, reply).await
-                }
-                Next::Command(Some(Command::Lose)) => Some(self.lost()),
-                Next::Command(Some(Command::Close) | None) => Some(Ending::CLOSED),
+            };
+            inbox.retry_turns = inbox.retry_turns.saturating_sub(1);
+            let ended = match next {
+                Next::Command(Some(command)) => self.command(command).await,
+                Next::Command(None) => Some(Ending::CLOSED),
                 Next::Frame(frame) => self.receive(frame).await,
             };
             if let Some(ended) = ended {
                 return ended;
             }
+        }
+    }
+
+    async fn command(&mut self, command: Command) -> Option<Ending> {
+        match command {
+            Command::Resize(size) => {
+                self.window.measured(size);
+                None
+            }
+            Command::Move(asked) => {
+                self.window.take(asked);
+                if self.note.is_some_and(|(_, taken)| asked.number() > taken) {
+                    self.note = None;
+                }
+                None
+            }
+            Command::Input(input, taken) => self.input(input, taken).await,
+            Command::LaunchSurface(reply) => self.launch_surface(reply).await,
+            Command::Launch(press, reply) => self.launch(press, reply).await,
+            Command::Lose => Some(self.lost()),
+            Command::Close => Some(Ending::CLOSED),
         }
     }
 
@@ -1114,13 +1179,13 @@ impl View {
         request.end.is_some() || request.number > self.lease.requested()
     }
 
-    /// The window keeps a report until the writer accepts it. Only a withdrawal
-    /// before its first byte can leave this connection usable. A true result
-    /// asks the loop to retry after a healthy send deadline.
-    async fn report_window(&mut self) -> Result<bool, Ending> {
-        let Some(sending) = self.window.next(self.projection.screen()) else {
-            return Ok(false);
-        };
+    /// Start one report. While it owns the writer, consume all replies in
+    /// order and park the first command that might need the writer itself.
+    async fn report_window(
+        &mut self,
+        inbox: &mut Inbox<'_>,
+        sending: super::window::Sending,
+    ) -> Option<Ending> {
         let params = AttachmentViewportParams {
             attachment_id: self.attachment.attachment_id,
             dimensions: sending.dimensions,
@@ -1134,7 +1199,7 @@ impl View {
             self.target.clone(),
             &params,
         ) else {
-            return Err(self.lost());
+            return Some(self.lost());
         };
         let frame = ControlFrame::Mutation(Box::new(call));
         let delivery = if matches!(self.wire, Wire::Paired(_)) {
@@ -1150,13 +1215,16 @@ impl View {
                 tokio::select! {
                     biased;
                     sent = &mut writing => break sent,
-                    frame = self.wire.recv(), if self.lease.awaiting_lease() => {
-                        // A grant does not withdraw a prefix. Only the writer decides
-                        // whether a real cancellation still leaves a usable link.
-                        if let Some(mut end)=self.receive(frame).await {
-                            end.detach=false;
-                            return Err(end);
+                    next = inbox.next(&mut self.wire) => {
+                        match next {
+                            Next::Frame(frame) => if let Some(mut end)=self.receive(frame).await {
+                                end.detach=false;
+                                return Some(end);
+                            },
+                            Next::Command(Some(command)) => inbox.held=Some(command),
+                            Next::Command(None) => return Some(self.interrupted(Cause::Closed)),
                         }
+                        inbox.reject_stale(&self.lease);
                     }
                 }
             }
@@ -1164,19 +1232,19 @@ impl View {
             self.wire.send_guarded(frame, None).await
         };
         match delivery {
-            Delivery::Sent => {
-                self.window.sent(request_id);
-                Ok(false)
-            }
+            Delivery::Sent => self.window.sent(request_id),
             Delivery::Unsent { end: None, .. } => {
                 self.window.withdrawn();
-                Ok(!self.lease.awaiting_lease() && !self.control_queued())
+                if !self.control_queued() {
+                    inbox.before_retry();
+                }
             }
             Delivery::Ended(cause)
             | Delivery::Unsent {
                 end: Some(cause), ..
-            } => Err(self.interrupted(cause)),
+            } => return Some(self.interrupted(cause)),
         }
+        None
     }
 
     /// Return any late grant before sending another report. A partial refresh
@@ -1257,16 +1325,28 @@ impl View {
         None
     }
 
+    #[cfg(all(test, feature = "testing"))]
     async fn dispatch(&mut self) -> Option<Ending> {
+        self.dispatch_ready(&mut Inbox {
+            commands: None,
+            held: None,
+            frame_first: false,
+            retry_turns: 0,
+        })
+        .await
+    }
+
+    /// Reconsider every outbound obligation when the writer becomes free.
+    /// No delayed grant or recovery needs another external event to wake it.
+    async fn dispatch_ready(&mut self, inbox: &mut Inbox<'_>) -> Option<Ending> {
         loop {
             if let Some(end) = self.dispatch_lease().await {
                 return Some(end);
             }
             let waiting = self.lease.awaiting_lease();
             let conditional = self.lease.pending().is_some() || self.lease.awaiting_shortcut();
-            if !waiting && !conditional {
+            if !waiting && !conditional && !self.control_queued() {
                 if self.needs_subscription
-                    && !self.control_queued()
                     && let Some(end) = self.resubscribe().await
                 {
                     return Some(end);
@@ -1279,20 +1359,22 @@ impl View {
                     }
                 }
             }
-            if conditional || waiting && self.window.unsent() || self.control_queued() {
+            if inbox.retry_turns != 0
+                || inbox.held.is_some()
+                || conditional
+                || self.lease.returning_grant()
+                || waiting && self.window.unsent()
+                || self.control_queued()
+            {
                 break;
             }
-            let retry = match self.report_window().await {
-                Ok(retry) => retry,
-                Err(end) => return Some(end),
-            };
-            // A grant read during the write may have freed a deferred probe
-            // or left a release to send. A healthy deadline retains the report.
-            if !retry && (!waiting || self.lease.awaiting_lease()) {
+            let Some(sending) = self.window.next(self.projection.screen()) else {
                 break;
+            };
+            if let Some(end) = self.report_window(inbox, sending).await {
+                return Some(end);
             }
         }
-        // A restore that was settled while the next report was chosen has no event of its own.
         self.weighed();
         self.tell();
         None
@@ -1639,7 +1721,7 @@ impl View {
     }
 
     async fn read_when_ready(&mut self, read: LaunchRead) -> Option<Ending> {
-        if self.lease.awaiting_lease() || self.lease.pending().is_some() {
+        if self.window.unsent() || self.lease.awaiting_lease() || self.lease.pending().is_some() {
             self.deferred_reads.push_back(read);
             return None;
         }

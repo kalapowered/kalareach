@@ -619,3 +619,77 @@ async fn live_alone_replaces_a_restore_after_a_healthy_deadline() {
         "a healthy retry sent an obsolete history restore"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_healthy_deadline_retries_without_a_new_event() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    view.window.take(Move::Live { number: 1 });
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    writer.expire.store(true, Ordering::SeqCst);
+    let capacity = async {
+        writer.expire.store(false, Ordering::SeqCst);
+        writer.resume.notify_one();
+        writer.waiting.notified().await;
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(180), async {
+        tokio::join!(biased;view.serve(&mut commands),capacity)
+    })
+    .await
+    .expect("healthy retry waited for another event");
+    assert_eq!(end.cause, Cause::Lost);
+    let writes = writer.ordered.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    returned(&writes[0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_healthy_retry_gives_both_ready_sources_a_bounded_turn() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(false);
+    history(&mut view);
+    view.window.take(Move::Live { number: 1 });
+    let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
+    let (_ending, mut commands) = register(&views, 1, "main", &view);
+    let (tx, rx) = oneshot::channel();
+    view.launches.insert(RequestId::new(7), tx);
+    writer.expire.store(true, Ordering::SeqCst);
+    let capacity = async {
+        views.move_window(
+            "1",
+            Move::Pan {
+                number: 2,
+                across: 1,
+                down: 0,
+            },
+        );
+        writer.expire.store(false, Ordering::SeqCst);
+        writer
+            .deliver
+            .send(ControlFrame::Response(Response {
+                request_id: RequestId::new(7),
+                outcome: Outcome::Error(ProtocolError::new(ErrorCode::EditorBusy, "busy")),
+            }))
+            .unwrap();
+        assert_eq!(rx.await.unwrap().unwrap_err().code, ErrorCode::EditorBusy);
+        writer.waiting.notified().await;
+        writer.resume.notify_one();
+        while writer.writes.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        views.lose_connection("1");
+    };
+    let (end, ()) = timeout(Duration::from_secs(180), async {
+        tokio::join!(biased;view.serve(&mut commands),capacity)
+    })
+    .await
+    .expect("healthy retry starved a ready frame or command");
+    assert_eq!(end.cause, Cause::Lost);
+    assert_eq!(view.window.taken(), 2);
+    let writes = writer.ordered.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    returned(&writes[0]);
+}
