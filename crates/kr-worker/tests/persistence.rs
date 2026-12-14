@@ -39,6 +39,8 @@ use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::LIVENESS_DEADLINE;
 #[cfg(unix)]
@@ -57,7 +59,7 @@ struct Host {
     endpoint: kr_ipc::paths::Endpoint,
     environment_id: kr_protocol::ids::EnvironmentId,
     // Ends the serving task when the fixture is dropped, whether or not a case closed it.
-    _serving: kr_ipc::testing::Serving,
+    serving: Option<kr_ipc::testing::Serving>,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -132,7 +134,7 @@ async fn host_started(
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
-        _serving: serving,
+        serving: Some(serving),
         _temp: temp,
         service,
         runtime,
@@ -385,7 +387,8 @@ async fn output_bytes_write_no_row_to_the_journal_at_all() {
     // it. What is counted is rows written on this connection, which is what "waits for an fsync"
     // reduces to here: a write that never happens never flushes. The spool's own files are a
     // separate store, declared `BestEffortFile`, and they are what output does reach.
-    let host = host().await;
+    let mut host = host().await;
+    let _shutdown = cfg!(unix).then(|| shutdown::Shutdown::new(&host.runtime, host.serving.take()));
     let before = host
         .runtime
         .session()

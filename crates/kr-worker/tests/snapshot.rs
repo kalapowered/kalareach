@@ -41,6 +41,8 @@ use kr_worker::session::{Session, SessionConfig};
 use kr_worker::snapshot::PaletteChoice;
 
 mod common;
+#[path = "common/shutdown.rs"]
+mod shutdown;
 
 use common::{LIVENESS_DEADLINE, carries, produced, produced_after, retained};
 
@@ -61,7 +63,7 @@ struct Host {
     /// The boot the daemon proves its generation against.
     boot: kr_protocol::identity::BootIdentity,
     // Ends the serving task when the fixture is dropped, whether or not a case closed it.
-    _serving: kr_ipc::testing::Serving,
+    serving: Option<kr_ipc::testing::Serving>,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
 }
@@ -219,7 +221,7 @@ async fn host_with(
     );
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Host {
-        _serving: serving,
+        serving: Some(serving),
         _temp: temp,
         _service: service,
         runtime,
@@ -4543,7 +4545,8 @@ fn numbered(lines: u32) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_window_above_the_live_page_is_the_reason_a_terminal_is_projected() {
     let canonical = Dimensions::new(CANONICAL.0, CANONICAL.1);
-    let host = host_with(&numbered(400), canonical, None, 1024 * 1024).await;
+    let mut host = host_with(&numbered(400), canonical, None, 1024 * 1024).await;
+    let _shutdown = cfg!(unix).then(|| shutdown::Shutdown::new(&host.runtime, host.serving.take()));
     produced(&host.runtime, b"line 399\r\r\n").await;
     let mut watcher = attach(&host, canonical, Some("xterm-256color")).await;
     let mut reader = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
@@ -6435,13 +6438,14 @@ async fn a_window_below_the_first_line_keeps_its_line_and_is_the_live_screens_ow
 /// the client already holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_report_that_changes_nothing_names_the_revision_already_held() {
-    let host = host_with(
+    let mut host = host_with(
         &more_on_each_line(200),
         Dimensions::new(CANONICAL.0, CANONICAL.1),
         None,
         1024 * 1024,
     )
     .await;
+    let _shutdown = cfg!(unix).then(|| shutdown::Shutdown::new(&host.runtime, host.serving.take()));
     produced(&host.runtime, b"line 199\r\r\n").await;
     let mut typist = typist(&host).await;
     let window = Dimensions::new(SMALLER.0, SMALLER.1);
