@@ -19,7 +19,7 @@ import { LAUNCH_SURFACE_CADENCE_MS } from '../../src/app/launch-surface'
 import { AppProvider, useApp } from '../../src/app/state'
 import { Toast } from '../../src/components/ui'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
-import type { HostPort, SessionStanding } from '../../src/host/port'
+import type { HostPort, LaunchPress, SessionStanding } from '../../src/host/port'
 import { SURFACE_WORDS, UNVERIFIED_WORDS } from '../../src/model/launch'
 import { READING_WORDS } from '../../src/mobile/session/palette-rules'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
@@ -975,8 +975,9 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
 }, 25_000)
 
 describe('a shortcut waiting for the terminal writer', () => {
-  for (const interruption of ['none', 'manual release', 'contact loss', 'disconnect', 'pagehide', 'input permission loss'] as const) {
-    it('checks the pending write after ' + interruption, async () => {
+  const interruptions = ['none', 'manual release', 'contact loss', 'disconnect', 'pagehide', 'input permission loss'] as const
+  for (const interruption of interruptions) {
+    it.each(['Chat', 'Terminal'])('%s checks the pending write after ' + interruption, async (source) => {
       const person = userEvent.setup()
       const { port, controls } = fakeHost()
       let writable!: () => void
@@ -984,13 +985,20 @@ describe('a shortcut waiting for the terminal writer', () => {
       let answerInput!: () => void
       const inputAnswer = new Promise<void>((resolve) => { answerInput = resolve })
       const calls: string[] = []
+      const cancellations: number[] = []
+      const pressed: LaunchPress[] = []
       const held: HostPort = {
         ...port,
         openTerminalView: async (...args) => {
           const view = await port.openTerminalView(...args)
           return {
             ...view,
+            cancelShortcut: (through) => {
+              cancellations.push(through)
+              return view.cancelShortcut(through)
+            },
             launch: async (press) => {
+              pressed.push(press)
               calls.push('launch')
               await capacity
               try {
@@ -1008,18 +1016,39 @@ describe('a shortcut waiting for the terminal writer', () => {
         }
       }
       openShellSession(held, controls)
+      if (source === 'Terminal') {
+        await litPalette()
+        await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+        await person.click(await screen.findByRole('switch', SWITCH, WAIT))
+        await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
+      }
       await pressFirstStart(person)
       await waitFor(() => { expect(calls).toEqual(['take', 'launch']) }, WAIT)
       const view = controls.terminalViews[0]
       const toggle = screen.getByRole('switch', { ...SWITCH, checked: true })
+      const press = pressed[0]
+      expect(press).toMatchObject({
+        expected_take: 1, expected_foreground: 0, expected_contact: expect.any(String) as string, shortcut: expect.any(Number) as number
+      })
+      if (source === 'Chat') {
+        expect(view.inputs[0]).toEqual({
+          kind: 'take', number: 1, only_if_free: true, expected_foreground: press.expected_foreground,
+          expected_contact: press.expected_contact, shortcut: press.shortcut
+        })
+      } else {
+        expect(view.inputs[0]).toEqual({ kind: 'take', number: 1 })
+      }
       expect(controls.launches).toEqual([])
       if (interruption === 'manual release') {
         const field = screen.getByLabelText<HTMLTextAreaElement>('Type to the program')
         act(() => {
-          field.value = '\u200bx'
-          field.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'x', inputType: 'insertText' }))
+          for (const data of ['a', 'b']) {
+            field.value = '\u200b' + data
+            field.dispatchEvent(new InputEvent('input', { bubbles: true, data, inputType: 'insertText' }))
+          }
         })
         await waitFor(() => { expect(calls).toEqual(['take', 'launch', 'text']) }, WAIT)
+        expect(cancellations).toEqual([press.shortcut])
         await person.click(toggle)
         expect(toggle).not.toBeChecked()
         expect(calls).toEqual(['take', 'launch', 'text'])
@@ -1043,6 +1072,7 @@ describe('a shortcut waiting for the terminal writer', () => {
           controls.setConnected(true)
         })
       }
+      expect(cancellations).toEqual(interruption === 'none' ? [] : [press.shortcut])
       expect(controls.terminalViews).toHaveLength(1)
       expect(view.closed).toBe(false)
       expect(view.control.state).toBe('controlling')
@@ -1051,8 +1081,12 @@ describe('a shortcut waiting for the terminal writer', () => {
       expect(calls).not.toContain('release')
       await act(async () => { answerInput() })
       if (interruption === 'manual release') {
-        await waitFor(() => { expect(calls).toEqual(['take', 'launch', 'text', 'answered', 'release']) }, WAIT)
-        expect(view.inputs.slice(1)).toEqual([{ kind: 'text', take: 1, text: 'x' }, { kind: 'release', number: 2 }])
+        await waitFor(() => { expect(calls).toEqual(['take', 'launch', 'text', 'answered', 'text', 'release']) }, WAIT)
+        expect(view.inputs.slice(1)).toEqual([
+          { kind: 'text', take: 1, text: 'a' }, { kind: 'text', take: 1, text: 'b' }, { kind: 'release', number: 2 }
+        ])
+      } else {
+        expect(view.control.state).toBe('controlling')
       }
       expect(controls.launches).toHaveLength(interruption === 'none' ? 1 : 0)
       expect(controls.submissions).toBe(0)
@@ -1150,7 +1184,7 @@ describe('the terminal visit that owns a shortcut', () => {
     await pressFirstStart(userEvent.setup())
     await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
     expect(controls.terminalViews[0]?.inputs).toEqual([
-      { kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: expect.any(Number), expected_contact: expect.any(String) }
+      { kind: 'take', number: 1, only_if_free: true, expected_foreground: 0, shortcut: expect.any(Number) as number, expected_contact: expect.any(String) as string }
     ])
     expect(controls.shortcutPresses).toEqual([0])
   })

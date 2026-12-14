@@ -28,7 +28,7 @@ const FIRST = OFFERS[0]
 const SECOND = OFFERS[1]
 
 const quote = (expected_foreground: number) => ({
-  shortcut: expect.any(Number), expected_foreground, expected_contact: '00000000-0000-4000-8000-000000000001'
+  shortcut: expect.any(Number) as number, expected_foreground, expected_contact: '00000000-0000-4000-8000-000000000001'
 })
 
 const WATCHING: TerminalControl = { number: 1, state: 'watching', ended: null }

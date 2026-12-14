@@ -81,7 +81,7 @@ export interface LaunchChipsState {
  * said in a message in passing, since the row it would be said under is not drawn then.
  */
 export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
-  const { launch, inputs, stamp, controlState, holdsRight, typing, terminal, connected } = input
+  const { launch, inputs, stamp, controlState, controlNumber, holdsRight, typing, terminal, connected } = input
   const { port, say } = useApp()
   const reads = useLaunchSurface(port, launch?.read ?? null, 0, { wake: stamp, inputs })
   const { reading, number, newest, again, dark, unread } = reads

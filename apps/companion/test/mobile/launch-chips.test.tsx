@@ -82,7 +82,7 @@ function reading(name: keyof typeof recorded, count?: number): LaunchSurfaceRead
 }
 
 const QUOTE = {
-  expected_take: 1, shortcut: expect.any(Number), expected_foreground: 0, expected_contact: '00000000-0000-4000-8000-000000000001'
+  expected_take: 1, shortcut: expect.any(Number) as number, expected_foreground: 0, expected_contact: '00000000-0000-4000-8000-000000000001'
 }
 
 const READY = (): LaunchSurfaceReading => reading('verified_held_here', 2)
