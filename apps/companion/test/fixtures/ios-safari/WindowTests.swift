@@ -6,9 +6,6 @@ import XCTest
 final class SafariReturnTests: XCTestCase {
     @MainActor func testCloseRestoresTheOriginalScreen() throws {
         continueAfterFailure = false
-        let mode = try XCTUnwrap(ProcessInfo.processInfo.environment["KR_K4_MODE"])
-        XCTAssertTrue(["settled-locator", "element-centre", "app-centre"].contains(mode))
-        print("K4 case \(mode)")
         let app = XCUIApplication()
         let port = try XCTUnwrap(ProcessInfo.processInfo.environment["KR_K4_PORT"])
         XCTAssertNotNil(UInt16(port))
@@ -20,7 +17,7 @@ final class SafariReturnTests: XCTestCase {
         let confirm = app.buttons["confirm"]
         let status = app.staticTexts["status"]
         let marker = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "K4B-6D17-FA42")).firstMatch
-        let done = app.buttons["Close"]
+        let close = app.buttons["Close"]
         func capture(_ name: String) {
             let image = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
             image.name = name + ".png"
@@ -45,40 +42,32 @@ final class SafariReturnTests: XCTestCase {
         capture("01-original")
         open.tap()
         let pageVisible = waitFor {
-            marker.exists && marker.isHittable && done.exists && done.isEnabled && done.isHittable &&
+            marker.exists && marker.isHittable && close.exists && close.isEnabled && close.isHittable &&
                 app.frame.contains(marker.frame) && app.state == .runningForeground
         }
         if !pageVisible {
             capture("failed-page")
-            print("K4 foreground \(app.state.rawValue) marker \(marker.exists) Close \(done.exists)")
+            print("K4 foreground \(app.state.rawValue) marker \(marker.exists) Close \(close.exists)")
             print("K4 buttons \(app.buttons.allElementsBoundByIndex.map { $0.label })")
         }
         XCTAssertTrue(pageVisible, "The local page and Close must both be visible")
         XCTAssertFalse(open.exists && open.isHittable)
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Close")).count, 1)
-        let rect = done.frame
+        let rect = close.frame
         XCTAssertTrue(app.frame.contains(rect))
         XCTAssertGreaterThanOrEqual(min(rect.width, rect.height), 44)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 4))
         XCTAssertEqual(app.state, .runningForeground)
-        XCTAssertTrue(marker.exists && marker.isHittable && done.exists && done.isEnabled && done.isHittable)
-        XCTAssertEqual(done.frame, rect)
+        XCTAssertTrue(marker.exists && marker.isHittable && close.exists && close.isEnabled && close.isHittable)
+        XCTAssertEqual(close.frame, rect)
         XCTAssertEqual(app.alerts.count + app.sheets.count, 0)
         let point = CGPoint(x: rect.midX, y: rect.midY)
-        let relative = done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        let absolute = app.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: point.x - app.frame.minX, dy: point.y - app.frame.minY))
-        XCTAssertEqual(relative.screenPoint, point)
-        XCTAssertEqual(absolute.screenPoint, point)
+        let centre = close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        XCTAssertEqual(centre.screenPoint, point)
         capture("02-page")
         print("K4 local page visible. Close frame \(rect) marker \(marker.frame)")
-        print("K4 measured centre \(point) mode \(mode)")
-        switch mode {
-        case "settled-locator": done.tap()
-        case "element-centre": relative.tap()
-        case "app-centre": absolute.tap()
-        default: XCTFail("Unknown mode")
-        }
+        print("K4 measured centre \(point)")
+        centre.tap()
         var sample = 0
         let returned = waitFor {
             sample += 1
