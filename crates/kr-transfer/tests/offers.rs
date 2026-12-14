@@ -309,15 +309,7 @@ fn an_offered_file_is_staged_confirmed_and_served_in_two_chunks_from_a_row_with_
 
     let resumed = harness
         .service
-        .download_begin(
-            &harness.actor,
-            &DownloadBeginParams {
-                environment_id: harness.environment_id(),
-                resume_transfer_id: Nullable::some(result.transfer_id),
-                source: Nullable::null(),
-                device_id: Nullable::null(),
-            },
-        )
+        .download_begin(&harness.actor, &resume_params(&harness, result.transfer_id))
         .expect("resumes");
     assert!(resumed.resumed);
 
@@ -1228,29 +1220,111 @@ fn a_row_made_while_the_host_cannot_vouch_for_its_boot_ends_by_its_wall_time_alo
     assert!(chunk(&harness, begun.transfer_id, 0).is_err());
 }
 
+fn resume_params(harness: &Harness, transfer_id: TransferId) -> DownloadBeginParams {
+    DownloadBeginParams {
+        environment_id: harness.environment_id(),
+        resume_transfer_id: Nullable::some(transfer_id),
+        source: Nullable::null(),
+        device_id: Nullable::null(),
+    }
+}
+
 #[test]
 fn a_resumed_begin_extends_the_idle_life() {
     let harness = harness_with_a_small_cap();
-    let mut offer = offer_of(&harness, &pattern(1000));
-    let begun = begun(&harness, &mut offer);
+    let bytes = pattern(ONE_MIB + 17);
+    let mut offer = offer_of(&harness, &bytes);
+    let original = begun(&harness, &mut offer);
+    let id = original.transfer_id;
+    assert_eq!(original.expires_at_ms.get(), START_MS + 15 * MINUTE);
+    assert_eq!(chunk(&harness, id, 0).expect("chunk 0"), bytes[..ONE_MIB]);
+    drop(offer.source);
+    offer.tree.close().expect("removes the original file");
+
     harness.clock.advance(14 * MINUTE);
     let resumed = harness
         .service
-        .download_begin(
-            &harness.actor,
-            &DownloadBeginParams {
-                environment_id: harness.environment_id(),
-                resume_transfer_id: Nullable::some(begun.transfer_id),
-                source: Nullable::null(),
-                device_id: Nullable::null(),
-            },
-        )
+        .download_begin(&harness.actor, &resume_params(&harness, id))
         .expect("resumes");
-    assert!(resumed.resumed);
+    let renewed = START_MS + 29 * MINUTE;
     assert_eq!(
-        u64::try_from(facts(&harness, begun.transfer_id).expires_at_ms).expect("positive"),
-        START_MS + 29 * MINUTE
+        resumed,
+        DownloadBeginResult {
+            resumed: true,
+            expires_at_ms: kr_protocol::scalars::TimestampMs::new(renewed),
+            ..original
+        }
     );
+    assert_eq!(
+        u64::try_from(facts(&harness, id).expires_at_ms).expect("positive"),
+        renewed
+    );
+    assert_eq!(payloads_on_disk(&harness), 1);
+    assert_eq!(
+        harness.service.staged_byte_len().expect("sums"),
+        bytes.len() as u64
+    );
+
+    // Minute 16 is past the original deadline. The second chunk still comes from the same copy.
+    harness.clock.advance(2 * MINUTE);
+    assert_eq!(
+        chunk(&harness, resumed.transfer_id, 1).expect("chunk 1 after resume"),
+        bytes[ONE_MIB..]
+    );
+}
+
+#[test]
+fn another_actor_cannot_resume_or_renew_an_offered_copy() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let id = begun(&harness, &mut offer).transfer_id;
+    let wall_end = facts(&harness, id).expires_at_ms;
+    let boot_end = boot_expiry(&harness, id);
+    harness.clock.advance(14 * MINUTE);
+    let other = kr_protocol::ids::ActorId::new("local:someone-else").expect("a valid principal");
+    let refused = harness
+        .service
+        .download_begin(&other, &resume_params(&harness, id));
+    assert!(matches!(
+        refused,
+        Err(TransferError::UnknownTransfer { .. })
+    ));
+    assert_eq!(facts(&harness, id).state, "open");
+    assert_eq!(facts(&harness, id).expires_at_ms, wall_end);
+    assert_eq!(boot_expiry(&harness, id), boot_end);
+    harness.clock.advance(MINUTE);
+    assert_eq!(
+        harness
+            .service
+            .release_ended_offer_snapshots()
+            .expect("sweeps"),
+        1
+    );
+    assert_expired(&harness, id);
+}
+
+#[test]
+fn resuming_a_released_offer_cannot_reopen_or_replace_it() {
+    let harness = harness_with_a_small_cap();
+    let mut offer = offer_of(&harness, &pattern(1000));
+    let id = begun(&harness, &mut offer).transfer_id;
+    harness
+        .service
+        .download_release(&harness.actor, id)
+        .expect("releases")
+        .expect("an offer");
+    let closed = facts(&harness, id);
+    harness.clock.advance(MINUTE);
+    let refused = harness
+        .service
+        .download_begin(&harness.actor, &resume_params(&harness, id));
+    assert!(matches!(refused, Err(TransferError::SourceChanged { .. })));
+    let row = facts(&harness, id);
+    assert_eq!(row.state, "released");
+    assert_eq!(row.expires_at_ms, closed.expires_at_ms);
+    assert_eq!(row.reserved, 0);
+    assert_eq!(payloads_on_disk(&harness), 0);
+    assert_eq!(harness.service.staged_byte_len().expect("sums"), 0);
 }
 
 #[test]
