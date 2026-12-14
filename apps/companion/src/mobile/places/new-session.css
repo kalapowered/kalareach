@@ -147,7 +147,7 @@
 
 /* Leave room for “Starting…” at the largest text size. Use the same gutters before the press. */
 .dialog-footer:has(> .ns-footer) {
-  padding-inline: clamp(8px, 25vw - 1.55rem, 24px);
+  padding-inline: clamp(6px, 25vw - 1.55rem, 24px);
 }
 
 .ns-footer > .btn-large {
