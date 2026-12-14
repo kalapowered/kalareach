@@ -357,20 +357,20 @@ const DEVICE_STEMS: &[&str] = &[
 /// Characters the destination refuses in a name, and the two separators and the colon.
 const REFUSED_MARKS: &[char] = &['/', '\\', ':', '<', '>', '"', '|', '?', '*'];
 
-/// Returns the name a phone is shown, and saves a file under, for the file a program offered.
+/// Generates a filename the phone can display and use when saving an offered file. This does not
+/// open anything and the returned name must never be used to locate the source file.
 ///
-/// The raw name is decoded as text, with each byte that is not text replaced. Control, format,
-/// line and paragraph separator characters, every space that is not the plain space, and the
-/// Unicode default ignorables are dropped. A slash, a backslash, a colon and the marks the
-/// destination refuses (`<`, `>`, `"`, `|`, `?`, `*`) become an underscore. A trailing dot or space
-/// is removed, and a device stem (`aux`, `com1`, `CONIN$`, as Windows reads them, up to the first
-/// dot) gets an underscore before it. A name cut to [`OFFER_NAME_MAX_BYTES`] bytes at a
-/// character boundary keeps an extension of at
-/// most [`OFFER_EXTENSION_MAX_BYTES`] bytes. A name that is empty, only dots or only spaces, or
-/// that still would not pass the destination's own name test, is [`OFFER_NAME_FALLBACK`].
+/// Replaces invalid UTF8 sequences with the Unicode replacement character, remove Unicode default
+/// ignorables, control characters, format characters, line and paragraph separators and space
+/// separators except the plain space, replace slash, backslash, colon and other marks that are not
+/// allowed in filenames (`<`, `>`, `"`, `|`, `?`, `*`) with an underscore, strip trailing dots and
+/// spaces, and prepend a `_` for Windows device stems such as `aux`, `com1` and `CONIN$` on every
+/// platform.
 ///
-/// This function opens nothing, and no source is ever opened by the name it returns: the name is
-/// for the eye and for a new file, never for finding the old one.
+/// If the filename is too long, shorten it at a character boundary to fit [`OFFER_NAME_MAX_BYTES`]
+/// bytes, keeping the extension if it fits [`OFFER_EXTENSION_MAX_BYTES`] bytes (including the `.`).
+/// If the result is empty or otherwise unacceptable to the destination, return the fallback name
+/// [`OFFER_NAME_FALLBACK`].
 #[must_use]
 pub fn cleaned_name(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
