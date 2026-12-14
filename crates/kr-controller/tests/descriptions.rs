@@ -22,10 +22,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use kr_controller::registry::{Registry, WorkerRecord};
 use kr_controller::service::Controller;
 use kr_crypto::keys::DeviceKeys;
-use kr_crypto::store::open_store_in;
 use kr_describe::budget::GIB;
 use kr_describe::processor::{Feature, Features};
 use kr_describe::resource::{HostConditions, PauseReason, PowerSource, ThermalState};
@@ -33,8 +31,6 @@ use kr_describe::testing::{
     CATALOGUE_VARIABLE, Output, SCRIPT_VARIABLE, STARTED_PREFIX, Script, TestAsset, TestCatalogue,
     TestProfile,
 };
-use kr_ipc::endpoint::Listener;
-use kr_ipc::verify::{ControllerIdentity, WorkerIdentity};
 use kr_protocol::attention::{AttentionItem, AttentionReadParams, AttentionReadResult};
 use kr_protocol::describe::{
     DescriptionDownload, DescriptionDownloadAction, DescriptionDownloadParams,
@@ -42,22 +38,17 @@ use kr_protocol::describe::{
     SessionDescribeResult,
 };
 use kr_protocol::envelope::ActionTarget;
-use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::identity::{DesktopBinding, WorkerProfile};
 use kr_protocol::ids::{
-    ActionId, AttachmentId, AuthorityRevision, BuildId, ControllerGeneration, EnvironmentId,
-    RequestId, SessionEpoch, SessionId,
+    ActionId, AttachmentId, AuthorityRevision, EnvironmentId, RequestId, SessionEpoch, SessionId,
 };
 use kr_protocol::method::Method;
 use kr_protocol::privacy::{PrivacyReport, PrivacySetParams};
 use kr_protocol::root::{CwdRevision, PromptGeneration, RootCommandBlockParams};
 use kr_protocol::scalars::{DurationMs, Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::session::{Dimensions, DisplayNumber, SessionState, ShellMode};
-use kr_protocol::worker::WorkerDescriptor;
 use kr_worker::fence::{CommandHook, Effects, Step};
-use kr_worker::runtime::SessionRuntime;
-use kr_worker::service::{ServiceBinding, WorkerService};
-use kr_worker::session::{Session, SessionConfig};
+use kr_worker::session::SessionConfig;
 
 use net_support::Host;
 
@@ -66,10 +57,6 @@ const PATIENCE: Duration = Duration::from_secs(90);
 
 /// The view every worker's one attachment is, which holds the input lease.
 const VIEW: AttachmentId = AttachmentId::new(Uuid::from_bytes([5; 16]));
-
-fn build() -> BuildId {
-    BuildId::new("kr-test/0").expect("a build identifier")
-}
 
 fn now() -> TimestampMs {
     kr_ipc::now_ms()
@@ -93,14 +80,11 @@ async fn until(what: &str, mut holds: impl FnMut() -> bool) {
 
 /// A worker for one session, in this process, on an environment tree a daemon of it serves.
 struct Worker {
-    runtime: Arc<SessionRuntime>,
+    owned: net_support::worker::Worker,
     session_id: SessionId,
     epoch: u64,
     sequence: u64,
     _view: kr_worker::output::OutputStream,
-    _service: Arc<WorkerService>,
-    _serving: kr_ipc::testing::Serving,
-    _closing: kr_worker::testing::ClosedOnDrop,
 }
 
 impl Worker {
@@ -110,31 +94,8 @@ impl Worker {
     async fn start(tree: &kr_ipc::testing::TempHost, display: u64) -> Self {
         let environment = tree.environment();
         let environment_id = tree.environment_id();
-        let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
-        let controller_key = {
-            let store = open_store_in(&environment.secrets_dir()).expect("a secret store");
-            *ControllerIdentity::open(store.store.as_ref(), environment_id, false)
-                .expect("the daemon's identity")
-                .public_key()
-        };
         let session_id = SessionId::new(kr_ipc::new_uuid());
         let display_number = DisplayNumber::new(display);
-        let process =
-            kr_ipc::identity::current_process_start_identity().expect("a process identity");
-        let identity = Arc::new(
-            WorkerIdentity::generate(
-                session_id,
-                SessionEpoch::V1,
-                boot.clone(),
-                process.clone(),
-                PROTOCOL_VERSION,
-            )
-            .expect("a session key"),
-        );
-        let journal_path = environment.journal_database(session_id);
-        if let Some(parent) = journal_path.parent() {
-            std::fs::create_dir_all(parent).expect("the journal directory");
-        }
         let config = SessionConfig {
             session_id,
             session_epoch: SessionEpoch::V1,
@@ -145,7 +106,7 @@ impl Worker {
             worker_profile: WorkerProfile::HeadlessUser,
             desktop: DesktopBinding::none(),
             dimensions: Dimensions::new(80, 24),
-            journal_path: Some(journal_path.clone()),
+            journal_path: Some(environment.journal_database(session_id)),
             spool_directory: Some(environment.session_spool(session_id)),
             worker_endpoint: None,
             send_queue_bytes: 1024 * 1024,
@@ -153,104 +114,48 @@ impl Worker {
             time: kr_worker::action::time::TimeSources::system(),
             launch_profile: kr_protocol::session::LaunchProfile::default(),
         };
-        let mut session = Session::open(config).expect("opens the session");
-        session.launch().expect("launches the shell");
-        let mut requested = kr_protocol::scalars::CanonicalSet::new();
-        for capability in [
-            kr_protocol::attachment::AttachmentCapability::ObserveTerminal,
-            kr_protocol::attachment::AttachmentCapability::Input,
-            kr_protocol::attachment::AttachmentCapability::Geometry,
-        ] {
-            requested.insert(capability);
-        }
-        let params = kr_protocol::attachment::SessionAttachParams {
-            session_id,
-            mode: kr_protocol::attachment::AttachMode::Terminal,
-            claim_geometry: false,
-            dimensions: Nullable::some(Dimensions::new(80, 24)),
-            terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
-            requested: requested.clone(),
-        };
-        session.attach(&params, requested, VIEW).expect("attaches");
-        let view = session.subscribe(VIEW).expect("subscribes");
-        session
-            .acquire_input(
-                VIEW,
-                kr_protocol::ids::ConnectionId::new(kr_ipc::new_uuid()),
-                None,
-            )
-            .expect("takes the lease");
-        let epoch = session.lease().epoch.get();
-        let runtime = Arc::new(
-            SessionRuntime::start(session, Arc::new(kr_ipc::clock::SystemSharedClock))
-                .expect("starts the runtime"),
-        );
-        let endpoint = environment
-            .worker_endpoint(display_number)
-            .expect("an endpoint");
-        let listener = Listener::bind(&endpoint).expect("binds the endpoint");
-        let public_key = *identity.public_key();
-        let service = Arc::new(
-            WorkerService::new(
-                Arc::clone(&runtime),
-                identity,
-                endpoint.clone(),
-                ServiceBinding {
-                    environment_id,
-                    boot_identity: boot.clone(),
-                    controller_public_key: controller_key,
-                    controller_generation: ControllerGeneration::new(1),
-                    journal_path: Some(journal_path),
-                    build_id: build(),
-                },
-            )
-            .expect("a worker service"),
-        );
-        let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
-        let mut registry =
-            Registry::open(environment.registry_database(), environment_id).expect("the registry");
-        registry
-            .adopt_worker(
-                &WorkerRecord {
+        let (owned, (epoch, view)) = net_support::worker::Worker::start_configured(
+            tree,
+            config,
+            None,
+            Arc::new(kr_ipc::clock::SystemSharedClock),
+            move |session| {
+                let mut requested = kr_protocol::scalars::CanonicalSet::new();
+                for capability in [
+                    kr_protocol::attachment::AttachmentCapability::ObserveTerminal,
+                    kr_protocol::attachment::AttachmentCapability::Input,
+                    kr_protocol::attachment::AttachmentCapability::Geometry,
+                ] {
+                    requested.insert(capability);
+                }
+                let params = kr_protocol::attachment::SessionAttachParams {
                     session_id,
-                    display_number,
-                    public_key,
-                    process_identity: process.clone(),
-                    endpoint: endpoint.as_text(),
-                    profile: WorkerProfile::HeadlessUser,
-                    state: SessionState::Live,
-                    acknowledged_revision: AuthorityRevision::new(0),
-                },
-                Some(&DesktopBinding::none()),
-            )
-            .expect("the worker is recorded");
-        drop(registry);
-        kr_ipc::descriptor::publish(
-            &environment,
-            &WorkerDescriptor {
-                session_id,
-                session_epoch: SessionEpoch::V1,
-                environment_id,
-                display_number,
-                boot_identity: boot,
-                process_start_identity: process,
-                protocol_version: PROTOCOL_VERSION,
-                endpoint: endpoint.as_text(),
-                worker_public_key: public_key,
-                worker_profile: WorkerProfile::HeadlessUser,
-                published_at_ms: now(),
+                    mode: kr_protocol::attachment::AttachMode::Terminal,
+                    claim_geometry: false,
+                    dimensions: Nullable::some(Dimensions::new(80, 24)),
+                    terminal_profile_id: Nullable::some("xterm-256color".to_owned()),
+                    requested: requested.clone(),
+                };
+                session.attach(&params, requested, VIEW).expect("attaches");
+                let view = session.subscribe(VIEW).expect("subscribes");
+                session
+                    .acquire_input(
+                        VIEW,
+                        kr_protocol::ids::ConnectionId::new(kr_ipc::new_uuid()),
+                        None,
+                    )
+                    .expect("takes the lease");
+                let epoch = session.lease().epoch.get();
+                (epoch, view)
             },
         )
-        .expect("the worker's descriptor is published");
+        .await;
         Self {
-            _closing: kr_worker::testing::ClosedOnDrop::of(&runtime),
-            runtime,
+            owned,
             session_id,
             epoch,
             sequence: 0,
             _view: view,
-            _service: service,
-            _serving: serving,
         }
     }
 
@@ -275,7 +180,7 @@ impl Worker {
             cwd: cwd.to_owned(),
             cwd_revision: CwdRevision::new(0),
         };
-        let _ = self.runtime.session().apply_fence_effects(Effects {
+        let _ = self.owned.runtime().session().apply_fence_effects(Effects {
             steps: vec![Step::CommandHook(
                 RequestId::new(1),
                 Box::new(CommandHook::Resolve(invocation)),
@@ -302,7 +207,7 @@ impl Worker {
             cwd: cwd.to_owned(),
             cwd_revision: CwdRevision::new(0),
         };
-        let _ = self.runtime.session().apply_fence_effects(Effects {
+        let _ = self.owned.runtime().session().apply_fence_effects(Effects {
             steps: vec![Step::CommandHook(
                 RequestId::new(1),
                 Box::new(CommandHook::Block(Box::new(block))),
@@ -316,7 +221,8 @@ impl Worker {
     /// a line a person types after the turn-off is.
     async fn until_the_clock_passes_the_turn_off(&self) {
         let moment = self
-            .runtime
+            .owned
+            .runtime()
             .session()
             .command_records_resumed_at()
             .expect("the session noted the moment it resumed keeping command records");
@@ -325,7 +231,8 @@ impl Worker {
 
     /// Types into the terminal as the view holding the lease does.
     fn type_in(&mut self, bytes: &[u8]) {
-        self.runtime
+        self.owned
+            .runtime()
             .session()
             .write_input(
                 VIEW,
@@ -337,7 +244,7 @@ impl Worker {
             )
             .expect("the input is accepted");
         self.sequence += 1;
-        self.runtime.flush_input();
+        self.owned.runtime().flush_input();
     }
 
     /// Waits until the session's retained output carries `marker` `count` times: the terminal's
@@ -350,7 +257,8 @@ impl Worker {
             let mut cursor = 0_u64;
             loop {
                 let page = self
-                    .runtime
+                    .owned
+                    .runtime()
                     .session()
                     .history_page(cursor, 1024 * 1024)
                     .expect("reads the retained output");
@@ -1359,7 +1267,8 @@ impl Environment {
     }
 
     async fn stop(self) {
-        self.host.stop().await;
+        let workers = self.workers.into_iter().map(|worker| worker.owned);
+        net_support::worker::stop_with_workers(self.host, workers).await;
     }
 }
 
@@ -1416,7 +1325,7 @@ async fn a_directory_change_publishes_a_title_and_input_makes_no_page_and_no_job
     environment.workers[0].type_in(b"echo hello\n");
     environment.workers[0].type_in(b"\x1b[200~pasted\x1b[201~");
     {
-        let mut session = environment.workers[0].runtime.session();
+        let mut session = environment.workers[0].owned.runtime().session();
         session.configure(VIEW, true).expect("claims the geometry");
         let epoch = session.geometry().epoch.get();
         session
@@ -1481,7 +1390,7 @@ async fn with_a_job_stopped_in_the_process_input_queries_and_resize_still_answer
     .await;
     environment.workers[0].type_in(b"echo still typing\n");
     {
-        let mut session = environment.workers[0].runtime.session();
+        let mut session = environment.workers[0].owned.runtime().session();
         session.configure(VIEW, true).expect("claims the geometry");
         let epoch = session.geometry().epoch.get();
         session
