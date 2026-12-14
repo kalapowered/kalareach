@@ -94,7 +94,7 @@ struct Held {
 #[derive(Debug, Default)]
 struct Requested {
     number: u64,
-    /// A restore cannot start ahead of a return the page has already submitted.
+    /// A restore cannot start or settle ahead of a return the page has already submitted.
     live: u64,
     end: Option<view::Cause>,
     changed: Arc<tokio::sync::Notify>,
@@ -196,21 +196,24 @@ impl Held {
     }
 
     fn send(&self, command: view::Command) -> bool {
-        let wake = {
+        let (wake, sent) = {
             let mut request = self.requested();
             let number = request.number;
             let prior = request.latest;
             if !request.admit(&command) {
                 return false;
             }
-            (prior != request.latest || number != request.number || request.end.is_some())
-                .then(|| Arc::clone(&request.changed))
+            let wake =
+                (prior != request.latest || number != request.number || request.end.is_some())
+                    .then(|| Arc::clone(&request.changed));
+            // The actor must find the command in its queue as soon as it sees the mark.
+            (wake, self.commands.send(command))
         };
         // A change of control must also wake a blocked guarded write.
         if let Some(changed) = wake {
             changed.notify_one();
         }
-        self.commands.send(command).is_ok()
+        sent.is_ok()
     }
 }
 

@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use kr_client::error::HostWord;
-use kr_client::projection::{Applied, Projection, decode, is_projection_event};
+use kr_client::projection::{Applied, Projection, Screen, decode, is_projection_event};
 use kr_client::shown::Shown;
 use kr_keys::{KeyEventKind, Modifiers};
 use kr_protocol::attachment::{
@@ -897,7 +897,8 @@ impl View {
                 self.control_changed();
                 continue;
             }
-            // Respect a close or replacement already admitted by the page.
+            // Process commands in order through the first Live that supersedes the
+            // saved position. Its receipt or the last snapshot page may already be ready.
             if self.control_queued() {
                 inbox.frame_first = false;
             }
@@ -1206,13 +1207,37 @@ impl View {
         None
     }
 
-    /// A control command can arrive while the writer waits for room.
+    /// A control change or a return that still needs the saved column takes priority.
     fn control_queued(&self) -> bool {
         let request = self
             .control
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        request.end.is_some() || request.number > self.lease.requested()
+        request.end.is_some()
+            || request.number > self.lease.requested()
+            || (self.window.has_restore_anchor() && request.live > self.window.taken())
+    }
+
+    /// A Live can arrive while the reader selects a frame. Check admission again
+    /// at the decision that can discard the anchor. No write or publication runs
+    /// with the lock held.
+    fn decide_window<T>(
+        &mut self,
+        decide: impl FnOnce(&mut WindowReports, Option<&Screen>) -> Option<T>,
+    ) -> Option<T> {
+        let _admission = if self.window.has_restore_anchor() {
+            let request = self
+                .control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if request.live > self.window.taken() {
+                return None;
+            }
+            Some(request)
+        } else {
+            None
+        };
+        decide(&mut self.window, self.projection.screen())
     }
 
     /// Start one report. While it owns the writer, consume all replies in
@@ -1411,11 +1436,10 @@ impl View {
             {
                 break;
             }
-            let Some(sending) = self.window.next(self.projection.screen()) else {
+            let Some(sending) = self.decide_window(WindowReports::next) else {
                 break;
             };
-            // The final snapshot page can arrive between a pan and an already
-            // admitted Live. Let Live choose the position and the saved column.
+            // A return admitted after selection can still withdraw an unsent restore.
             if self.window.restore_in_flight()
                 && self
                     .control
@@ -1652,8 +1676,10 @@ impl View {
     /// Reads how the restore ended, if it has: the note it leaves goes with the screen, which the
     /// caller then tells. Says whether it ended.
     fn weigh(&mut self) -> bool {
-        self.window.resolve(self.projection.screen());
-        let Some(resolution) = self.window.take_resolution() else {
+        let Some(resolution) = self.decide_window(|window, screen| {
+            window.resolve(screen);
+            window.take_resolution()
+        }) else {
             return false;
         };
         self.note = resolution.note.map(|note| (note, self.window.taken()));

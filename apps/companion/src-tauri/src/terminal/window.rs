@@ -485,6 +485,18 @@ impl WindowReports {
         !matches!(self.restore, Restore::Done) || self.resolution.is_some()
     }
 
+    /// A return can still use the saved column until the first Live takes the anchor.
+    /// Further Live commands have no priority over incoming frames.
+    pub(super) const fn has_restore_anchor(&self) -> bool {
+        matches!(
+            self.restore,
+            Restore::Queued(_)
+                | Restore::Sent { .. }
+                | Restore::Unknown { .. }
+                | Restore::Answered { .. }
+        )
+    }
+
     /// Whether the report in flight is the restore's, so that an answer that cannot be read is not
     /// taken for a refusal.
     #[must_use]
