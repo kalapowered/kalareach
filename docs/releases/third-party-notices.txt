@@ -12867,7 +12867,7 @@ Licence: MIT (MIT License)
 
 Used by:
 
-  - noq 1.4.0 | programs |
+  - noq 1.4.0 | programs |  | source https://github.com/kalapowered/noq?rev=115e7d28ece889f3de97e98f7cb54d8bf8c82efd#115e7d28ece889f3de97e98f7cb54d8bf8c82efd
   - noq-proto 1.4.0 | programs |  | source https://github.com/kalapowered/noq?rev=d8d5e9153f22f521bc5768c83fc4a50963d02bf3#d8d5e9153f22f521bc5768c83fc4a50963d02bf3
   - noq-udp 1.5.0 | programs |  | source https://github.com/n0-computer/noq?rev=04807b674cff617cbac323256416dc4779ccf7c2#04807b674cff617cbac323256416dc4779ccf7c2
 

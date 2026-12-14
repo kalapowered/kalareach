@@ -6338,8 +6338,7 @@ checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 [[package]]
 name = "noq"
 version = "1.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6249a065adc1edbc1704a95436f38dd60476064dbc3b7c47cf279e02d1590eb5"
+source = "git+https://github.com/kalapowered/noq?rev=115e7d28ece889f3de97e98f7cb54d8bf8c82efd#115e7d28ece889f3de97e98f7cb54d8bf8c82efd"
 dependencies = [
  "bytes",
  "cfg_aliases 0.2.2",
