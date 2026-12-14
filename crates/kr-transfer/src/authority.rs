@@ -3055,6 +3055,12 @@ fn open_object_as(
     open_object_as_noting(parent, component, reported, options).map_err(|(escape, _)| escape)
 }
 
+#[cfg(all(test, unix))]
+std::thread_local! {
+    /// Whether this thread tried to open a leaf since the test last cleared the flag.
+    pub(crate) static LEAF_OPEN_ATTEMPTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Opens one object as [`open_object_as`] does, and says which kind of failure the platform
 /// reported where the refusal came from the open itself.
 fn open_object_as_noting(
@@ -3063,6 +3069,8 @@ fn open_object_as_noting(
     reported: &str,
     options: &OpenOptions,
 ) -> Result<File, Noted> {
+    #[cfg(all(test, unix))]
+    LEAF_OPEN_ATTEMPTED.set(true);
     let opened = parent.open_with(component, options).map_err(|error| {
         (
             named(classify_file(parent, component, &error), reported),

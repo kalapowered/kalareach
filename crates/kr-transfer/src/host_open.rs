@@ -589,30 +589,25 @@ mod tests {
         );
     }
 
-    // A device that is named directly is refused by the look at its name, before any open of it.
-    // The case needs a device node that this account may not read: an open of it would fail for
-    // permission, so the answer 'device' can only come from the look. It finds one by asking the
-    // system about access, which opens nothing, and stands down when /dev holds none.
+    // Call the job's synchronous open on this thread so the flag sees only this test's opens.
+    // The handle check alone would also refuse /dev/null, but only after the open.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn a_device_that_is_named_directly_is_refused_before_it_is_opened() {
-        use std::os::unix::fs::FileTypeExt as _;
+    #[test]
+    fn a_device_that_is_named_directly_is_refused_before_it_is_opened() {
+        use crate::authority::LEAF_OPEN_ATTEMPTED;
 
-        let unreadable = std::fs::read_dir("/dev")
-            .expect("the device folder")
-            .take(5_000)
-            .filter_map(Result::ok)
-            .find(|entry| {
-                entry
-                    .file_type()
-                    .is_ok_and(|kind| kind.is_char_device() || kind.is_block_device())
-                    && rustix::fs::access(entry.path(), rustix::fs::Access::READ_OK).is_err()
-            });
-        let Some(node) = unreadable else {
-            eprintln!("skipped: /dev holds no device node that this account may not read");
-            return;
-        };
-        assert_eq!(refused(&node.path()).await, Some(OpenRefusal::Device));
+        let (_held, base) = folder();
+        let file = base.join("file.txt");
+        std::fs::write(&file, b"x").expect("a file");
+        LEAF_OPEN_ATTEMPTED.set(false);
+        open_host_path(environment(), text(&file)).expect("a regular file opens");
+        assert!(LEAF_OPEN_ATTEMPTED.replace(false));
+
+        assert!(matches!(
+            open_host_path(environment(), "/dev/null"),
+            Err(OpenRefusal::Device)
+        ));
+        assert!(!LEAF_OPEN_ATTEMPTED.get(), "attempted to open a device");
     }
 
     #[cfg(unix)]
