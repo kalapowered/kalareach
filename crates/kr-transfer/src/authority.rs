@@ -3275,8 +3275,8 @@ pub(crate) fn refuse_device_by_name(directory: &Dir, name: &str) -> Result<(), O
 /// a regular file. On Unix the directory is asked about the name without following it, which is
 /// one look at the name (`fstatat` with no follow) and opens nothing that could wait. Whichever
 /// the name holds by the time it is asked, the open failed: this chooses the words, never the
-/// outcome. Windows has no such look: the library's metadata look there opens a handle to the
-/// name's attributes, which can wait as an open does, so the refusal stays as the open gave it.
+/// outcome. On Windows, `classify_file` can ask the parent whether the name refers to a
+/// directory after an open fails. This helper makes no further query there.
 #[cfg(unix)]
 fn refusal_after_failed_open(directory: &Dir, name: &str, refusal: OpenRefusal) -> OpenRefusal {
     if refusal != OpenRefusal::Failed {
@@ -3292,7 +3292,7 @@ fn refusal_after_failed_open(directory: &Dir, name: &str, refusal: OpenRefusal) 
     refusal_for_kind(&kind)
 }
 
-/// Leaves the refusal as the open gave it: see the Unix form of this function for why.
+/// Keeps the result of the earlier classification.
 #[cfg(not(unix))]
 const fn refusal_after_failed_open(
     _directory: &Dir,

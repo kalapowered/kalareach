@@ -94,10 +94,11 @@ impl TransferService {
         }
     }
 
-    /// Reads one chunk of an open snapshot, rechecking read authority first.
+    /// Reads one chunk of an open snapshot.
     ///
-    /// Read authority is checked on every request, not once at the start: a revoked scope stops
-    /// further bytes, and an attachment whose retention ended stops them too.
+    /// Each request checks the actor, environment, state and expiry. Scoped downloads also
+    /// check the scope, and attachments check retention. An offer serves the staged copy
+    /// without reopening the source or checking a scope.
     ///
     /// # Errors
     ///
@@ -254,7 +255,7 @@ impl TransferService {
         })
     }
 
-    /// Returns an open snapshot whose read authority still reaches its source.
+    /// Returns a live snapshot for this actor after the checks for its source type.
     ///
     /// A snapshot of an offered file is read on both clocks and its idle life is left as it was: a
     /// request that may still fail does not lengthen it ([`Self::renew_offer_row`] does, for a
@@ -1247,7 +1248,7 @@ impl TransferService {
     /// close that is conditional on the end, so that a chunk that extended a life wins, and tries
     /// again the removal of every payload that an earlier release could not remove.
     ///
-    /// Returns how many snapshots it released. The host calls it each minute.
+    /// Returns the number of snapshots released. This release schedules no periodic offer sweep.
     ///
     /// # Errors
     ///

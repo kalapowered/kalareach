@@ -3984,9 +3984,8 @@ impl TransferService {
         // for those bytes. An abandoned reservation is resolved at the next start, by recovery,
         // where nothing is in flight.
         //
-        // A snapshot of an offered file is not this sweep's: its life is on two clocks, and the pass
-        // that the host runs each minute ([`TransferService::release_ended_offer_snapshots`])
-        // releases it, with a close that a chunk's renewal can win.
+        // Offer snapshots have a separate expiry check in `release_ended_offer_snapshots`.
+        // This sweep skips them. The host does not schedule that check in this release.
         let mut snapshots = self.locked()?.snapshots_in(SnapshotState::Open)?;
         let due = due_at();
         snapshots.retain(|candidate| {

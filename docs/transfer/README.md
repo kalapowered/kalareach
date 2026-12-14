@@ -1073,8 +1073,9 @@ The phone's picker hands the application at most 64 MiB (`MAX_HANDED_BYTES`), wh
 
 ## Offering a file to a phone
 
-A program in a session can offer the owner's phone one file of the computer. Two methods carry the
-phone's half of it:
+In the current release, `kr open` accepts only links. The worker refuses file items, and the
+controller refuses both methods below. The following table describes the protocol to be used in a
+future release.
 
 | Method | Effect | What it does |
 | --- | --- | --- |
@@ -1088,6 +1089,19 @@ folder or a scope: a request that carries one is refused when its parameters are
 The chunks travel on the download stream kind. The host lists that kind in `transfer.streams` only to
 a connection that selected the file capability, so a phone that did not select it reads the list it
 always did.
+
+The service copies no more than the number of bytes it reserved for the file. The copy expires
+after 15 minutes of inactivity and remains valid for at most two hours. However, each time a chunk
+of the file is successfully read, or a download is resumed from an earlier point, the service
+resets the idle timer to 15 minutes, but only if the host can verify that the copy belongs to the
+current boot. Otherwise, the service uses the existing wall clock deadline. If the copy was
+created without a boot ID, it expires after 15 minutes, regardless of whether the download
+continues.
+
+The JSON schema validates that the number of characters in the paths and the file name does not
+exceed the limit. However, the decoder counts the number of bytes in the UTF-8 encoded string.
+Therefore, a file name with multibyte characters can pass the schema check and still exceed the
+byte limit.
 
 ## Attachments, drafts and insertion
 

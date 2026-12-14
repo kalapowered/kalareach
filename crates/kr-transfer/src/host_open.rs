@@ -1,12 +1,8 @@
 //! The one open of a host path for an offer: a regular file, with its facts, within a deadline.
 //!
-//! A file of the computer is offered to the owner's phone by the path the owner's command named.
-//! The worker and the controller each open that path, so both call [`open_host_file`] and nothing
-//! else: the same descent from the root with no link followed, the same refusals, and the same
-//! facts, read once from the handle that was opened. The facts are the file's identity, its size
-//! and its modification time. A caller reads no metadata after the open, because that read can
-//! wait on the file system as the open can. (On Windows the refusal of a reparse point reads the
-//! attributes of the same handle once more; that is the handle again, never the path.)
+//! Neither the worker nor the controller calls [`open_host_file`] in this release.
+//! The helper follows no links and reads the identity, size and modification time from
+//! the handle it opens. On Windows it also checks that handle for a reparse point.
 //!
 //! An open of a path can wait for as long as a mount takes to answer. This module runs it as a job
 //! of its own on a thread of its own, so no lock and no runtime thread of the caller is held while

@@ -355,9 +355,9 @@ impl SnapshotRow {
         }
     }
 
-    /// Returns the life this row has at `now` after a begin or a served chunk, or `None` for a row
-    /// that is never renewed: one that belongs to no offer, and one of another boot. The idle life
-    /// restarts at fifteen minutes on each clock and never passes the ceiling that the begin set.
+    /// A resumed begin or served chunk resets both idle deadlines to fifteen minutes
+    /// from now, up to the original ceilings. Only offers with matching boot identifiers
+    /// can renew. If either identifier is missing or they differ, the wall deadline stands.
     #[must_use]
     pub fn renewed_life(&self, now: &Reading) -> Option<RenewedLife> {
         let offer = self.offer.as_ref()?;
