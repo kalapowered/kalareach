@@ -22,6 +22,13 @@ describe('what a refused press says', () => {
     }
   })
 
+  it('describes the failed launch even if the view took control again before the answer', () => {
+    expect(pressRefusal('LEASE_LOST', 'ignored', false)).toBe(
+      'Launch failed. This command could not use the terminal. Nothing was typed.'
+    )
+    expect(pressRefusal('LEASE_LOST', 'ignored', true)).toContain('could not confirm whether the launch was installed')
+  })
+
   it('says the PowerShell words only for the refusal that a missing line shares with a moved prompt', () => {
     expect(pressRefusal('EDITOR_BUSY', 'ignored', false, 'powershell')).toBe(
       'The terminal was busy, so the launch was not installed. Nothing was typed.'

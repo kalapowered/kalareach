@@ -16,6 +16,7 @@ import { SETTLE_MS } from '../src/mobile/session/settle'
 import { listed } from '../test/fixtures/png'
 import { askForConfirmation, expectNoticeRoom } from './notice-room'
 import { screenshotPath } from './evidence'
+import { keyboard } from './keyboard'
 import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
 
 const PHONES = [
@@ -932,13 +933,23 @@ for (const result of ['lost', 'busy', 'reacquired'] as const) {
       await expect(toggle).toBeChecked()
       await field.focus()
     }
+    await keyboard(page, 260)
+    await expect(field).toBeFocused()
     // Only loss of the current take sends a control change alongside the launch refusal.
     if (result === 'lost') await page.evaluate(() => window.krTestHost?.terminalViews[0]?.loseControl())
     await held.evaluate((gate) => { gate.release() })
-    const words = result === 'busy'
-      ? 'The terminal was busy, so the launch was not installed. Nothing was typed.'
-      : 'This view does not hold the terminal any more. Nothing was typed.'
-    await expect(page.locator('.toast:not([data-leaving]) .toast-text')).toContainText(words)
+    const toast = page.locator('.toast:not([data-leaving]) .toast-text')
+    if (result === 'busy') {
+      await expect(toast).toHaveText('The terminal was busy, so the launch was not installed. Nothing was typed.')
+    } else {
+      const words = 'Launch failed. This command could not use the terminal. Nothing was typed.'
+      await expect(toast.locator('.spoken-form')).toHaveText(words)
+      await expect(toast.locator('[aria-hidden="true"]')).toHaveText('Launch failed. Nothing was typed.')
+      await expect(page.locator('[data-announcements][aria-live="polite"] p', { hasText: words })).toHaveCount(1)
+      await expect.poll(() => toast.evaluate(node =>
+        node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1
+      )).toBe(true)
+    }
     await expect(toggle).not.toHaveAttribute('aria-busy', 'true')
     const control = () => page.evaluate(() => window.krTestHost?.terminalViews[0]?.control)
     if (result === 'lost') {

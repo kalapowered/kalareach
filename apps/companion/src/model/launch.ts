@@ -143,7 +143,7 @@ export function pressRefusal(
     case 'EDITOR_BUSY':
       return 'The terminal was busy, so the launch was not installed. Nothing was typed.'
     case 'LEASE_LOST':
-      return 'This view does not hold the terminal any more. Nothing was typed.'
+      return 'Launch failed. This command could not use the terminal. Nothing was typed.'
     default:
       return words
   }

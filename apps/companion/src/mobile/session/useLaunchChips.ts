@@ -150,7 +150,9 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
             code: code ?? 'REQUEST_FAILED',
             retry: failureRetry(failure)
           })
-          say(pressRefusal(code, failureWords(failure), unknown, drawn.shell), 'danger')
+          const words = pressRefusal(code, failureWords(failure), unknown, drawn.shell)
+          if (code === 'LEASE_LOST' && !unknown) say('Launch failed. Nothing was typed.', 'danger', undefined, words)
+          else say(words, 'danger')
           finish()
         })
       return true
