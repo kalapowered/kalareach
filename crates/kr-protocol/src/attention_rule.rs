@@ -321,9 +321,9 @@ impl Rule {
 /// How many times a waiting agent is announced again after its first announcement.
 pub const AGENT_WAITING_REPEATS: u64 = 2;
 
-/// How many entries of the quiet item rule a host's inbox holds at once. An item over the cap
-/// gets no entry: the item itself still ends by its own clock, and its address is never read by a
-/// phone that was not shown it.
+/// How many live quiet items a host's inbox can show at once. A reader with permission to
+/// read items can still get a pending item and its address from the session, even if the inbox
+/// is full. The worker enforces the item's expiry.
 pub const QUIET_ITEM_ENTRY_CAP: usize = 10;
 
 #[cfg(test)]
