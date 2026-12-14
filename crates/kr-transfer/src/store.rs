@@ -35,7 +35,7 @@ use kr_protocol::transfer::{
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::authority::ObjectIdentity;
-use crate::clock::Reading;
+use crate::clock::{Clock, Reading};
 use crate::error::{Result, TransferError};
 use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};
 use crate::prompt_markers::{MarkerRead, PromptMarkers};
@@ -426,8 +426,8 @@ pub enum Renewal {
     Missing,
     /// The snapshot is not open.
     NotOpen(SnapshotRow),
-    /// The snapshot is open and its life has ended on one of its clocks.
-    Ended(SnapshotRow),
+    /// The snapshot is open but expired. Keep the reading for the conditional close.
+    Ended(SnapshotRow, Reading),
     /// The snapshot is open and live. Its idle life is renewed where it renews when the answer is
     /// that of [`Store::renew_offer_snapshot`], and is the one it had when the answer is that of
     /// [`Store::read_offer_snapshot`].
@@ -669,16 +669,13 @@ impl Store {
             return Ok(Renewal::NotOpen(row));
         }
         if row.life_ended(now) {
-            return Ok(Renewal::Ended(row));
+            return Ok(Renewal::Ended(row, *now));
         }
         Ok(Renewal::Live(row))
     }
 
-    /// Reads an offered file's snapshot at `now`, on both clocks, and renews its idle life in the
-    /// same transaction where it renews: a row that has not ended gets fifteen minutes more on
-    /// each clock and never passes its ceiling, and a row of another boot is read and not renewed.
-    /// The state and the life are tested again here, so a row that an end or the clock closed since
-    /// an earlier read is not renewed.
+    /// Checks both clocks and renews a live offer in one transaction. A renewal moves
+    /// each idle deadline up to its ceiling. A row from another boot keeps its wall deadline.
     ///
     /// # Errors
     ///
@@ -686,7 +683,7 @@ impl Store {
     pub fn renew_offer_snapshot(
         &mut self,
         transfer_id: TransferId,
-        now: &Reading,
+        clock: &dyn Clock,
     ) -> Result<Renewal> {
         let transaction = self.begin()?;
         let Some(mut row) = snapshot_in(&transaction, transfer_id)? else {
@@ -695,10 +692,12 @@ impl Store {
         if row.state != SnapshotState::Open {
             return Ok(Renewal::NotOpen(row));
         }
-        if row.life_ended(now) {
-            return Ok(Renewal::Ended(row));
+        // The payload read and the wait for the write transaction both count.
+        let now = clock.reading();
+        if row.life_ended(&now) {
+            return Ok(Renewal::Ended(row, now));
         }
-        if let Some(life) = row.renewed_life(now) {
+        if let Some(life) = row.renewed_life(&now) {
             write_life(&transaction, transfer_id, life)?;
             transaction.commit().map_err(TransferError::store)?;
             row.expires_at_ms = life.expires_at_ms;
@@ -7306,7 +7305,7 @@ mod a_previous_holder_that_is_letting_go {
 #[cfg(test)]
 mod offer_rows {
     use super::*;
-    use crate::clock::BootReading;
+    use crate::clock::{BootReading, ManualClock};
 
     const MINUTE: u64 = 60_000;
     const BEGUN_AT: u64 = 1_000_000;
@@ -7345,6 +7344,13 @@ mod offer_rows {
     /// The reading `minutes` after the begin, on both clocks, in the same boot.
     fn after(minutes: u64) -> Reading {
         reading(BEGUN_AT + minutes * MINUTE, 1, 500 + minutes * MINUTE)
+    }
+
+    fn clock_after(minutes: u64) -> ManualClock {
+        let clock = ManualClock::new(BEGUN_AT);
+        clock.set_boot(1, 500);
+        clock.advance(minutes * MINUTE);
+        clock
     }
 
     fn a_row(byte: u8, offer_byte: u8, byte_len: u64, at: &Reading) -> SnapshotRow {
@@ -7858,7 +7864,7 @@ mod offer_rows {
         let reason = Some("this snapshot outlived its expiry");
         assert!(matches!(
             store
-                .renew_offer_snapshot(transfer(1), &after(14))
+                .renew_offer_snapshot(transfer(1), &clock_after(14))
                 .expect("reads"),
             Renewal::Live(_)
         ));
@@ -7875,7 +7881,7 @@ mod offer_rows {
         );
         assert!(matches!(
             store
-                .renew_offer_snapshot(transfer(1), &after(31))
+                .renew_offer_snapshot(transfer(1), &clock_after(31))
                 .expect("reads"),
             Renewal::NotOpen(_)
         ));
@@ -7887,13 +7893,13 @@ mod offer_rows {
         an_open_row(&mut store, 1, 1, 10);
         assert!(matches!(
             store
-                .renew_offer_snapshot(transfer(1), &after(16))
+                .renew_offer_snapshot(transfer(1), &clock_after(16))
                 .expect("reads"),
-            Renewal::Ended(_)
+            Renewal::Ended(_, at) if at == after(16)
         ));
         assert!(matches!(
             store
-                .renew_offer_snapshot(transfer(9), &after(1))
+                .renew_offer_snapshot(transfer(9), &clock_after(1))
                 .expect("reads"),
             Renewal::Missing
         ));

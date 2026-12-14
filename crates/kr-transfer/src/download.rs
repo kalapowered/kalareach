@@ -142,9 +142,10 @@ impl TransferService {
             // Only a chunk that was read and matches its digest gives an offered file's snapshot
             // more life, and the row's state and life are tested again: an end that came while the
             // chunk was read wins, and no byte is delivered.
+            drop(file);
             #[cfg(feature = "testing")]
             self.hold(OfferPoint::ChunkRead);
-            self.renew_offer_row(params.transfer_id, &reading)?;
+            self.renew_offer_row(params.transfer_id)?;
         }
         Ok(DownloadChunkResult {
             transfer_id: row.transfer_id,
@@ -242,7 +243,7 @@ impl TransferService {
         let mut row = self.open_snapshot(actor, transfer_id, &reading)?;
         if row.offer.is_some() {
             // A resumed begin is the one request other than a chunk that renews the idle life.
-            row = self.renew_offer_row(transfer_id, &reading)?;
+            row = self.renew_offer_row(transfer_id)?;
         }
         Ok(DownloadBeginResult {
             transfer_id: row.transfer_id,
@@ -277,7 +278,7 @@ impl TransferService {
         self.check_environment(row.environment_id)?;
         if row.offer.is_some() {
             let read = self.locked()?.read_offer_snapshot(transfer_id, reading)?;
-            return self.live_offer_row(read, transfer_id, reading);
+            return self.live_offer_row(read, transfer_id);
         }
         match row.state {
             SnapshotState::Open => {}
@@ -1309,23 +1310,21 @@ impl TransferService {
 
     /// Reads a snapshot of an offered file on both clocks, renewing its idle life where it renews,
     /// for a chunk that was read or a resumed begin. The row's state and life are tested again.
-    fn renew_offer_row(&self, transfer_id: TransferId, reading: &Reading) -> Result<SnapshotRow> {
-        let renewal = self.locked()?.renew_offer_snapshot(transfer_id, reading)?;
-        self.live_offer_row(renewal, transfer_id, reading)
+    fn renew_offer_row(&self, transfer_id: TransferId) -> Result<SnapshotRow> {
+        let renewal = self
+            .locked()?
+            .renew_offer_snapshot(transfer_id, self.clock.as_ref())?;
+        // Release the store lock before expiry cleanup takes the payload lock.
+        self.live_offer_row(renewal, transfer_id)
     }
 
     /// The row of a snapshot of an offered file that a read found live, or the refusal for one that
     /// is gone, closed or past its end; a row past its end is closed here.
-    fn live_offer_row(
-        &self,
-        found: Renewal,
-        transfer_id: TransferId,
-        reading: &Reading,
-    ) -> Result<SnapshotRow> {
+    fn live_offer_row(&self, found: Renewal, transfer_id: TransferId) -> Result<SnapshotRow> {
         match found {
             Renewal::Live(row) => Ok(row),
-            Renewal::Ended(row) => {
-                self.release_if_ended(&row, reading)?;
+            Renewal::Ended(row, at) => {
+                self.release_if_ended(&row, &at)?;
                 Err(TransferError::source_changed(format!(
                     "transfer {transfer_id} has expired; a new transfer is required"
                 )))
