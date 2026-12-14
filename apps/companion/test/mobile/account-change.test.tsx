@@ -503,7 +503,7 @@ describe('a card the device kept for an earlier sign-in', () => {
         said: null
       }
     ])
-    controls.pairedUploads.bind({ session_id: SESSION, transfer_id: 't-bound', text: '' })
+    controls.pairedUploads.keep(SESSION, handleOf('t-bound'))
     const attachments = [card('t-listed'), card('t-bound'), card('t-foreign')]
     const draft = { ...startDraft('composer', { sessionId: SESSION, applicationInstanceId: null, agentBindingRevision: null }, 1), attachments }
     const changes: ((files: readonly DraftAttachment[]) => readonly DraftAttachment[])[] = []
@@ -635,7 +635,8 @@ describe('a submission whose commands wait while the account changes', () => {
     const refusal = { code: 'PERMISSION_DENIED', message: SIGN_IN_AGAIN }
     const setText = port.draftSetText.bind(port)
     const submit = port.composerSubmit.bind(port)
-    const marks = { setText: [] as (string | undefined)[], submit: [] as (string | undefined)[] }
+    const read = port.draftCreate.bind(port)
+    const marks = { read: [] as (string | undefined)[], setText: [] as (string | undefined)[], submit: [] as (string | undefined)[] }
     const held = { setText: null as (() => void) | null, claim: null as (() => void) | null }
     return {
       port,
@@ -663,6 +664,11 @@ describe('a submission whose commands wait while the account changes', () => {
       },
       /** The text is set on the draft, and the reply to it waits for the test. */
       holdTheTextsReply: () => {
+        vi.spyOn(port, 'draftCreate').mockImplementation((params, subject, mark) => {
+          marks.read.push(mark)
+          if (mark !== signedInNow.mark) return Promise.reject(refusal)
+          return read(params, subject, mark)
+        })
         vi.spyOn(port, 'draftSetText').mockImplementation(async (subject, sessionId, text, mark) => {
           marks.setText.push(mark)
           // eslint-disable-next-line @typescript-eslint/only-throw-error -- native code's refusal is data
@@ -729,16 +735,40 @@ describe('a submission whose commands wait while the account changes', () => {
     signIn('bb')
     expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
     held.setText?.()
-    // The second command is made once the first one's reply is let go.
+    // The read must carry the old mark and fail before the prompt leaves this window.
     await waitFor(() => {
-      expect(marks.submit).toHaveLength(1)
+      expect(marks.read).toContain('aa')
     })
     expect(marks.setText).toEqual(['aa'])
-    expect(marks.submit).toEqual(['aa'])
+    expect(marks.read.at(-1)).toBe('aa')
+    expect(marks.submit).toEqual([])
     expect(controls.promptParams).toHaveLength(0)
     expect(await screen.findByText(SIGN_IN_AGAIN)).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue('read the file')
   })
+  for (const action of ['Send', 'Queue'] as const) {
+    it(`keeps the account mark through the edit, confirmed read and ${action}`, async () => {
+      const { controls, person, port } = await composer()
+      const edit = vi.spyOn(port, 'draftSetText')
+      const read = vi.spyOn(port, 'draftCreate')
+      const submit = vi.spyOn(port, 'composerSubmit')
+      const queue = vi.spyOn(port, 'composerQueue')
+      if (action === 'Queue' && screen.queryByRole('button', { name: 'Queue' }) === null) {
+        await person.click(screen.getByRole('button', { name: 'More ways to send' }))
+      }
+      await person.click(screen.getByRole('button', { name: action === 'Send' ? /^Send/ : 'Queue' }))
+      await waitFor(() => {
+        expect(controls.promptParams.length + controls.queuedParams.length).toBe(1)
+      })
+      expect(edit.mock.calls.map((call) => call[3])).toEqual(['aa'])
+      expect(read.mock.calls.map((call) => call[2])).toEqual(['aa'])
+      expect(submit.mock.calls.map((call) => call[3])).toEqual(action === 'Send' ? ['aa'] : [])
+      expect(queue.mock.calls.map((call) => call[2])).toEqual(action === 'Queue' ? ['aa'] : [])
+      expect(edit).toHaveBeenCalledBefore(read)
+      expect(read).toHaveBeenCalledBefore(action === 'Send' ? submit : queue)
+    })
+  }
+
 })
 
 describe('a stored card, when the list of uploads cannot be read', () => {

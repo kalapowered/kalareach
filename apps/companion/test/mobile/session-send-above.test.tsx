@@ -17,6 +17,7 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { AttachmentHandle, HostPort, TerminalMove } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { SIGN_IN_AGAIN } from '../../src/model/transfer-words'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
@@ -503,10 +504,40 @@ async function boundFileScene() {
   calls.order.length = 0
   calls.gate.holding = true
   calls.gate.holdsWrite = true
-  return { person, ...calls }
+  return { person, controls: host.controls, ...calls }
 }
 
 describe('what a prompt with a bound file on a paired host sends from a window above the live screen (KR-REQ-13.12)', () => {
+  it('stops a checked draft when the account changes during the return to live', async () => {
+    const { person, controls, order, held, writes } = await boundFileScene()
+    await written(person, 'read the file')
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    await waitFor(() => {
+      expect(writes).toHaveLength(1)
+    })
+    await act(async () => {
+      writes[0]?.release()
+    })
+    await waitFor(() => {
+      expect(held[0]?.move).toMatchObject({ live: true })
+    })
+    act(() => {
+      controls.account.set({
+        state: 'signed_in', email: null, name: null, usage_readable: false,
+        generation: 'new', mark: 'bb', outcome: null
+      })
+    })
+    await act(async () => {
+      held[0]?.answer()
+    })
+    expect(await screen.findByText(SIGN_IN_AGAIN)).toBeInTheDocument()
+    expect(order).toEqual(['write', 'move', 'answered'])
+    expect(controls.promptParams).toHaveLength(0)
+    expect(controls.queuedParams).toHaveLength(0)
+    expect(controls.pairedUploads.ended).toHaveLength(0)
+    expect(screen.getByLabelText('Message this session')).toHaveValue('read the file')
+  })
+
   it('returns again before the prompt goes, where a drag put the window above while the draft was written', async () => {
     const { person, order, held, answers, writes } = await boundFileScene()
     await written(person, 'read the file')

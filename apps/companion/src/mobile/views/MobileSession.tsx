@@ -50,8 +50,9 @@ import { useHeldConnection } from '../../app/rights'
 import { AttachmentPaths } from '../../components/AttachmentPaths'
 import { AttachmentThumb } from '../../components/AttachmentThumb'
 import { UploadRowView, type UploadActions } from '../components/upload-row'
-import { usePairedFiles, type PairedFiles } from '../usePairedFiles'
+import { readKeptDraft, usePairedFiles, type PairedFiles } from '../usePairedFiles'
 import type { UploadRow } from '../../model/paired-uploads'
+import { SIGN_IN_AGAIN } from '../../model/transfer-words'
 import {
   approvalNoticeFor,
   phoneAttachOffer,
@@ -1301,11 +1302,18 @@ export function MobileSession({
       // waits until the draft's files are shown: it would carry files the person has not seen. A
       // text-only prompt carries none and does not wait. A steer and an interrupt carry no files.
       const prompts = action === 'submit' || action === 'queue'
-      const pairedDraft =
-        prompts &&
-        paired &&
-        [...uploads.snapshot().values()].some((row) => row.sessionId === sessionId && row.phase.kind === 'bound')
+      // The file cards are drawn in composer order, followed by the uploads found on this device.
+      const shown = prompts && paired
+        ? [...draft.attachments.map((file) => pairedFiles.rows.get(file.localId)), ...pairedFiles.found]
+            .filter((row): row is UploadRow => row?.sessionId === sessionId && row.phase.kind === 'bound')
+        : []
+      const pairedDraft = shown.length > 0
       if (pairedDraft && !uploads.ready(sessionId)) return
+      if (prompts && paired && !pairedDraft && [...uploads.snapshot().values()].some(
+        (row) => row.sessionId === sessionId && row.phase.kind === 'bound'
+      )) return
+      const filesAtPress = shown.map((row) => row.handle?.transfer_id)
+      const fileTurn = pairedDraft ? uploads.promptTurn(sessionId) : null
       // Text that goes inline is held to what one prompt carries, as the desktop holds it: it is
       // kept where it is, and the person is told. A prompt that names the draft the device keeps
       // carries the draft's text, which the application answers for.
@@ -1391,10 +1399,10 @@ export function MobileSession({
       // nothing, and the host decides. Only a submitted prompt is quoted.
       const quote = anyway && action === 'submit' ? quoting : null
       const turn = liveBinding?.turn_id ?? ''
-      const wentWith = new Set(draft.attachments.map((file) => file.localId))
-      // The account the person pressed Send under: both commands of the submission carry its mark,
-      // whatever the account is by the time each is made.
-      const marked = portUnderMark(port, account.current)
+      const wentWith = new Set(shown.map((row) => row.key))
+      // The edit, the check and the prompt all use the account of the press.
+      const mark = account.current
+      const marked = portUnderMark(port, mark)
       ask(async () => {
         // A prompt is sent only once the stored draft is this window's to send: another window
         // that holds the same draft claims it first, and the other one sends nothing.
@@ -1410,25 +1418,58 @@ export function MobileSession({
           throw { code: 'UNSUPPORTED_CAPABILITY', message: NO_BINDING_REASON }
         }
         const target = { subject: subjectOf(sessionId, instance), binding_revision: revision }
-        // Files bound to the draft the device keeps on a paired host are sent with the prompt that
-        // names the draft, which carries no text of its own: the text is set on the draft first. That is
-        // asked before the dispatch below, so that the call it makes holds the command and nothing that
-        // waits before it: a drag made while the draft is written is read by the dispatch, not missed.
-        const body = pairedDraft
-          ? { draft_id: (await marked.draftSetText(await nameSession(), sessionId, text)).draftId, text: null }
-          : { draft_id: null, text }
-        // What the composer sends reaches the program as what is typed does: through the terminal
-        // view's one dispatch, which sends it once the window is at the live screen and sends nothing
-        // where it did not come back. Where the view has ended there is no live screen to return to,
-        // and the command goes as it does from a view at the live screen.
-        return await atLive(async () => {
+        // The live-screen callback must send without waiting. Check the opening again there
+        // because a drag can hold the dispatch after the draft read.
+        const current = () => stillHere() && account.current === mark && fileTurn?.current() === true
+        const dispatch = (draftId: string | null) => atLive(async () => {
           if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
           if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
+          if (draftId !== null && !current()) return null
+          const body = { draft_id: draftId, text: draftId === null ? text : null }
           if (action === 'queue') return await marked.composerQueue({ target, ...body }, opening)
           return await marked.composerSubmit({ target, ...body }, opening, quote ?? undefined)
         })
+        if (fileTurn === null) return await dispatch(null)
+
+        // A native bind can finish after the window read the files. An edit can already have
+        // changed the text. The host still admits an ID without a content revision.
+        let warning = 'The files changed. Check the draft and try again.'
+        const result = await fileTurn.run(async () => {
+          const subject = await nameSession()
+          const updated = await marked.draftSetText(subject, sessionId, text)
+          let confirmed
+          try {
+            confirmed = await readKeptDraft(marked, sessionId, subject)
+          } catch (failure) {
+            warning = failureMessage(failure)
+            return null
+          }
+          if (
+            !current() || !uploads.ready(sessionId) ||
+            confirmed.draftId !== updated.draftId || confirmed.revision !== updated.revision ||
+            updated.text !== text || confirmed.held.length !== filesAtPress.length ||
+            confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
+          ) return null
+          return await dispatch(updated.draftId)
+        })
+        if (result !== null) return result
+
+        // No prompt left the device. Return the claim before changing the files. Otherwise
+        // the book keeps the old file list and its text as a separate draft.
+        lifecycle.setSubmissions((entries) => entries.filter((entry) => entry.localId !== submission.localId))
+        if (sending !== null && !ended.done) {
+          ended.done = true
+          await new Promise<void>((resolve) => {
+            book.endSend(sending, 'refused', submission.localId, () => resolve())
+          })
+        }
+        // Reconciliation takes its own turn. No send follows it without another press.
+        if (current()) await uploads.reconcile(sessionId)
+        if (stillHere()) say(account.current === mark ? warning : SIGN_IN_AGAIN, 'danger')
+        return null
       })
         .then((answer) => {
+          if (answer === null) return
           const state = answeredState(answer)
           lifecycle.setSubmissions((current) =>
             current.map((each) =>
@@ -1525,6 +1566,8 @@ export function MobileSession({
       openings,
       receiptReads,
       paired,
+      pairedFiles.rows,
+      pairedFiles.found,
       uploads,
       nameSession,
       liveInstance,
@@ -2129,7 +2172,7 @@ export function MobileSession({
                   key={attachment.localId}
                   row={row}
                   attachment={attachment}
-                  actions={actionsFor(pairedFiles, row)}
+                  actions={actionsFor(pairedFiles, row, filesShown)}
                   target={target}
                   others={boundOthers(pairedFiles.rows, sessionId, attachment.localId)}
                 />
@@ -2163,7 +2206,7 @@ export function MobileSession({
               key={row.key}
               row={row}
               attachment={null}
-              actions={actionsFor(pairedFiles, row)}
+              actions={actionsFor(pairedFiles, row, filesShown)}
               target={target}
               others={0}
             />
@@ -2857,14 +2900,12 @@ function boundOthers(rows: ReadonlyMap<string, UploadRow>, sessionId: string, ke
 }
 
 /** What a person can do to the file a row stands for. */
-function actionsFor(files: PairedFiles, row: UploadRow): UploadActions {
+function actionsFor(files: PairedFiles, row: UploadRow, filesShown: boolean): UploadActions {
   return {
     cancel: () => {
       files.cancel(row.key)
     },
-    remove: () => {
-      files.remove(row.key)
-    },
+    remove: row.phase.kind === 'bound' && !filesShown ? undefined : () => files.remove(row.key),
     add: () => {
       files.add(row)
     }

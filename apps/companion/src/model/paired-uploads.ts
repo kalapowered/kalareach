@@ -551,6 +551,16 @@ export class PairedUploads {
     return run
   }
 
+  /** Remember the screen and account cycle at the press, before the local draft claim waits. */
+  promptTurn(sessionId: string) {
+    const cycle = this.#cycle
+    const screen = this.#attached.get(sessionId)
+    return {
+      current: () => screen !== undefined && this.#cycle === cycle && this.#attached.get(sessionId) === screen,
+      run: <T>(work: () => Promise<T>) => this.#inTurn(sessionId, work)
+    }
+  }
+
   /**
    * Ends the draft the device keeps for `sessionId` with `end`, in the session's turn, and drops the
    * rows that were bound to it when the turn began (the ones that were still being added are in that
@@ -561,7 +571,7 @@ export class PairedUploads {
     const still = this.guard()
     return this.#inTurn(sessionId, async () => {
       still()
-      if (this.#rows.get(key)?.phase.kind !== 'bound') return []
+      if (!this.ready(sessionId) || this.#rows.get(key)?.phase.kind !== 'bound') return []
       const gone = [...this.#rows]
         .filter(([, row]) => row.sessionId === sessionId && row.phase.kind === 'bound')
         .map(([each]) => each)

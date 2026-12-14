@@ -1160,6 +1160,124 @@ describe('a paired file bound while the phone replaces its window', () => {
     return { ...current, controls, port, opening, ids, draftId: initial.draftId }
   }
 
+  for (const change of ['draft ID', 'revision', 'unknown revision', 'text', 'duplicate', 'incomplete', 'lost answer'] as const) {
+    it(`stops a named prompt on a mismatched ${change} and keeps one copy of the text`, async () => {
+      const { person, drafts, controls, port } = await replaceWindow('before the read')
+      const field = screen.getByRole('textbox', { name: 'Message this session' })
+      await person.type(field, 'keep this once')
+      await drafts.settled()
+      const stored = drafts.draft(SESSION).stored?.id
+      expect(stored).toEqual(expect.any(String))
+      if (change === 'text') {
+        const edit = port.draftSetText.bind(port)
+        vi.spyOn(port, 'draftSetText').mockImplementationOnce(async (...args) => ({
+          ...(await edit(...args)), text: 'different'
+        }))
+      } else {
+        const kept = controls.pairedUploads.kept(SESSION)
+        const value = { ...kept, revision: '4' as string | null }
+        if (change === 'draft ID') value.draftId = '00000000-0000-4000-8000-000000000099'
+        if (change === 'revision') value.revision = '5'
+        if (change === 'unknown revision') value.revision = null
+        if (change === 'duplicate') value.attachments = [kept.attachments[0], kept.attachments[0]]
+        if (change === 'incomplete') value.attachments = [kept.attachments[0], { handle: {} }]
+        vi.spyOn(port, 'draftCreate').mockResolvedValueOnce({
+          value, action_id: null, receipt: null, answer_lost: change === 'lost answer'
+        })
+      }
+      await person.click(screen.getByRole('button', { name: /^Send/ }))
+      await waitFor(() => {
+        expect(controls.pairedUploads.texts).toHaveLength(1)
+        expect(screen.getByRole('button', { name: /^Send/ })).toBeEnabled()
+      })
+      await drafts.settled()
+      expect(controls.promptParams).toEqual([])
+      expect(controls.queuedParams).toEqual([])
+      expect(controls.pairedUploads.ended).toEqual([])
+      expect(field).toHaveValue('keep this once')
+      expect(controls.drafts.all()).toMatchObject([{ id: stored, text: 'keep this once' }])
+    })
+  }
+
+  it('shows a changed file order and waits for another press', async () => {
+    const { person, drafts, controls, ids } = await replaceWindow('before the read')
+    await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'check the order')
+    // The other window has rebound the first transfer after the second one.
+    controls.pairedUploads.kept(SESSION).attachments.reverse()
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    await screen.findByText('The files changed. Check the draft and try again.')
+    await drafts.settled()
+    expect(drafts.draft(SESSION).attachments.map((file) => file.transferId)).toEqual([...ids].reverse())
+    expect(controls.promptParams).toHaveLength(0)
+    expect(controls.drafts.all()).toMatchObject([{ text: 'check the order' }])
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    await waitFor(() => {
+      expect(controls.promptParams).toHaveLength(1)
+    })
+  })
+
+  it('keeps a refused read out of the next opening and lets that screen retry', async () => {
+    const { person, drafts, controls, port, opening } = await replaceWindow('before the read')
+    const read = vi.spyOn(port, 'draftCreate').mockRejectedValue(new Error('cannot confirm files'))
+    await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'check after opening')
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    await screen.findByText('cannot confirm files')
+    expect(screen.getByRole('button', { name: /^Send/ })).toBeDisabled()
+    const remove = screen.getByRole('button', { name: /^Remove shown.pdf/ })
+    expect(remove).toBeDisabled()
+    await person.click(remove)
+    await drafts.settled()
+    expect(controls.drafts.all()).toMatchObject([{ text: 'check after opening' }])
+    read.mockRestore()
+    await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+    await openRow(person)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Send/ })).toBeEnabled()
+    })
+    expect(controls.standings.tokenOf(SESSION)).not.toBe(opening)
+    expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue('check after opening')
+    expect(controls.promptParams).toHaveLength(0)
+    expect(controls.pairedUploads.ended).toHaveLength(0)
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    await waitFor(() => {
+      expect(controls.promptParams).toHaveLength(1)
+    })
+  })
+
+  it('does not submit from a replaced opening after its file read answers', async () => {
+    const { person, drafts, controls, port, opening } = await replaceWindow('before the read')
+    await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'keep across sessions')
+    const read = vi.spyOn(port, 'draftCreate')
+    const previous = read.mock.calls.length
+    let release: () => void = () => undefined
+    const waiting = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    read.mockImplementationOnce(async () => {
+      await waiting
+      return { value: controls.pairedUploads.kept(SESSION), receipt: null, action_id: null, answer_lost: false }
+    })
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    await waitFor(() => {
+      expect(read.mock.calls.length).toBeGreaterThan(previous)
+    })
+    await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+    await openRow(person)
+    expect(controls.standings.tokenOf(SESSION)).not.toBe(opening)
+    await act(async () => {
+      release()
+      await waiting
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Send/ })).toBeEnabled()
+    })
+    await drafts.settled()
+    expect(controls.promptParams).toEqual([])
+    expect(controls.queuedParams).toEqual([])
+    expect(controls.pairedUploads.ended).toEqual([])
+    expect(controls.drafts.all()).toMatchObject([{ text: 'keep across sessions' }])
+  })
+
   for (const action of ['Send', 'Queue'] as const) {
     for (const timing of ['before the read', 'after the read', 'during the write'] as const) {
       it(`${action} requires the files shown at the press when the second bind finishes ${timing}`, async () => {
@@ -1204,6 +1322,9 @@ describe('a paired file bound while the phone replaces its window', () => {
         expect(bind).not.toHaveBeenCalled()
         await drafts.settled()
         expect(chosen).not.toHaveBeenCalled()
+        expect(controls.drafts.all()).toMatchObject([{ text: 'check the draft' }])
+        expect(controls.drafts.all()[0]?.attachments.map((file) => file.transfer_id)).toEqual(ids)
+        expect(drafts.snapshot().kept).toEqual([])
         claim.mockClear()
         await press()
         await waitFor(() => {
@@ -1217,6 +1338,8 @@ describe('a paired file bound while the phone replaces its window', () => {
         await waitFor(() => {
           expect(screen.queryByTestId('m-upload')).toBeNull()
         })
+        await drafts.settled()
+        expect(controls.drafts.all()).toEqual([])
       })
     }
   }

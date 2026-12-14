@@ -25,7 +25,7 @@ import { AttachmentThumb } from '../../components/AttachmentThumb'
 /** What the person can do to a row. */
 export interface UploadActions {
   readonly cancel: () => void
-  readonly remove: () => void
+  readonly remove: (() => void) | undefined
   /** Adds a file that was sent in full to the draft. */
   readonly add: () => void
 }
@@ -123,6 +123,7 @@ export function UploadRowView({
             tone="quiet"
             style={sizing}
             aria-label={phase === 'bound' ? removeLabel(row.name, others) : `Remove ${row.name}`}
+            disabled={actions.remove === undefined}
             onClick={actions.remove}
           >
             Remove

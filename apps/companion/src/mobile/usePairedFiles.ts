@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'r
 
 import { useApp } from '../app/state'
 import type { Draft, DraftAttachment } from '../model/drafts'
-import type { AttachmentHandle, SessionSubject } from '../host/port'
+import type { AttachmentHandle, HostPort, SessionSubject } from '../host/port'
 import { failureWords } from '../host/port'
 import { attachContribution } from '../model/manual-paths'
 import type { UploadRow } from '../model/paired-uploads'
@@ -35,9 +35,9 @@ function newKey(): string {
 }
 
 /** The card of a file the draft the device keeps holds, bound: its key is the transfer's. */
-function cardOf(handle: AttachmentHandle): DraftAttachment {
+function cardOf(handle: AttachmentHandle, key = `file-${handle.transfer_id}`): DraftAttachment {
   return {
-    localId: `file-${handle.transfer_id}`,
+    localId: key,
     transferId: handle.transfer_id,
     name: handle.original_file_name,
     byteLen: Number(handle.byte_len),
@@ -47,6 +47,37 @@ function cardOf(handle: AttachmentHandle): DraftAttachment {
     acceptedUpstream: false,
     handle
   }
+}
+
+/** A paired draftCreate reads the device's record. A lost or partial answer cannot establish its files. */
+export async function readKeptDraft(port: HostPort, sessionId: string, subject: SessionSubject) {
+  const connection = await port.connectionState()
+  if (connection.environment_id === null) throw new Error('')
+  const made = await port.draftCreate(
+    {
+      environment_id: connection.environment_id,
+      device_id: null,
+      session_id: sessionId,
+      application_instance_id: null,
+      text: ''
+    },
+    subject
+  )
+  const view = made.value
+  if (
+    made.answer_lost !== false || typeof view !== 'object' || view === null ||
+    !('attachments' in view && Array.isArray(view.attachments)) ||
+    !('made' in view && 'draftId' in view && 'revision' in view) ||
+    !(view.made === true && typeof view.draftId === 'string' && (view.revision === null || typeof view.revision === 'string') ||
+      view.made === false && view.draftId === null && view.revision === null && view.attachments.length === 0)
+  ) throw new Error('')
+  const held = keptHandlesOf(view)
+  const boundIds = boundIdsOf(view)
+  if (
+    held.length !== view.attachments.length || boundIds.size !== held.length ||
+    held.some((file) => !file.transfer_id || (file.session_id !== null && file.session_id !== sessionId))
+  ) throw new Error('')
+  return { draftId: view.draftId, revision: view.revision, held, boundIds }
 }
 
 /** What the composer needs of the files it sends over a paired connection. */
@@ -114,19 +145,7 @@ export function usePairedFiles({
         const listed = await uploads.restore()
         if (listed === null) throw new Error('')
         const subject = await latest.current.nameSession()
-        const connection = await port.connectionState()
-        if (connection.environment_id === null) throw new Error('')
-        const made = await port.draftCreate(
-          {
-            environment_id: connection.environment_id,
-            device_id: null,
-            session_id: sessionId,
-            application_instance_id: null,
-            text: ''
-          },
-          subject
-        )
-        return { listed, held: keptHandlesOf(made.value), boundIds: boundIdsOf(made.value) }
+        return { listed, ...(await readKeptDraft(port, sessionId, subject)) }
       },
       apply: ({ listed, held, boundIds }) => {
         const { files: composer, changeFiles: change } = latest.current
@@ -144,51 +163,64 @@ export function usePairedFiles({
             .filter((file) => file.upload === 'uploaded' && file.handle !== null && !known(file))
             .map((file) => file.localId)
         )
-        // A file the kept draft holds that has no card is shown as a bound card. Whether it has one is
-        // decided by its transfer, whatever key the card or the row is under.
-        const isOf = (file: DraftAttachment, handle: AttachmentHandle): boolean =>
-          file.transferId === handle.transfer_id || file.handle?.transfer_id === handle.transfer_id
-        const missing = held.filter((handle) => !uploads.hasTransfer(handle.transfer_id))
-        if (foreign.size > 0 || missing.length > 0) {
-          change((current) => [
-            ...current.filter((each) => !foreign.has(each.localId)),
-            ...missing.filter((handle) => !current.some((each) => isOf(each, handle))).map(cardOf)
-          ])
+        // A completed bind can outlive its window. Only a complete read in this session's
+        // turn can supersede a settled row. Leave uploads and local binds in progress alone.
+        const settled = new Map<string, UploadRow>()
+        for (const row of uploads.snapshot().values()) {
+          if (row.sessionId !== sessionId || row.awaited || !row.handle) continue
+          const id = row.handle.transfer_id
+          if (row.phase.kind === 'bound' && !boundIds.has(id)) {
+            const kept = listed.find((entry) =>
+              entry.sessionId === sessionId && entry.state === 'published' && entry.handle?.transfer_id === id
+            )
+            uploads.forget(row.key)
+            if (kept?.key === row.key) uploads.noteFiles([{ row, bound: false }])
+            else foreign.add(row.key)
+          } else if (row.phase.kind === 'bound' || row.phase.kind === 'kept') {
+            settled.set(id, row)
+          }
         }
-        uploads.noteFiles([
-          ...composer.flatMap((file) =>
-            file.upload === 'uploaded' && file.handle !== null && !foreign.has(file.localId)
-              ? [
-                  {
-                    row: {
-                      key: file.localId,
-                      sessionId,
-                      name: file.name,
-                      byteLen: file.byteLen,
-                      phase: { kind: 'bound' as const },
-                      handle: file.handle,
-                      note: null,
-                      awaited: false
-                    },
-                    bound: boundIds.has(file.handle.transfer_id)
-                  }
-                ]
-              : []
-          ),
-          ...missing.map((handle) => ({
-            row: {
-              key: cardOf(handle).localId,
-              sessionId,
-              name: handle.original_file_name,
-              byteLen: Number(handle.byte_len),
-              phase: { kind: 'bound' as const },
-              handle,
-              note: null,
-              awaited: false
-            },
-            bound: true
-          }))
-        ])
+        // Keep the window's keys and the device's order, including a card that was only listed.
+        const confirmed = held.flatMap((handle) => {
+          const id = handle.transfer_id
+          const row = settled.get(id)
+          if (!row && uploads.hasTransfer(id)) return []
+          const own = composer.find((file) => file.handle?.transfer_id === id)
+          if (row?.phase.kind === 'kept') uploads.forget(row.key)
+          return [cardOf(handle, row?.key ?? own?.localId)]
+        })
+        const confirmedKeys = new Set(confirmed.map((file) => file.transferId))
+        const onDraft = (file: DraftAttachment): boolean =>
+          file.upload === 'uploaded' && file.handle !== null && confirmedKeys.has(file.handle.transfer_id)
+        const previous = composer.filter(onDraft)
+        if (foreign.size > 0 || previous.length !== confirmed.length || previous.some((file, i) => file.localId !== confirmed[i]?.localId)) {
+          change((current) => {
+            let index = 0
+            const next = current.flatMap((file) => {
+              if (foreign.has(file.localId)) return []
+              if (!onDraft(file)) return [file]
+              const nextBound = confirmed[index++]
+              return nextBound ? [nextBound] : []
+            })
+            return [...next, ...confirmed.slice(index)]
+          })
+        }
+        const kept = composer.filter((file) =>
+          file.upload === 'uploaded' && file.handle !== null && !onDraft(file) && !foreign.has(file.localId)
+        )
+        uploads.noteFiles([...kept, ...confirmed].map((file) => ({
+          row: {
+            key: file.localId,
+            sessionId,
+            name: file.name,
+            byteLen: file.byteLen,
+            phase: { kind: 'bound' },
+            handle: file.handle,
+            note: null,
+            awaited: false
+          },
+          bound: onDraft(file)
+        })))
       }
     })
     void uploads.reconcile(sessionId)
@@ -394,8 +426,9 @@ export function usePairedFiles({
 
   const remove = useCallback(
     (key: string) => {
-      removed.current.add(key)
       const row = uploads.snapshot().get(key)
+      if (row?.phase.kind === 'bound' && !uploads.ready(sessionId)) return
+      removed.current.add(key)
       if (row?.phase.kind === 'bound') {
         // The host keeps one draft for the session and no way to take one file off it, so the draft
         // ends and every file bound to it leaves the composer. The end takes its turn after the
