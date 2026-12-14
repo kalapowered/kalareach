@@ -966,6 +966,100 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
   expect(controls.launches).toEqual([])
 }, 25_000)
 
+describe('a shortcut waiting for the terminal writer', () => {
+  for (const interruption of ['none', 'manual release', 'contact loss', 'disconnect'] as const) {
+    it('checks the pending write after ' + interruption, async () => {
+      const person = userEvent.setup()
+      const { port, controls } = fakeHost()
+      let writable!: () => void
+      const capacity = new Promise<void>((resolve) => { writable = resolve })
+      let answerInput!: () => void
+      const inputAnswer = new Promise<void>((resolve) => { answerInput = resolve })
+      const calls: string[] = []
+      const held: HostPort = {
+        ...port,
+        openTerminalView: async (...args) => {
+          const view = await port.openTerminalView(...args)
+          return {
+            ...view,
+            launch: async (press) => {
+              calls.push('launch')
+              await capacity
+              try {
+                return await view.launch(press)
+              } finally {
+                calls.push('answered')
+              }
+            },
+            input: async (input) => {
+              calls.push(input.kind)
+              if (input.kind === 'text') await inputAnswer
+              await view.input(input)
+            }
+          }
+        }
+      }
+      openShellSession(held, controls)
+      await pressFirstStart(person)
+      await waitFor(() => { expect(calls).toEqual(['take', 'launch']) }, WAIT)
+      const view = controls.terminalViews[0]
+      const toggle = screen.getByRole('switch', { ...SWITCH, checked: true })
+      expect(controls.launches).toEqual([])
+      if (interruption === 'manual release') {
+        const field = screen.getByLabelText<HTMLTextAreaElement>('Type to the program')
+        act(() => {
+          field.value = '\u200bx'
+          field.dispatchEvent(new InputEvent('input', { bubbles: true, data: 'x', inputType: 'insertText' }))
+        })
+        await waitFor(() => { expect(calls).toEqual(['take', 'launch', 'text']) }, WAIT)
+        await person.click(toggle)
+        expect(toggle).not.toBeChecked()
+        expect(calls).toEqual(['take', 'launch', 'text'])
+      } else if (interruption === 'contact loss') {
+        act(() => {
+          controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
+          controls.setContact(null)
+        })
+      } else if (interruption === 'disconnect') {
+        act(() => {
+          controls.setConnected(false)
+          controls.setConnected(true)
+        })
+      }
+      expect(controls.terminalViews).toHaveLength(1)
+      expect(view.closed).toBe(false)
+      expect(view.control.state).toBe('controlling')
+      await act(async () => { writable() })
+      await waitFor(() => { expect(calls).toContain('answered') }, WAIT)
+      expect(calls).not.toContain('release')
+      await act(async () => { answerInput() })
+      if (interruption === 'manual release') {
+        await waitFor(() => { expect(calls).toEqual(['take', 'launch', 'text', 'answered', 'release']) }, WAIT)
+        expect(view.inputs.slice(1)).toEqual([{ kind: 'text', take: 1, text: 'x' }, { kind: 'release', number: 2 }])
+      }
+      expect(controls.launches).toHaveLength(interruption === 'none' ? 1 : 0)
+      expect(controls.submissions).toBe(0)
+    }, 15_000)
+  }
+
+  it('drops a pending acquisition across contact loss and immediate recovery', async () => {
+    const { port, controls } = fakeHost()
+    controls.holdTerminalControl()
+    openShellSession(port, controls)
+    await pressFirstStart(userEvent.setup())
+    await waitFor(() => { expect(takes(controls)).toBe(1) }, WAIT)
+    const view = controls.terminalViews[0]
+    act(() => {
+      controls.setContact({ state: 'out_of_contact', since_ms: 1, escalates_at_ms: 60001 })
+      controls.setContact(null)
+      view.grantControl()
+    })
+    expect(view.closed).toBe(false)
+    expect(view.control.state).toBe('watching')
+    expect(controls.launches).toEqual([])
+  }, 15_000)
+})
+
 describe('the terminal visit that owns a shortcut', () => {
   for (const action of ['cancel', 'manual', 'reopen'] as const) {
     it('does not reuse a shortcut after ' + action, async () => {
