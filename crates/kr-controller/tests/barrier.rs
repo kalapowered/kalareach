@@ -3154,6 +3154,18 @@ async fn a_page_refused_while_the_worker_is_inside_its_dispatch_boundary_is_aske
     assert_eq!(reported.omitted_actions.get(), 0);
 }
 
+/// The worker counts refusals from both the announcement and the periodic evidence
+/// collector. The collector can start its own retries as soon as the announcement ends,
+/// before the test reads the count. Keep it at the start of a pass until the test is done.
+async fn pause_evidence_collection(controller: &Controller) -> tokio::sync::oneshot::Sender<()> {
+    let (arrived, resume) = controller.stop_before_an_evidence_pass_for_tests();
+    tokio::time::timeout(HOLD_DEADLINE, arrived)
+        .await
+        .expect("the evidence pass starts in time")
+        .expect("the evidence pass reaches the stop");
+    resume
+}
+
 /// KR-REQ-09.13: a worker that refuses every page of a fence's evidence is asked for the first of
 /// them a bounded number of times, and what it still owes is reported as pending, not waited for.
 ///
@@ -3168,6 +3180,7 @@ async fn a_worker_that_refuses_every_page_is_asked_a_bounded_number_of_times_and
     let device = actor("device:phone");
     let affected = seed_a_fence_across_pages(&hosted, &device);
 
+    let resume = pause_evidence_collection(&hosted.controller).await;
     let stopped = stopped_after_the_acknowledgement(&hosted.controller).await;
     let refused = hosted.service.refusals_for_the_boundary();
     let boundary = HeldBoundary::take(&hosted).await;
@@ -3209,6 +3222,7 @@ async fn a_worker_that_refuses_every_page_is_asked_a_bounded_number_of_times_and
     .await;
     let reported = worker_report(&later, hosted.session_id);
     assert_eq!(reported.rejected_actions.len(), affected);
+    resume.send(()).expect("the collector is still waiting");
 }
 
 /// KR-REQ-09.13: a page the worker refuses for now uses none of the pages an announcement may
@@ -3468,7 +3482,9 @@ async fn the_asking_again_of_an_announcement_is_bounded_for_all_the_workers_it_c
             .sum::<usize>()
     };
 
+    let resume = pause_evidence_collection(&daemon.controller).await;
     let stopped = stopped_after_both_acknowledgements(&daemon.controller).await;
+    let before = daemon.controller.announcements_sent_for_tests().len();
     let refused = refusals(&hosts);
     let mut boundaries = Vec::new();
     for hosted in &hosts {
@@ -3488,6 +3504,16 @@ async fn the_asking_again_of_an_announcement_is_bounded_for_all_the_workers_it_c
         12,
         "ten retries and the first ask of the first worker, and the one ask of the second"
     );
+    let sent = daemon.controller.announcements_sent_for_tests();
+    let pages = &sent[before..];
+    assert_eq!(pages.len(), 12);
+    assert!(pages.iter().all(|page| page.evidence_from > 0));
+    assert!(
+        pages[..11]
+            .iter()
+            .all(|page| page.session_id == pages[0].session_id)
+    );
+    assert_ne!(pages[11].session_id, pages[0].session_id);
     assert!(barrier.holds(), "{barrier:?}");
     for hosted in &hosts {
         assert!(
@@ -3501,6 +3527,7 @@ async fn the_asking_again_of_an_announcement_is_bounded_for_all_the_workers_it_c
     for boundary in boundaries {
         boundary.release().await;
     }
+    resume.send(()).expect("the collector is still waiting");
 }
 
 /// A worker whose fence named more than one acknowledgement carries, a revocation the daemon has
