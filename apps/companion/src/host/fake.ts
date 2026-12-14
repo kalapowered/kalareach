@@ -2107,7 +2107,7 @@ export function fakeHost(
     if (last !== undefined && JSON.stringify({ ...last, revision: 0 }) === JSON.stringify(unchanged)) return
     connectionRevision += 1
     const state = connectionNow()
-    const replaced = last.host?.kind !== state.host?.kind ||
+    const replaced = last.environment_id !== state.environment_id || last.host?.kind !== state.host?.kind ||
       (last.host?.kind === 'paired' && state.host?.kind === 'paired' && last.host.reference !== state.host.reference)
     if (replaced || last.link !== state.link || last.connected !== state.connected ||
         (last.contact.state === 'out_of_contact') !== (state.contact.state === 'out_of_contact')) {

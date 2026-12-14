@@ -101,10 +101,9 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
     say(unread, 'danger')
   }, [unread, holdsRight, typing, connected, say])
 
-  // Taking control or giving it back changes who holds the input, which the surface says: it is read
-  // again at once rather than a cadence later.
+  // Refresh on settlement. A pending take has not changed the holder. Normal reads still follow the prompt.
   useEffect(() => {
-    again()
+    if (controlState !== 'taking') again()
   }, [controlState, again])
 
   const [inFlight, setInFlight] = useState(false)

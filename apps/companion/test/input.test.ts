@@ -459,7 +459,7 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     await view.close()
   })
 
-  it.each(['pairing', 'session'])('a shared shortcut uses the correct contact after a %s change', async (cause) => {
+  it.each(['pairing', 'session', 'host'])('a shared shortcut uses the correct contact after a %s change', async (cause) => {
     const { port, controls } = fakeHost()
     controls.reachAsPhone({ rights: ['session.view', 'terminal.input'] })
     controls.holdTerminalViews()
@@ -489,6 +489,7 @@ describe('the scripted host reads input as native code does (KR-REQ-10.01)', () 
     const before = await port.launchSurface({ session_id: sessionId }, 'first')
     if (before.state !== 'served' || !before.contact) throw new Error('Missing contact')
     if (cause === 'pairing') controls.setRights(['session.view'])
+    else if (cause === 'host') controls.switchHost('another-environment')
     else {
       controls.standings.say(sessionId, { state: 'reconnecting', reason: 'Offline', capacity: false })
       controls.standings.say(sessionId, share)

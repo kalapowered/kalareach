@@ -979,14 +979,71 @@ it('keeps the setup sheet when a palette read fails and closes it when another d
 }, 25_000)
 
 describe('delayed shortcut events', () => {
-  for (const loss of ['host', 'session', 'input rights'] as const) {
-    it.each(['Chat', 'Terminal', 'acquisition'])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
+  it('retires a shortcut when Chat replaces its terminal between an old loss and recovery', async () => {
+    const { port, controls } = fakeHost()
+    const person = userEvent.setup()
+    const id = controls.addShellSession()
+    const read = vi.spyOn(port, 'launchSurface')
+    const draw = (connected: boolean) => (
+      <AppProvider port={port}><OnSession sessionId={id} connected={connected} /></AppProvider>
+    )
+    const screenView = render(draw(true))
+    await litPalette()
+    const publish = controls.holdPublications()
+    const before = read.mock.calls.length
+    act(() => {
+      controls.setConnected(false)
+      controls.setConnected(true)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => { expect(read.mock.calls.length).toBeGreaterThan(before) }, WAIT)
+    const start = firstStart(await litPalette())
+    const reads = controls.hold('launchSurface')
+    await person.click(start)
+    await waitFor(() => {
+      expect(controls.terminalViews[0]?.launchReads).toBeGreaterThan(0)
+      expect(reads.count).toBeGreaterThan(0)
+    }, WAIT)
+    const offline = controls.connectionHistory().at(-2)
+    if (!offline || offline.connected) throw new Error('Missing host loss')
+    act(() => {
+      controls.tellConnection(offline)
+      screenView.rerender(draw(false))
+    })
+    expect(port.connectionLatest()?.connected).toBe(false)
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => { expect(controls.terminalViews[0].closed).toBe(true) }, WAIT)
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => { expect(controls.terminalViews[1]?.launchReads).toBeGreaterThan(0) }, WAIT)
+    const second = controls.terminalViews[1]
+    const held = second.launchReads
+    act(() => {
+      publish()
+      screenView.rerender(draw(true))
+      reads.release()
+    })
+    await waitFor(() => { expect(second.launchReads).toBeGreaterThan(held) }, WAIT)
+    await quiet()
+    expect(controls.terminalViews).toHaveLength(2)
+    expect(takes(controls)).toBe(0)
+    expect(controls.launches).toEqual([])
+    await person.click(screen.getByRole('tab', { name: 'Chat' }))
+    await pressFirstStart(person)
+    await waitFor(() => { expect(controls.launches).toHaveLength(1) }, WAIT)
+    expect(takes(controls)).toBe(1)
+  }, 25_000)
+
+  for (const loss of ['host', 'session', 'input rights', 'pairing rights'] as const) {
+    it.each(['Chat', 'Terminal', 'acquisition', 'live return'])('%s keeps a new press when old ' + loss + ' events arrive', async (source) => {
       const { port, controls } = fakeHost()
       const person = userEvent.setup()
       const events: (() => void)[] = []
       let delay = false
       let send!: () => void
       const gate = new Promise<void>((resolve) => { send = resolve })
+      let resume!: () => void
+      const live = new Promise<void>((resolve) => { resume = resolve })
+      let returning = false
       let pending = false
       let reads = 0
       const cancelled: number[] = []
@@ -1005,6 +1062,13 @@ describe('delayed shortcut events', () => {
           const view = await port.openTerminalView(...args)
           return {
             ...view,
+            move: async (move) => {
+              if (source === 'live return' && 'live' in move) {
+                returning = true
+                await live
+              }
+              await view.move(move)
+            },
             launchSurface: async () => {
               const answer = await view.launchSurface()
               reads += 1
@@ -1023,10 +1087,13 @@ describe('delayed shortcut events', () => {
         }
       }
       if (source === 'acquisition') controls.holdTerminalControl()
+      const pairing = loss === 'pairing rights'
+      if (pairing) controls.reachAsPhone({ rights: ['session.view', 'terminal.input'] })
       const id = controls.addShellSession()
-      controls.standings.answerOpens(id, SHARE_STANDING)
+      // Keep the standing unchanged while only the pairing's own host rights change.
+      controls.standings.answerOpens(id, pairing ? { ...SHARE_STANDING, via: 'pairing' } : SHARE_STANDING)
       const draw = (connected: boolean) => (
-        <AppProvider port={held}><OnSession sessionId={id} grantId={SHARE} connected={connected} /></AppProvider>
+        <AppProvider port={held}><OnSession sessionId={id} grantId={pairing ? null : SHARE} connected={connected} /></AppProvider>
       )
       const screenView = render(draw(true))
       await litPalette()
@@ -1043,6 +1110,9 @@ describe('delayed shortcut events', () => {
         if (loss === 'host') {
           controls.setConnected(false)
           controls.setConnected(true)
+        } else if (pairing) {
+          controls.setRights(['session.view'])
+          controls.setRights(['session.view', 'terminal.input'])
         } else {
           controls.standings.say(id, loss === 'session'
             ? { state: 'reconnecting', reason: 'Offline', capacity: false }
@@ -1054,25 +1124,39 @@ describe('delayed shortcut events', () => {
       await waitFor(() => { expect(reads).toBeGreaterThan(before) }, WAIT)
       await pressFirstStart(person)
       if (source === 'acquisition') await waitFor(() => { expect(takes(controls)).toBe(1) }, WAIT)
-      else await waitFor(() => { expect(pending).toBe(true) }, WAIT)
+      else if (source === 'live return') {
+        await waitFor(() => { expect(document.activeElement?.hasAttribute('data-program-keyboard')).toBe(true) }, WAIT)
+        expect(returning).toBe(true)
+        expect(pending).toBe(false)
+      } else await waitFor(() => { expect(pending).toBe(true) }, WAIT)
+      const finishReturn = async () => {
+        if (source !== 'live return') return
+        await act(async () => { resume() })
+        await waitFor(() => { expect(pending).toBe(true) }, WAIT)
+        expect(controls.terminalViews[0].control.state).toBe('controlling')
+      }
       delay = false
-      if (loss !== 'host') expect(events).toHaveLength(2)
-      if (loss === 'host') {
-        const offline = controls.connectionHistory().at(-2)
-        if (!offline || offline.connected) throw new Error('Missing host interruption')
+      const hostEvent = loss === 'host' || pairing
+      expect(events).toHaveLength(hostEvent ? 0 : 2)
+      if (hostEvent) {
+        const lossNotice = controls.connectionHistory().at(-2)
+        if (!lossNotice || lossNotice.connected !== pairing) throw new Error('Missing host interruption')
         act(() => {
-          controls.tellConnection(offline)
-          screenView.rerender(draw(false))
+          controls.tellConnection(lossNotice)
+          screenView.rerender(draw(lossNotice.connected))
         })
-        expect(port.connectionLatest()?.connected).toBe(false)
+        expect(port.connectionLatest()?.connected).toBe(pairing)
+        if (pairing) expect(port.connectionLatest()?.rights).toEqual(['session.view'])
+        await finishReturn()
         expect(cancelled).toEqual([])
       }
       act(() => {
         publish()
         screenView.rerender(draw(true))
       })
-      for (const event of events) {
+      for (const [index, event] of events.entries()) {
         act(event)
+        if (index === 0) await finishReturn()
         expect(cancelled).toEqual([])
         expect(controls.terminalViews[0].inputs).toHaveLength(1)
       }

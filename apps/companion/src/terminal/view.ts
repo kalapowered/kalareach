@@ -79,6 +79,8 @@ export interface TerminalViewing {
    * with it.
    */
   readonly openingKey: string
+  /** Each visit owns a different link, even when the same tab opens twice. */
+  readonly currentVisit: () => symbol | null
   /**
    * What native code says of the place this opening restored, when it is not the place the person
    * left; null once a move is made after it, and when none was restored.
@@ -203,6 +205,7 @@ export const FALLBACK_GRID: TerminalGrid = { columns: 80, rows: 24 }
 
 /** One opening of a view: what the page last reported, and the view once native code holds it. */
 interface Opening {
+  readonly visit: symbol
   /**
    * The place native code last said the window is at, and where a return to the live screen would
    * put it: what is kept when the pane is left. It starts as the place the opening restores.
@@ -279,6 +282,8 @@ const MOST_RETURNS = 3
 
 /** What an act made through this view needs to be still true when the window is back. */
 interface Needs<T> {
+  /** Only a pending phone launch can outdate a delayed permission report. */
+  readonly shortcut: number | null
   /** The take the act was made under, or null where it is made under none. */
   readonly take: number | null
   /** The answer where the view has gone or the take is lost: the act is not made. */
@@ -342,7 +347,7 @@ export function useTerminalView(
   measure: () => TerminalGrid,
   showing = true,
   token: string | undefined = undefined,
-  mayControl = true,
+  mayControl: (pendingShortcut: number | null) => boolean,
   kept: KeptPlace
 ): TerminalViewing {
   // What a view's state belongs to: the session, and under a paired host the opening it runs under.
@@ -452,6 +457,7 @@ export function useTerminalView(
     // eslint-disable-next-line react-hooks/set-state-in-effect -- the opening's own flag, set once from the place it read
     setRestoreOpening(restored?.anchor != null ? { sessionId: scope, attempt } : null)
     const open: Opening = {
+      visit: Symbol(),
       place: restored ?? { anchor: null, live: null },
       liveNumber: null,
       grid: measuring.current(),
@@ -555,6 +561,11 @@ export function useTerminalView(
       setUnsentInput(null)
     }
   }, [port, sessionId, scope, attempt, showing, keepMoves, token, kept])
+
+  const currentVisit = useCallback(() => {
+    const open = opening.current
+    return open && !open.ended ? open.visit : null
+  }, [])
 
   const resize = useCallback((grid: TerminalGrid) => {
     const open = opening.current
@@ -717,7 +728,7 @@ export function useTerminalView(
   const takeControl = useCallback(
     (shortcut?: PhoneShortcut) => {
       if (!shortcut) cancelShortcut()
-      if (!mayNow.current) return
+      if (!mayNow.current(null)) return
       // Control mode shows the program's live screen: a window in the history comes back first.
       live()
       ask(true, shortcut)
@@ -740,13 +751,15 @@ export function useTerminalView(
     controlNow.current = control
   }, [control])
 
-  const controlTake = useCallback((): number | null => {
+  const checkedTake = useCallback((pending: number | null): number | null => {
     const open = opening.current
     const shown = controlNow.current
-    if (!mayNow.current) return null
+    if (!mayNow.current(pending)) return null
     if (open?.view == null || open.ended || shown?.state !== 'controlling') return null
     return shown.number === open.asked.number && open.asked.take ? open.asked.number : null
   }, [])
+
+  const controlTake = useCallback(() => checkedTake(null), [checkedTake])
 
   /**
    * The one function every act that sends the program something goes through: the inputs of
@@ -781,7 +794,7 @@ export function useTerminalView(
     <T>(open: Opening | null, act: () => Promise<T>, needs: Needs<T> | null): Promise<T> => {
       const stands = (): boolean =>
         needs === null ||
-        (open !== null && opening.current === open && (needs.take === null || controlTake() === needs.take))
+        (open !== null && opening.current === open && (needs.take === null || checkedTake(needs.shortcut) === needs.take))
       const made = (): Promise<T> => (needs !== null && !stands() ? needs.lost() : act())
       if (open === null) return made()
       const first = returnOn(open)
@@ -805,7 +818,7 @@ export function useTerminalView(
         return await made()
       })()
     },
-    [controlTake, returnNeeded, returnOn]
+    [checkedTake, returnNeeded, returnOn]
   )
 
   const atLive = useCallback(<T>(act: () => Promise<T>): Promise<T> => dispatch(opening.current, act, null), [dispatch])
@@ -828,7 +841,7 @@ export function useTerminalView(
           reached = true
           return inTurn(open, () => view.input({ ...input, take }))
         },
-        { take, lost: () => Promise.resolve() }
+        { take, shortcut: null, lost: () => Promise.resolve() }
       )
       counting((counts) => ({ ...counts, submitted: counts.submitted + 1 }))
       const answered = () => {
@@ -963,7 +976,7 @@ export function useTerminalView(
               const open = opening.current
               const take = controlTake()
               if (press.shortcut === undefined) {
-                return dispatch(open, () => openView.launch(press), { take, lost: () => fail(leaseLost()) })
+                return dispatch(open, () => openView.launch(press), { take, shortcut: null, lost: () => fail(leaseLost()) })
               }
               if (!open || open.view !== openView || take === null || take !== press.expected_take ||
                   press.shortcut <= open.cancelledThrough) return fail(leaseLost())
@@ -973,7 +986,7 @@ export function useTerminalView(
                 () => open.shortcut === press
                   ? openView.launch(press)
                   : fail({ code: 'TERMINAL_UNAVAILABLE', message: 'Start cancelled.', retry: 'no_retry' }),
-                { take, lost: () => fail(leaseLost()) }
+                { take, shortcut: press.shortcut, lost: () => fail(leaseLost()) }
               ).finally(() => {
                 if (open.shortcut === press) open.shortcut = null
               })
@@ -989,6 +1002,7 @@ export function useTerminalView(
     resize,
     again,
     openingKey: `${scope}:${attempt}`,
+    currentVisit,
     note: state?.state === 'showing' ? state.note : null,
     restoring:
       restoreOpening?.sessionId === scope &&
