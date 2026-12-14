@@ -656,7 +656,13 @@ async fn a_healthy_retry_gives_both_ready_sources_a_bounded_turn() {
     let views = TerminalViews::with(Arc::new(|| Err("no host".into())));
     let (_ending, mut commands) = register(&views, 1, "main", &view);
     let (tx, rx) = oneshot::channel();
-    view.launches.insert(RequestId::new(7), tx);
+    view.launches.insert(
+        RequestId::new(7),
+        PendingLaunch {
+            epoch: None,
+            reply: tx,
+        },
+    );
     writer.expire.store(true, Ordering::SeqCst);
     let capacity = async {
         views.move_window(
@@ -944,10 +950,22 @@ async fn launch_loss_rejects_queued_text_after_a_report_prefix() {
     launch_loss_during_report(true, true).await;
 }
 
+fn held_without_report() -> (View, Arc<Writer>) {
+    let (mut view, writer) = paired(false);
+    let id = RequestId::new(9);
+    assert!(view.lease.request(1, true));
+    view.lease.sent(Owed::Acquire, id);
+    assert!(
+        view.lease
+            .answered(id, crate::terminal::input::tests::acquired(6))
+    );
+    (view, writer)
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_refused_launch_cannot_end_a_reacquired_epoch() {
     let _serial = FOREGROUND.lock().await;
-    let (mut view, writer) = held_report(false).await;
+    let (mut view, writer) = held_without_report();
     writer.resume.notify_one();
     let (reply, answer) = oneshot::channel();
     assert!(view.launch(press(false), reply).await.is_none());
@@ -979,5 +997,123 @@ async fn a_refused_launch_cannot_end_a_reacquired_epoch() {
         ErrorCode::LeaseLost
     );
     assert!(view.lease.controls(3));
+    assert!(view.lease.owed().is_none());
+}
+
+fn holder_reply(id: RequestId, session_id: SessionId, input: LaunchInput) -> Response {
+    let mut surface = crate::terminal::view::tests::surface()
+        .to_typed::<ShellLaunchSurfaceResult>()
+        .unwrap();
+    surface.session_id = session_id;
+    surface.input = input;
+    Response {
+        request_id: id,
+        outcome: Outcome::Ok(ParamsValue::from_typed(&surface).unwrap()),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_direct_holder_answer_changes_only_its_own_current_lease() {
+    let _serial = FOREGROUND.lock().await;
+    for (holder, here, lost) in [
+        (LaunchInput::HeldHere, true, false),
+        (LaunchInput::Withheld, true, false),
+        (LaunchInput::HeldElsewhere, false, false),
+        (LaunchInput::Free, false, false),
+        (LaunchInput::HeldElsewhere, true, true),
+        (LaunchInput::Free, true, true),
+    ] {
+        let (mut view, writer) = held_without_report();
+        writer.resume.notify_one();
+        let (tx, rx) = oneshot::channel();
+        assert!(view.launch_surface(tx).await.is_none());
+        let id = RequestId::new(view.next_request);
+        let session = if here {
+            view.session_id
+        } else {
+            SessionId::new(kr_ipc::new_uuid())
+        };
+        assert!(
+            view.response(holder_reply(id, session, holder))
+                .await
+                .is_none()
+        );
+        let LaunchSurfaceAnswer::Served { surface } = rx.await.unwrap().unwrap() else {
+            panic!("missing surface")
+        };
+        assert_eq!(surface.input, holder);
+        assert_eq!(
+            view.lease.controls(1),
+            !lost,
+            "only an explicit loss on this session may end control"
+        );
+        assert!(view.launch_reads.is_empty() && view.deferred_reads.is_empty());
+        assert!(view.launches.is_empty() && !view.needs_subscription);
+        assert!(view.lease.owed().is_none());
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_surface_retry_records_the_epoch_when_its_read_leaves() {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = held_without_report();
+    writer.resume.notify_one();
+    let (tx, rx) = oneshot::channel();
+    assert!(view.launch_surface(tx).await.is_none());
+    let initial = RequestId::new(view.next_request);
+    assert!(
+        view.response(Response {
+            request_id: initial,
+            outcome: Outcome::Error(ProtocolError::new(ErrorCode::PermissionDenied, "probe"))
+        })
+        .await
+        .is_none()
+    );
+    let probe = RequestId::new(view.next_request);
+    assert_eq!(view.launch_reads[&probe].stage, LaunchReadStage::Probed);
+    assert!(view.lease.request(2, false));
+    assert!(view.lease.request(3, true));
+    assert!(view.dispatch().await.is_none());
+    let acquire = RequestId::new(view.next_request);
+    assert!(
+        view.response(Response {
+            request_id: probe,
+            outcome: Outcome::Ok(crate::terminal::view::tests::session_read())
+        })
+        .await
+        .is_none()
+    );
+    assert_eq!(view.deferred_reads.len(), 1);
+    assert!(
+        view.response(Response {
+            request_id: acquire,
+            outcome: Outcome::Ok(crate::terminal::input::tests::acquired(9).unwrap())
+        })
+        .await
+        .is_none()
+    );
+    assert!(view.dispatch().await.is_none());
+    let retry = RequestId::new(view.next_request);
+    assert_eq!(view.launch_reads[&retry].stage, LaunchReadStage::AskedAgain);
+    assert!(view.lease.controls(3));
+    assert!(
+        view.response(holder_reply(
+            retry,
+            view.session_id,
+            LaunchInput::HeldElsewhere
+        ))
+        .await
+        .is_none()
+    );
+    assert!(rx.await.unwrap().is_ok());
+    assert!(
+        !view.lease.controls(3),
+        "a deferred direct read must use the new epoch"
+    );
+    assert!(view.launch_reads.is_empty() && view.deferred_reads.is_empty());
+    let count = writer.writes.load(Ordering::SeqCst);
+    assert!(view.dispatch().await.is_none());
+    assert_eq!(writer.writes.load(Ordering::SeqCst), count);
     assert!(view.lease.owed().is_none());
 }

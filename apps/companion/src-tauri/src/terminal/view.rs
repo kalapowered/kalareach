@@ -32,12 +32,14 @@ use kr_protocol::envelope::{
 };
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::hello::PACKAGE_VERSION;
-use kr_protocol::ids::{BuildId, GrantId, RequestId, SessionId};
+use kr_protocol::ids::{BuildId, GrantId, InputLeaseEpoch, RequestId, SessionId};
 use kr_protocol::input::{InputAcquireParams, InputContent, InputReleaseParams, InputWriteParams};
 use kr_protocol::local::LocalBuild;
 use kr_protocol::method::{Method, MethodVersion};
 use kr_protocol::recovery::{EventStream, EventsSnapshotParams, EventsSubscribeParams};
-use kr_protocol::root::{ShellLaunchResult, ShellLaunchSurfaceParams, ShellLaunchSurfaceResult};
+use kr_protocol::root::{
+    LaunchInput, ShellLaunchResult, ShellLaunchSurfaceParams, ShellLaunchSurfaceResult,
+};
 use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable, U64};
 use kr_protocol::session::{
     Dimensions, SESSION_CLOSED_EVENT, SessionReadParams, SessionReadResult,
@@ -627,8 +629,15 @@ impl Ending {
     }
 }
 
+/// A launch can be answered after this view has given back or replaced its lease.
+struct PendingLaunch {
+    epoch: Option<InputLeaseEpoch>,
+    reply: Reply<ShellLaunchResult>,
+}
+
 /// A launch surface read waiting for its answer, and how far it has come.
 struct LaunchRead {
+    epoch: Option<InputLeaseEpoch>,
     stage: LaunchReadStage,
     reply: Reply<LaunchSurfaceAnswer>,
 }
@@ -733,7 +742,7 @@ struct View {
     /// Reads and fallback probes that must let a lease answer through first.
     deferred_reads: VecDeque<LaunchRead>,
     /// The launches waiting for the session's answer, and where each says it.
-    launches: BTreeMap<RequestId, Reply<ShellLaunchResult>>,
+    launches: BTreeMap<RequestId, PendingLaunch>,
     /// Whether the stream a resubscription replaced is still being dropped: until the new stream's
     /// first notification, at sequence 0, everything of the old one that still arrives is stale.
     replaced_stream: bool,
@@ -1036,7 +1045,7 @@ impl View {
         if self.launch_reads.contains_key(&response.request_id) {
             return self.launch_surface_answered(response).await;
         }
-        if let Some(reply) = self.launches.remove(&response.request_id) {
+        if let Some(PendingLaunch { epoch, reply }) = self.launches.remove(&response.request_id) {
             let _ = reply.send(match response.outcome {
                 Outcome::Ok(value) => value.to_typed::<ShellLaunchResult>().map_err(|error| {
                     CommandError::local_failure(format!(
@@ -1044,7 +1053,12 @@ impl View {
                         Shown::cbor(&error)
                     ))
                 }),
-                Outcome::Error(refusal) => Err(CommandError::from(refusal)),
+                Outcome::Error(refusal) => {
+                    if refusal.code == ErrorCode::LeaseLost && self.lease.lost_ownership(epoch) {
+                        self.control_changed();
+                    }
+                    Err(CommandError::from(refusal))
+                }
             });
             return None;
         }
@@ -1202,7 +1216,7 @@ impl View {
     }
 
     /// Start one report. While it owns the writer, consume all replies in
-    /// order and park the first command that might need the writer itself.
+    /// order and defer commands that need the writer. Refuse stale input at once.
     async fn report_window(
         &mut self,
         inbox: &mut Inbox<'_>,
@@ -1756,6 +1770,7 @@ impl View {
             return None;
         }
         self.read_when_ready(LaunchRead {
+            epoch: None,
             stage: LaunchReadStage::Asked,
             reply,
         })
@@ -1792,6 +1807,17 @@ impl View {
         let step = launch_read_step(read.stage, self.serves_launch_surface, response.outcome);
         let stage = match step {
             Step::Say(answer) => {
+                // Only this view's connection can speak for its attachment.
+                if let Ok(LaunchSurfaceAnswer::Served { surface }) = &answer
+                    && surface.session_id == self.session_id
+                    && matches!(
+                        surface.input,
+                        LaunchInput::Free | LaunchInput::HeldElsewhere
+                    )
+                    && self.lease.lost_ownership(read.epoch)
+                {
+                    self.control_changed();
+                }
                 let _ = read.reply.send(answer);
                 return None;
             }
@@ -1801,7 +1827,9 @@ impl View {
         self.read_when_ready(read).await
     }
 
-    async fn send_read(&mut self, read: LaunchRead) -> Option<Ending> {
+    async fn send_read(&mut self, mut read: LaunchRead) -> Option<Ending> {
+        // A deferred read or retry can leave under a different lease.
+        read.epoch = self.lease.held_epoch();
         let asked = if read.stage == LaunchReadStage::Probed {
             let params = SessionReadParams {
                 session_id: self.session_id,
@@ -1843,7 +1871,13 @@ impl View {
         let request_id = self.next_id();
         // Kept before the write: a write that failed may have left in part, and the launch is then
         // not known to have failed.
-        self.launches.insert(request_id, reply);
+        self.launches.insert(
+            request_id,
+            PendingLaunch {
+                epoch: self.lease.held_epoch(),
+                reply,
+            },
+        );
         match self
             .mutation(
                 request_id,
@@ -1856,7 +1890,7 @@ impl View {
             Delivery::Sent => None,
             Delivery::Ended(cause) => Some(self.interrupted(cause)),
             Delivery::Unsent { reason, end } => {
-                let reply = self
+                let PendingLaunch { reply, .. } = self
                     .launches
                     .remove(&request_id)
                     .expect("registered launch");
@@ -1872,7 +1906,7 @@ impl View {
     /// Answers every launch still waiting when the view ends: the session may have installed it
     /// before the link went, so it is not known to have failed.
     fn end_launches(&mut self) {
-        for reply in std::mem::take(&mut self.launches).into_values() {
+        for PendingLaunch { reply, .. } in std::mem::take(&mut self.launches).into_values() {
             let _ = reply.send(Err(CommandError::stated(
                 ErrorCode::OutcomeUnknown,
                 LAUNCH_UNANSWERED,
@@ -2053,7 +2087,7 @@ mod tests {
 
     /// The surface a worker answers with, and the answer to the read that tells a host that does
     /// not serve the surface from a grant that lost its right.
-    fn surface() -> ParamsValue {
+    pub(super) fn surface() -> ParamsValue {
         ParamsValue::from_typed(&kr_protocol::root::ShellLaunchSurfaceResult {
             session_id: kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),
             editor: kr_protocol::root::LaunchEditor::Unverified {
@@ -2067,7 +2101,7 @@ mod tests {
         .expect("a result")
     }
 
-    fn session_read() -> ParamsValue {
+    pub(super) fn session_read() -> ParamsValue {
         ParamsValue::from_typed(&kr_protocol::session::SessionReadResult {
             session: kr_protocol::session::SessionSummary {
                 session_id: kr_protocol::ids::SessionId::new(kr_ipc::new_uuid()),

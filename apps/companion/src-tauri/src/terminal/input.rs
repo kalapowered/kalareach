@@ -531,19 +531,37 @@ impl Lease {
         }
         if let Some(epoch) = self.writes.remove(&request)
             && let Err(refusal) = outcome
-            && self.held.as_ref().is_some_and(|held| held.epoch == epoch)
         {
-            // The first refusal of a write ends this epoch, whatever became of its number. A lease
-            // lost is not the view's to give back; any other it still holds, and gives back.
-            self.held = None;
-            self.wanted = false;
-            if refusal.code != ErrorCode::LeaseLost {
-                self.owed.push_back(epoch);
+            if refusal.code == ErrorCode::LeaseLost {
+                return self.lost_ownership(Some(epoch));
             }
-            self.ended = Some(ended_by(&refusal));
-            return true;
+            // The first refusal ends this epoch. Only a lease we still hold is returned.
+            if self.held_epoch() == Some(epoch) {
+                self.held = None;
+                self.owed.push_back(epoch);
+                return self.refused(format!(
+                    "Control ended. The session refused this view's input: {}",
+                    refusal.message
+                ));
+            }
         }
         false
+    }
+
+    pub(super) fn held_epoch(&self) -> Option<InputLeaseEpoch> {
+        self.held.as_ref().map(|held| held.epoch)
+    }
+
+    /// Only the lease held when this request left can be lost by its answer.
+    pub(super) fn lost_ownership(&mut self, epoch: Option<InputLeaseEpoch>) -> bool {
+        if epoch.is_none() || epoch != self.held_epoch() {
+            return false;
+        }
+        self.held = None;
+        self.refused(
+            "Control ended: another view took it, or the program changed how it reads keys."
+                .to_owned(),
+        )
     }
 
     /// A manual take can use any acquire in flight. A conditional take needs
@@ -713,18 +731,6 @@ fn refused_take(refusal: &ProtocolError) -> String {
             .to_owned()
     } else {
         format!("This view cannot take control: {}", refusal.message)
-    }
-}
-
-/// Why control ended at a refused write, in words for the person.
-fn ended_by(refusal: &ProtocolError) -> String {
-    if refusal.code == ErrorCode::LeaseLost {
-        "Control ended: another view took it, or the program changed how it reads keys.".to_owned()
-    } else {
-        format!(
-            "Control ended. The session refused this view's input: {}",
-            refusal.message
-        )
     }
 }
 
