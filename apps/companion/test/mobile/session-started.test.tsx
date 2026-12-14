@@ -1046,7 +1046,7 @@ describe('delayed shortcut events', () => {
         } else {
           controls.standings.say(id, loss === 'session'
             ? { state: 'reconnecting', reason: 'Offline', capacity: false }
-            : { ...SHARE_STANDING, actions: ['session.view'] } as SessionStanding)
+            : { ...SHARE_STANDING, actions: ['session.view'] })
           controls.standings.say(id, SHARE_STANDING)
         }
         document.dispatchEvent(new Event('visibilitychange'))
