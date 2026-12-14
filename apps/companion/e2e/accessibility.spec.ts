@@ -2733,7 +2733,7 @@ test.describe('the area in which a tap opens a link', () => {
           const far = where === 'at the end of a line' ? inside[0] : inside[inside.length - 1]
           const past = where === 'at the end of a line' ? words.left - size - 12 : words.right + size + 12
           const atFar = await tapAndRead(page, far?.x ?? 0, far?.y ?? 0)
-          expect(atFar.lit, 'the pressed look at the press at the far point of the area, which is on plain text').toEqual([null])
+          expect(atFar.lit, 'the pressed look at the far point of the area, beyond the link’s words').toEqual([null])
           expect(atFar.litAtClick.filter((look) => look === href).length, 'the look at the click at the far point of the area').toBe(1)
           const beyond = await tapAndRead(page, past, words.y)
           expect(beyond.lit, 'the pressed look past the area').toEqual([null])
