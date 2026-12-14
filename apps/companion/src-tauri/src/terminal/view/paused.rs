@@ -1864,6 +1864,175 @@ async fn an_earlier_surface_refresh_cannot_hold_a_cancelled_take_in_the_queue() 
     blocked_refresh(false, true).await;
 }
 
+#[derive(Clone, Copy)]
+enum PendingLease {
+    Manual,
+    Conditional,
+    Snapshot,
+}
+
+async fn grant_before_refresh(lease: PendingLease, prefix: bool, probe: bool) {
+    let _serial = FOREGROUND.lock().await;
+    let (mut view, writer) = paired(prefix);
+    let (reply, mut answer) = oneshot::channel();
+    let mut initial = None;
+    let mut first = None;
+    writer.resume.notify_one();
+    if probe {
+        assert!(view.launch_surface(reply).await.is_none());
+        first = Some(RequestId::new(view.next_request));
+    } else {
+        initial = Some(reply);
+    }
+    match lease {
+        PendingLease::Manual => assert!(view.lease.request(1, true)),
+        PendingLease::Conditional => prepare_acquire(&mut view),
+        PendingLease::Snapshot => assert!(view.lease.request_if_free(1, guard_for(&view))),
+    }
+    assert!(view.dispatch().await.is_none());
+    writer.waiting.notified().await;
+    let id = RequestId::new(view.next_request);
+    assert!(view.lease.owns(id));
+    assert_eq!(
+        writer.writes.swap(0, Ordering::SeqCst),
+        1 + usize::from(probe)
+    );
+    writer.bytes.lock().unwrap().clear();
+
+    let grant = |request_id| {
+        ControlFrame::Response(Response {
+            request_id,
+            outcome: Outcome::Ok(crate::terminal::input::tests::acquired(5).unwrap()),
+        })
+    };
+    let response = if matches!(lease, PendingLease::Snapshot) {
+        ControlFrame::Response(Response {
+            request_id: id,
+            outcome: Outcome::Ok(crate::terminal::input::tests::snapshot(4, false).unwrap()),
+        })
+    } else {
+        grant(id)
+    };
+    let denied = |request_id| Response {
+        request_id,
+        outcome: Outcome::Error(ProtocolError::new(ErrorCode::PermissionDenied, "refused")),
+    };
+    // On a broken schedule, deliver the answer once the writer blocks, without
+    // granting any more capacity. A deferred read returns before the first byte.
+    let end = {
+        let read = async {
+            if let Some(request_id) = first {
+                view.response(denied(request_id)).await
+            } else {
+                view.launch_surface(initial.unwrap()).await
+            }
+        };
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            end = &mut read => {
+                writer.deliver.send(response).unwrap();
+                end
+            }
+            () = writer.waiting.notified() => {
+                assert_eq!(writer.bytes.lock().unwrap().len(), usize::from(prefix));
+                writer.deliver.send(response).unwrap();
+                timeout(Duration::from_secs(5), read).await.expect("the blocked read held the lease reply")
+            }
+        }
+    };
+    assert!(
+        end.is_none() && !writer.is_closed(),
+        "the lease reply disconnected the view"
+    );
+    assert!(writer.bytes.lock().unwrap().is_empty());
+    assert!(matches!(
+        answer.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    let ControlFrame::Response(response) = timeout(Duration::from_secs(5), view.wire.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    else {
+        panic!("the lease reply must stay in the queue")
+    };
+    assert_eq!(response.request_id, id);
+    assert!(view.response(response).await.is_none());
+    writer.resume.notify_one();
+    if matches!(lease, PendingLease::Snapshot) {
+        assert!(view.dispatch().await.is_none());
+        let acquire = RequestId::new(view.next_request);
+        assert!(view.lease.owns(acquire));
+        assert_eq!(writer.writes.load(Ordering::SeqCst), 1);
+        assert!(view.launch_reads.is_empty());
+        writer.deliver.send(grant(acquire)).unwrap();
+        let ControlFrame::Response(response) = timeout(Duration::from_secs(5), view.wire.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        else {
+            panic!("missing conditional grant")
+        };
+        assert!(view.response(response).await.is_none());
+    }
+    assert!(view.lease.controls(1));
+    assert!(view.dispatch().await.is_none());
+    let read = RequestId::new(view.next_request);
+    let expected = if probe {
+        LaunchReadStage::Probed
+    } else {
+        LaunchReadStage::Asked
+    };
+    assert_eq!(view.launch_reads[&read].stage, expected);
+    let mut refusal = denied(read);
+    if !probe {
+        refusal.outcome = Outcome::Error(ProtocolError::new(ErrorCode::EditorBusy, "busy"));
+    }
+    assert!(view.response(refusal).await.is_none());
+    let error = timeout(Duration::from_secs(5), answer)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        if probe {
+            ErrorCode::PermissionDenied
+        } else {
+            ErrorCode::EditorBusy
+        }
+    );
+    assert!(view.launch_reads.is_empty());
+    assert!(view.lease.controls(1));
+    assert!(!writer.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_refresh_cannot_disconnect_a_valid_grant() {
+    grant_before_refresh(PendingLease::Conditional, true, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_manual_grant_cannot_wait_for_a_surface_refresh() {
+    grant_before_refresh(PendingLease::Manual, false, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_fallback_cannot_disconnect_a_valid_grant() {
+    grant_before_refresh(PendingLease::Conditional, true, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_manual_grant_cannot_wait_for_a_surface_probe() {
+    grant_before_refresh(PendingLease::Manual, false, true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_snapshot_must_settle_before_a_surface_refresh() {
+    grant_before_refresh(PendingLease::Snapshot, true, false).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_grant_can_settle_before_the_stalled_refresh_has_room() {
     let _serial = FOREGROUND.lock().await;
