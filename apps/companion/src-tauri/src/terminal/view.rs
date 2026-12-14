@@ -1033,6 +1033,13 @@ impl View {
         if self.recoveries >= RECOVERIES {
             return Some(Ending::ended("The session's screen could not be read."));
         }
+        if self.lease.pending().is_some()
+            && self
+                .lease
+                .cancel_shortcut("Start cancelled while the terminal recovers.")
+        {
+            self.control_changed();
+        }
         self.recoveries += 1;
         self.projection.discard();
         self.held = false;
@@ -1068,7 +1075,13 @@ impl View {
     /// Sends the report the window owes now, if any, and tells the page of the moves that settled
     /// without one.
     async fn dispatch(&mut self) -> Option<Ending> {
-        if let Some(sending) = self.window.next(self.projection.screen()) {
+        if self.cancel_pending_take() {
+            self.control_changed();
+        }
+        if self.lease.pending().is_none()
+            && !self.lease.awaiting_shortcut()
+            && let Some(sending) = self.window.next(self.projection.screen())
+        {
             let params = AttachmentViewportParams {
                 attachment_id: self.attachment.attachment_id,
                 dimensions: sending.dimensions,
@@ -1504,11 +1517,19 @@ impl View {
                 );
                 None
             }
-            Err(ended) => Some(ended),
+            Err(end) => Self::read_interrupted(reply, end),
         }
     }
 
-    async fn ask_launch_surface(&mut self) -> Result<RequestId, Ending> {
+    fn read_interrupted(reply: Reply<LaunchSurfaceAnswer>, end: Option<Ending>) -> Option<Ending> {
+        let _ = reply.send(Err(CommandError::stated(
+            ErrorCode::TerminalUnavailable,
+            "The terminal could not refresh the launch options.",
+        )));
+        end
+    }
+
+    async fn ask_launch_surface(&mut self) -> Result<RequestId, Option<Ending>> {
         let params = ShellLaunchSurfaceParams {
             session_id: self.session_id,
         };
@@ -1541,7 +1562,7 @@ impl View {
                 self.launch_reads.insert(request_id, read);
                 None
             }
-            Err(ended) => Some(ended),
+            Err(end) => Self::read_interrupted(read.reply, end),
         }
     }
 
@@ -1611,9 +1632,11 @@ impl View {
         &mut self,
         method: Method,
         params: &T,
-    ) -> Result<RequestId, Ending> {
+    ) -> Result<RequestId, Option<Ending>> {
         let Ok(params) = ParamsValue::from_typed(params) else {
-            return Err(Ending::ended("This view's request could not be written."));
+            return Err(Some(Ending::ended(
+                "This view's request could not be written.",
+            )));
         };
         let request_id = self.next_id();
         let request = Request {
@@ -1622,10 +1645,23 @@ impl View {
             method_version: MethodVersion::V1,
             params,
         };
-        if !self.wire.send(&ControlFrame::Request(request)).await {
-            return Err(self.lost());
+        if self.lease.awaiting_shortcut() && self.lease.pending().is_none() {
+            return Err(None);
         }
-        Ok(request_id)
+        let guard = super::wire::Guard {
+            shortcut: self.lease.pending(),
+            number: self.lease.requested(),
+            control: &self.control,
+        };
+        match self
+            .wire
+            .send_guarded(ControlFrame::Request(request), Some(guard))
+            .await
+        {
+            Delivery::Sent => Ok(request_id),
+            Delivery::Ended(cause) => Err(Some(self.interrupted(cause))),
+            Delivery::Unsent { end, .. } => Err(end.map(|cause| self.interrupted(cause))),
+        }
     }
 
     /// Writes the detach, and leaves the link to close when the view is dropped: the worker
@@ -1666,8 +1702,8 @@ impl View {
         frame: ControlFrame,
         guard: Option<crate::launch::Shortcut>,
     ) -> Delivery {
-        let shortcut = guard.map(|guard| super::wire::Shortcut {
-            guard,
+        let shortcut = guard.map(|guard| super::wire::Guard {
+            shortcut: Some(guard),
             number: self.lease.requested(),
             control: &self.control,
         });
