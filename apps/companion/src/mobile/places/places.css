@@ -26,6 +26,25 @@
   min-inline-size: 0;
 }
 
+/* The heading already names the computer. In tight spaces show the advice
+   before the repeated name. Keep the title first in the spoken message. */
+.pl-place > .pl-heading + .pl-fit {
+  container: fit-advice / inline-size;
+}
+
+@container fit-advice (max-width: 8rem) {
+  .banner > .spacer {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: var(--gap-1);
+    line-height: 1.3;
+  }
+
+  .banner strong {
+    line-height: 1.6;
+  }
+}
+
 /* ---- Status -------------------------------------------------------------------------------- */
 
 .pl-status {
