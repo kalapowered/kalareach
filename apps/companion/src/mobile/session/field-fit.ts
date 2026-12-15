@@ -29,6 +29,9 @@ function copyTextStyle(copy: HTMLElement, style: CSSStyleDeclaration): void {
   ]) {
     copy.style.setProperty(name, style.getPropertyValue(name))
   }
+  // Serialising the used height to pixels can change the line spacing in WebKit.
+  const leading = style.getPropertyValue('--field-leading')
+  if (leading) copy.style.lineHeight = leading
 }
 
 // The field can draw 46px rows for a computed 46.4px line height. Keep one
@@ -58,32 +61,51 @@ function rowHeight(area: HTMLTextAreaElement, style: CSSStyleDeclaration, line: 
   copy.setAttribute('aria-hidden', 'true')
   copy.value = sample
   area.ownerDocument.body.appendChild(copy)
-  const height = copy.scrollHeight / sampleRows
-  copy.remove()
-  if (height <= 0) return line
-  rowSizes.set(area, { line, size, height })
-  return height
+  try {
+    const height = copy.scrollHeight / sampleRows
+    if (height <= 0) return line
+    rowSizes.set(area, { line, size, height })
+    return height
+  } finally {
+    copy.remove()
+  }
 }
 
-/** The distance from the top of `area`'s text to the top of the line that holds its caret. */
-function caretTop(area: HTMLTextAreaElement, style: CSSStyleDeclaration): number {
-  const copy = document.createElement('div')
+// Keep the text after the caret: it can move the whole word to the next line.
+function caretTop(area: HTMLTextAreaElement, style: CSSStyleDeclaration, position: number, stride: number): number {
+  if (area.offsetWidth === 0 || area.value === '') return 0
+  const doc = area.ownerDocument
+  const copy = doc.createElement('div')
   copyTextStyle(copy, style)
+  copy.style.direction = style.direction
+  copy.style.unicodeBidi = style.unicodeBidi
+
+  // The used border box keeps fractions that clientWidth rounds away. The
+  // difference between the two integer widths includes a classic scrollbar.
   const sides = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
+  const column = parseFloat(style.width) - (area.offsetWidth - area.clientWidth) - sides
   copy.style.position = 'absolute'
   copy.style.visibility = 'hidden'
   copy.style.left = '-9999px'
   copy.style.top = '0'
   copy.style.boxSizing = 'content-box'
-  copy.style.width = `${String(Math.max(0, area.clientWidth - sides))}px`
-  copy.appendChild(document.createTextNode(area.value.slice(0, area.selectionStart)))
-  const mark = document.createElement('span')
-  mark.textContent = '​'
-  copy.appendChild(mark)
-  area.ownerDocument.body.appendChild(copy)
-  const top = mark.offsetTop
-  copy.remove()
-  return top
+  copy.style.width = `${String(Math.max(0, column))}px`
+  const text = doc.createTextNode(position === area.value.length ? area.value + '\u200b' : area.value)
+  copy.appendChild(text)
+  doc.body.appendChild(copy)
+  try {
+    const glyph = doc.createRange()
+    glyph.setStart(text, position)
+    glyph.setEnd(text, position + ((text.data.codePointAt(position) ?? 0) > 0xffff ? 2 : 1))
+    // WebKit can also return a rectangle on the previous line after a newline.
+    const rects = glyph.getClientRects()
+    const last = rects[rects.length - 1]
+    if (!last) return 0
+    const bottom = last.bottom - copy.getBoundingClientRect().top
+    return Math.max(0, Math.round(bottom / stride) - 1) * stride
+  } finally {
+    copy.remove()
+  }
 }
 
 /**
@@ -125,17 +147,19 @@ export function fitField(area: HTMLTextAreaElement, most: number | null): Fit | 
     area.style.alignSelf = alignment
   }
   const shown = area.clientHeight
-  if (area.value !== '' && area.selectionStart === area.value.length && area.ownerDocument.activeElement === area) {
+  const stride = area.value === '' ? line : rowHeight(area, style, line)
+  const caret = area.selectionDirection === 'forward' ? area.selectionEnd : area.selectionStart
+  if (area.value !== '' && caret === area.value.length && area.ownerDocument.activeElement === area) {
     // At the end the field already knows where the caret is. A copy can wrap
     // differently and leave several lines below the visible part of the draft.
     const end = area.scrollHeight - shown
     if (area.scrollTop < end) area.scrollTop = end
   } else {
-    const top = caretTop(area, style) + (parseFloat(style.paddingTop) || 0)
+    const top = caretTop(area, style, caret, stride) + (parseFloat(style.paddingTop) || 0)
     const bottom = top + line + (parseFloat(style.paddingBottom) || 0)
     if (bottom > area.scrollTop + shown) area.scrollTop = bottom - shown
     else if (top < area.scrollTop) area.scrollTop = Math.max(0, top - (parseFloat(style.paddingTop) || 0))
   }
-  const lines = area.value === '' ? 1 : Math.max(1, Math.round((taken - inner) / rowHeight(area, style, line)))
+  const lines = Math.max(1, Math.round((taken - inner) / stride))
   return { lines, whole: taken <= shown + 1 }
 }
