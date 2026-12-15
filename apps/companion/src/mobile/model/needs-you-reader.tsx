@@ -26,6 +26,7 @@ import type { AttentionReadResult } from '@kalareach/protocol'
 
 import { readOnCadence } from '../../app/cadence'
 import { useApp } from '../../app/state'
+import { triggerKey } from '../../host/connection-feed'
 import {
   failureCode,
   failureMessage,
@@ -34,6 +35,7 @@ import {
   READ_SUPERSEDED,
   sameKey,
   watch,
+  type ConnectionState,
   type ReadKey,
   type Watch
 } from '../../host/port'
@@ -61,9 +63,14 @@ const NO_NUMBERS: ReadonlyMap<string, string> = new Map()
 /** No session is known to be busy. */
 const NO_WORKING: readonly WorkingSession[] = []
 
-/** What the host in use said of its inbox, and when this device read it. */
-export interface HeldInbox {
+interface ReadScope {
   readonly key: ReadKey
+  readonly access: string
+  readonly boundToLink: boolean
+}
+
+/** What the host in use said of its inbox, and when this device read it. */
+export interface HeldInbox extends ReadScope {
   readonly result: AttentionReadResult
   readonly atMs: number
 }
@@ -113,6 +120,20 @@ function currentAgentCards(inbox: AttentionReadResult): AttentionReadResult {
   return { ...inbox, items: inbox.items.filter((_, index) => !stale.has(index)) }
 }
 
+// A normal reconnect can keep the same epoch. A different environment or set of rights cannot
+// use an earlier read. Native code binds an organisation's sign-in to the installed link.
+function accessOf(state: ConnectionState): string {
+  return JSON.stringify([state.host, state.environment_id, state.paired, state.organisation, state.rights])
+}
+
+function stillCurrent(read: ReadScope, state: ConnectionState): boolean {
+  if (!holdsFor(read.key, state) || state.contact.state === 'refused') return false
+  if (read.boundToLink || state.contact.state === 'unread') {
+    if (!state.connected || read.key.link !== state.link) return false
+  }
+  return !state.connected || read.access === accessOf(state)
+}
+
 /** Reads what waits, on one cadence, for as long as it is mounted. */
 function useRead(): NeedsYouRead {
   const { port } = useApp()
@@ -123,8 +144,7 @@ function useRead(): NeedsYouRead {
   const [error, setError] = useState<string | null>(null)
   // Each session's display number, and the sessions an agent is busy in, under a key of their own: a
   // failed or differently keyed read of them leaves the inbox as it is.
-  const [numbers, setNumbers] = useState<{
-    readonly key: ReadKey
+  const [numbers, setNumbers] = useState<ReadScope & {
     readonly named: ReadonlyMap<string, string>
     /** The sessions whose summary says that an agent is busy. */
     readonly working: readonly WorkingSession[]
@@ -155,6 +175,13 @@ function useRead(): NeedsYouRead {
   // so, and the next read waits for the cadence, a connection change or one more attempt.
   const readOnce = useCallback(
     (current: () => boolean): Promise<boolean> => {
+      const started = port.connectionLatest()
+      const scopeOf = (key: ReadKey): ReadScope | null => {
+        const now = port.connectionLatest()
+        if (now === null || !sameKey(key, keyOfState(now))) return null
+        if (started === null || triggerKey(started) !== triggerKey(now)) return null
+        return { key, access: accessOf(now), boundToLink: now.organisation || now.contact.state === 'unread' }
+      }
       const inboxRead = ask(() =>
         readWholeInbox((after) =>
           port.attentionRead({
@@ -167,9 +194,9 @@ function useRead(): NeedsYouRead {
       ).then(
         (answer) => {
           if (!current()) return false
-          const now = port.connectionLatest()
-          if (now === null || !sameKey(answer.key, keyOfState(now))) return true
-          setInbox({ key: answer.key, result: currentAgentCards(answer.value), atMs: Date.now() })
+          const scope = scopeOf(answer.key)
+          if (scope === null) return true
+          setInbox({ ...scope, result: currentAgentCards(answer.value), atMs: Date.now() })
           setError(null)
           return false
         },
@@ -190,8 +217,8 @@ function useRead(): NeedsYouRead {
       const numbersRead = ask(() => port.sessionNumbers()).then(
         (answer) => {
           if (!current()) return false
-          const now = port.connectionLatest()
-          if (now === null || !sameKey(answer.key, keyOfState(now))) {
+          const scope = scopeOf(answer.key)
+          if (scope === null) {
             setNumbers(null)
             return true
           }
@@ -207,7 +234,7 @@ function useRead(): NeedsYouRead {
             }
           }
           setNumbers({
-            key: answer.key,
+            ...scope,
             named: new Map(answer.value.sessions.map((session) => [session.session_id, session.display_number])),
             working: busy,
             workingAt: busy.length > 0 ? askedAt : null
@@ -269,8 +296,20 @@ function useRead(): NeedsYouRead {
 
   // The host in use's rows are those read under the host and epoch the connection holds now. A
   // refusal moves the epoch, so a host that refused shows none.
-  const here = inbox !== null && latest !== null && holdsFor(inbox.key, latest) ? inbox : null
-  const listed = numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers : null
+  const here = inbox !== null && latest !== null && stillCurrent(inbox, latest) ? inbox : null
+
+  // A session-list or numbers failure can advance the epoch after the inbox has answered.
+  // Revalidate on the existing cadence, once for the displaced read. Never re-key its controls.
+  const displaced =
+    latest?.connected && latest.contact.state === 'unread' && inbox !== null &&
+    inbox.key.link === latest.link && inbox.access === accessOf(latest) && inbox.key.epoch !== latest.inbox_epoch
+      ? inbox.key
+      : null
+  useEffect(() => {
+    if (displaced !== null) nudge.current()
+  }, [displaced])
+
+  const listed = numbers !== null && latest !== null && stillCurrent(numbers, latest) ? numbers : null
   const numbered = listed?.named ?? NO_NUMBERS
   const fresh = useFresh(listed?.workingAt ?? null)
   const working = fresh && listed !== null ? listed.working : NO_WORKING

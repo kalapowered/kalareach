@@ -292,6 +292,41 @@ describe('the contact rows come from the connection state', () => {
 })
 
 describe('what the host in use shows is stored and shown under the owner’s key', () => {
+  it('refreshes the waiting card and badge before the next poll when session numbers fail last', async () => {
+    const { controls, port } = await startOnFakeClock(null, (host) => {
+      host.reachAsPairedDevice()
+      host.records.raiseAgentWaiting(SESSION, 'prompt', 'Claude Code needs you')
+    })
+    const epoch = (await port.connectionState()).inbox_epoch
+    const badge = () => document.querySelector('.m-tab-badge')?.textContent
+    const before = badge()
+    expect(before).toBeTruthy()
+    expect(screen.getByTestId('needs-you-agent-card')).toHaveTextContent(/Session \d/)
+
+    const numbers = controls.hold('sessionNumbers')
+    controls.failSessionListsByVersion('newer')
+    readNow()
+    await settle()
+    expect(numbers.count).toBe(1)
+
+    // An unread reply advances the epoch. Only a fresh inbox can restore the card.
+    const inbox = controls.hold('attentionRead')
+    act(() => {
+      controls.setUnreadContact('newer')
+      controls.setInboxEpoch(epoch + 1)
+      numbers.release()
+    })
+    await settle()
+    expect(rowsOf('studio')).toHaveLength(0)
+    expect(badge()).toBeUndefined()
+    expect(inbox.count, 'refresh before the next poll').toBe(1)
+    act(() => inbox.release())
+    await settle()
+    expect(screen.getByTestId('inbox-unread')).toHaveAttribute('data-host', 'studio')
+    expect(screen.getByTestId('needs-you-agent-card')).toHaveTextContent('A session')
+    expect(badge()).toBe(before)
+  })
+
   it('a_refusal_hides_the_host_in_uses_items_counts_and_notes_in_every_filter', async () => {
     const { controls } = start(null)
     await shown('studio')
