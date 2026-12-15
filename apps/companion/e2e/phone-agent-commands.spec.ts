@@ -556,6 +556,152 @@ for (const phone of PHONES) {
 test.describe('reading the active command list', () => {
   test.use({ hasTouch: true, reducedMotion: 'reduce' })
 
+  test('keeps the previous message on the first Chat visit without following another agent’s /help', async ({ page, browserName }) => {
+    const surface = browserName === 'webkit' ? 'ios' : 'android'
+    await withSystemTextScale(page, LARGEST)
+    await page.addInitScript(({ session, plugin, history }) => {
+      let made: typeof window.krTestHost
+      Object.defineProperty(window, 'krTestHost', {
+        configurable: true,
+        get: () => made,
+        set: (host: NonNullable<typeof window.krTestHost>) => {
+          made = host
+          const { records } = host
+          records.bindPlugin(session, plugin)
+          records.beginWith(session, 'message', 'First report.')
+          records.appendEntry(session, 'message', history + ' The reply arrived before the next check.'.repeat(4))
+          records.setTerminalCommands(session, 'listed')
+        }
+      })
+    }, { session: SESSION, plugin: PLUGIN, history: HISTORY })
+    await page.setViewportSize({ width: 568, height: 480 })
+    await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+    const chat = page.getByRole('tab', { name: 'Chat' })
+    const pane = page.locator('.m-pane')
+    const message = pane.locator('[data-row="message"]', { hasText: HISTORY })
+    const commands = page.getByTestId('palette-commands')
+    const help = commands.locator('button[data-command="help"]')
+    await expect(chat).toHaveAttribute('aria-selected', 'true')
+    await expect(commands).toHaveAccessibleName(HEADING, { timeout: READ_MS })
+    await page.evaluate(async () => { await document.fonts.ready })
+    await chat.focus()
+    const place = async (item: Locator, offset: number) => {
+      expect(await standsStill(item)).toBe(true)
+      await item.evaluate((node, gap) => {
+        const box = node.closest<HTMLElement>('.m-pane')!
+        box.scrollTop += node.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientTop - gap
+      }, offset)
+    }
+    // Read the first row in the pane without scrolling the expected item into view.
+    const position = async () => {
+      expect(await standsStill(commands)).toBe(true)
+      return pane.evaluate((box) => {
+        const top = box.getBoundingClientRect().top + box.clientTop
+        const rows = Array.from(box.querySelectorAll('[data-row][data-id], button[data-command]'))
+        const first = rows.find((row) => row.getBoundingClientRect().bottom > top)
+        if (!first || first.getBoundingClientRect().top >= top + box.clientHeight) throw new Error('No visible row')
+        return {
+          id: first.getAttribute('data-id'), command: first.getAttribute('data-command'),
+          offset: first.getBoundingClientRect().top - top, scroll: box.scrollTop,
+          fromEnd: box.scrollHeight - box.clientHeight - box.scrollTop
+        }
+      })
+    }
+    const replace = (plugin: string, summary: string, reports: number, helpIndex: number) =>
+      page.evaluate(({ session, plugin, summary, reports, helpIndex }) => {
+        const { records } = window.krTestHost!
+        const instance = records.restartAgent(session)
+        records.bindPlugin(session, plugin)
+        const { binding } = records.agentOf(session)
+        for (let i = 0; i < reports; i++) records.appendEntry(session, 'message', `Report ${String(i + 1)}.`)
+        const entries = Array.from({ length: 6 }, (_, i) => ({
+          name: 'report' + String(i + 1), summary: 'Show the results of the last check. '.repeat(3).trim()
+        }))
+        entries.splice(helpIndex, 0, { name: 'help', summary })
+        records.setTerminalCommands(session, { raw: { binding, state: 'listed', commands: entries } })
+        return { instance, revision: binding.binding_revision }
+      }, { session: SESSION, plugin, summary, reports, helpIndex })
+
+    await place(message, -18)
+    const previous = await position()
+    expect(previous.id).toBe(await message.getAttribute('data-id'))
+    expect(Math.abs(previous.offset + 18)).toBeLessThanOrEqual(1)
+    const codex = await replace('kalareach/codex', 'Show the Codex shortcuts.', 1, 1)
+    await expect(commands).toHaveAccessibleName('Codex CLI commands', { timeout: READ_MS })
+    await expect(help.locator('.m-palette-summary')).toHaveText('Show the Codex shortcuts.')
+    await expect(page.getByTestId('history-notes')).toBeAttached()
+    const kept = await position()
+    expect(kept.scroll, 'the history note added space above the message').toBeGreaterThan(previous.scroll)
+    expect(kept.id).toBe(previous.id)
+    expect(Math.abs(kept.offset - previous.offset)).toBeLessThanOrEqual(1)
+    await expect(message.locator('.m-text')).toBeInViewport()
+    await expect(chat).toBeFocused()
+    await page.screenshot({ path: screenshotPath(`reader-switch-message-${browserName}`) })
+
+    // Prove /help really holds the place before changing its owner.
+    await place(help, 2)
+    const wide = await position()
+    expect(wide.command).toBe('help')
+    expect(Math.abs(wide.offset - 2)).toBeLessThanOrEqual(1)
+    expect(wide.fromEnd).toBeGreaterThan(8)
+    await page.setViewportSize({ width: 390, height: 844 })
+    const narrow = await position()
+    expect(narrow.command).toBe('help')
+    expect(narrow.scroll).toBeGreaterThan(wide.scroll + 20)
+    expect(Math.abs(narrow.offset - wide.offset)).toBeLessThanOrEqual(1)
+    await expect(help.locator('code')).toBeInViewport()
+    await page.screenshot({ path: screenshotPath(`reader-switch-held-${browserName}`) })
+
+    // Same name and binding revision, different instance. New reports now fill the old scroll position.
+    const movement = await pane.evaluateHandle((box) => {
+      const start = box.scrollTop
+      let peak = 0
+      const track = () => {
+        peak = Math.max(peak, Math.abs(box.scrollTop - start))
+      }
+      box.addEventListener('scroll', track, { passive: true })
+      return () => {
+        box.removeEventListener('scroll', track)
+        track()
+        return peak
+      }
+    })
+    const next = await replace(PLUGIN, 'Show the Claude Code shortcuts.', 24, 6)
+    expect(next.revision).toBe(codex.revision)
+    expect(next.instance).not.toBe(codex.instance)
+    await expect(commands).toHaveAccessibleName(HEADING, { timeout: READ_MS })
+    await expect(help.locator('.m-palette-summary')).toHaveText('Show the Claude Code shortcuts.')
+    await expect(commands.getByRole('button').last()).toHaveAttribute('data-command', 'help')
+    const replaced = await position()
+    const peak = await movement.evaluate((stop) => stop())
+    await movement.dispose()
+    console.log('CHAT-SWITCH', browserName, JSON.stringify({ previous, kept, wide, narrow, replaced, peak }))
+    await page.screenshot({ path: screenshotPath(`reader-switch-replaced-${browserName}`) })
+    expect(peak, 'no jump to the replacement command').toBeLessThanOrEqual(1)
+    expect(Math.abs(replaced.scroll - narrow.scroll)).toBeLessThanOrEqual(1)
+    expect(replaced.id?.startsWith(next.instance + ':')).toBe(true)
+    await expect(commands).not.toBeInViewport()
+    await expect(chat).toBeFocused()
+    expect(await page.evaluate(() => window.krTestHost!.terminalViews.length)).toBe(0)
+
+    await place(message, -18)
+    await expect(page.getByRole('button', { name: 'New messages' })).toBeInViewport()
+    const reading = await position()
+    expect(reading.id).toBe(previous.id)
+    await page.keyboard.press('ArrowRight')
+    await expectTerminalShownAndNothingWritten(page)
+    await page.keyboard.press('ArrowLeft')
+    await expect(chat).toBeFocused()
+    await expect(commands).toHaveAccessibleName(HEADING)
+    const back = await position()
+    expect(back.id).toBe(previous.id)
+    expect(Math.abs(back.offset - reading.offset)).toBeLessThanOrEqual(1)
+    await expect(help).not.toBeInViewport()
+    await expect(message.locator('.m-text')).toBeInViewport()
+    expect(await page.evaluate(() => window.krTestHost!.standings.opens.map((open) => open.sessionId))).toEqual([SESSION])
+    await page.screenshot({ path: screenshotPath(`reader-switch-return-${browserName}`) })
+  })
+
   test('keeps the last long command in view across rotation and a visit to Terminal', async ({ page, browserName }) => {
     const phone = browserName === 'webkit' ? PHONES[0] : PHONES[1]
     await openSession(page, { phone, size: SIZES[2], height: SHORT_WINDOW, answer: 'listed', share: false })
