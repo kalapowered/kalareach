@@ -258,8 +258,6 @@
 }
 
 .sheet:has(.m-setup-review) {
-  inset-inline: var(--safe-left) var(--safe-right);
-  width: min(820px, calc(100vw - var(--safe-left) - var(--safe-right) - 32px));
   max-height: min(88dvh, calc(100dvh - var(--safe-top)));
 }
 
