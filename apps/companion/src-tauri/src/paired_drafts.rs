@@ -13,8 +13,8 @@
 //! * **One operation at a time for a draft.** Binds, texts, ends, the start's sweep and the prompt
 //!   that uses the draft take a turn for the host, principal and session until their last write.
 //! * **The revision is known or it is not.** It is written as unknown before a bind goes out and as
-//!   the host's answer after it, so a stop in between leaves a draft that is ended and not guessed
-//!   at. A refusal for a stale revision names the revision the draft is at; it is taken from the
+//!   the host's answer after it. After a stop a new bind can end an empty entry, but only
+//!   Remove can clear confirmed files. A stale revision for a retry is taken from the
 //!   message and the call goes on.
 //! * **Another layout is left alone.** An entry of another version is never read or overwritten; the
 //!   operations that would need it say so.
@@ -67,6 +67,12 @@ pub const NO_DRAFT: &str = "this device keeps no draft for this session: add a f
 /// What a bind is told when the draft changed twice while the file was being added.
 pub const CHANGED_AGAIN: &str =
     "the draft changed again while the file was being added: the file was not added";
+
+/// An interrupted bind left earlier files on the draft.
+pub const REMOVE_FIRST: &str = "We couldn’t confirm the last change. To start over, choose Remove to clear all files from this draft. Then choose Add again.";
+
+/// Remove no longer describes the draft that this device holds.
+pub const CHANGED_BEFORE_REMOVE: &str = "The files changed. Check the draft and try again.";
 
 /// What an operation is told when the draft kept for the session cannot be read: a release that
 /// this one does not know wrote it, or it is damaged.
@@ -293,6 +299,15 @@ pub struct KeptView {
     pub revision: Option<DraftRevision>,
     /// The files this device bound to it.
     pub attachments: Vec<DraftAttachment>,
+}
+
+/// The paired draft and ordered bindings shown when the person pressed Remove.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ShownDraft {
+    draft_id: DraftId,
+    revision: Nullable<DraftRevision>,
+    transfer_ids: Vec<TransferId>,
 }
 
 /// What a read of a draft entry found.
@@ -763,7 +778,10 @@ impl Drafts {
             self.resolve_create(&paired, &mut file).await?;
         }
         if file.discard.is_some() || (file.draft_id.is_some() && file.revision.is_none()) {
-            // A draft whose end was begun, or whose revision is not known, is ended first.
+            // A stopped bind can leave earlier files that only the person may discard.
+            if !file.attachments.is_empty() {
+                return Err(CommandError::stated(ErrorCode::DraftConflict, REMOVE_FIRST));
+            }
             self.finish_ending(&paired, &mut file).await?;
             file = self.fresh(&paired, bind.session_id, &target);
         }
@@ -1162,11 +1180,23 @@ impl Drafts {
         paired: Paired,
         _target: ActionTarget,
         session_id: SessionId,
+        expected: ShownDraft,
     ) -> Result<()> {
         let _turn = self.turn(&paired, session_id).await;
-        let Some(mut file) = self.entry(&paired, session_id)? else {
-            return Ok(());
-        };
+        let changed = || CommandError::stated(ErrorCode::DraftConflict, CHANGED_BEFORE_REMOVE);
+        let mut file = self.entry(&paired, session_id)?.ok_or_else(changed)?;
+        // Compare the same projection as kept(), including legacy repeated bindings.
+        file.keep_latest();
+        if file.draft_id != Some(expected.draft_id)
+            || file.revision != expected.revision.0
+            || file
+                .attachments
+                .iter()
+                .map(|item| item.handle.transfer_id)
+                .ne(expected.transfer_ids)
+        {
+            return Err(changed());
+        }
         self.finish_ending(&paired, &mut file).await
     }
 

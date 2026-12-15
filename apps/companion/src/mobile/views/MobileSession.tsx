@@ -1454,6 +1454,7 @@ export function MobileSession({
             updated.text !== text || confirmed.held.length !== filesAtPress.length ||
             confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
           ) return null
+          pairedFiles.remember(updated.draftId, updated.revision)
           return await dispatch(updated.draftId)
         })
         if (result !== null) return result
@@ -1584,6 +1585,7 @@ export function MobileSession({
       paired,
       pairedFiles.rows,
       pairedFiles.found,
+      pairedFiles.remember,
       uploads,
       nameSession,
       liveInstance,

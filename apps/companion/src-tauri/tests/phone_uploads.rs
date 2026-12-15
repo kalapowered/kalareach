@@ -1434,7 +1434,7 @@ async fn kr_req_23_41_a_draft_the_composer_drops_is_ended_on_the_host() {
     companion
         .call(
             "draft_end",
-            json!({ "subject": on_session(session), "sessionId": session.to_string() }),
+            remove_shown(session, &kept(companion, session).await),
         )
         .expect("the draft is ended");
     assert_eq!(kept(companion, session).await["made"], false);
@@ -2442,7 +2442,7 @@ async fn kr_req_23_41_a_lost_discard_is_answered_by_the_hosts_record() {
 
     let ended = companion.call(
         "draft_end",
-        json!({ "subject": on_session(session), "sessionId": session.to_string() }),
+        remove_shown(session, &kept(companion, session).await),
     );
     assert!(ended.is_ok(), "the host's record ends it: {ended:?}");
     assert_eq!(kept(companion, session).await["made"], false);
@@ -2455,8 +2455,8 @@ async fn kr_req_23_41_a_lost_discard_is_answered_by_the_hosts_record() {
 }
 
 /// KR-REQ-23.41: a stop in the middle of a bind leaves no falsely known revision. The entry says the
-/// revision is unknown while the call is out, so the next bind ends that draft and makes a new one,
-/// and does not add to a draft at a revision the host may have moved past.
+/// revision is unknown while the call is out. A new bind cannot silently clear the earlier files
+/// or add to a draft at a revision the host may have moved past.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_41_a_stop_during_a_bind_leaves_no_falsely_known_revision() {
     use kr_protocol::method::Method;
@@ -2507,8 +2507,13 @@ async fn kr_req_23_41_a_stop_during_a_bind_leaves_no_falsely_known_revision() {
     assert_eq!(shown["made"], true, "{shown}");
     assert!(shown["revision"].is_null(), "{shown}");
 
-    // The stopped process may or may not have moved the host's draft: the entry does not guess.
+    // The stopped process may or may not have moved the draft. Clear it explicitly.
     control.release_request();
+    assert!(bind(companion, session, &second).is_err());
+    assert_eq!(kept(companion, session).await, shown);
+    companion
+        .call("draft_end", remove_shown(session, &shown))
+        .expect("explicit clear");
     let next = bind(companion, session, &second).expect("the next bind makes a new draft");
     assert_ne!(
         next["value"]["draftId"], first["value"]["draftId"],
@@ -5768,12 +5773,9 @@ async fn kr_req_23_41_an_answered_draft_action_leaves_the_clients_book() {
         .app
         .state::<companion_tauri::AppState>()
         .paired_drafts();
-    let end = || {
+    let end = |shown: Value| {
         companion
-            .call(
-                "draft_end",
-                json!({ "subject": on_session(session), "sessionId": session.to_string() }),
-            )
+            .call("draft_end", remove_shown(session, &shown))
             .expect("the draft ends")
     };
 
@@ -5781,7 +5783,7 @@ async fn kr_req_23_41_an_answered_draft_action_leaves_the_clients_book() {
     bind(companion, session, &handed(companion)).expect("the draft is made");
     let connection = paired_of(companion).await.session;
     assert_eq!(draft_actions_in_the_book(&connection).await, 0, "creation");
-    end();
+    end(kept(companion, session).await);
     assert_eq!(draft_actions_in_the_book(&connection).await, 0, "discard");
 
     // A creation whose answer was lost, answered from the host's record on the next connection.
@@ -5849,7 +5851,7 @@ async fn kr_req_23_41_an_answered_draft_action_leaves_the_clients_book() {
     old.transport().close();
     let last = on_another_connection(companion, &old).await;
     connected(companion).await;
-    end();
+    end(kept(companion, session).await);
     assert_eq!(
         draft_actions_in_the_book(&last.session).await,
         0,
@@ -7233,7 +7235,12 @@ async fn kr_req_23_41_a_draft_bound_again_after_the_cleanup_collected_it_is_left
     let composed = compose_create(&adopted, &earlier, sessions[1], "bound again").await;
     drafts.keep_create_for_test(&earlier, sessions[1], &target(1), &composed);
     drafts
-        .end(earlier.clone(), target(2), sessions[2])
+        .end(
+            earlier.clone(),
+            target(2),
+            sessions[2],
+            shown_entry(&drafts, &earlier, sessions[2]),
+        )
         .await
         .expect("the earlier account ends its draft");
     collected.release();
@@ -9321,6 +9328,7 @@ async fn kr_req_13_12_the_status_is_refused_after_the_last_local_record_ends() {
                     one.clone(),
                     net_support::on_the_session(&adopted.host, session),
                     session,
+                    shown_entry(&drafts, &one, session),
                 )
                 .await
                 .expect("the draft is discarded"),
@@ -10069,6 +10077,15 @@ async fn a_forget_removes_the_transfer_from_both_the_upload_and_the_draft() {
     assert!(!desk.holds(&who, id));
     assert!(!drafts.holds(&who, id));
     adopted.stop().await;
+}
+
+fn shown_entry(
+    drafts: &companion_tauri::paired_drafts::Drafts,
+    paired: &Paired,
+    session: kr_protocol::ids::SessionId,
+) -> companion_tauri::paired_drafts::ShownDraft {
+    let view = json!(drafts.kept(paired, session).expect("read draft"));
+    serde_json::from_value(remove_shown(session, &view)["expected"].clone()).expect("shown draft")
 }
 
 // What the person saw before pressing Remove. An unknown revision is distinct from no draft.

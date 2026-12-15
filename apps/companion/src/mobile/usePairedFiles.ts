@@ -8,16 +8,17 @@
  * restart is shown on its own session's composer.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { useApp } from '../app/state'
 import type { Draft, DraftAttachment } from '../model/drafts'
 import type { AttachmentHandle, HostPort, SessionSubject } from '../host/port'
 import { failureWords } from '../host/port'
+import { portUnderMark } from '../host/stamped'
 import { attachContribution } from '../model/manual-paths'
 import type { UploadRow } from '../model/paired-uploads'
 import { boundIdsOf, isReset, keptHandlesOf, lineOf } from '../model/paired-uploads'
-import { refusalOf, wordsOf } from '../model/transfer-words'
+import { CHANGED_BEFORE_REMOVE, refusalOf, wordsOf } from '../model/transfer-words'
 import { ask } from './model/call'
 import { isUnreadable, readHanded } from './model/handover'
 import type { Picked } from './model/media'
@@ -83,6 +84,8 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
 
 /** What the composer needs of the files it sends over a paired connection. */
 export interface PairedFiles {
+  /** A confirmed edit can leave the files on the composer with a newer revision. */
+  remember(draftId: string, revision: string): void
   /** The row of each file by its key, including the ones a restart found. */
   readonly rows: ReadonlyMap<string, UploadRow>
   /** The rows of this session that are not files on the composer. */
@@ -118,11 +121,20 @@ export function usePairedFiles({
   /** The files taken off the composer while their upload went on: nothing is said of them. */
   readonly removed: { readonly current: Set<string> }
 }): PairedFiles {
-  const { port, say, uploads } = useApp()
+  const { port, say, uploads, account } = useApp()
   const rows = useSyncExternalStore(uploads.subscribe, uploads.snapshot)
   // The cycle moves when the files of an earlier sign-in were cleared: the application is read again.
   const cycle = useSyncExternalStore(uploads.subscribe, () => uploads.cycle)
   const files = draft.attachments
+  const [shown, setShown] = useState<{
+    sessionId: string
+    cycle: number
+    draftId: string
+    revision: string | null
+  } | null>(null)
+  const remember = useCallback((draftId: string | null, revision: string | null) => {
+    setShown(draftId === null ? null : { sessionId, cycle, draftId, revision })
+  }, [sessionId, cycle])
 
   const found = useMemo(
     () => uploads.found(sessionId, new Set(files.map((file) => file.localId))),
@@ -151,7 +163,8 @@ export function usePairedFiles({
         const subject = await latest.current.nameSession()
         return { listed, ...(await readKeptDraft(port, sessionId, subject)) }
       },
-      apply: ({ listed, held, boundIds }) => {
+      apply: ({ listed, held, boundIds, draftId, revision }) => {
+        remember(draftId, revision)
         const { files: composer, changeFiles: change } = latest.current
         // The stored drafts keep no account, so a restart restores the cards of whoever was signed in
         // before. A card is kept only for a file this window has a row for, the application lists for
@@ -229,7 +242,7 @@ export function usePairedFiles({
     })
     void uploads.reconcile(sessionId)
     return detach
-  }, [active, sessionId, uploads, port, cycle])
+  }, [active, sessionId, uploads, port, cycle, remember])
 
   /**
    * Adds a published file to the draft the device keeps for this session.
@@ -245,7 +258,7 @@ export function usePairedFiles({
       const still = uploads.guard()
       const subject = await nameSession()
       still()
-      await port.draftAddAttachment(
+      const reply = await port.draftAddAttachment(
         {
           session_id: sessionId,
           text: draft.text,
@@ -254,8 +267,16 @@ export function usePairedFiles({
         },
         subject
       )
+      still()
+      const bound = reply.value
+      if (
+        reply.answer_lost || !bound || typeof bound !== 'object' ||
+        !('draftId' in bound && typeof bound.draftId === 'string') ||
+        !('revision' in bound && typeof bound.revision === 'string')
+      ) throw new Error(CHANGED_BEFORE_REMOVE)
+      remember(bound.draftId, bound.revision)
     },
-    [nameSession, port, sessionId, uploads, draft.text]
+    [nameSession, port, sessionId, uploads, draft.text, remember]
   )
 
   // The phone hands native code one file at a time, from its read to the application's answer, on
@@ -431,16 +452,33 @@ export function usePairedFiles({
   const remove = useCallback(
     (key: string) => {
       const row = uploads.snapshot().get(key)
-      if (row?.phase.kind === 'bound' && (latest.current.busy || !uploads.ready(sessionId))) return
-      removed.current.add(key)
+      if (cycle !== uploads.cycle || row?.phase.kind !== rows.get(key)?.phase.kind) return
       if (row?.phase.kind === 'bound') {
+        if (latest.current.busy || !uploads.ready(sessionId)) return
+        // Use the rendered order, not a newer list read while the click waits for its turn.
+        const transferIds = [...files.map((file) => rows.get(file.localId)), ...found]
+          .flatMap((file) => file?.phase.kind === 'bound' && file.handle ? [file.handle.transfer_id] : [])
+        if (
+          !shown || shown.sessionId !== sessionId || shown.cycle !== cycle ||
+          !row.handle || !transferIds.includes(row.handle.transfer_id)
+        ) {
+          void uploads.reconcile(sessionId)
+          say(CHANGED_BEFORE_REMOVE, 'danger')
+          return
+        }
+        const expected = { draftId: shown.draftId, revision: shown.revision, transferIds }
+        const marked = portUnderMark(port, account.current)
+        const still = uploads.guard()
+        removed.current.add(key)
         // The host keeps one draft for the session and no way to take one file off it, so the draft
         // ends and every file bound to it leaves the composer. The end takes its turn after the
         // binds that were asked for before it, and the files leave the composer only once the draft
         // is ended: while it cannot be, they stay on the screen, and a failure says so.
         void uploads
           .end(sessionId, key, async () => {
-            await port.draftEnd(await nameSession(), sessionId)
+            const subject = await nameSession()
+            still()
+            await marked.draftEnd(subject, sessionId, expected)
           })
           .then((gone) => {
             for (const each of gone) removed.current.add(each)
@@ -449,15 +487,17 @@ export function usePairedFiles({
           .catch((failure: unknown) => {
             removed.current.delete(key)
             if (isReset(failure)) return
+            if (failureWords(failure) === CHANGED_BEFORE_REMOVE) void uploads.reconcile(sessionId)
             say(wordsOf(failure) || `${row.name} was not removed.`, 'danger')
           })
         return
       }
+      removed.current.add(key)
       uploads.forget(key)
       changeFiles((current) => current.filter((each) => each.localId !== key))
     },
-    [changeFiles, nameSession, port, removed, say, sessionId, uploads]
+    [account, changeFiles, cycle, files, found, nameSession, port, removed, rows, say, sessionId, shown, uploads]
   )
 
-  return { rows, found, send, cancel, add, remove }
+  return { rows, found, send, cancel, add, remove, remember }
 }

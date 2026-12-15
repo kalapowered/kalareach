@@ -52,6 +52,8 @@ describe("the application's sentences are the ones the page recognises and shows
     ['paired_drafts.rs', 'GONE_FOR_TEXT', words.DRAFT_GONE_FOR_TEXT],
     ['paired_drafts.rs', 'NO_DRAFT', words.NO_DRAFT],
     ['paired_drafts.rs', 'CHANGED_AGAIN', words.CHANGED_AGAIN],
+    ['paired_drafts.rs', 'REMOVE_FIRST', words.REMOVE_FIRST],
+    ['paired_drafts.rs', 'CHANGED_BEFORE_REMOVE', words.CHANGED_BEFORE_REMOVE],
     ['paired_drafts.rs', 'NEWER_DRAFT', words.NEWER_DRAFT],
     ['paired_drafts.rs', 'CREATE_PENDING', words.CREATE_PENDING],
     ['paired_drafts.rs', 'DISCARD_PENDING', words.DISCARD_PENDING],

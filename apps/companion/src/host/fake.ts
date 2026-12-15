@@ -3123,10 +3123,10 @@ export function fakeHost(
     // The application answers both from what it holds, with no connection to the host.
     uploadsOpen: () => Promise.resolve(pairedUploads.open()),
     uploadCancel: (transferKey) => pairedUploads.cancel(transferKey),
-    draftEnd: (subject, sessionId) => {
+    draftEnd: (subject, sessionId, expected) => {
       requireConnection()
       requireWholeSubject(subject)
-      pairedUploads.end(sessionId)
+      pairedUploads.end(sessionId, expected)
       return Promise.resolve()
     },
     draftSetText: (subject, sessionId, text) => {

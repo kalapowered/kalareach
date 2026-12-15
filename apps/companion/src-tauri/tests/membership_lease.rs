@@ -4117,7 +4117,8 @@ async fn each_draft_command_and_a_draft_prompt_is_refused_at_its_entry_for_an_ea
         ),
         (
             "draft_end",
-            json!({ "subject": subject, "sessionId": session.to_string() }),
+            json!({ "subject": subject, "sessionId": session.to_string(),
+                "expected": {"draftId":kr_ipc::new_uuid(), "revision":"1", "transferIds":[]} }),
         ),
         (
             "agent_prompt_submit",

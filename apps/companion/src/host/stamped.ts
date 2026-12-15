@@ -20,7 +20,7 @@ const STAMPED = {
   draftAddAttachment: 2,
   uploadsOpen: 0,
   uploadCancel: 1,
-  draftEnd: 2,
+  draftEnd: 3,
   draftSetText: 3,
   composerSubmit: 3,
   composerQueue: 2

@@ -2463,6 +2463,7 @@ pub async fn draft_end(
     state: State<'_, AppState>,
     subject: Subject,
     session_id: String,
+    expected: Value,
     mark: Option<String>,
 ) -> Result<()> {
     let session_id = session_id
@@ -2470,7 +2471,10 @@ pub async fn draft_end(
         .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
     let paired = state.paired_for(mark.as_deref()).await?;
     let target = subject.target(paired.environment_id)?;
-    state.paired_drafts().end(paired, target, session_id).await
+    state
+        .paired_drafts()
+        .end(paired, target, session_id, decode(expected)?)
+        .await
 }
 
 session_mutate_command!(

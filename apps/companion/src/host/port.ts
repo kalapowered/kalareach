@@ -2186,6 +2186,13 @@ export interface PairedBound {
   readonly revision: string
 }
 
+/** The draft and files shown when the person pressed Remove. */
+export interface ShownDraft {
+  readonly draftId: string
+  readonly revision: string | null
+  readonly transferIds: readonly string[]
+}
+
 /** What setting the text of that draft answers: the text the host holds, from its answer. */
 export interface PairedText {
   readonly draftId: string
@@ -2707,7 +2714,7 @@ export interface HostPort {
    */
   uploadCancel(transferKey: string, mark?: string): Promise<UploadCancelled>
   /** Ends the draft this device keeps for the session on a paired host, because its files were dropped. */
-  draftEnd(subject: SessionSubject, sessionId: string, mark?: string): Promise<void>
+  draftEnd(subject: SessionSubject, sessionId: string, expected: ShownDraft, mark?: string): Promise<void>
   /**
    * Sets the text of the draft this device keeps for the session on a paired host, which the prompt
    * that names the draft then sends.

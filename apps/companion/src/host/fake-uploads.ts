@@ -16,9 +16,11 @@ import type {
   PairedBound,
   PairedText,
   Settled,
+  ShownDraft,
   UploadCancelled
 } from './port'
 import { handedLength } from './port'
+import { CHANGED_BEFORE_REMOVE, REMOVE_FIRST } from '../model/transfer-words'
 
 /** What a failure carries across the boundary: data, not an `Error`. */
 export interface ScriptedFailure {
@@ -52,7 +54,7 @@ interface HostDraft {
   readonly draftId: string
   revision: number
   text: string
-  readonly attachments: unknown[]
+  readonly attachments: { readonly handle: Pick<AttachmentHandle, 'transfer_id'> }[]
 }
 
 /** The members the application's bind takes. */
@@ -194,6 +196,11 @@ export class FakeUploads {
       this.#throw(failure)
     }
     const sessionId = String(params.session_id)
+    const previous = this.kept(sessionId)
+    if (previous.made && previous.revision === null) {
+      if (previous.attachments.length > 0) this.#throw({ code: 'DRAFT_CONFLICT', message: REMOVE_FIRST })
+      this.#drafts.delete(sessionId)
+    }
     const draft = this.#drafts.get(sessionId) ?? this.#start(sessionId, typeof params.text === 'string' ? params.text : '')
     draft.revision += 1
     // The application's own shape: the attachment carries the handle it was bound with.
@@ -237,7 +244,14 @@ export class FakeUploads {
     this.#endRefused = failure
   }
 
-  end(sessionId: string): void {
+  end(sessionId: string, expected: ShownDraft): void {
+    const current = this.kept(sessionId)
+    const files = this.#drafts.get(sessionId)?.attachments
+    if (
+      current.draftId !== expected.draftId || current.revision !== expected.revision ||
+      files?.length !== expected.transferIds.length ||
+      files.some((file, i) => file.handle.transfer_id !== expected.transferIds[i])
+    ) this.#throw({ code: 'DRAFT_CONFLICT', message: CHANGED_BEFORE_REMOVE })
     if (this.#endRefused !== null) {
       const failure = this.#endRefused
       this.#endRefused = null
