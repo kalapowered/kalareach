@@ -17,6 +17,7 @@ import { expect, test, type Page } from './page-errors'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 
 import { screenshotPath } from './evidence'
+import { androidWindow, keyboard, settled as keyboardSettled } from './keyboard'
 import { expectGivingWay, overrunning, roomSums } from './layout'
 
 const LARGEST = 53 / 17
@@ -563,3 +564,102 @@ for (const surface of ['ios', 'android'] as const) {
     await expect(page.locator('.m-session')).toHaveCount(0)
   })
 }
+
+test.describe('a draft in a new session', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce' })
+
+  for (const surface of ['ios', 'android'] as const) {
+    test(`keeps the same draft after switching tabs and tapping /help on ${surface}`, async ({ page }) => {
+      test.setTimeout(45_000)
+      await startSession(page, surface, SIZES[1], 2)
+      const field = page.getByRole('textbox', { name: 'Message this session' })
+      const chat = page.getByRole('tab', { name: 'Chat', exact: true })
+      const terminal = page.getByRole('tab', { name: 'Terminal', exact: true })
+      const palette = page.getByRole('group', { name: 'Terminal shortcuts' })
+      const tapEntry = async (entry: Locator) => {
+        await expect(entry).toBeEnabled()
+        await entry.scrollIntoViewIfNeeded()
+        // Neither a start nor a command accepts a touch that began as its list appeared.
+        const ready = await page.evaluate((delay) => performance.now() + delay, SETTLE_MS)
+        await page.waitForFunction((time) => performance.now() >= time, ready)
+        await entry.tap()
+      }
+      await expect(field).toHaveCount(0)
+      await expect(palette.getByRole('button')).toHaveText(['Try Claude Code', 'Try Codex CLI'])
+      await tapEntry(palette.getByRole('button', { name: 'Try Claude Code' }))
+      await expect(terminal).toHaveAttribute('aria-selected', 'true')
+      await expect(page.getByRole('switch', { name: 'Take control', checked: true })).toBeVisible()
+      await expect.poll(() => page.evaluate(() => window.krTestHost!.launches.length)).toBe(1)
+
+      // The scripted host records a launch. Report the agent the host now sees in that session.
+      const { sessionId, instance } = await page.evaluate(() => {
+        const host = window.krTestHost!
+        const { sessionId } = host.launches[0]
+        host.setForeground(sessionId, 'Claude Code')
+        const instance = host.records.restartAgent(sessionId)
+        host.records.bindPlugin(sessionId, 'kalareach/claude-code')
+        host.records.setTerminalCommands(sessionId, 'listed')
+        host.records.beginWith(sessionId, 'thread.started', 'The conversation began.')
+        host.setConnected(true)
+        return { sessionId, instance }
+      })
+      await expect(field).toBeVisible({ timeout: 15_000 })
+      await chat.tap()
+      await expect(page.getByTestId('palette-commands-heading')).toHaveText('Claude Code commands')
+      await expect(palette).toHaveCount(0)
+      await expect(page.locator('.toast')).toHaveCount(0, { timeout: 15_000 })
+      const help = page.getByTestId('palette-commands').getByRole('button', { name: /\/help/ })
+      await expect(help).toHaveAccessibleDescription('Shows Terminal')
+
+      const resize = async (up: boolean) => {
+        if (surface === 'android') await androidWindow(page, up ? 308 : 568, up)
+        else await keyboard(page, up ? 260 : 0)
+        await keyboardSettled(page)
+      }
+      const drafts = () => page.evaluate(() => window.krTestHost!.drafts.all())
+      const text = 'check the draft'
+      await field.tap()
+      await expect(field).toBeFocused()
+      await resize(true)
+      await page.keyboard.type(text)
+      const saved = { sessionId, applicationInstanceId: instance, text }
+      await expect.poll(drafts).toMatchObject([saved])
+      const [{ id }] = await drafts()
+      await field.evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(2, 8))
+      await terminal.tap()
+      await resize(false)
+      await expect(page.getByTestId('mobile-terminal')).toBeVisible()
+      await chat.tap()
+      await expect(field).toHaveValue(text)
+      expect(await field.evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd])).toEqual([2, 8])
+      expect(await drafts()).toMatchObject([{ ...saved, id }])
+
+      await tapEntry(help)
+      await expect(terminal).toHaveAttribute('aria-selected', 'true')
+      await expect(page.getByTestId('mobile-terminal')).toBeVisible()
+      await chat.tap()
+      await expect(field, 'the draft survives /help').toHaveValue(text)
+      await field.tap()
+      await expect(field).toBeFocused()
+      await resize(true)
+      await page.keyboard.press('Control+End')
+      await page.keyboard.press('End')
+      await page.keyboard.type('!')
+      await expect(field).toHaveValue(text + '!')
+      await expect.poll(drafts).toMatchObject([{ ...saved, id, text: text + '!' }])
+
+      const effects = await page.evaluate(() => {
+        const host = window.krTestHost!
+        return {
+          creates: host.sessionCreates.length,
+          launches: host.launches.map((launch) => launch.command),
+          presses: host.shortcutPresses.length,
+          inputs: host.terminalViews.flatMap((view) => view.inputs.map((input) => input.kind)),
+          sends: host.promptParams.length + host.queuedParams.length + host.submissions
+        }
+      })
+      expect([['take'], ['take', 'release']]).toContainEqual(effects.inputs)
+      expect(effects).toMatchObject({ creates: 1, launches: [{ arguments: ['claude'] }], presses: 1, sends: 0 })
+    })
+  }
+})
