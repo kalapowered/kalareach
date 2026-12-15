@@ -451,6 +451,14 @@ describe('the reader’s place', () => {
     expect((after.find((row) => row.id === 'r1')?.top ?? 0) - (delta ?? 0)).toBe(before[1]?.top)
   })
 
+  it('keeps the offset until it would put the entire reflowed message above the pane', () => {
+    const held = { id: 'r1', offset: -140 }
+    // The message now starts 160 px above the pane. Keep the old offset if it still fits.
+    expect(scrollFor(held, rowsAt([80, 200, 600], -240), 0)).toBe(-20)
+    expect(scrollFor(held, rowsAt([80, 140, 600], -240), 0)).toBe(-160)
+    expect(scrollFor(held, rowsAt([80, 100, 600], -240), 0)).toBe(-160)
+  })
+
   it('moves nothing when no row above changed, and says so when the held row is no longer drawn', () => {
     const rows = rowsAt([100, 100, 100], -130)
     const anchor = anchorOf(rows, 0)

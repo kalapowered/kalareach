@@ -1065,6 +1065,90 @@ test('keeps the row the reader holds where it was when a row above it grows', as
   expect(Math.abs(after.offset - before.offset), 'and lies where it did, within one pixel').toBeLessThanOrEqual(1)
 })
 
+for (const [from, to] of [[TEXTS[0], TEXTS[1]], [TEXTS[1], TEXTS[0]]] as const) {
+  test(`keeps the first visible message when Chat reflows to ${to.name}, then returns to live`, async ({ page, browserName }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await withSystemTextScale(page, from.scale)
+    await open(page, { width: 390, height: 844 }, browserName === 'webkit' ? 'ios' : 'android')
+    // Two arrivals would push the second message out of a window that still follows the end.
+    const paragraph = 'The previous run finished before the next one started. '.repeat(4)
+    await say(page, [
+      ['message', `First report. ${paragraph}`],
+      ['message', `Second report. ${paragraph}`],
+      ...Array.from({ length: 78 }, (_, index) => ['message', `Update ${String(index + 1)}.`] as const)
+    ])
+    const pane = page.locator('.m-pane')
+    const chat = page.getByRole('tab', { name: 'Chat' })
+    const row = pane.locator('[data-row="message"]', { hasText: 'Second report.' })
+    const measure = () => row.evaluate((node) => {
+      const range = document.createRange()
+      range.selectNodeContents(node.querySelector('.m-text')!)
+      return { height: node.getBoundingClientRect().height, fragments: range.getClientRects().length }
+    })
+    await expect(pane.getByText('Update 78.')).toBeInViewport({ timeout: READ })
+    await chat.focus()
+    const original = await measure()
+    await standAtEdge(page, row, 'top', -Math.floor(original.height / 2))
+    const before = await restingReading(page)
+    expect(before.first).toBe(await row.getAttribute('data-id'))
+    expect(before.offset).toBeLessThan(-20)
+    expect(before.fromEnd).toBeGreaterThan(8)
+    await recordStarts(page)
+
+    await page.evaluate((ratio) => document.documentElement.style.setProperty('--text-scale', String(ratio)), to.scale)
+    const resized = await restingReading(page)
+    const current = await measure()
+    const grows = to.scale > from.scale
+    if (grows) {
+      expect(current.fragments).toBeGreaterThan(original.fragments)
+      expect(current.height).toBeGreaterThan(original.height)
+    } else {
+      expect(current.fragments).toBeLessThan(original.fragments)
+      expect(current.height, 'the old offset would hide the whole message').toBeLessThan(-before.offset)
+    }
+    expect(resized.first, 'the first visible message after reflow').toBe(before.first)
+    expect(Math.abs(resized.offset - (grows ? before.offset : 0))).toBeLessThanOrEqual(1)
+    await expect(row.locator('.m-text')).toBeInViewport()
+
+    const fresh = page.getByRole('button', { name: 'New messages' })
+    const latest = pane.getByText('Latest.', { exact: true })
+    await say(page, [['message', 'Next.'], ['message', 'Latest.']])
+    await expect(fresh).toBeInViewport({ ratio: 0.99, timeout: READ })
+    await expectPlaceKept(page, resized, 'after the two messages')
+    await expect(chat).toBeFocused()
+    await page.keyboard.press('ArrowRight')
+    await expect(page.getByTestId('mobile-conversation')).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: 'Terminal' })).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await expect(chat).toBeFocused()
+    await expectPlaceKept(page, resized, 'back in Chat')
+    await expect(latest).toBeAttached()
+    await expect(latest).not.toBeInViewport()
+
+    const uncovered = (node: Element) => {
+      const box = node.getBoundingClientRect()
+      return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+    }
+    const scene = `chat-reflow-${browserName}-${grows ? 'larger' : 'smaller'}`
+    await expect(fresh).toBeInViewport({ ratio: 0.99 })
+    expect(await fresh.evaluate(uncovered), 'New messages is reachable without a scroll').toBe(true)
+    await page.screenshot({ path: screenshotPath(`${scene}-history`) })
+    await fresh.focus()
+    await page.keyboard.press('Enter')
+    await expect(fresh).toHaveCount(0)
+    await expect(pane).toBeFocused()
+    await expect(latest).toBeInViewport({ ratio: 0.99 })
+    expect(await latest.evaluate(uncovered), 'the newest message is clear of the composer').toBe(true)
+    expect((await restingReading(page)).fromEnd).toBeLessThanOrEqual(8)
+    await page.screenshot({ path: screenshotPath(`${scene}-live`) })
+    await say(page, [['message', 'Still live.']])
+    await expect(pane.getByText('Still live.', { exact: true })).toBeInViewport({ ratio: 0.99, timeout: READ })
+    expect((await restingReading(page)).fromEnd).toBeLessThanOrEqual(8)
+    await expect(fresh).toHaveCount(0)
+    expect(await startsSoFar(page)).toEqual([])
+  })
+}
+
 test('closes a sheet by its button and by a drag of its grip, with the place kept and the focus on the opener', async ({ page }) => {
   await open(page)
   const paragraphs = Array.from({ length: 70 }, (_, index) => `Line ${String(index + 1)} of the long output.`)

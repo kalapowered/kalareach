@@ -436,5 +436,8 @@ export function anchorOf(rows: readonly Placed[], paneTop: number): Anchor | nul
 export function scrollFor(anchor: Anchor, rows: readonly Placed[], paneTop: number): number | null {
   const row = rows.find((each) => each.id === anchor.id)
   if (row === undefined) return null
-  return row.top - paneTop - anchor.offset
+  // If reflow makes the row too short for the saved offset, show it from the top.
+  const height = row.bottom - row.top
+  const offset = anchor.offset <= -height ? 0 : anchor.offset
+  return row.top - paneTop - offset
 }
