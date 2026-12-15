@@ -123,4 +123,30 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     expect(fitField(area, 1)?.lines).toBe(100)
     expect(document.querySelectorAll('textarea')).toHaveLength(1)
   })
+
+  it('uses the live scroll range for the end caret without copying the draft', () => {
+    const area = fieldWithHint(1)
+    area.value = 'one\ntwo\nthree'
+    area.focus()
+    const inserted = vi.spyOn(document.body, 'appendChild')
+    expect(fitField(area, 1)).toEqual({ lines: 3, whole: false })
+    expect(area.scrollTop).toBe(2 * LINE)
+    expect(inserted).not.toHaveBeenCalled()
+    expect(area.selectionStart).toBe(area.value.length)
+    expect(area.selectionEnd).toBe(area.value.length)
+    expect(document.activeElement).toBe(area)
+  })
+
+  it('does not move an earlier selection to the end when the range includes the last character', () => {
+    const area = fieldWithHint(1)
+    area.value = 'one\ntwo\nthree'
+    area.focus()
+    area.setSelectionRange(1, area.value.length, 'backward')
+    fitField(area, 1)
+    expect(area.scrollTop).toBe(0)
+    expect(area.selectionStart).toBe(1)
+    expect(area.selectionEnd).toBe(area.value.length)
+    expect(area.selectionDirection).toBe('backward')
+    expect(document.activeElement).toBe(area)
+  })
 })

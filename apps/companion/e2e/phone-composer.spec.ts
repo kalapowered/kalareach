@@ -3109,3 +3109,30 @@ test('the count includes every hard and soft line of a long phone draft', async 
     await expectCaretInView(field, phone.keyboard)
   }
 })
+
+// At this width WebKit wraps the draft differently if the text column is rounded to whole pixels.
+test('the end caret stays visible when a long draft wraps again at a larger text size', async ({ page }) => {
+  await openSession(page, PHONES[0])
+  await page.setViewportSize({ width: 412, height: 915 })
+  const field = page.getByLabel('Message this session')
+  const draft = [
+    'Keep my notes about the staging issue.',
+    'Read the last failing case and preserve the log.',
+    'Check these sample sets in order:',
+    ...Array.from({ length: 22 }, (_, index) => `Run ${String(index + 1)} with the original settings.`),
+    'Report the first failure and stop.',
+    'Do not deploy.'
+  ].join('\n')
+  await field.focus()
+  await keyboard(page, 330)
+  await field.fill(draft.slice(0, -1))
+  await page.keyboard.type('.')
+  await expectCaretInView(field, 330)
+  for (const scale of [2.25, LARGEST, 1]) {
+    await page.evaluate((value) => document.documentElement.style.setProperty('--text-scale', String(value)), scale)
+    await expectCaretInView(field, 330)
+    await expect(field).toBeFocused()
+    await expect(field).toHaveValue(draft)
+    expect(await selectionOf(field)).toEqual([draft.length, draft.length])
+  }
+})
