@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 
@@ -180,3 +181,110 @@ for (const [agent, previous] of [[codex, claude], [claude, codex]] as const) {
     expect(controls.submissions).toBe(0)
   })
 }
+
+it('shows Codex once after installation and never while checking its removal on the same computer', async () => {
+  const { port, controls } = fakeHost()
+  controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+  controls.offerAgents(0)
+  const shell = controls.addShellSession()
+
+  // Let the fake record each visit and hold only the last discovery reply.
+  let release: () => void = () => { throw new Error('No pending discovery') }
+  const delay = new Promise<void>((resolve) => { release = resolve })
+  let waiting = false
+  const host: HostPort = {
+    ...port,
+    async setupList(sessionId, opening) {
+      const list = await port.setupList(sessionId, opening)
+      if (list.visit === 'removed') {
+        waiting = true
+        await delay
+      }
+      return list
+    }
+  }
+
+  // Include the first render of Chat, before its setup read starts.
+  const counts: number[] = []
+  const observe = () => {
+    counts.push(document.querySelectorAll('button[data-command="kalareach/codex"]').length)
+  }
+  render(
+    <AppProvider port={host}>
+      <Profiler id="setup" onRender={observe}>
+        <MobileApp surface="ios" storage={null} />
+      </Profiler>
+    </AppProvider>
+  )
+  await waitFor(() => expect(port.connectionLatest()?.connected).toBe(true))
+  const revision = port.connectionLatest()?.revision
+  expect(revision).toBeDefined()
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
+
+  async function enter(visit: 'empty' | 'installed' | 'removed') {
+    const row = await screen.findByRole('button', { name: /Session 4\b/ })
+    expect(row).toHaveAttribute('data-session', shell)
+    expect(port.connectionLatest()?.host).toMatchObject({ reference: 'studio-reference' })
+    expect(port.connectionLatest()?.revision).toBe(revision)
+    controls.setSetup({
+      visit, host_device_id: 'studio', environment_id: 'local',
+      rows: visit === 'installed' ? [{
+        plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
+        reference: 'offer-codex', attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
+      }] : []
+    }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+    counts.length = 0
+    fireEvent.click(row)
+    expect(await screen.findByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+  }
+
+  const back = () => fireEvent.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+  const offer = { name: 'Set up Codex CLI' }
+  async function expectEmpty() {
+    const setup = within(await screen.findByRole('group', { name: 'Agent setup' }))
+    expect(setup.queryByRole('status')).toBeNull()
+    expect(setup.getByRole('button', { name: 'Refresh setup' })).toBeVisible()
+    expect(setup.getAllByRole('button')).toHaveLength(1)
+    expect(screen.queryByRole('button', offer)).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+    expect(Math.max(...counts)).toBe(0)
+  }
+
+  await enter('empty')
+  await expectEmpty()
+  back()
+  await enter('installed')
+  const codex = await screen.findByRole('button', offer)
+  expect(screen.getByRole('group', { name: 'Agent setup' })).toContainElement(codex)
+  expect(codex).toBeVisible()
+  expect(codex).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Not now: Codex CLI' })).toBeVisible()
+  expect(Math.max(...counts)).toBe(1)
+  expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+
+  back()
+  await enter('removed')
+  await waitFor(() => expect(waiting).toBe(true))
+  expect(screen.queryByRole('button', offer)).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Not now: Codex CLI' })).toBeNull()
+  expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+  expect(Math.max(...counts), 'stale offer while discovery is pending').toBe(0)
+  await act(async () => { release() })
+  await expectEmpty()
+
+  const { opens, leaves } = controls.standings
+  expect(opens.map(each => each.sessionId)).toEqual([shell, shell, shell])
+  expect(leaves).toHaveLength(2)
+  const reads = opens.map(({ opening }) => `list:${shell}:${opening}`)
+  expect(new Set(reads).size).toBe(3)
+  expect(controls.setupCalls.map(call => call.startsWith('list:') ? reads.indexOf(call) : call))
+    .toEqual([0, 'cancel:empty', 1, 'cancel:installed', 2])
+  expect(port.connectionLatest()?.revision).toBe(revision)
+  expect(controls.usedHosts).toEqual([])
+  expect(controls.reviewed).toEqual([])
+  expect(controls.launches).toEqual([])
+  expect(controls.terminalViews).toEqual([])
+  expect(controls.sessionCreates).toEqual([])
+  expect(controls.submissions).toBe(0)
+  expect(controls.interrupts).toBe(0)
+})
