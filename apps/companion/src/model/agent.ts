@@ -322,6 +322,14 @@ const COMPOSER_RIGHTS: Readonly<Record<keyof typeof COMPOSER_CAPABILITIES, reado
   answer: ['agent.approval.respond']
 }
 
+const PERMISSION_REASONS: Readonly<Record<keyof typeof COMPOSER_CAPABILITIES, string>> = {
+  submit: 'This device needs permission to send messages.',
+  queue: 'This device needs permission to queue messages.',
+  steer: 'This device needs permission to steer the current turn.',
+  interrupt: 'This device needs permission to stop the current turn.',
+  answer: 'This device needs permission to respond to approval requests.'
+}
+
 /** Whether one action is offered now, and why not when it is not. */
 export interface Offer {
   readonly offered: boolean
@@ -411,7 +419,7 @@ export function composerOffers({
       return { offered: false, reason: 'This device does not know yet what it may do here.' }
     }
     if (COMPOSER_RIGHTS[action].some((right) => !rights.has(right))) {
-      return { offered: false, reason: 'This device was not granted this.' }
+      return { offered: false, reason: PERMISSION_REASONS[action] }
     }
     return OFFERED
   }
@@ -451,7 +459,7 @@ export function attachOffer({ connected, paired, rights }: AttachFacts): Offer {
     return { offered: false, reason: 'This device does not know yet what it may do here.' }
   }
   if (ATTACH_RIGHTS.some((right) => !rights.has(right))) {
-    return { offered: false, reason: 'This device was not granted this.' }
+    return { offered: false, reason: 'This device needs permission to attach files.' }
   }
   return OFFERED
 }

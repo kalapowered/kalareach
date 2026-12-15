@@ -127,7 +127,7 @@ describe('the whole inbox, and who may answer (KR-REQ-13.09, 11.26)', () => {
     const approval = await screen.findByTestId('approval')
     await waitFor(() => {
       expect(within(approval).getByTestId('approval-unavailable')).toHaveTextContent(
-        'This device was not granted this.'
+        'This device needs permission to respond to approval requests.'
       )
     })
     expect(within(approval).getByRole('button', { name: 'Allow once' })).toBeDisabled()

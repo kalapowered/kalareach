@@ -280,7 +280,13 @@ describe('what the composer offers (KR-REQ-13.12, 11.03)', () => {
       capabilities: capabilities(),
       rights: new Set(['session.view'])
     })
-    expect(viewer.submit).toEqual({ offered: false, reason: 'This device was not granted this.' })
+    expect(viewer).toEqual({
+      submit: { offered: false, reason: 'This device needs permission to send messages.' },
+      queue: { offered: false, reason: 'This device needs permission to queue messages.' },
+      steer: { offered: false, reason: 'This device needs permission to steer the current turn.' },
+      interrupt: { offered: false, reason: 'This device needs permission to stop the current turn.' },
+      answer: { offered: false, reason: 'This device needs permission to respond to approval requests.' }
+    })
     const untold = composerOffers({
       known: true,
       instance: null,
@@ -312,8 +318,9 @@ describe('whether a file is offered (KR-REQ-13.12, 13.14)', () => {
 
   it('is not offered without contact, without both rights, or before the rights are known', () => {
     expect(attachOffer({ ...held, connected: false }).offered).toBe(false)
-    expect(attachOffer({ ...held, rights: new Set(['agent.prompt']) }).offered).toBe(false)
-    expect(attachOffer({ ...held, rights: new Set(['files.upload']) }).offered).toBe(false)
+    const denied = { offered: false, reason: 'This device needs permission to attach files.' }
+    expect(attachOffer({ ...held, rights: new Set(['agent.prompt']) })).toEqual(denied)
+    expect(attachOffer({ ...held, rights: new Set(['files.upload']) })).toEqual(denied)
     expect(attachOffer({ ...held, rights: null })).toEqual({
       offered: false,
       reason: 'This device does not know yet what it may do here.'

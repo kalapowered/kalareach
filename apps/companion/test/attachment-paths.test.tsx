@@ -135,7 +135,9 @@ describe('the path a dropped file can be read at', () => {
 
     drop(controls)
 
-    expect(await screen.findByTestId('insertion-refusal')).toHaveTextContent(/not granted/)
+    expect(await screen.findByTestId('insertion-refusal')).toHaveTextContent(
+      'This device needs permission to attach files.'
+    )
     expect(controls.uploaded).toEqual([])
   })
 

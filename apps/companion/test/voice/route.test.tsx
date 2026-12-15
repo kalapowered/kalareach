@@ -1090,7 +1090,7 @@ describe('while a call is running', () => {
       host: (controls: FakeHostControls) => {
         controls.setRights(EVERY_RIGHT.filter((right) => right !== 'agent.cancel'))
       },
-      words: /This device was not granted this/
+      words: /This device needs permission to stop the current turn\./
     }
   ])('offers no cancellation when $why, and says so', async ({ host, words }) => {
     await startACall(host)

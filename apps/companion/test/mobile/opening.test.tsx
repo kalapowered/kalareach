@@ -211,8 +211,13 @@ describe('what a screen may do is what the host decided for its opening', () => 
     controls.standings.answerOpens(SESSION_MAIN, share(['session.view']))
     render(screenOn(port, SHARE))
     await typed('go on')
-    expect((await screen.findAllByText('This device was not granted this.')).length).toBeGreaterThan(0)
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    const reason = 'This device needs permission to send messages.'
+    const attachReason = 'This device needs permission to attach files.'
+    expect(await screen.findByText(reason)).toBeVisible()
+    expect(screen.getByTestId('attach-reason')).toHaveTextContent(attachReason)
+    const send = screen.getByRole('button', { name: 'Send' })
+    expect(send).toBeDisabled()
+    expect(send).toHaveAccessibleDescription(reason)
 
     act(() => {
       controls.standings.say(SESSION_MAIN, share(['session.view', 'agent.prompt']))
@@ -220,6 +225,8 @@ describe('what a screen may do is what the host decided for its opening', () => 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     })
+    expect(screen.queryByText(reason)).toBeNull()
+    expect(screen.getByTestId('attach-reason')).toHaveTextContent(attachReason)
   })
 
   it('offers what a share holds although the pairing holds less', async () => {
