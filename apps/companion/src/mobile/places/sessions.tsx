@@ -35,10 +35,11 @@ import {
   useDescriptions,
   useOnScreen
 } from '../../model/describe'
+import type { SessionVisit } from '../model/back'
 import { useHeld } from '../model/held'
-import type { Where } from '../model/where'
 import { useOtherHosts } from '../model/hosts-inbox'
 import { useKeepPlace } from '../model/keep-place'
+import { THIS_COMPUTER } from '../needs-you/locks'
 import { PHONE_SHOWS } from '../hidden-features'
 import { minimumTarget, type Surface } from '../platform'
 import { SharedWithYou, hasShares } from '../views/SharedWithYou'
@@ -160,7 +161,7 @@ export function MobileSessions({
   environmentId
 }: {
   readonly surface: Surface
-  readonly onOpen: (sessionId: string, grantId?: string | null, where?: Where) => void
+  readonly onOpen: (visit: SessionVisit) => void
   /** Opens the screen of a session that this phone has just started. */
   readonly onOpenStarted: (sessionId: string) => void
   /** Opens the voice screen. Absent while no host is reached, when there is no one to talk to. */
@@ -298,8 +299,11 @@ export function MobileSessions({
       if (reaching !== null) return
       setReaching({ reference, sessionId })
       void (async () => {
+        let visitComputerKey: string | undefined
         try {
-          await port.hostsUse(reference)
+          // The choice can reach us before the connection feed. Keep its reference for the close label.
+          const { host } = await port.hostsUse(reference)
+          if (host !== null) visitComputerKey = host.kind === 'local' ? THIS_COMPUTER : host.reference
         } catch (failed: unknown) {
           say(failureMessage(failed), 'danger')
           setReaching(null)
@@ -307,7 +311,7 @@ export function MobileSessions({
         }
         again()
         setReaching(null)
-        onOpen(sessionId)
+        onOpen({ sessionId, visitComputerKey })
       })()
     },
     [port, say, again, onOpen, reaching]
@@ -435,12 +439,16 @@ export function MobileSessions({
                   ref={track}
                   style={{ minBlockSize: target }}
                   onClick={() => {
-                    onOpen(row.id, undefined, {
-                      title: shownTitle(row.directory ?? `Session ${row.number}`, described),
-                      application,
-                      listedAt: readAt,
-                      folder: row.directory,
-                      computer: several ? inUseName : null
+                    onOpen({
+                      sessionId: row.id,
+                      visitComputerKey: null,
+                      where: {
+                        title: shownTitle(row.directory ?? `Session ${row.number}`, described),
+                        application,
+                        listedAt: readAt,
+                        folder: row.directory,
+                        computer: several ? inUseName : null
+                      }
                     })
                   }}
                 >

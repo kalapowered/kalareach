@@ -31,10 +31,10 @@ import {
 } from './components/chrome'
 import { PhoneBoundary } from './components/PhoneBoundary'
 import { SessionBar } from './components/SessionBar'
-import { backName, backTarget, type Place, type Tab } from './model/back'
+import { backName, backTarget, type Place, type SessionVisit, type Tab } from './model/back'
 import { lostSinceOf } from './model/terminal-status'
 import { useSessionStatus } from './model/session-status'
-import { titleOf, whereNow, type Where } from './model/where'
+import { titleOf, whereNow } from './model/where'
 import { Account } from './views/Account'
 import { Inbox } from './views/Inbox'
 import { MobileHosts, MobileSessions } from './views/Places'
@@ -65,7 +65,7 @@ export function placeFromAddress(search: string): Place {
   const parameters = new URLSearchParams(search)
   const tab = parameters.get('tab')
   const sessionId = parameters.get('session')
-  if (sessionId) return { tab: 'sessions', sessionId }
+  if (sessionId) return { tab: 'sessions', sessionId, visitComputerKey: null }
   const named = TABS.find((each) => each === tab)
   return { tab: named ?? 'attention' }
 }
@@ -253,10 +253,11 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   )
 
   // A session remembers where it was opened from, so its way back leads there: the inbox, the list.
-  const openTerminal = useCallback((sessionId: string) => {
+  const openTerminal = useCallback((sessionId: string, visitComputerKey: string | null) => {
     setPlace((current) => ({
       tab: 'sessions',
       sessionId,
+      visitComputerKey,
       pane: 'terminal',
       from: { ...current, from: undefined }
     }))
@@ -264,14 +265,12 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   // A start names no view and carries nothing: the session opens on the conversation like every session,
   // and the first press of an agent's start takes control by the same rule as every press.
   const openStarted = useCallback((sessionId: string) => {
-    setPlace({ tab: 'sessions', sessionId })
+    setPlace({ tab: 'sessions', sessionId, visitComputerKey: null })
   }, [])
-  const openSession = useCallback((sessionId: string, grantId?: string | null, where?: Where) => {
+  const openSession = useCallback((visit: SessionVisit) => {
     setPlace((current) => ({
       tab: 'sessions',
-      sessionId,
-      ...(grantId === undefined || grantId === null ? {} : { grantId }),
-      ...(where === undefined ? {} : { where }),
+      ...visit,
       from: { ...current, from: undefined }
     }))
   }, [])
@@ -369,6 +368,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
         // boundary, so that Back and Settings stay when the screen throws.
         <SessionBar
           sessionId={place.sessionId}
+          visitComputerKey={place.visitComputerKey}
           title={titleOf(place.where)}
           backName={backName(backTarget(place), waiting)}
           waiting={waiting}
@@ -403,7 +403,11 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       <main className="m-main" id="main" tabIndex={-1}>
         <PhoneBoundary form="place" placeKey={shownKey}>
           {place.tab === 'attention' ? (
-            <Inbox surface={resolved} onOpenSession={openSession} onOpenTerminal={openTerminal} />
+            <Inbox
+              surface={resolved}
+              onOpenSession={(sessionId) => openSession({ sessionId, visitComputerKey: null })}
+              onOpenTerminal={openTerminal}
+            />
           ) : null}
           {place.tab === 'sessions' && !inSession && !inVoice && !inDrafts ? (
             <MobileSessions

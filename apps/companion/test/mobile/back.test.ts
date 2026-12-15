@@ -9,7 +9,7 @@ import { backName, backTarget, type Place } from '../../src/mobile/model/back'
 import { newKeys } from '../../src/mobile/model/waiting-keys'
 import { captionOf, titleOf, type Where } from '../../src/mobile/model/where'
 
-const OPENED: Place = { tab: 'sessions', sessionId: 'one' }
+const OPENED: Place = { tab: 'sessions', sessionId: 'one', visitComputerKey: null }
 
 describe('the way back from a session', () => {
   it('leads to the place the session was opened from', () => {

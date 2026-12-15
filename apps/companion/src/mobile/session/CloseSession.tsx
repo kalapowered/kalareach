@@ -13,6 +13,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -26,6 +27,9 @@ import { Button, Sheet } from '../../components/ui'
 import { cameThroughBoundary, failureMessage, failureWords } from '../../host/port'
 import { answeredState, leavesOutcomeUnknown, outcomeMessage, type Answer } from '../../model/receipts'
 import { ask } from '../model/call'
+import type { SessionVisit } from '../model/back'
+import { THIS_COMPUTER } from '../needs-you/locks'
+import { markNote } from '../places/model'
 import './close-session.css'
 
 /** The room a control has, in points, at the least. */
@@ -62,6 +66,8 @@ function reasonOf(result: Answer): string {
 
 interface CloseSessionProps {
   readonly sessionId: string
+  /** Only a direct visit uses the connection feed. A switch can finish before the feed updates. */
+  readonly visitComputerKey: SessionVisit['visitComputerKey']
   readonly agent: string | null
   /** Whether this device holds the right to close a session. */
   readonly holdsClose: boolean
@@ -88,7 +94,7 @@ export function CloseSession(props: CloseSessionProps): ReactNode {
   return <SessionActions key={`${props.sessionId}/${opening ?? ''}`} {...props} />
 }
 
-function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: CloseSessionProps): ReactNode {
+function SessionActions({ sessionId, visitComputerKey, agent, holdsClose, target, onClosed }: CloseSessionProps): ReactNode {
   const { port, say, openings } = useApp()
   const [open, setOpen] = useState(false)
   // Whether the sheet shows the question that closing asks first, and not the list of actions. It
@@ -101,8 +107,21 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
   )
   const record = useSyncExternalStore(subscribe, () => openings.get(sessionId))
   const grantId = record?.grantId ?? null
-  // The sheet reads the computer name. The session bar supplies the current agent.
-  const [computer, setComputer] = useState<string | null>(null)
+  // The feed can still name the previous computer. A local visit has no paired row.
+  const [reference, setReference] = useState(() => {
+    if (visitComputerKey === THIS_COMPUTER) return null
+    if (visitComputerKey !== null) return visitComputerKey || null
+    const host = port.connectionLatest()?.host
+    return host?.kind === 'paired' && host.reference ? host.reference : null
+  })
+  useEffect(() => {
+    if (visitComputerKey !== null || reference !== null) return
+    return port.watchConnection(({ host }) => {
+      if (host?.kind === 'paired' && host.reference) setReference((first) => first ?? host.reference)
+    }, () => undefined)
+  }, [port, reference, visitComputerKey])
+  const [computer, setComputer] = useState<{ name: string; mark: string | null } | null>(null)
+  const computerId = useId()
   const controls = useRef<HTMLDivElement | null>(null)
   const [closing, setClosing] = useState(false)
   const pressed = useRef(false)
@@ -122,20 +141,22 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
   const size = Math.max(LEAST_TARGET, target)
 
   useEffect(() => {
-    // The opening is a pairing's own, which runs on the computer in use.
-    if (!open) return
+    // A delayed pairing list can still mark a different computer as in use.
+    if (!open || reference === null) return
     let current = true
     port.pairingView().then(
       (view) => {
-        const name = view.hosts.find((host) => host.in_use)?.name.trim() ?? ''
-        if (current) setComputer(name === '' ? null : name)
+        if (!current) return
+        const row = view.hosts.find((host) => host.reference === reference)
+        const name = row?.name.trim()
+        setComputer(row && name ? { name, mark: markNote(row, view.hosts) } : null)
       },
       () => undefined
     )
     return () => {
       current = false
     }
-  }, [port, open])
+  }, [port, open, reference])
 
   // The question takes the place of the control that was pressed, which leaves the focus on the page:
   // it goes to the way out.
@@ -305,6 +326,12 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
       )
   }
 
+  const destination = computer?.mark ? (
+    <span id={computerId}>
+      <bdi>{computer.name}</bdi>{' '}<bdi className="pl-mark">{computer.mark}</bdi>
+    </span>
+  ) : (computer?.name ?? 'the computer')
+
   return (
     <>
       <button
@@ -346,6 +373,7 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
                 disabled={closing}
                 style={{ minBlockSize: size }}
                 data-testid="close-session-confirm"
+                aria-describedby={computer?.mark ? computerId : undefined}
                 onClick={close}
               >
                 {closing ? 'Closing…' : 'Close session'}
@@ -365,9 +393,8 @@ function SessionActions({ sessionId, agent, holdsClose, target, onClosed }: Clos
         {asking ? (
           <div className="close-session-body" aria-busy={closing}>
             <p data-testid="close-session-words">
-              {`Its terminal on ${computer ?? 'the computer'} ends. ${
-                !open || agent === null ? 'A program that runs in it stops.' : `${agent} stops, and its work ends.`
-              }`}
+              Its terminal on {destination} ends.{' '}
+              {!open || agent === null ? 'A program that runs in it stops.' : `${agent} stops, and its work ends.`}
             </p>
             {refusal === null ? null : (
               <p className="warning-text" role="alert" data-testid="close-session-refusal">

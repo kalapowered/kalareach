@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppProvider, useApp } from '../../src/app/state'
 import { FakeHostError, fakeHost } from '../../src/host/fake'
 import { FAILED_WORDS, type HostPort, type HostRow } from '../../src/host/port'
+import type { SessionVisit } from '../../src/mobile/model/back'
 import {
   ANSWER_BOUND_MS,
   MOST_FOLDERS,
@@ -98,7 +99,7 @@ function Said(): ReactNode {
 function place(
   port: HostPort,
   on: {
-    onOpen?: (sessionId: string) => void
+    onOpen?: (visit: SessionVisit) => void
     onOpenStarted?: (sessionId: string) => void
     onOpenComputers?: () => void
   } = {}
@@ -394,10 +395,10 @@ describe('the sheet that starts a session from the phone', () => {
     const { port, controls } = fakeHost()
     controls.withDefaultShell('managed', 'default')
     const opened: string[] = []
-    const listOpened: string[] = []
+    const listOpened: SessionVisit[] = []
     place(listing(port, []), {
-      onOpen: (sessionId) => {
-        listOpened.push(sessionId)
+      onOpen: (visit) => {
+        listOpened.push(visit)
       },
       onOpenStarted: (sessionId) => {
         opened.push(sessionId)

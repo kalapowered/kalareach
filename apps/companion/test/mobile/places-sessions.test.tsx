@@ -13,6 +13,8 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostError, HostInbox, HostPort, HostRow, OtherHost } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
+import type { SessionVisit } from '../../src/mobile/model/back'
+import { THIS_COMPUTER } from '../../src/mobile/needs-you/locks'
 import { bookOf } from '../../src/model/held-shares'
 import { MobileSessions } from './with-reader'
 
@@ -114,7 +116,7 @@ function listing(port: HostPort, sessions: readonly Listed[]): HostPort {
 
 function show(
   port: HostPort,
-  onOpen: (sessionId: string) => void = () => undefined,
+  onOpen: (visit: SessionVisit) => void = () => undefined,
   onOpenComputers: () => void = () => undefined
 ): void {
   render(
@@ -203,12 +205,17 @@ describe('the sessions place of a phone', () => {
   })
 
   it('opens a session with a tap on its row', async () => {
-    const { port } = fakeHost()
+    const { port, controls } = fakeHost()
     const first = await firstSession(port)
-    const opened: string[] = []
-    show(listing(port, [first]), (sessionId) => opened.push(sessionId))
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
+    const title = 'KalaReach pairing'
+    controls.describe(first.session_id, { title })
+    const opened: SessionVisit[] = []
+    show(listing(port, [first]), (visit) => opened.push(visit))
+    await waitFor(() => expect(screen.getByTestId('description-title')).toHaveTextContent(title))
     await userEvent.click(await screen.findByText(`Session ${first.display_number}`))
-    expect(opened).toEqual([first.session_id])
+    expect(opened).toMatchObject([{ sessionId: first.session_id, visitComputerKey: null, where: { title } }])
+    expect(opened[0]).not.toHaveProperty('grantId')
   })
 
   // The sessions of another computer arrive by number only. A computer out of contact is Offline
@@ -407,7 +414,11 @@ describe('the sessions place of a phone', () => {
   })
 
   // A tap on a row of another computer says that the phone is reaching it, and a second tap waits.
-  it('says that it is reaching a computer after a tap on its row, and ignores a second tap', async () => {
+  it.each([
+    { reply: 'paired', key: LAPTOP.reference },
+    { reply: 'local', key: THIS_COMPUTER },
+    { reply: 'unknown', key: undefined }
+  ])('says it is reaching a computer, ignores a second tap and uses the $reply reply for the visit', async ({ reply, key }) => {
     const { port, controls } = fakeHost()
     controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
     controls.setPairing({ hosts: [STUDIO, LAPTOP] })
@@ -422,17 +433,20 @@ describe('the sessions place of a phone', () => {
     controls.setOtherHosts([laptop])
     const gate = deferred()
     const used: string[] = []
-    const opened: string[] = []
+    const opened: SessionVisit[] = []
     show(
       {
         ...port,
         hostsUse: async (reference) => {
           used.push(reference)
           await gate.promise
-          return port.hostsUse(reference)
+          const selected = await port.hostsUse(reference)
+          // The connection feed still names the laptop in the local and unknown cases.
+          if (reply === 'paired') return selected
+          return { ...selected, host: reply === 'local' ? { kind: 'local' as const } : null }
         }
       },
-      (sessionId) => opened.push(sessionId)
+      (visit) => opened.push(visit)
     )
     const row = (await screen.findByText('Session 9')).closest('button')
     if (row === null) throw new Error('the row of the laptop’s session stands')
@@ -446,7 +460,7 @@ describe('the sessions place of a phone', () => {
       await gate.promise
     })
     await waitFor(() => {
-      expect(opened).toEqual(['8a7b6c50-22bb-4c3d-8e4f-000000000931'])
+      expect(opened).toStrictEqual([{ sessionId: '8a7b6c50-22bb-4c3d-8e4f-000000000931', visitComputerKey: key }])
     })
   })
 })

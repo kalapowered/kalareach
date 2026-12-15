@@ -185,6 +185,7 @@ function draw(
         <CloseSession
           agent={session === SESSION ? 'Claude Code' : null}
           sessionId={session}
+          visitComputerKey={null}
           holdsClose={given.holdsClose ?? true}
           target={44}
           onClosed={onClosed}

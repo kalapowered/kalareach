@@ -11,7 +11,7 @@ import type { Locator } from '@playwright/test'
 import { platform } from 'node:os'
 
 import { expect, test, type Page } from './page-errors'
-
+import { screenshotPath } from './evidence'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 import { androidWindow } from './keyboard'
 import { overrunning } from './layout'
@@ -389,3 +389,510 @@ for (const [height, ime] of [[300, false], [560, true]] as const) {
     await expectReached(actions, TARGET.android)
   })
 }
+
+async function askToClose(page: Page) {
+  await page.getByRole('button', { name: 'Session actions' }).tap()
+  const list = page.getByRole('dialog', { name: 'Session actions' })
+  await expect(list).toHaveAttribute('data-presentation', 'here')
+  await expect(list.getByRole('button', { name: 'Dismiss the actions' })).toBeFocused()
+  await expect(page.getByTestId('close-session-confirm')).toHaveCount(0)
+  await list.getByRole('button', { name: 'Close session', exact: true }).tap()
+  const question = page.getByRole('dialog', { name: 'Close this session?' })
+  await expect(question).toHaveAttribute('aria-modal', 'true')
+  const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
+  await expect(cancel).toBeFocused()
+  return { question, cancel, confirm: question.getByRole('button', { name: 'Close session', exact: true }) }
+}
+
+async function expectNoClose(page: Page): Promise<void> {
+  const closes = await page.evaluate(() => window.krTestHost!.standings.carried.filter((c) => c.command === 'sessionClose'))
+  expect(closes, 'no close request for any session').toEqual([])
+}
+
+async function sessions(page: Page, surface: Surface, first: string, second: string) {
+  await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
+  await page.waitForSelector('.m-shell')
+  const computers = await page.evaluate(({ first, second, inset }) => {
+    document.documentElement.style.setProperty('--safe-bottom', `${String(inset)}px`)
+    const host = window.krTestHost
+    if (!host) throw new Error('Missing test host')
+    const studio = {
+      reference: 'studio-reference',
+      name: first,
+      mark: '3fa9-1c07-b2e4-77ab',
+      in_use: true,
+      owner: true,
+      authority: 'view sessions',
+      grant_expires_at_ms: null,
+      in_contact: true
+    }
+    const build = { ...studio, reference: 'build-reference', name: second, mark: '41b2-9c0d-77e1-02aa', in_use: false }
+    host.setHostInUse({ kind: 'paired', reference: studio.reference, name: first })
+    host.setPairing({ hosts: [studio, build] })
+    return { studio, build }
+  }, { first, second, inset: 34 })
+  await expect(page.getByTestId('computer-heading')).toContainText(first)
+  await expect(page.getByTestId('session-second-line').first()).toBeVisible()
+  return computers
+}
+
+async function currentComputer(page: Page) {
+  return page.evaluate(() => {
+    const state = window.krTestHost?.connectionHistory().at(-1)
+    if (!state?.connected || state.host?.kind !== 'paired' || !state.environment_id) throw new Error('No active computer')
+    return { reference: state.host.reference, revision: state.revision, environment: state.environment_id }
+  })
+}
+
+test.describe('cancelling a phone session close', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce', actionTimeout: 10_000 })
+
+  for (const surface of SURFACES) {
+    for (const listed of [true, false]) {
+      const row = listed ? 'present' : 'missing'
+      test(`a late pairing reply cannot rename the open session with its row ${row} on ${surface}`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.emulateMedia({ reducedMotion: 'reduce' })
+        type HeldWindow = typeof window & {
+          firstConnection: { count: number; release(): void }
+          refreshComputers(): void
+        }
+        await page.addInitScript((listed) => {
+          let host: typeof window.krTestHost
+          Object.defineProperty(window, 'krTestHost', {
+            configurable: true,
+            get: () => host,
+            set: (controls: NonNullable<typeof window.krTestHost>) => {
+              host = controls
+              const earlier = {
+                reference: 'studio-reference', name: listed ? 'Studio' : 'Office', mark: '3fa9-1c07-b2e4-77ab',
+                in_use: true, owner: true, authority: 'view sessions', grant_expires_at_ms: null, in_contact: true
+              }
+              const selected = {
+                ...earlier, reference: 'build-reference', name: 'Studio', mark: '41b2-9c0d-77e1-02aa', in_use: false
+              }
+              controls.reachAsPairedDevice()
+              controls.setPairing({ hosts: listed ? [earlier, selected] : [earlier] })
+              controls.setHostInUse({ kind: 'paired', reference: selected.reference, name: selected.name })
+              const held = window as HeldWindow
+              held.firstConnection = controls.hold('connectionState')
+              held.refreshComputers = () => controls.setPairing({
+                hosts: [{ ...selected, in_use: true }, { ...earlier, in_use: false }]
+              })
+            }
+          })
+        }, listed)
+        await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+        await expect.poll(() => page.evaluate(() => (window as HeldWindow).firstConnection.count)).toBeGreaterThan(0)
+        const opening = () => page.evaluate((id) => window.krTestHost!.standings.tokenOf(id), SESSION)
+        await expect.poll(opening).toBeDefined()
+        const original = await opening()
+        await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+        const actions = page.getByTestId('session-actions')
+        await expect(actions).toHaveCount(0)
+        await page.evaluate(() => (window as HeldWindow).firstConnection.release())
+        await expect(actions).toBeVisible()
+        expect(await opening()).toBe(original)
+        const selected = () => page.evaluate(() => window.krTestHost!.connectionHistory().at(-1)?.host)
+        expect(await selected()).toEqual({ kind: 'paired', reference: 'build-reference', name: 'Studio' })
+
+        // The pairing read still reports the previous computer. Hold it past the question.
+        const pairing = await page.evaluateHandle(() => ({ release: window.krTestHost!.holdPairingView() }))
+        const { question, cancel, confirm } = await askToClose(page)
+        const words = question.getByTestId('close-session-words')
+        await expect(words).toContainText('Its terminal on the computer ends.')
+        const changes = await words.evaluateHandle((node) => {
+          const seen: string[] = []
+          const observer = new MutationObserver(() => seen.push(node.textContent ?? ''))
+          observer.observe(node, { subtree: true, childList: true, characterData: true })
+          return { observer, seen }
+        })
+        // Refresh the list first. The outstanding read still has the earlier snapshot.
+        await pairing.evaluate(async (gate) => {
+          const held = window as HeldWindow
+          held.refreshComputers()
+          gate.release()
+          await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))
+        })
+        await pairing.dispose()
+        try {
+          const expected = listed ? 'Studio 41b2' : 'the computer'
+          await expect(words).toContainText('Claude Code stops, and its work ends.')
+          await page.screenshot({ path: screenshotPath(`close-late-${row}-${surface}-${test.info().project.name}`) })
+          const warning = `Its terminal on ${expected} ends. Claude Code stops, and its work ends.`
+          expect(await words.innerText(), 'the late reply must not identify the previous computer').toBe(warning)
+          await expect(confirm).toHaveAccessibleDescription(listed ? expected : '')
+          await expect(cancel).toBeFocused()
+          const history = await changes.evaluate(({ seen }) => seen)
+          expect(history.join('\n')).not.toMatch(/3fa9|Office/)
+        } finally {
+          await changes.evaluate(({ observer }) => observer.disconnect())
+          await changes.dispose()
+          await cancel.tap()
+          await expect(page.getByTestId('sheet')).toHaveCount(0)
+          await expect(actions).toBeFocused()
+          expect(await opening()).toBe(original)
+          expect(await selected()).toEqual({ kind: 'paired', reference: 'build-reference', name: 'Studio' })
+          await expectNoClose(page)
+          expect(await page.evaluate(() => {
+            const host = window.krTestHost!
+            return {
+              submissions: host.submissions, prompts: host.promptParams.length, queued: host.queuedParams.length,
+              starts: host.launches.length, creates: host.sessionCreates.length, terminals: host.terminalViews.length,
+              switches: host.usedHosts.length
+            }
+          })).toEqual({ submissions: 0, prompts: 0, queued: 0, starts: 0, creates: 0, terminals: 0, switches: 0 })
+        }
+      })
+    }
+
+    test(`Cancel stays reachable below a long duplicate computer name on ${surface}`, async ({ page }) => {
+      const name = 'תחנת DevelopmentWorkstationEast07 מעבדת בדיקות'
+      const inset = 34
+      await withSystemTextScale(page, SIZES[1].text.scale)
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
+      await page.evaluate(({ name, inset }) => {
+        const host = window.krTestHost!
+        const first = {
+          reference: 'studio-reference', name, mark: '3fa9-1c07-b2e4-77ab', in_use: false,
+          owner: true, authority: 'view sessions', grant_expires_at_ms: null, in_contact: true
+        }
+        const second = { ...first, reference: 'build-reference', mark: '41b2-9c0d-77e1-02aa', in_use: true }
+        host.setPairing({ hosts: [first, second] })
+        host.setHostInUse({ kind: 'paired', reference: second.reference, name })
+        document.documentElement.style.setProperty('--safe-bottom', `${inset}px`)
+      }, { name, inset })
+      await expect(page.getByTestId('computer-heading').locator('.pl-mark')).toHaveText('41b2')
+      await page.locator(`.pl-row[data-session="${SESSION}"]`).tap()
+      const { question, confirm, cancel } = await askToClose(page)
+      const words = question.getByTestId('close-session-words')
+      await expect(words).toContainText(name)
+      await page.setViewportSize({ width: 320, height: 480 })
+      await page.evaluate(async () => { await document.fonts.ready })
+      await page.screenshot({ path: screenshotPath(`close-long-${surface}-${test.info().project.name}`) })
+      const labels = await words.locator('bdi').allTextContents()
+      await expect.soft(confirm).toHaveAccessibleDescription(`${name} 41b2`, { timeout: 1000 })
+      expect(await words.evaluate(node => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(43)
+      const overflow = await question.evaluate(sheet => sheet.scrollWidth - sheet.clientWidth)
+      // Bring each line into view by scrolling vertically only, including the separate mark.
+      const readable = await words.locator('bdi').evaluateAll(parts => parts.map(part => {
+        const sheet = part.closest('.sheet')!
+        const box = sheet.getBoundingClientRect()
+        const start = sheet.scrollTop
+        const range = document.createRange()
+        range.selectNodeContents(part)
+        const lines = [...range.getClientRects()].filter(r => r.width && r.height)
+        if (part.matches('.pl-mark') && lines.some(r => r.top !== lines[0].top)) return false
+        return lines.length > 0 && lines.every(r => {
+          const y = r.top + r.height / 2 + start
+          sheet.scrollTop = y - box.top - box.height / 2
+          return r.left >= box.left - 0.5 && r.right <= box.right + 0.5 &&
+            part.contains(document.elementFromPoint(r.left + r.width / 2, y - sheet.scrollTop))
+        })
+      }))
+      await page.keyboard.press('End')
+      await expect(cancel).toBeFocused()
+      await expectReached(cancel, TARGET[surface])
+      await expect(cancel).toBeInViewport({ ratio: 1 })
+      await expect.poll(() => cancel.evaluate(node => innerHeight - node.getBoundingClientRect().bottom))
+        .toBeGreaterThanOrEqual(inset - 0.5)
+      await cancel.tap()
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(page.getByTestId('session-actions')).toBeFocused()
+      await expectNoClose(page)
+      expect(await page.evaluate(() => window.krTestHost!.submissions)).toBe(0)
+      expect.soft(labels).toEqual([name, '41b2'])
+      expect.soft(overflow, 'no sideways scroll to read a name').toBeLessThanOrEqual(1)
+      expect(readable).toEqual([true, true])
+    })
+
+    test(`Close remembers the other Studio from the Sessions row before publication on ${surface}`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.setViewportSize({ width: 390, height: 844 })
+      const { studio, build } = await sessions(page, surface, 'Studio', 'Studio')
+      const id = SESSION
+      // The other computer lists the same session number and ID, with no Inbox cards.
+      await page.evaluate(({ build, id }) => {
+        const host = window.krTestHost!
+        if ('__TAURI_INTERNALS__' in window || host.standings.opens.length) throw new Error('Expected a fresh test host')
+        const peer = { reference: build.reference, name: build.name, inbox_epoch: 3 }
+        host.setInboxHosts([{
+          ...peer, read_serial: 7, read_at_ms: Date.now(),
+          result: { items: [], more: false, dropped: '0', gaps: [], quiet_hours: null, quiet_hours_provable: true, quiet_now: false },
+          sessions: [{ session_id: id, display_number: '1' }]
+        }])
+        host.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, { build, id })
+      const group = page.locator('[data-computer="build-reference"]')
+      const row = group.locator(`button[data-other-session="${id}"]`)
+      await expect(page.getByTestId('computer-heading').locator('.pl-mark')).toHaveText('3fa9')
+      await expect(page.locator(`.pl-row[data-session="${id}"]`)).toContainText('Session 1')
+      await expect(group.locator('.pl-mark')).toHaveText('41b2')
+      await expect(row).toHaveText('Session 1')
+      await expect(row).toBeEnabled()
+      const previous = await currentComputer(page)
+      expect(previous.reference).toBe(studio.reference)
+      const actions = page.getByTestId('session-actions')
+      const gate = await page.evaluateHandle(() => ({ release: window.krTestHost!.holdPublications() }))
+      const opening = () => page.evaluate((id) => window.krTestHost!.standings.tokenOf(id), id)
+      let heldOpening: string | undefined
+      try {
+        await row.tap()
+        // If Sessions waits for the connection feed, the actions control cannot appear here.
+        await expect(actions).toBeVisible()
+        heldOpening = await opening()
+        expect(heldOpening).toBeDefined()
+        const selected = await currentComputer(page)
+        expect(selected.reference).toBe(build.reference)
+        expect(selected.revision).toBeGreaterThan(previous.revision)
+      } finally {
+        await gate.evaluate((held) => held.release())
+        await gate.dispose()
+      }
+      const title = page.getByRole('heading', { level: 1 })
+      const chat = page.getByRole('tab', { name: 'Chat', exact: true })
+      await expect(chat).toHaveAttribute('aria-selected', 'true')
+      await expect(title).toHaveText('Session')
+      expect(await opening()).toBe(heldOpening)
+      await actions.tap()
+      const sheet = page.getByRole('dialog', { name: 'Session actions' })
+      await expect(sheet).toHaveAttribute('data-presentation', 'here')
+      const monitor = await sheet.evaluateHandle((node) => {
+        let wrong = false
+        const observer = new MutationObserver(() => {
+          if (node.textContent?.includes('3fa9')) wrong = true
+        })
+        observer.observe(node, { childList: true, subtree: true, characterData: true })
+        return { observer, wrong: () => wrong }
+      })
+      await sheet.getByTestId('close-session-action').tap()
+      const question = page.getByRole('dialog', { name: 'Close this session?' })
+      const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
+      const confirm = question.getByRole('button', { name: 'Close session', exact: true })
+      const words = question.getByTestId('close-session-words')
+      let shown: { warning: string; description: string; wrong: boolean }
+      try {
+        await expect(cancel).toBeFocused()
+        await expect(cancel).toBeInViewport({ ratio: 1 })
+        await expect(words).toContainText('Claude Code stops, and its work ends.')
+        await page.screenshot({ path: screenshotPath(`close-selected-${surface}-${test.info().project.name}`) })
+        const description = await confirm.evaluate((button) =>
+          document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent ?? '')
+        await expect(confirm).toHaveAccessibleDescription(description)
+        shown = { warning: await words.innerText(), description, wrong: await monitor.evaluate((m) => m.wrong()) }
+      } finally {
+        await monitor.evaluate((m) => m.observer.disconnect())
+        await monitor.dispose()
+        await cancel.tap()
+        await expect(page.getByTestId('sheet')).toHaveCount(0)
+        await expect(actions).toBeFocused()
+        await expectNoClose(page)
+      }
+      await expect(chat).toHaveAttribute('aria-selected', 'true')
+      await expect(title).toHaveText('Session')
+      expect(await opening()).toBe(heldOpening)
+      expect((await currentComputer(page)).reference).toBe(build.reference)
+      const effects = await page.evaluate(() => {
+        const h = window.krTestHost!
+        return {
+          visits: h.usedHosts, closes: h.standings.carried.filter((call) => call.command === 'sessionClose').length,
+          creates: h.sessionCreates.length, sends: h.submissions, prompts: h.promptParams.length, queued: h.queuedParams.length,
+          launches: h.launches.length, interrupts: h.interrupts, terminals: h.terminalViews.length
+        }
+      })
+      expect(effects).toEqual({
+        visits: [build.reference], closes: 0, creates: 0, sends: 0, prompts: 0, queued: 0, launches: 0, interrupts: 0, terminals: 0
+      })
+      expect(shown, 'Sessions must identify the Studio selected before publication').toEqual({
+        warning: 'Its terminal on Studio 41b2 ends. Claude Code stops, and its work ends.',
+        description: 'Studio 41b2',
+        wrong: false
+      })
+    })
+
+    for (const local of [true, false]) {
+      test(`Close keeps a ${local ? 'local' : 'removed'} computer out of the wrong pairing on ${surface}`, async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 })
+        await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
+        await page.waitForSelector('.m-shell')
+        const other = await page.evaluate(local => {
+          const host = window.krTestHost!
+          const first = {
+            reference: 'studio-reference', name: 'Studio', mark: '3fa9-1c07-b2e4-77ab', in_use: true,
+            owner: true, authority: 'view sessions', grant_expires_at_ms: null, in_contact: true
+          }
+          const second = { ...first, reference: 'build-reference', mark: '41b2-9c0d-77e1-02aa', in_use: false }
+          host.setPairing({ hosts: [first, second] })
+          if (local) host.reachAsOwner()
+          else host.reachAsPairedDevice()
+          return second
+        }, local)
+        await page.locator(`.pl-row[data-session="${SESSION}"]`).tap()
+        const actions = page.getByTestId('session-actions')
+        const first = await askToClose(page)
+        const neutral = 'Its terminal on the computer ends. Claude Code stops, and its work ends.'
+        const expected = local ? neutral : 'Its terminal on Studio 3fa9 ends. Claude Code stops, and its work ends.'
+        const words = first.question.getByTestId('close-session-words')
+        try {
+          await expect(words).toContainText('Claude Code stops')
+          if (!local) await page.evaluate(row => window.krTestHost!.setPairing({ hosts: [row], in_use_known: false }), other)
+          await page.screenshot({ path: screenshotPath(`visit-${local ? 'local' : 'removed'}-${surface}-${test.info().project.name}`) })
+          expect.soft(await words.innerText(), 'computer on the original warning').toBe(expected)
+          await expect.soft(first.confirm).toHaveAccessibleDescription(local ? '' : 'Studio 3fa9', { timeout: 1000 })
+        } finally {
+          await first.cancel.tap()
+          await expect(actions).toBeFocused()
+          await expectNoClose(page)
+        }
+        if (!local) {
+          const again = await askToClose(page)
+          try {
+            await expect(again.question.getByTestId('close-session-words')).toHaveText(neutral)
+            await expect(again.confirm).toHaveAccessibleDescription('')
+          } finally {
+            await again.cancel.tap()
+            await expectNoClose(page)
+          }
+        }
+      })
+    }
+
+    test(`Close remembers the computer picked from Needs you before publication on ${surface}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      const { studio, build } = await sessions(page, surface, 'Studio', 'STUDIO')
+      await page.evaluate(({ id, build }) => {
+        const host = window.krTestHost!
+        if ('__TAURI_INTERNALS__' in window) throw new Error('Expected the test host')
+        host.records.raiseAgentWaiting(id, 'close-identity', 'Claude Code needs you')
+        const inbox = host.records.attentionRead({
+          session_id: null, include_acknowledged: false, max_items: '200', after: null
+        })
+        const item = inbox.items.find(row => row.key.endsWith('|~close-identity'))
+        if (!item) throw new Error('Missing test alert')
+        const peer = { reference: build.reference, name: build.name, inbox_epoch: 3 }
+        host.setInboxHosts([{
+          ...peer, read_serial: 7, read_at_ms: Date.now(), result: { ...inbox, items: [item] },
+          sessions: [{ session_id: id, display_number: '1' }]
+        }])
+        host.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, { id: SESSION, build })
+      await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Needs you/ }).tap()
+      const card = page.locator('[data-host="STUDIO"][data-attention$="|~close-identity"]')
+      const opener = card.getByRole('button', { name: /^Open terminal/ })
+      await opener.scrollIntoViewIfNeeded()
+      const actions = page.getByTestId('session-actions')
+      const before = await currentComputer(page)
+      expect(before.reference).toBe(studio.reference)
+      const gate = await page.evaluateHandle(() => ({ release: window.krTestHost!.holdPublications() }))
+      const opening = () => page.evaluate(id => window.krTestHost!.standings.tokenOf(id), SESSION)
+      let selected: string | undefined
+      try {
+        await opener.tap()
+        await expect(actions).toBeVisible()
+        selected = await opening()
+        expect(selected).toBeDefined()
+        expect((await currentComputer(page)).reference).toBe(build.reference)
+      } finally {
+        await gate.evaluate(held => held.release())
+        await gate.dispose()
+      }
+      const terminal = page.getByRole('tab', { name: 'Terminal' })
+      await expect(terminal).toHaveAttribute('aria-selected', 'true')
+      await expect(page.getByTestId('mobile-terminal')).toBeVisible()
+      // The older pairing list still points at the first Studio.
+      await page.evaluate(hosts => window.krTestHost!.setPairing({ hosts }), [studio, build])
+      const { question, cancel, confirm } = await askToClose(page)
+      const words = question.getByTestId('close-session-words')
+      try {
+        await expect(words).toContainText('Claude Code stops')
+        await page.screenshot({ path: screenshotPath(`close-from-inbox-${surface}-${test.info().project.name}`) })
+        expect(await words.innerText()).toBe('Its terminal on STUDIO 41b2 ends. Claude Code stops, and its work ends.')
+        await expect(confirm).toHaveAccessibleDescription('STUDIO 41b2')
+      } finally {
+        await cancel.tap()
+        await expect(page.getByTestId('sheet')).toHaveCount(0)
+        await expect(actions).toBeFocused()
+        await expectNoClose(page)
+        expect(await opening()).toBe(selected)
+        expect(await page.evaluate(() => {
+          const host = window.krTestHost!
+          return {
+            visits: host.usedHosts, inputs: host.terminalViews.flatMap(view => view.inputs),
+            creates: host.sessionCreates.length, sends: host.submissions, launches: host.launches.length
+          }
+        })).toEqual({ visits: [build.reference], inputs: [], creates: 0, sends: 0, launches: 0 })
+      }
+    })
+
+    test(`Close waits for the new foreground after an agent switch on ${surface}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
+      await page.waitForSelector('.m-shell')
+      const session = await page.evaluate(() => {
+        const host = window.krTestHost!
+        if ('__TAURI_INTERNALS__' in window) throw new Error('Expected the test host')
+        host.reachAsPhone({ rights: ['session.view', 'session.close'] })
+        host.offerAgents(2)
+        const id = host.addWorkingSession()
+        host.records.restartAgent(id)
+        host.records.bindPlugin(id, 'kalareach/claude-code')
+        host.records.setTerminalCommands(id, 'listed')
+        document.dispatchEvent(new Event('visibilitychange'))
+        return id
+      })
+      await page.locator(`.pl-row[data-session="${session}"]`).tap()
+      const named = 'Its terminal on Studio ends. Claude Code stops, and its work ends.'
+      const neutral = 'Its terminal on Studio ends. A program that runs in it stops.'
+      const commands = page.getByTestId('palette-commands')
+      const caption = page.getByTestId('mobile-conversation').locator(':scope > .m-caption').first()
+      await expect(commands).toHaveAccessibleName('Claude Code commands')
+      await expect(caption).toHaveText('Claude Code · project-1')
+      const initial = await askToClose(page)
+      await expect(initial.question.getByTestId('close-session-words')).toHaveText(named)
+      await initial.cancel.tap()
+      await expect(page.getByTestId('session-actions')).toBeFocused()
+      const held = await page.evaluateHandle(id => {
+        const host = window.krTestHost!
+        const reads = host.hold('sessionRead')
+        host.setForeground(id, 'node')
+        host.records.restartAgent(id)
+        host.records.bindPlugin(id, 'kalareach/codex')
+        host.records.setTerminalCommands(id, 'listed')
+        return reads
+      }, session)
+      await expect(commands).toHaveAccessibleName('Codex CLI commands', { timeout: 10_000 })
+      const pending = await askToClose(page)
+      const words = pending.question.getByTestId('close-session-words')
+      await expect(words).toContainText('Its terminal on Studio ends.')
+      const switched = await words.innerText()
+      await expect.poll(() => held.evaluate(reads => reads.count), { timeout: 12_000 }).toBe(1)
+      const delayed = await words.innerText()
+      await pending.cancel.tap()
+      await expect(page.getByTestId('session-actions')).toBeFocused()
+      const final = await askToClose(page)
+      await expect(words).toContainText('Its terminal on Studio ends.')
+      const reopened = await words.innerText()
+      await page.screenshot({ path: screenshotPath(`close-foreground-${surface}-${test.info().project.name}`) })
+      try {
+        await held.evaluate(reads => reads.release())
+        await expect(caption).toHaveText('node · project-1')
+        await expect(words).toHaveText(neutral)
+        await expect(commands).toHaveAccessibleName('Codex CLI commands')
+      } finally {
+        await held.dispose()
+        await final.cancel.tap()
+        await expect(page.getByTestId('session-actions')).toBeFocused()
+        await expectNoClose(page)
+      }
+      expect(await page.evaluate(() => {
+        const h = window.krTestHost!
+        return [h.standings.opens.length, h.standings.leaves.length, h.launches.length, h.submissions, h.terminalViews.length]
+      })).toEqual([1, 0, 0, 0, 0])
+      expect([switched, delayed, reopened], 'Close must not name a retired program').toEqual([neutral, neutral, neutral])
+    })
+  }
+})

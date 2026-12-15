@@ -112,7 +112,7 @@ export function Inbox({
   readonly surface: Surface
   readonly onOpenSession: (sessionId: string) => void
   /** Opens a session on its terminal; given, an approval that cannot be answered here offers it. */
-  readonly onOpenTerminal?: (sessionId: string) => void
+  readonly onOpenTerminal?: (sessionId: string, visitComputerKey: string | null) => void
   /** Takes the person to the list of sessions; given, the quiet state offers it. */
   readonly onOpenSessions?: () => void
 }): ReactNode {
@@ -375,10 +375,12 @@ export function Inbox({
       void (async () => {
         if (!(await takeIntoUse(entry))) return
         const sessionId = entry.row.item.session_id
-        if (sessionId && onOpenTerminal !== undefined) onOpenTerminal(sessionId)
+        if (sessionId && onOpenTerminal !== undefined) {
+          onOpenTerminal(sessionId, entry.host.reference ?? inUseComputer)
+        }
       })()
     },
-    [takeIntoUse, onOpenTerminal]
+    [takeIntoUse, onOpenTerminal, inUseComputer]
   )
   // The items that a press of Dismiss has sent away and that no answer has come for: a second press
   // on the same card while the first is out asks nothing more.
@@ -645,7 +647,9 @@ export function Inbox({
         onClose={closeSheet}
         onAnswered={answered}
         onOpenSession={onOpenSession}
-        onOpenTerminal={onOpenTerminal}
+        onOpenTerminal={
+          onOpenTerminal === undefined ? undefined : (sessionId) => onOpenTerminal(sessionId, null)
+        }
       />
 
       <Sheet open={keptOpen} title="Answers kept on this device" closeLabel="Close kept answers" onClose={closeKept}>

@@ -19,6 +19,7 @@ import { useCallback, useRef, useSyncExternalStore, type ReactNode } from 'react
 import { useApp } from '../../app/state'
 import { useHeldConnection } from '../../app/rights'
 import { rightsOf } from '../../model/openings'
+import type { SessionVisit } from '../model/back'
 import { minimumTarget, type Surface } from '../platform'
 import type { Status } from '../places/model'
 import { StatusPill } from '../places/parts'
@@ -59,6 +60,7 @@ function BackGlyph({ surface }: { readonly surface: Surface }): ReactNode {
 
 export function SessionBar({
   sessionId,
+  visitComputerKey,
   title,
   backName,
   waiting,
@@ -70,6 +72,7 @@ export function SessionBar({
   onSettings
 }: {
   readonly sessionId: string
+  readonly visitComputerKey: SessionVisit['visitComputerKey']
   /** The session's title, or the plain word where no list named it. */
   readonly title: string
   /** What the way back is called: the place it leads to, and how many things wait for the person. */
@@ -116,7 +119,14 @@ export function SessionBar({
         <div className="m-sessionbar-state">{status === null ? null : <StatusPill status={status} />}</div>
       </div>
       <span className="m-topbar-side">
-        <CloseSession sessionId={sessionId} agent={agent} holdsClose={holdsClose} target={target} onClosed={onClosed} />
+        <CloseSession
+          sessionId={sessionId}
+          visitComputerKey={visitComputerKey}
+          agent={agent}
+          holdsClose={holdsClose}
+          target={target}
+          onClosed={onClosed}
+        />
         <SettingsButton surface={surface} onPress={onSettings} />
       </span>
     </header>

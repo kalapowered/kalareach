@@ -15,19 +15,23 @@ import type { Where } from './where'
  */
 export type Tab = 'attention' | 'sessions' | 'hosts' | 'account'
 
+/** A session and its optional share. The title and computer key are for display only. */
+export interface SessionVisit {
+  readonly sessionId: string
+  readonly grantId?: string
+  readonly where?: Where
+  /** Null uses the connection feed. A switch supplies a paired reference, THIS_COMPUTER or undefined if unknown. */
+  readonly visitComputerKey: string | null | undefined
+}
+
 /**
  * Where the shell is: a destination, and the session open inside it when there is one, and whether
  * the settings are open over it.
  */
-export interface Place {
+export type Place = {
   readonly tab: Tab
   /** Where this place was opened from, which its way back returns to. */
   readonly from?: Place
-  readonly sessionId?: string
-  /** The share the session is opened under, for a session that is shared with this phone. */
-  readonly grantId?: string
-  /** What the list that opened the session knew of it. */
-  readonly where?: Where
   /** The pane the session opens on, where the way into it names one. */
   readonly pane?: 'terminal'
   readonly settings?: boolean
@@ -35,7 +39,10 @@ export interface Place {
   readonly voice?: boolean
   /** The list of kept drafts, over the sessions list, and left the way the voice screen is. */
   readonly drafts?: boolean
-}
+} & (
+  | { readonly sessionId?: never; readonly grantId?: never; readonly where?: never }
+  | SessionVisit
+)
 
 /** The place a way back leads to where the place was not opened from another: the sessions list. */
 const SESSIONS: Place = { tab: 'sessions' }

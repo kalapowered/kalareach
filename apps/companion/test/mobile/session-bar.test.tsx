@@ -70,6 +70,7 @@ async function draw(actions: readonly ActionRight[]): Promise<void> {
         <Answered actions={actions} />
         <SessionBar
           sessionId={SESSION}
+          visitComputerKey={null}
           title="Session 1"
           backName="Sessions"
           waiting={0}

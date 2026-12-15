@@ -1853,6 +1853,10 @@
 
 /* A short window cannot hold both the header and the session controls around a scrolling body. */
 @media (max-height: 530px) {
+  .close-session-body > p:first-child {
+    overflow-wrap: anywhere;
+  }
+
   :root:is([data-surface='ios'], [data-surface='android']) .sheet:has(.ns-body, .close-session-body) {
     display: block;
     overflow-y: auto;

@@ -20,6 +20,7 @@ import {
   shareEnds,
   shareRole
 } from '../../model/shared-with-you'
+import type { SessionVisit } from '../model/back'
 import { minimumTarget, type Surface } from '../platform'
 import '../shared.css'
 
@@ -36,7 +37,7 @@ export function SharedWithYou({
 }: {
   readonly view: HeldView
   readonly surface: Surface
-  readonly onOpen: (sessionId: string, grantId: string) => void
+  readonly onOpen: (visit: SessionVisit) => void
 }): ReactNode {
   const target = minimumTarget(surface)
   if (!hasShares(view)) return null
@@ -76,7 +77,7 @@ export function SharedWithYou({
                   data-share={share.grant.grant_id}
                   style={{ minBlockSize: target }}
                   onClick={() => {
-                    onOpen(sessionId, share.grant.grant_id)
+                    onOpen({ sessionId, grantId: share.grant.grant_id, visitComputerKey: null })
                   }}
                 >
                   {rows}
