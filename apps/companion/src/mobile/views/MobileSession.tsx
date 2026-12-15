@@ -1785,6 +1785,27 @@ export function MobileSession({
   const emptyDraft = draft.state === 'bound' && draft.text.trim().length === 0 && draft.attachments.length === 0
   // Why the agent cannot take a message at all comes first, for every draft, an empty one included:
   // a tied agent's notice is the reason Send cannot work. The draft's own words follow it.
+  const fileBlocked = draft.state === 'bound' && !carriesFiles && holdsUnsentFiles(draft)
+  const recoveryFile = (file: DraftAttachment) => {
+    const phase = pairedFiles.rows.get(file.localId)?.phase
+    return phase !== undefined && needsDraftClear(phase)
+  }
+  const recoveryBlocked = paired && fileBlocked && draft.attachments.some(recoveryFile)
+  const canExplainRecovery =
+    recoveryBlocked && submitOffer.offered && !busy && waiting.length === 0 && filesShown &&
+    connected === true && draft.text.trim().length > 0 && (pane === 'semantic' || composerOpen) &&
+    pairedFiles.found.length === 0 &&
+    draft.attachments.every((file) => {
+      const phase = pairedFiles.rows.get(file.localId)?.phase
+      return phase?.kind === 'bound' || (phase?.kind === 'kept' && needsDraftClear(phase))
+    })
+  const draftReason = recoveryBlocked
+    ? canExplainRecovery
+      ? recovering
+        ? 'To send text only, choose Clear draft files. Then choose Hide this file for each remaining upload.'
+        : 'To send text only, choose Hide this file for each remaining upload.'
+      : 'Files still block text-only messages.'
+    : notSubmittableBecause(draft, carriesFiles, connected !== false)
   const hints: readonly string[] = over
     ? ['Nothing more can be sent to this session from here.']
     : waiting.length > 0
@@ -1796,11 +1817,11 @@ export function MobileSession({
             // The words that tell a person that nothing from the phone reaches the session are not a hint: the
             // conversation draws no field where no agent is bound, and the terminal view is the person's way on.
             submitOffer.offered || submitOffer.reason === NO_BINDING_REASON ? null : submitOffer.reason,
-            notSubmittableBecause(draft, carriesFiles, connected !== false)
+            draftReason
           ].filter((each): each is string => each !== null)
   // Which of the hints is the draft's own words, the last one when it is there.
   const ownIndex =
-    over || waiting.length > 0 || notSubmittableBecause(draft, carriesFiles, connected !== false) === null
+    over || waiting.length > 0 || draftReason === null
       ? -1
       : hints.length - 1
   const whyIds = hints.map((_, index) => (index === 0 ? `composer-why-${sessionId}` : `composer-why-draft-${sessionId}`))
@@ -1926,10 +1947,12 @@ export function MobileSession({
   )
   // Queueing a prompt behind the turn that is running is held back as sending one is. It is shown
   // only where the agent and the host allow it.
+  const sharedReason = recoveryBlocked && ownIndex >= 0 ? whyIds[ownIndex] : undefined
   const queueAction: SendAction | null = offers.queue.offered
     ? {
         id: queueId,
         testId: 'composer-queue',
+        describedBy: sharedReason,
         disabled: !submittable(draft, carriesFiles) || busy || waiting.length > 0 || heldForFiles,
         run: () => {
           send('queue', draft.text)
@@ -1943,8 +1966,8 @@ export function MobileSession({
   const steerCarriesFiles = paired ? holdsDraft || draft.attachments.length > 0 : holdsUnsentFiles(draft)
   const steerNote =
     offers.steer.offered && steerCarriesFiles ? (
-      <p className="m-hint" id={steerNoteId}>
-        A steer carries text only. Remove the files on this draft to steer with it.
+      <p className={sharedReason ? 'visually-hidden' : 'm-hint'} id={steerNoteId}>
+        {recoveryBlocked ? 'A steer carries text only.' : 'A steer carries text only. Remove the files on this draft to steer with it.'}
       </p>
     ) : null
   // Steering the turn that is running with what was written. The text stays where it was written.
@@ -1952,7 +1975,7 @@ export function MobileSession({
     ? {
         id: steerId,
         testId: 'composer-steer',
-        describedBy: steerNote === null ? undefined : steerNoteId,
+        describedBy: steerNote === null ? undefined : [steerNoteId, sharedReason].filter(Boolean).join(' '),
         disabled:
           draft.state !== 'bound' ||
           draft.text.trim().length === 0 ||

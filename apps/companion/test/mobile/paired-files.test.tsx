@@ -681,9 +681,10 @@ describe('the draft the application keeps across a restart', () => {
     expect(host.started).toHaveLength(1)
   })
 
-  it('keeps a new file through a failed retry, hiding, reopening and clearing the earlier draft', async () => {
+  async function interruptedFile() {
     const { port, controls } = fakeHost()
-    controls.reachAsPhone({ rights: RIGHTS })
+    controls.account.set(signedIn('aa'))
+    controls.reachAsPhone({ rights: RIGHTS, organisation: true })
     const host = controls.pairedUploads
     host.keep(SESSION, handleOf('shown'))
     const prior = host.kept(SESSION).draftId
@@ -697,6 +698,69 @@ describe('the draft the application keeps across a restart', () => {
     await pick(person, 'next.pdf')
     const key = await started(controls)
     act(() => { host.finish(key) })
+    await waitFor(() => {
+      expect(lineOfFile('next.pdf').getByTestId('upload-line')).toHaveTextContent(words.REMOVE_FIRST)
+    })
+    return { person, controls, host, prior, key }
+  }
+
+  for (const action of ['clear', 'hide', 'change account'] as const) {
+    it(`explains how to send text alone after an interrupted bind: ${action}`, async () => {
+      const { person, controls, host } = await interruptedFile()
+      const field = screen.getByRole('textbox', { name: 'Message this session' })
+      const send = screen.getByRole('button', { name: 'Send' })
+      const hint = 'To send text only, choose Clear draft files. Then choose Hide this file for each remaining upload.'
+      const remaining = 'To send text only, choose Hide this file for each remaining upload.'
+      const hide = () => screen.getByRole('button', { name: 'Hide this file, next.pdf' })
+      expect(field).toHaveAccessibleDescription('Files still block text-only messages.')
+      expect(screen.queryByText(hint)).toBeNull()
+      await person.type(field, 'check the draft')
+      expect(screen.getByText(hint)).toBeVisible()
+      expect(field).toHaveAccessibleDescription(hint)
+      expect(send).toBeDisabled()
+      expect(send).toHaveAccessibleDescription(hint)
+      const steer = await reach(person, 'Steer')
+      expect(steer).toBeDisabled()
+      expect(steer).toHaveAccessibleDescription(`Change the running turn now A steer carries text only. ${hint}`)
+      const queue = await reach(person, 'Queue')
+      expect(queue).toBeDisabled()
+      expect(queue).toHaveAccessibleDescription(`Send after this turn ends ${hint}`)
+      await person.keyboard('{Escape}')
+      await screen.findByRole('button', { name: 'More ways to send' })
+
+      if (action === 'change account') {
+        act(() => {
+          host.sent(SESSION)
+          host.keep(SESSION, handleOf('other'))
+          controls.account.set(signedIn('bb'))
+        })
+        await screen.findByRole('button', { name: /^Remove other[.]pdf/ })
+        expect(screen.queryByRole('button', { name: /^Clear draft files/ })).toBeNull()
+        expect(screen.queryByRole('button', { name: /^Hide this file/ })).toBeNull()
+        expect(host.ended).toEqual([])
+      } else {
+        if (action === 'clear') {
+          await person.click(screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' }))
+          await screen.findByText(remaining)
+          expect(send).toBeDisabled()
+          expect(send).toHaveAccessibleDescription(remaining)
+          expect(host.ended).toEqual([SESSION])
+        }
+        await person.click(hide())
+        expect(send).toBeEnabled()
+        expect(host.kept(SESSION).attachments).toHaveLength(action === 'clear' ? 0 : 1)
+        expect(host.open().map((file) => file.fileName)).toEqual(['next.pdf'])
+      }
+      expect(screen.queryByText(hint)).toBeNull()
+      expect(screen.queryByText(remaining)).toBeNull()
+      expect(field).toHaveValue('check the draft')
+      expect(controls.promptParams).toHaveLength(0)
+      expect(controls.queuedParams).toHaveLength(0)
+    })
+  }
+
+  it('keeps a new file through a failed retry, hiding, reopening and clearing the earlier draft', async () => {
+    const { person, controls, host, prior, key } = await interruptedFile()
     const warning = words.REMOVE_FIRST
     const clear = () => screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' })
     const hide = () => screen.getByRole('button', { name: 'Hide this file, next.pdf' })
