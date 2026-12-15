@@ -773,8 +773,8 @@ impl RemovalReport {
                 Shown::root(Path::new(left_at))
             ),
             Self::Did(Removed::Default) => shown!(
-                "{}: left the profile, which is the application's default; choose another default \
-                 there first, and the remove command takes it out",
+                "{}: left the profile, which is the application's default. Choose another default, \
+                 then run this command again.",
                 name
             ),
         }
@@ -969,5 +969,28 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
             ),
             RecordError::Barred(refused) => return CliError::from(refused),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Document, ProfileTerminal, RemovalReport, Removed};
+
+    // An edited default stays in place even after the user chooses another default.
+    #[test]
+    fn removing_a_default_suggests_a_retry_without_promising_removal() {
+        let report = RemovalReport::Did(Removed::Default);
+        for terminal in ProfileTerminal::ALL {
+            assert_eq!(
+                report.say(terminal).as_str(),
+                format!(
+                    "{}: left the profile, which is the application's default. Choose another \
+                     default, then run this command again.",
+                    terminal.name()
+                )
+            );
+        }
+        let result = report.json(Document::new()).json();
+        assert_eq!(result, serde_json::json!({"result": "left_default"}));
     }
 }
