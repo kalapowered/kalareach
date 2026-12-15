@@ -117,6 +117,24 @@ next `kr pair` finds it. `kr pair cancel <invitation>` withdraws an invitation a
 
 ## Your first session
 
+### On your phone
+
+In this version of the phone app, select “Sessions” and then “New session”. You can only select
+“New session” if your phone is connected to a paired host that supports this feature and your
+phone is allowed to create new sessions.
+
+Make sure the correct computer is listed in the app. Select “Change”, if available, to select a
+different, paired computer. If you switch computers, select “Sessions” then “New session” again.
+
+Keep the folder selected under “Start in”, or select a different folder or “Default folder” from
+the list. Turn on “Window on the computer”, if you want to request a terminal window on the
+computer. Select “Start”. The new session opens in “Chat” if the computer
+confirms the start while “New session” is still open.
+
+[Chat and Output on the phone](docs/companion/README.md#chat-and-output-on-the-phone)
+
+### In a terminal
+
 Type `kr` in a terminal. It makes a session and attaches the terminal to it. (`kr new` does the same thing and takes the options.) The session will appear under the computer running it in Sessions on your phone. `kr list` lists your sessions. You can leave the session in that terminal with `kr detach` and come back with `kr attach`. To end a session and all its processes, run `kr close`.
 
 If you added a terminal profile with `kr host terminal-profile install`, a window that you open

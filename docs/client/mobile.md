@@ -7,6 +7,8 @@ the input and what has to survive the operating system taking the process away.
 This describes what the product does on a phone, how it is put together and how to run it. Where it
 does not do something, the text says so, and those sentences carry as much weight as the rest.
 
+[Chat and Output on the phone](../companion/README.md#chat-and-output-on-the-phone)
+
 ## The two halves
 
 | Half | Where | What it does |

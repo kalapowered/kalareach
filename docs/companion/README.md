@@ -91,6 +91,8 @@ since it was drawn, in which case the button works again when the package draws 
 control declares a parameter, or sits in a form with fields or an entry that takes a file, because
 the conversation cannot take that input yet; or the document does not say what the action takes.
 
+### Chat and Output on the phone
+
 A session has three views: the conversation, the raw terminal and its output.
 
 At the shell prompt, tap "Chat" on your phone. (If no agent is running, tap "Try Claude Code" or
