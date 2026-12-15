@@ -1344,6 +1344,73 @@ async fn an_interrupt_at_the_opening_of_setup_ends_the_run_and_starts_no_pairing
     host.no_invitation_is_open("an interrupt does not answer the opening");
 }
 
+/// The installer runs kr by its full path. A repeat run can see the block in the profile
+/// before the terminal that ran the installer has picked it up.
+#[test]
+fn rerunning_setup_distinguishes_the_saved_path_from_the_current_terminal() {
+    use kr_cli::setup::plan::Step;
+
+    let host = Host {
+        daemon: None,
+        temp: kr_ipc::testing::TempHost::create(),
+    };
+    let (installed, home, _) = host.setup_copy();
+    let bin = installed.parent().expect("bin");
+    let profile = Path::new(&home).join(".zshrc");
+    let record = host.temp.paths().state_root().join("setup.json");
+    let mut arguments = vec!["setup"];
+    for step in Step::ALL {
+        if step != Step::Path {
+            arguments.extend(["--skip", step.id()]);
+        }
+    }
+    let setup = |path: &str| {
+        let mut terminal = host.program_on_terminal(
+            &installed,
+            &arguments,
+            &[
+                ("HOME", &home),
+                ("SHELL", "/bin/zsh"),
+                ("PATH", path),
+                ("KR_NO_UPDATE_CHECK", "1"),
+            ],
+            &[],
+        );
+        terminal.output.expect(OPENING_PROMPT, "setup asks once");
+        terminal.type_keys(b"\n");
+        let (code, printed) = terminal.finish_with_code();
+        assert_eq!(code, 0, "{printed}");
+        assert_eq!(printed.matches(OPENING_PROMPT).count(), 1, "{printed}");
+        let (_, after) = printed.split_once(OPENING_PROMPT).expect("one prompt");
+        after.trim().to_owned()
+    };
+
+    // The home has no kr. Only the next shell includes bin.
+    let first = setup(&home);
+    assert_eq!(
+        first.matches("Open a new terminal to use it.").count(),
+        1,
+        "{first}"
+    );
+    let block = std::fs::read(&profile).expect("the saved search path");
+    let saved = std::fs::read(&record).expect("the setup record");
+    for (path, expected) in [
+        (
+            bin.to_str().expect("bin"),
+            "KalaReach is ready. Type kr to start a session.",
+        ),
+        (
+            home.as_str(),
+            "KalaReach is ready. In a new terminal, type kr to start a session.",
+        ),
+    ] {
+        let closing = setup(path);
+        assert_eq!(std::fs::read(&profile).expect("profile"), block);
+        assert_eq!(std::fs::read(&record).expect("record"), saved);
+        assert_eq!(closing, expected, "repeat setup in the same home");
+    }
+}
+
 /// The line that `kr setup` says just before it starts the pairing.
 const PAIRING_STARTS: &str = "Get the app on your phone";
 

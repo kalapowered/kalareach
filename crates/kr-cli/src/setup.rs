@@ -252,7 +252,10 @@ pub fn run_course(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) -
     if json {
         output::document(&report(&results, &recorded, &notes));
     } else {
-        closing_lines(&results, &recorded);
+        let interactive = (!plan.yes()).then_some(host);
+        for line in closing_words(&results, &recorded, interactive) {
+            output::say(&line);
+        }
     }
     let failed = results
         .iter()
@@ -368,17 +371,12 @@ fn running_as_root() -> bool {
     false
 }
 
-/// The text a run ends with.
-fn closing_lines(results: &[(Step, Outcome)], recorded: &Recorded) {
-    for line in closing_words(results, recorded) {
-        output::say(&line);
-    }
-}
-
-/// The lines a run ends with, in the order they are said: EITHER the one thing to do next where no
-/// step is unfinished, OR `Not done yet. Run:` and the list of what to run, which is made from the
-/// commands that the outcomes carry.
-fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown> {
+/// End with the next step or the commands for unfinished work.
+fn closing_words(
+    results: &[(Step, Outcome)],
+    recorded: &Recorded,
+    interactive: Option<&Host>,
+) -> Vec<Shown> {
     let refused = results
         .iter()
         .any(|(_, outcome)| matches!(outcome, Outcome::Refused(_)));
@@ -402,13 +400,18 @@ fn closing_words(results: &[(Step, Outcome)], recorded: &Recorded) -> Vec<Shown>
         words.push(Shown::said("Not done yet. Run:"));
         words.extend(next);
     } else if !unfinished && !unrecorded {
-        let path_ready = results
+        let path = results
             .iter()
-            .any(|(step, outcome)| *step == Step::Path && outcome.holds());
-        words.push(Shown::said(if path_ready {
-            "KalaReach is ready. Type kr to start a session."
-        } else {
-            "KalaReach is ready."
+            .find_map(|(step, outcome)| (*step == Step::Path).then_some(outcome));
+        words.push(Shown::said(match path {
+            // The path step gives this advice only when it writes the profile.
+            Some(Outcome::AlreadyDone)
+                if interactive.is_some_and(|host| host.on_path("kr").is_none()) =>
+            {
+                "KalaReach is ready. In a new terminal, type kr to start a session."
+            }
+            Some(outcome) if outcome.holds() => "KalaReach is ready. Type kr to start a session.",
+            _ => "KalaReach is ready.",
         }));
     }
     words
@@ -1048,7 +1051,7 @@ mod closing {
 
     /// The words of a run that kept its record, one string for each line.
     fn said(results: &[(Step, Outcome)]) -> Vec<String> {
-        closing_words(results, &Recorded::Unchanged)
+        closing_words(results, &Recorded::Unchanged, None)
             .iter()
             .map(|line| line.as_str().to_owned())
             .collect()
