@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 
 ARCHIVE = re.compile(
     r"^kalareach-(?P<target>[a-z0-9_]+-[a-z0-9]+-[a-z0-9]+(?:-[a-z0-9]+)?)-(?P<release>\d+\.\d+\.\d+\+[0-9a-f]{12})\.(?P<kind>tar\.gz|zip)$"
@@ -129,8 +130,18 @@ def quoted(text):
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def homebrew_url(prefix, target, release):
+    if prefix.startswith("file://"):
+        # The local trial serves literal filenames. Only the cask interpolates its version.
+        version = "#{version}" if target.endswith("-apple-darwin") else release
+    else:
+        version = quote(release, safe="")
+    return f"{prefix}/kalareach-{target}-{version}.tar.gz"
+
+
 def cask(release, url_prefix, archives):
     arm, intel = (archives[target] for target in FAMILIES["cask"])
+    download = homebrew_url(url_prefix, "#{arch}-apple-darwin", release)
     return f"""cask "kalareach" do
   arch arm: "aarch64", intel: "x86_64"
 
@@ -138,7 +149,7 @@ def cask(release, url_prefix, archives):
   sha256 arm:   {quoted(arm.sha256)},
          intel: {quoted(intel.sha256)}
 
-  url "{url_prefix}/kalareach-#{{arch}}-apple-darwin-#{{version}}.tar.gz"
+  url "{download}"
   name "KalaReach"
   desc {quoted(DESCRIPTION)}
   homepage {quoted(HOMEPAGE)}
@@ -168,11 +179,11 @@ def formula(release, url_prefix, archives):
 
   on_linux do
     on_arm do
-      url "{url_prefix}/{arm.name}"
+      url "{homebrew_url(url_prefix, arm.target, release)}"
       sha256 {quoted(arm.sha256)}
     end
     on_intel do
-      url "{url_prefix}/{intel.name}"
+      url "{homebrew_url(url_prefix, intel.target, release)}"
       sha256 {quoted(intel.sha256)}
     end
   end
@@ -309,6 +320,12 @@ def self_test():
             return hashlib.sha256(f"an archive of {target}".encode()).hexdigest()
 
         cask_text = text("Casks/kalareach.rb")
+        encoded = "0.1.0%2B4254aa6e62e5"
+        report(
+            "the cask escapes the release in the URL and keeps the unpacked directory name",
+            f'  url "{prefix}/kalareach-#{{arch}}-apple-darwin-{encoded}.tar.gz"' in cask_text.splitlines()
+            and '  binary "kalareach-#{arch}-apple-darwin-#{version}/bin/kr"' in cask_text.splitlines(),
+        )
         report(
             "the cask names each architecture's digest, read from its archive",
             digest("aarch64-apple-darwin") in cask_text and digest("x86_64-apple-darwin") in cask_text,
@@ -326,7 +343,7 @@ def self_test():
         report(
             "the formula names each archive's address and digest",
             all(
-                f"{prefix}/kalareach-{target}-{release}.tar.gz" in formula_text and digest(target) in formula_text
+                f"{prefix}/kalareach-{target}-{encoded}.tar.gz" in formula_text and digest(target) in formula_text
                 for target in FAMILIES["formula"]
             ),
         )
