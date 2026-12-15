@@ -215,6 +215,40 @@ async function ink(item: Locator, name: string) {
   return { rows, scale, pitch, font, content }
 }
 
+// Use the fractional inner edges of every clipping box. A whole-pixel clientHeight
+// can discard part of the last row even when the button ends exactly at that edge.
+function fullLiveTarget(button: Element): boolean {
+  const box = button.getBoundingClientRect()
+  const viewport = window.visualViewport
+  if (!viewport || box.width <= 0 || box.height <= 0) return false
+  let left = viewport.offsetLeft
+  let top = viewport.offsetTop
+  let right = left + viewport.width
+  let bottom = top + viewport.height
+  for (let node = button.parentElement; node; node = node.parentElement) {
+    const style = getComputedStyle(node)
+    const bounds = node.getBoundingClientRect()
+    if (style.overflowX !== 'visible') {
+      left = Math.max(left, bounds.left + parseFloat(style.borderLeftWidth))
+      right = Math.min(right, bounds.right - parseFloat(style.borderRightWidth))
+    }
+    if (style.overflowY !== 'visible') {
+      top = Math.max(top, bounds.top + parseFloat(style.borderTopWidth))
+      bottom = Math.min(bottom, bounds.bottom - parseFloat(style.borderBottomWidth))
+    }
+  }
+  if (!(box.left >= left && box.right <= right && box.top >= top && box.bottom <= bottom)) return false
+  const x = Math.round(box.left + box.width / 2)
+  const y = Math.round(box.top + box.height / 2)
+  for (let row = Math.ceil(box.top); row < box.bottom; row++) {
+    if (!button.contains(document.elementFromPoint(x, row))) return false
+  }
+  for (let col = Math.ceil(box.left); col < box.right; col++) {
+    if (!button.contains(document.elementFromPoint(col, y))) return false
+  }
+  return true
+}
+
 for (const surface of ['ios', 'android'] as const) {
   for (const [height, inset] of [[480, 0], [568, 284]] as const) {
     test(`Live keeps its full tap area on ${surface} at 320x${height} with keyboard inset ${inset}`, async ({ page }) => {
@@ -245,7 +279,8 @@ for (const surface of ['ios', 'android'] as const) {
       expect(tap.viewport).toBe(height - inset)
       expect(tap.visible, 'Live exposes its full target below the switch').toBeGreaterThanOrEqual(TARGET[surface])
       expect(tap.width).toBeGreaterThanOrEqual(TARGET[surface])
-      await expect(live).toBeInViewport({ ratio: 1 })
+      await expect(live).toBeVisible()
+      expect(await live.evaluate(fullLiveTarget), 'Live is entirely inside every clip and reachable on both axes').toBe(true)
       expect(tap.clear && tap.hits).toBe(true)
       const before = await snapshot(page)
       await page.touchscreen.tap(tap.x, tap.y)
