@@ -969,6 +969,11 @@ test.describe('at the largest text size on a screen 320 points wide', () => {
       await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
       const row = page.locator(`.m-row[data-session="${SESSION}"]`)
       await expect(row.getByTestId('description-freshness')).toBeVisible()
+      const label = row.getByTestId('description-source')
+      await expect(label).toBeVisible()
+      expect(await label.textContent()).toBe(' Generated')
+      await expect(label).toHaveCSS('white-space', 'pre-wrap')
+      await expect(row.getByTestId('description-title')).toHaveText(/flow Generated$/)
       // Everything in the row, and every line of its text, lies inside the screen and inside the
       // row's own box.
       const described = `.m-row[data-session="${SESSION}"]`

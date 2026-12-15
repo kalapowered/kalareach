@@ -585,8 +585,7 @@ export function MobileSessions({
                         {titleIsNumber ? sessionNumber : <ShownTitle directoryName={fallback} described={described} />}
                         {label ? (
                           <span className="pl-label" data-testid="description-source">
-                            {' '}
-                            {label}
+                            {` ${label}`}
                           </span>
                         ) : null}
                       </span>

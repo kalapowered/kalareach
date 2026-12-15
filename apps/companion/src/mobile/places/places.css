@@ -204,6 +204,8 @@
   color: var(--muted);
   font-size: var(--text-caption, 0.8125rem);
   font-weight: 600;
+  /* Keep the leading space in the button name when WebKit wraps the label. */
+  white-space: pre-wrap;
 }
 
 .pl-second,
