@@ -3111,7 +3111,7 @@ test('the count includes every hard and soft line of a long phone draft', async 
 })
 
 // At this width WebKit wraps the draft differently if the text column is rounded to whole pixels.
-test('the end caret stays visible when a long draft wraps again at a larger text size', async ({ page }) => {
+async function openReflowDraft(page: Page): Promise<{ field: Locator; draft: string }> {
   await openSession(page, PHONES[0])
   await page.setViewportSize({ width: 412, height: 915 })
   const field = page.getByLabel('Message this session')
@@ -3128,6 +3128,11 @@ test('the end caret stays visible when a long draft wraps again at a larger text
   await field.fill(draft.slice(0, -1))
   await page.keyboard.type('.')
   await expectCaretInView(field, 330)
+  return { field, draft }
+}
+
+test('the end caret stays visible when a long draft wraps again at a larger text size', async ({ page }) => {
+  const { field, draft } = await openReflowDraft(page)
   for (const scale of [2.25, LARGEST, 1]) {
     await page.evaluate((value) => document.documentElement.style.setProperty('--text-scale', String(value)), scale)
     await expectCaretInView(field, 330)
@@ -3136,3 +3141,48 @@ test('the end caret stays visible when a long draft wraps again at a larger text
     expect(await selectionOf(field)).toEqual([draft.length, draft.length])
   }
 })
+
+// Ask the browser to reveal the same caret with the arrow keys. If it scrolls
+// a full line to do that, the fit left the active end outside the field.
+for (const direction of ['forward', 'backward', 'collapsed'] as const) {
+  test(`rescaling a long draft keeps the active end in view for a ${direction} selection`, async ({ page }) => {
+    const { field, draft } = await openReflowDraft(page)
+    const start = draft.indexOf('Run 11 ') + 1
+    const at = direction === 'collapsed' ? start + 6 : start
+    const key = async (name: string, times = 1): Promise<void> => {
+      for (let i = 0; i < times; i++) await page.keyboard.press(name)
+    }
+    for (let i = 0; i < 65 && (await selectionOf(field))[0] > at + 24; i++) await key('ArrowUp')
+    const offset = (await selectionOf(field))[0] - at
+    expect(Math.abs(offset)).toBeLessThanOrEqual(32)
+    await key(offset > 0 ? 'ArrowLeft' : 'ArrowRight', Math.abs(offset))
+    if (direction === 'backward') await key('ArrowRight', 8)
+    const select = async (): Promise<void> => {
+      if (direction === 'forward') await key('Shift+ArrowRight', 8)
+      if (direction === 'backward') await key('Shift+ArrowLeft', 8)
+    }
+    await select()
+    const expected = [at, direction === 'collapsed' ? at : at + 8]
+    expect(await selectionOf(field)).toEqual(expected)
+    await page.evaluate(() => document.documentElement.style.setProperty('--text-scale', '2.25'))
+    await expectRest(page, 'after the draft wraps again', false, true)
+    const read = async () => {
+      await expect(field).toBeFocused()
+      await expect(field).toHaveValue(draft)
+      expect(await selectionOf(field)).toEqual(expected)
+      const state = await field.evaluate((area: HTMLTextAreaElement) => ({
+        top: area.scrollTop,
+        room: area.clientHeight - parseFloat(getComputedStyle(area).lineHeight),
+        direction: area.selectionDirection
+      }))
+      if (direction !== 'collapsed') expect(state.direction).toBe(direction)
+      return state
+    }
+    const fitted = await read()
+    await key(direction === 'forward' ? 'ArrowLeft' : 'ArrowRight')
+    if (direction === 'collapsed') await key('ArrowLeft')
+    else await select()
+    const revealed = await read()
+    expect(Math.abs(revealed.top - fitted.top)).toBeLessThanOrEqual(fitted.room + 1)
+  })
+}

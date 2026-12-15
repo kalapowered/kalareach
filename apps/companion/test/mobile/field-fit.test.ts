@@ -149,4 +149,37 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     expect(area.selectionDirection).toBe('backward')
     expect(document.activeElement).toBe(area)
   })
+
+  it('keeps the fractional column and subtracts the borders and a classic scrollbar', () => {
+    const area = fieldWithHint(1)
+    area.style.boxSizing = 'border-box'
+    area.style.width = '191.515625px'
+    area.style.paddingLeft = '18px'
+    area.style.paddingRight = '74.15625px'
+    Object.defineProperty(area, 'offsetWidth', { value: 192 })
+    Object.defineProperty(area, 'clientWidth', { value: 173 })
+    area.value = 'one\ntwo\nthree'
+    area.focus()
+    area.setSelectionRange(1, 5, 'forward')
+    const range = document.createRange()
+    let measured = -1
+    Object.defineProperty(range, 'getClientRects', {
+      value: () => {
+        measured = range.startOffset
+        return [new DOMRect(0, 0, 0, 16), new DOMRect(0, 20, 8, 16)]
+      }
+    })
+    vi.spyOn(document, 'createRange').mockReturnValue(range)
+    const additions = vi.spyOn(document.body, 'appendChild')
+    fitField(area, 1)
+    const mirror = additions.mock.calls.find(([element]) => element instanceof HTMLDivElement)?.[0]
+    // Computed CSS serialises 191.515625px as 191.516px in jsdom.
+    const expected = 191.515625 - 2 - 17 - 18 - 74.15625
+    const width = parseFloat((mirror as HTMLElement).style.width)
+    expect(Math.abs(width - expected)).toBeLessThan(0.001)
+    expect(mirror?.textContent).toBe(area.value)
+    expect(measured).toBe(5)
+    expect(mirror?.isConnected).toBe(false)
+    expect(area.scrollTop).toBe(LINE)
+  })
 })
