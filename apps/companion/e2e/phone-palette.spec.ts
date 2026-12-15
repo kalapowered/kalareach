@@ -1197,6 +1197,69 @@ for (const action of ['cancel', 'manual', 'reopen', 'resume'] as const) {
 test.describe('a setup offer found on return', () => {
   test.use({ hasTouch: true, reducedMotion: 'reduce', viewport: { width: 412, height: 915 } })
 
+  for (const [phone, text] of [[PHONES[0], TEXTS[0]], [PHONES[1], TEXTS[1]]] as const) {
+    test(`offers setup on return while the Codex shortcut stays in Chat, ${text.label}`, async ({ page, browserName }) => {
+      const surface = browserName === 'webkit' ? 'ios' : 'android'
+      await page.setViewportSize({ width: phone.width, height: phone.height })
+      await withSystemTextScale(page, text.scale)
+      await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+      const shell = await page.evaluate(() => {
+        const host = window.krTestHost!
+        host.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+        host.offerAgents(2)
+        const id = host.addShellSession()
+        document.dispatchEvent(new Event('visibilitychange'))
+        return id
+      })
+      await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).tap()
+      await page.locator(`.pl-row[data-session="${shell}"]`).tap()
+      const shortcut = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button', { name: 'Try Codex CLI' })
+      const setup = page.getByRole('group', { name: 'Agent setup' })
+      const offer = setup.getByRole('button', { name: 'Set up Codex CLI' })
+      await expect(setup.getByRole('button')).toHaveText(['Refresh setup'])
+      await expect(shortcut).toBeEnabled()
+      const original = await shortcut.evaluateHandle((button) => () => button.isConnected)
+
+      // The seeded package already supplies the command. The host now finds the program.
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await expect(setup).toHaveCount(0)
+      await page.evaluate(() => {
+        window.krTestHost!.setSetup({
+          visit: 'found', host_device_id: 'studio', environment_id: 'local',
+          rows: [{ plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
+            reference: 'offer', attempt: 'one', previous_attempt: null, earlier_unknown: false, previous: null }]
+        }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+        Reflect.deleteProperty(document, 'visibilityState')
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await expect(offer).toBeEnabled()
+      await expect(setup.getByRole('button')).toHaveText(['Set up Codex CLI', 'Not now'])
+      await expect(shortcut).toBeEnabled()
+      await expect(shortcut).toHaveAccessibleDescription('Run in Terminal')
+      expect(await original.evaluate((mounted) => mounted())).toBe(true)
+      await picture(page, 'setup-return', phone, text)
+      if (text.scale > 1) {
+        await bringToCentre(offer)
+        await picture(page, 'setup-return-reached', phone, text)
+      }
+      expect(await standsStill(offer)).toBe(true)
+      expect(await touchAtCentre(offer)).toMatchObject({ met: NOTHING_ELSE, cutBy: '' })
+      expect(await page.evaluate((id) => {
+        const host = window.krTestHost!
+        const { opens, leaves } = host.standings
+        const read = `list:${id}:${opens[0]?.opening}`
+        const calls = host.setupCalls.map((call) => call === read ? 'current' : call.split(':')[0])
+        return {
+          opens: opens.length, leaves: leaves.length, calls,
+          reviews: host.reviewed.length, launches: host.launches.length, views: host.terminalViews.length, sends: host.submissions
+        }
+      }, shell)).toEqual({ opens: 1, leaves: 0, calls: ['current', 'cancel', 'current'], reviews: 0, launches: 0, views: 0, sends: 0 })
+    })
+  }
+
   test('reopening a shell offers newly installed Codex and keeps Claude Code dismissed', async ({ page, browserName }) => {
     const surface = browserName === 'webkit' ? 'ios' : 'android'
     await page.goto(`/harness.html?surface=${surface}&tab=attention`)
