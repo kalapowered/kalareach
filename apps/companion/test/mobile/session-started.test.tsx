@@ -467,7 +467,7 @@ describe('the conversation of a session with no agent', () => {
     const { port, controls } = fakeHost()
     openShellSession(port, controls)
     // The first visit's read said that nobody holds the input, and its starts are lit.
-    await litPalette()
+    await waitForEnabledPalette()
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
@@ -502,7 +502,7 @@ describe('the conversation of a session with no agent', () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     openShellSession(port, controls)
-    await litPalette()
+    await waitForEnabledPalette()
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
       expect(paneShown()).toBe('terminal')
@@ -519,7 +519,7 @@ describe('the conversation of a session with no agent', () => {
     expect(screen.queryByTestId('palette')).toBeNull()
     expect(screen.queryByText(READING_WORDS)).toBeNull()
     reads.release()
-    await litPalette()
+    await waitForEnabledPalette()
   })
 
   it('lights_no_start_after_contact_returns_before_a_new_read_arrives_and_then_follows_it', async () => {
@@ -531,7 +531,7 @@ describe('the conversation of a session with no agent', () => {
       </AppProvider>
     )
     const view = render(tree(true))
-    await litPalette()
+    await waitForEnabledPalette()
     view.rerender(tree(false))
     await waitFor(() => {
       expect(screen.getByTestId('palette-reason').textContent).toBe(SURFACE_WORDS.notInContact)
@@ -548,7 +548,7 @@ describe('the conversation of a session with no agent', () => {
       .filter((start) => !start.hasAttribute('disabled'))
     expect(lit).toHaveLength(0)
     reads.release()
-    await litPalette()
+    await waitForEnabledPalette()
   })
 
   it('says_the_holder_and_offers_the_terminal_act_whatever_the_editors_state_where_this_device_may_type', async () => {
@@ -588,7 +588,7 @@ describe('the conversation of a session with no agent', () => {
     }
     const sessionId = openShellSession(wrapped, controls)
     // The first visit's read said that nobody holds the input, and its starts are lit.
-    await litPalette()
+    await waitForEnabledPalette()
     // An agent starts in the session: the palette goes while the agent is bound.
     controls.records.restartAgent(sessionId)
     act(() => {
@@ -653,7 +653,7 @@ describe('the conversation of a session with no agent', () => {
     controls.namesViewAsHolder(true)
     const { held, palette, release } = withHeldClose(port)
     openShellSession(held, controls)
-    await litPalette()
+    await waitForEnabledPalette()
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
       expect(controls.terminalViews).toHaveLength(1)
@@ -682,7 +682,7 @@ describe('the conversation of a session with no agent', () => {
     const { port, controls } = fakeHost()
     const { held, palette, release } = withHeldClose(port, true)
     openShellSession(held, controls)
-    await litPalette()
+    await waitForEnabledPalette()
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
       expect(controls.terminalViews).toHaveLength(1)
@@ -704,7 +704,7 @@ describe('the conversation of a session with no agent', () => {
     const { port, controls } = fakeHost()
     const { held, palette, release } = withHeldClose(port)
     openShellSession(held, controls)
-    await litPalette()
+    await waitForEnabledPalette()
     await person.click(screen.getByRole('tab', { name: 'Terminal' }))
     await waitFor(() => {
       expect(controls.terminalViews).toHaveLength(1)
