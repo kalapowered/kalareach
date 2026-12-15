@@ -88,6 +88,45 @@ async function fits(page: Page, surface: 'ios' | 'android'): Promise<void> {
   }
 }
 
+async function twoFiles(page: Page, surface: 'ios' | 'android') {
+  await withSystemTextScale(page, LARGEST)
+  await openComposer(page, surface)
+  await page.setViewportSize({ width: 320, height: 568 })
+  const first = await pickFile(page, 'shown.pdf')
+  await page.evaluate((key) => window.krTestHost?.pairedUploads.finish(key), first)
+  const added = page.getByTestId('upload-line').filter({ hasText: 'Added to this draft' })
+  await expect(added).toHaveCount(1)
+  const attach = page.getByRole('button', { name: 'Attach a photo or file' })
+  await attach.click()
+  await page.locator('input[type="file"][accept="*/*"]').setInputFiles({
+    name: 'later.pdf', mimeType: 'application/pdf', buffer: Buffer.from('second file')
+  })
+  await expect.poll(() => page.evaluate(() => window.krTestHost?.pairedUploads.started.length)).toBe(2)
+  await page.evaluate(() => {
+    const uploads = window.krTestHost?.pairedUploads
+    const key = uploads?.started[1]?.key
+    if (key === undefined) throw new Error('the second upload did not start')
+    uploads?.finish(key)
+  })
+  await expect(added).toHaveCount(2)
+
+  const field = page.getByLabel('Message this session')
+  await field.fill('check the draft')
+  await field.press('End')
+  await field.press('ArrowLeft')
+  return { added, attach, field }
+}
+
+/** A locator click could move a clipped control into view before it checks the hit. */
+function insideChat(target: Locator): Promise<boolean> {
+  return target.evaluate((node) => {
+    const box = node.getBoundingClientRect()
+    const area = node.closest('.m-main')?.getBoundingClientRect()
+    return area !== undefined && box.top >= area.top - 1 && box.bottom <= area.bottom + 1 &&
+      node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+  })
+}
+
 for (const surface of ['ios', 'android'] as const) {
   for (const [size, ratio] of [
     ['the default text size', 1],
@@ -182,31 +221,7 @@ for (const surface of ['ios', 'android'] as const) {
   }
 
   test(`Tab returns from both paired files to the whole draft field on ${surface}`, async ({ page }) => {
-    await withSystemTextScale(page, LARGEST)
-    await openComposer(page, surface)
-    await page.setViewportSize({ width: 320, height: 568 })
-    const first = await pickFile(page, 'shown.pdf')
-    await page.evaluate((key) => window.krTestHost?.pairedUploads.finish(key), first)
-    const added = page.getByTestId('upload-line').filter({ hasText: 'Added to this draft' })
-    await expect(added).toHaveCount(1)
-    const attach = page.getByRole('button', { name: 'Attach a photo or file' })
-    await attach.click()
-    await page.locator('input[type="file"][accept="*/*"]').setInputFiles({
-      name: 'later.pdf', mimeType: 'application/pdf', buffer: Buffer.from('second file')
-    })
-    await expect.poll(() => page.evaluate(() => window.krTestHost?.pairedUploads.started.length)).toBe(2)
-    await page.evaluate(() => {
-      const uploads = window.krTestHost?.pairedUploads
-      const key = uploads?.started[1]?.key
-      if (key === undefined) throw new Error('the second upload did not start')
-      uploads?.finish(key)
-    })
-    await expect(added).toHaveCount(2)
-
-    const field = page.getByLabel('Message this session')
-    await field.fill('check the draft')
-    await field.press('End')
-    await field.press('ArrowLeft')
+    const { added, attach, field } = await twoFiles(page, surface)
     const option = test.info().project.name === 'webkit' && platform() === 'darwin' ? 'Alt+' : ''
     const reach = async (target: Locator, key: 'Tab' | 'Shift+Tab') => {
       // A group with its own scroll can also take a tab stop at this text size.
@@ -215,12 +230,7 @@ for (const surface of ['ios', 'android'] as const) {
         if (await target.evaluate((node) => document.activeElement === node)) break
       }
       await expect(target).toBeFocused()
-      await expect.poll(() => target.evaluate((node) => {
-        const box = node.getBoundingClientRect()
-        const area = node.closest('.m-main')?.getBoundingClientRect()
-        return area !== undefined && box.top >= area.top - 1 && box.bottom <= area.bottom + 1 &&
-          node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
-      }), { message: 'the whole focused control fits inside Chat' }).toBe(true)
+      await expect.poll(() => insideChat(target), { message: 'the whole focused control fits inside Chat' }).toBe(true)
     }
     const later = page.getByRole('button', { name: /^Remove later[.]pdf/ })
     await reach(later, 'Shift+Tab')
@@ -231,6 +241,60 @@ for (const surface of ['ios', 'android'] as const) {
     await reach(field, 'Shift+Tab')
     await expect(field).toHaveValue('check the draft')
     await expect(added).toHaveCount(2)
+  })
+
+  test.describe('a draft taller than Chat', () => {
+    test.use({ hasTouch: true })
+
+    test(`scrolls from the paired files to the field and back on ${surface}`, async ({ page, browserName }) => {
+      const { added, field } = await twoFiles(page, surface)
+      await page.mouse.move(0, 0)
+      await expect(page.locator('.toast')).toHaveCount(0, { timeout: 13_000 })
+      const touch = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
+      const reach = async (target: Locator, direction: 1 | -1) => {
+        for (let attempt = 0; attempt < 10 && !(await insideChat(target)); attempt += 1) {
+          const { x, y } = await page.evaluate((sign) => {
+            const main = document.querySelector('.m-main')?.getBoundingClientRect()
+            if (!main) throw new Error('missing Chat')
+            const x = main.left + main.width / 2
+            // Start inside the cards, clear of buttons. A positive stroke takes the finger down.
+            for (let inset = 12; inset < main.height - 180; inset += 8) {
+              const y = sign > 0 ? main.top + inset : main.bottom - inset
+              const n = document.elementFromPoint(x, y)
+              if (n?.closest('.m-attachments') && !n.closest('button')) return { x, y }
+            }
+            throw new Error('no visible file to start a swipe')
+          }, direction)
+          const distance = direction * 170
+          if (touch) {
+            await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+            for (let step = 1; step <= 6; step += 1) {
+              await touch.send('Input.dispatchTouchEvent', {
+                type: 'touchMove', touchPoints: [{ x, y: y + distance * step / 6 }]
+              })
+            }
+            // Rest the finger before release so a fling cannot skip the next control.
+            await page.waitForTimeout(160)
+            await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          } else {
+            await page.mouse.move(x, y)
+            await page.mouse.wheel(0, -distance)
+          }
+          await page.waitForTimeout(100)
+        }
+        expect(await insideChat(target), `the scroll reaches ${String(target)}`).toBe(true)
+      }
+      const chat = page.getByRole('tab', { name: 'Chat', exact: true })
+      await reach(chat, 1)
+      await reach(page.getByRole('button', { name: /^Remove shown[.]pdf/ }), -1)
+      await reach(page.getByRole('button', { name: /^Remove later[.]pdf/ }), -1)
+      await reach(field, -1)
+      await reach(chat, 1)
+      expect(await insideChat(page.getByRole('tab', { name: 'Terminal', exact: true }))).toBe(true)
+      await expect(field).toHaveValue('check the draft')
+      await expect(added).toHaveCount(2)
+      await touch?.detach()
+    })
   })
 
   test.describe(`motion of a file sent to a paired host on ${surface}`, () => {
