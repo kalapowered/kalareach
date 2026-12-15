@@ -1,8 +1,8 @@
 # `kr setup`: the host's guided first run
 
 In a few words, `kr setup` is meant to get a just installed host ready to be used. It runs almost
-unattended. In a terminal, setup prints a short list of what it can do, and asks once: `Press Enter
-to go on, or Ctrl-C to stop and run kr setup later.` The list reads no record and runs no `kr`
+unattended. In a terminal, setup prints a short list of what it can do, and asks once unless you use `--yes`.
+The list reads no record and runs no `kr`
 command. The answer to that question is used for every item of the list. Only an empty line goes on,
 and after that setup asks no more questions of its own. Each step then decides at its own time
 whether its work is done already or was turned off. Outside the agents step, each step that
@@ -21,16 +21,17 @@ The list names every change that such a run can make, in the order of the steps,
 effect outside KalaReach. It is chosen from what you said (`--skip` and `--yes`) and from four facts of
 this computer. Setup reads these four with no command of `kr`: the system, whether you are in a
 desktop session, whether the computer has a battery, and whether setup runs inside a KalaReach
-session. It
-reads nothing else and no record, so nothing that a step finds later can make it false. On a Mac the
+session. The list reads no record, so nothing that a step finds later can make it false. On a Mac the
 battery fact comes from `pmset -g batt`, the one outside program that setup runs before the Enter.
 Where that read fails, the computer counts as one with a battery. A step that you skipped has no
 line, and a run in which every step is skipped shows no list and asks nothing. Some steps share a
 line (the path and the shell, the start choice and the starts, the boot start and lingering, the
 sign-in and the pairing). The run takes only the steps
 that the list names, in the order of the steps: a start choice that the start line names is made
-before the network is joined, which the list names first. On a Mac with a battery and no skip the
-list is:
+before the network is joined, which the list names first.
+
+Here is an example run of the setup program, for a first installation on a Mac with a battery.
+This run uses no `--skip` options. The example omits the optional update notice.
 
 ```
 Where it can, KalaReach setup will:
@@ -41,7 +42,7 @@ Where it can, KalaReach setup will:
   - connect Claude Code and Codex where they are installed (adds KalaReach's hooks to their settings)
   - sign this computer in, then pair your phone (it can then control this computer's terminals)
 It skips what is done already, and what was turned off.
-Press Enter to go on, or Ctrl-C to stop and run kr setup later.
+Press Enter to go on, or Ctrl-C to stop. To resume, run "$HOME/Library/Application Support/KalaReach/host/current/bin/kr" setup
 ```
 
 The first line names only the half that the run does: `put kr on your search path` or `put kr into
@@ -73,12 +74,32 @@ your phone (it can then control this computer's terminals)`, or both as shown ab
 never says that a step has nothing to do: each step decides that when it runs, from what it reads
 then, and the line under the list says so.
 
+If you are running it from a store and the store's `current/bin` directory is not in your search
+path, the prompt shows the path to `kr`, and says to use that to run `setup` to resume.
+(If it cannot quote the path safely, it says `Press Enter to go on, or Ctrl-C to stop. To resume, use the full path to kr followed by setup.`)
+
+If the directory is in your search path, or if you are not using a store, the prompt is shorter.
+
+```
+Press Enter to go on, or Ctrl-C to stop and run kr setup later.
+```
+
 Queued keys do not answer it. Keys that you typed while the installer ran stay in the terminal's
 queue; setup discards them directly before the prompt and reads its one line from the controlling
 terminal, never from standard input. You should type a blank line; anything else will result in the
-last line of the prompt being re-displayed. At the end of the input or after a read error setup
-changes nothing and says `Setup changed nothing. Run kr setup when you are ready.` The sentence
-speaks of setup's own changes: what every `kr` command does at its start is not setup's. At any moment during a setup, you may type a Ctrl-C to end the setup
+last line of the prompt being re-displayed.
+
+Setup changes nothing if it encounters end-of-file or an error while reading the
+answer to the opening prompt, and it stops with a different message depending on which form of
+prompt it would have displayed. Of course, you can interrupt it with Ctrl-C without seeing either stop message.
+
+| Prompt | Stop message |
+| --- | --- |
+| Full path or instructions to use it | `Setup changed nothing.` |
+| Short prompt | `Setup changed nothing. Run kr setup when you are ready.` |
+
+`Setup changed nothing.` speaks of setup's own changes: what every `kr` command does at its start
+is not setup's. At any moment during a setup, you may type a Ctrl-C to end the setup
 and the command that it is running. Whatever has already been done stays done. A run without `--yes`
 needs a controlling terminal for its Enter and a terminal for its output; standard input need not be
 a terminal. Without them setup does nothing and says `setup waits for your Enter before it starts,
@@ -566,7 +587,15 @@ fish it is `config.fish`, which is not the file that `kr shell install` writes:
 - any other shell (tcsh, csh, nu, xonsh, and a host with no `$SHELL`): setup writes nothing,
   prints the directory alone and says that it knows no line for that shell.
 
-Setup says to open a new terminal only where it wrote a file that a new terminal reads.
+After setup has written the block successfully, it tells you `Open a new terminal to use it.`
+because if you run it again in the same terminal, the block may be in place but the shell may
+still be unable to find `kr`. The wording of the ready message varies depending on how you ran setup.
+
+| `path` result | Ready message without `--json` |
+| --- | --- |
+| `already done`, interactive, `kr` missing from `PATH` | `KalaReach is ready. In a new terminal, type kr to start a session.` |
+| `done`, or `already done` with `kr` on `PATH` or with `--yes` | `KalaReach is ready. Type kr to start a session.` |
+| `skipped`, `by hand` or `left off` | `KalaReach is ready.` |
 
 A startup file is read by one bounded reader (up to 1 MiB, regular files only: a FIFO, a folder or
 a larger file is refused with words). A file whose size plus the block would pass that limit is
