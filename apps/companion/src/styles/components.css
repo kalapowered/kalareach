@@ -645,6 +645,10 @@ button.switch-control::after {
   background: var(--on-accent);
 }
 
+[role='switch'][aria-checked='true'] .switch-thumb:dir(rtl) {
+  transform: translateX(-20px);
+}
+
 .search-field {
   /* The border and the padding above and below the input: how far the frame lies outside it. */
   --frame-inset: 9px;

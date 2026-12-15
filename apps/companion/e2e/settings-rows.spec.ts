@@ -105,6 +105,32 @@ test('at 390 by 844 with the default text every settings row keeps the switch be
   await page.screenshot({ path: screenshotPath(`settings-rows-390-${info.project.name}`) })
 })
 
+test('switch thumbs stay inside the track at the correct end in LTR and RTL', async ({ page }) => {
+  const sheet = await openSettings(page, 390, 844, 1)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.evaluate(() => {
+    window.krTestHost?.setPush({
+      available: true,
+      hosts: [{ reference: 'studio-reference', state: 'on', words: '', settings: false, previews: false }]
+    })
+  })
+  for (const dir of ['ltr', 'rtl']) {
+    await sheet.evaluate((node, direction) => node.setAttribute('dir', direction), dir)
+    for (const checked of [true, false]) {
+      const row = sheet.getByTestId(checked ? 'settings-notifications' : 'settings-previews')
+      const gaps = await row.getByRole('switch', { checked }).evaluate((track) => {
+        const box = track.getBoundingClientRect()
+        const thumb = track.querySelector('.switch-thumb')?.getBoundingClientRect()
+        if (!thumb) throw new Error('Missing switch thumb')
+        return [thumb.left - box.left, box.right - thumb.right]
+      })
+      const onRight = checked === (dir === 'ltr')
+      expect.soft(gaps, `${dir} ${checked ? 'on' : 'off'}`).toEqual(onRight ? [24, 4] : [4, 24])
+    }
+    await page.screenshot({ path: screenshotPath(`settings-switch-thumbs-${dir}-${test.info().project.name}`) })
+  }
+})
+
 for (const ratio of [1, LARGEST]) {
   test(`the settings sheet's close mark is the look's icon and answers a press at once, at text ${ratio === 1 ? 'default' : 'largest'}`, async ({ page }, info) => {
     await openSettings(page, 320, 568, ratio)
