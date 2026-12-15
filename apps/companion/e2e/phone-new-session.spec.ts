@@ -16,6 +16,10 @@ import { expect, test, type Page } from './page-errors'
 
 import { SETTLE_MS } from '../src/mobile/session/settle'
 
+import { PRESENTATION_DEADLINE } from './bounds'
+import { readNow } from './phone-sizes'
+import { pressAtCentre } from './press-at'
+import { TAP } from './tap'
 import { screenshotPath } from './evidence'
 import { androidWindow, keyboard, settled as keyboardSettled } from './keyboard'
 import { expectGivingWay, overrunning, roomSums } from './layout'
@@ -661,5 +665,126 @@ test.describe('a draft in a new session', () => {
       expect([['take'], ['take', 'release']]).toContainEqual(effects.inputs)
       expect(effects).toMatchObject({ creates: 1, launches: [{ arguments: ['claude'] }], presses: 1, sends: 0 })
     })
+  }
+})
+
+test.describe('Start during a folder refresh', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' })
+
+  for (const removed of [false, true]) {
+    test(removed ? 'requires a fresh press after the folder disappears' : 'starts once in the retained folder',
+      async ({ page, context, browserName, baseURL }) => {
+        const outside: string[] = []
+        const origin = new URL(baseURL ?? '').origin
+        if (!/^http:\/\/localhost:\d+$/.test(origin)) throw new Error('Expected a local harness')
+        await context.route('**/*', route => {
+          const request = route.request()
+          if (request.method() === 'GET' && new URL(request.url()).origin === origin) return route.continue()
+          outside.push('request')
+          return route.abort()
+        })
+        page.on('popup', () => outside.push('popup'))
+        page.on('websocket', () => outside.push('socket'))
+        const touch = browserName === 'chromium'
+        await openPlace(page, touch ? 'android' : 'ios', SIZES[0])
+        const rows = page.locator('.pl-row[data-session]')
+        await expect(rows).toHaveCount(3)
+        const revision = await page.evaluate(() => {
+          const host = window.krTestHost
+          if (!host || '__TAURI_INTERNALS__' in window) throw new Error('Expected the scripted host')
+          host.withCreateAnswer('refused')
+          return host.connectionHistory().at(-1)!.revision
+        })
+        await openSheet(page)
+        const sheet = page.getByRole('dialog', { name: 'New session', exact: true })
+        await expect(sheet).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
+        const folder = sheet.getByRole('radio', { name: 'kalareach', exact: true })
+        const start = sheet.getByRole('button', { name: 'Start', exact: true })
+        const chosen = '/Users/rs/work/kalareach'
+        await expect(sheet.getByRole('radio')).toHaveCount(4)
+        await expect(folder).not.toBeChecked()
+        await expect(folder).toHaveAccessibleDescription(chosen)
+        await folder.tap()
+        await expect(folder).toBeChecked()
+        await expect(start).toBeEnabled()
+        await expect(start).toBeInViewport({ ratio: 1 })
+        await page.evaluate(async () => { await document.fonts.ready })
+        await expect.poll(() => reached(start)).toBe(true)
+
+        // The third new folder displaces the selected path from the five most recent folders.
+        const held = await start.evaluateHandle((button, count) => {
+          const host = window.krTestHost!
+          const list = host.hold('sessionList')
+          host.addSessions(count)
+          const events: string[] = []
+          for (const type of ['pointerdown', 'pointerup', 'pointercancel']) {
+            button.addEventListener(type, event => {
+              if (event.isTrusted && event instanceof PointerEvent) {
+                const hit = button.contains(document.elementFromPoint(event.clientX, event.clientY))
+                events.push(hit ? event.type + '-' + event.pointerType : 'miss')
+              }
+            }, true)
+          }
+          return { list, events }
+        }, removed ? 3 : 2)
+        await readNow(page)
+        await expect.poll(() => held.evaluate(h => h.list.count)).toBeGreaterThan(0)
+        const pointer = touch ? 'touch' : 'mouse'
+        const client = touch ? await context.newCDPSession(page) : null
+        const creates = () => page.evaluate(() => window.krTestHost!.sessionCreates)
+        try {
+          if (client) {
+            const box = await start.boundingBox()
+            if (!box) throw new Error('Missing Start')
+            const point = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 }
+            await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+          } else await pressAtCentre(page, start, 'Start')
+          await expect.poll(() => held.evaluate(h => h.events)).toEqual(['pointerdown-' + pointer])
+          await held.evaluate(h => h.list.release())
+          await expect(rows).toHaveCount(removed ? 6 : 5)
+          await expect(sheet.getByRole('radio')).toHaveCount(6)
+          await expect(folder).toHaveCount(removed ? 0 : 1)
+          await expect(removed ? sheet.getByRole('radio', { name: 'Default folder' }) : folder).toBeChecked()
+          await page.waitForTimeout(TAP)
+          expect(await creates()).toEqual([])
+          if (client) await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          else await page.mouse.up()
+          await expect.poll(() => held.evaluate(h => h.events)).toEqual(['pointerdown-' + pointer, 'pointerup-' + pointer])
+        } finally {
+          await client?.detach()
+          await held.dispose()
+        }
+
+        const refusal = sheet.locator('.banner').filter({ hasText: 'This computer is at its limit of sessions.' })
+        const next = '/Users/rs/work/project-1'
+        if (removed) {
+          await page.waitForTimeout(TAP)
+          const requests = (await creates()).map(request => request.cwd)
+          expect(requests, 'A stale release must not start in the default folder').toEqual([])
+          await expect(refusal).toHaveCount(0)
+          const replacement = sheet.getByRole('radio', { name: 'project-1', exact: true })
+          await expect(replacement).toHaveAccessibleDescription(next)
+          await replacement.tap()
+          await expect(replacement).toBeChecked()
+          expect(await creates()).toEqual([])
+          if (touch) await start.tap()
+          else await start.click()
+        }
+        await expect(refusal).toBeVisible()
+        await expect(start).toBeEnabled()
+        await page.waitForTimeout(TAP)
+        expect(await creates()).toEqual([{
+          environment_id: '3f1a2c40-11aa-4b2c-9d3e-000000000001', cwd: removed ? next : chosen,
+          presentation: 'invisible', shell: null, shell_mode: 'managed', dimensions: null, worker_profile: 'desktop_bound',
+          environment_snapshot: [], palette: null, terminal: null,
+          launch_profile: { startup: 'host_default', fenced_launch: true, command_integrations: [] }
+        }])
+        expect(await page.evaluate(() => {
+          const host = window.krTestHost!
+          return [host.connectionHistory().at(-1)!.revision, host.standings.opens.length, host.launches.length,
+            host.submissions, host.usedHosts.length, host.forgottenHosts.length, host.terminalViews.length]
+        })).toEqual([revision, 0, 0, 0, 0, 0, 0])
+        expect(outside).toEqual([])
+      })
   }
 })
