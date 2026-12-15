@@ -94,6 +94,14 @@ export function MobileHosts({
   const fresh = useFresh(listed.readAt)
 
   const [pairing, setPairing] = useState(false)
+  // Both Back paths remount the button. Restore focus only if it opened pairing.
+  const restorePairFocus = useRef(false)
+  const focusPairOnReturn = useCallback((button: HTMLButtonElement | null) => {
+    if (button === null || !restorePairFocus.current) return
+    restorePairFocus.current = false
+    button.focus()
+  }, [])
+
   // The flow has a way back only where a computer is paired to go back to: that way is the platform's
   // Back as well. With none paired the flow is the place, and a Back is the place's own.
   const hasComputers = computers !== null && computers !== 'unavailable' && computers.length > 0
@@ -566,10 +574,12 @@ export function MobileHosts({
       )}
       <div className="pl-pair">
         <Button
+          ref={focusPairOnReturn}
           tone="primary"
           data-testid="pair-another"
           style={{ minBlockSize: target }}
           onClick={() => {
+            restorePairFocus.current = true
             setPairing(true)
           }}
         >

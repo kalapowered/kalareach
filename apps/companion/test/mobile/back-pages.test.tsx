@@ -69,6 +69,7 @@ describe('the pairing flow of the Computers place', () => {
       expect(screen.queryByTestId('pairing-back')).toBeNull()
     })
     expect(await screen.findByTestId('computer-cards')).toBeInTheDocument()
+    expect(screen.getByTestId('pair-another')).toHaveFocus()
     expect(controls.appLeft.count).toBe(0)
   })
 })

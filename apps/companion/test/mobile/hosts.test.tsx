@@ -76,6 +76,8 @@ describe('the Computers place of a phone', () => {
     })
     await userEvent.click(await screen.findByTestId('pairing-back'))
     const cards = await screen.findByTestId('computer-cards')
+    // The empty list opened pairing automatically. No button requested focus on return.
+    expect(screen.getByTestId('pair-another')).not.toHaveFocus()
     expect(within(cards).getByText('studio')).toBeInTheDocument()
     await openDetails()
     expect(screen.getByTestId('computer-details').textContent).toContain('Can view sessions')

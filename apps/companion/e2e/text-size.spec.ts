@@ -2221,5 +2221,44 @@ for (const surface of ['ios', 'android'] as const) {
       expect(await brokenWords(page, '.pl-pair'), 'split words in Pair another computer').toEqual([])
       expect(await lineCount(page, '[data-testid="pair-another"]')).toBe(text.scale === 1 ? 1 : 3)
     })
+
+    test(`returns keyboard focus to Pair another computer on ${surface} with ${text.name}`, async ({
+      page,
+      browserName
+    }) => {
+      await withSystemTextScale(page, text.scale)
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.goto(`/harness.html?surface=${surface}&tab=hosts&paired=studio`)
+      const tab = browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab'
+      const pair = page.getByTestId('pair-another')
+      await expect(pair).toBeVisible()
+      await expect(pair).not.toBeFocused()
+      await page.getByTestId('computer-details-toggle').press(tab)
+      await expect(pair).toBeFocused()
+      await page.keyboard.press('Enter')
+      const back = page.getByTestId('pairing-back')
+      await expect(page.getByRole('heading', { name: 'Pair another computer' })).toBeVisible()
+      await expect(page.getByTestId('code-input')).toHaveValue('')
+      await expect(page.getByTestId('code-input')).not.toBeFocused()
+      await expect(page.getByTestId('pair')).toBeDisabled()
+      await page.getByRole('button', { name: 'Settings' }).press(tab)
+      await expect(back).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(back).toHaveCount(0)
+      await expect(pair, 'focus after Back to computers').toBeFocused()
+      await expect(pair).toBeInViewport()
+      await expect(pair).toHaveCSS('outline-width', '2px')
+
+      // The next Tab moves on. A separate visit leaves focus on the tab that opened the list.
+      await page.keyboard.press(tab)
+      const tabs = page.getByRole('navigation', { name: 'Sections' })
+      await expect(tabs.getByRole('button', { name: /^Needs you/ })).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(pair).toHaveCount(0)
+      const computers = tabs.getByRole('button', { name: 'Computers' })
+      await computers.press('Enter')
+      await expect(pair).toBeVisible()
+      await expect(computers).toBeFocused()
+    })
   }
 }
