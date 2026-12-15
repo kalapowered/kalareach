@@ -279,3 +279,88 @@ it('cancels a held /help press when a new agent offers the same command', async 
   expect(controls.submissions).toBe(0)
   expect(controls.launches).toEqual([])
 })
+
+for (const next of ['shell', 'listed', 'none_declared', 'build_not_qualified'] as const) {
+  it(`waits for a fresh answer before describing an unqualified version on return to ${next}`, async () => {
+    const { controls, away, exit } = await openChat(CODEX)
+    const session = controls.standings.opens[0].sessionId
+    const { records } = controls
+    expectCommands(CODEX)
+    const binding = records.agentOf(session).binding
+    await away(() => records.setTerminalCommands(session, 'build_not_qualified'))
+    const unlisted = () => {
+      expect(screen.getByTestId('palette-reason')).toHaveTextContent('This version has no command list, so use Terminal.')
+      expect(screen.getByTestId('palette-terminal')).toHaveAccessibleName('Terminal')
+      expect(screen.queryByTestId('palette-commands')).toBeNull()
+    }
+    unlisted()
+    const held = controls.hold(next === 'shell' ? 'sessionAgents' : 'agentSnapshot')
+    await away(() => {
+      if (next === 'shell') return exit()
+      records.setTerminalCommands(session, next === 'listed'
+        ? { raw: { ...listed, binding, commands: [CODEX.command] } }
+        : next)
+      records.refuseHistory('Snapshot unavailable')
+    })
+    const stale: string[] = []
+    const check = (phase: string) => {
+      if (screen.queryByTestId('palette-reason')) stale.push(phase + ' reason')
+      if (screen.queryByTestId('palette-terminal')) stale.push(phase + ' Terminal')
+      expect(screen.queryByTestId('palette-commands')).toBeNull()
+      expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+    }
+    expect(held.count).toBe(1)
+    check('pending')
+    if (next !== 'shell') {
+      await act(async () => { held.answer(0) })
+      expect(screen.getByText('This conversation could not be read')).toBeInTheDocument()
+      check('failed')
+      records.refuseHistory(null)
+      await act(async () => { await vi.advanceTimersByTimeAsync(AGENT_READ_CADENCE_MS) })
+      expect(held.count).toBe(2)
+      check('retry')
+    }
+    await act(async () => { held.release() })
+    expect(screen.queryByText('This conversation could not be read')).toBeNull()
+    if (next === 'shell') expectShortcuts()
+    if (next === 'listed') expectCommands(CODEX)
+    if (next === 'none_declared') expect(screen.queryByTestId('palette')).toBeNull()
+    if (next === 'build_not_qualified') unlisted()
+    expect(controls.standings.opens).toHaveLength(1)
+    expect(controls.terminalViews).toHaveLength(0)
+    expect(controls.launches).toEqual([])
+    expect(controls.submissions).toBe(0)
+    expect(stale, 'the old version and its Terminal action must wait for confirmation').toEqual([])
+  })
+}
+
+it('withdraws the version warning after a failed poll until the current list arrives', async () => {
+  const { controls, away } = await openChat(CLAUDE)
+  const { records } = controls
+  const session = controls.standings.opens[0].sessionId
+  expectCommands(CLAUDE)
+  await away(() => records.setTerminalCommands(session, 'build_not_qualified'))
+  expect(screen.getByTestId('palette')).toHaveAttribute('data-state', 'unlisted')
+  const binding = records.agentOf(session).binding
+  const held = controls.hold('agentSnapshot')
+  records.setTerminalCommands(session, { raw: { ...listed, binding, commands: [CLAUDE.command] } })
+  records.refuseHistory('Snapshot unavailable')
+  const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(AGENT_READ_CADENCE_MS) })
+  await poll()
+  expect(held.count).toBe(1)
+  await act(async () => { held.answer(0) })
+  expect(screen.getByText('This conversation could not be read')).toBeInTheDocument()
+  const afterFailure = screen.queryByTestId('palette')?.dataset.state ?? null
+  records.refuseHistory(null)
+  await poll()
+  expect(held.count).toBe(2)
+  const beforeRetry = screen.queryByTestId('palette')?.dataset.state ?? null
+  await act(async () => { held.release() })
+  expectCommands(CLAUDE)
+  expect(screen.queryByTestId('palette-reason')).toBeNull()
+  expect(screen.queryByTestId('palette-terminal')).toBeNull()
+  expect(controls.terminalViews).toHaveLength(0)
+  expect(controls.launches).toEqual([])
+  expect(controls.submissions).toBe(0)
+  expect([afterFailure, beforeRetry]).toEqual([null, null])
+})

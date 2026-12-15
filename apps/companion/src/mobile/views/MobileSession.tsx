@@ -1299,10 +1299,10 @@ export function MobileSession({
   useEffect(() => {
     if (stale) refreshPalette()
   }, [stale, start.foreground, refreshPalette])
+  const describesVersion = terminalCommands?.state === 'listed' || terminalCommands?.state === 'build_not_qualified'
   const offeredPalette = paletteOf({
-    // A failed snapshot settles the conversation without confirming a cached list.
-    // Keep the palette pending so it offers no Terminal shortcut in place of that list.
-    settled: settled && (turnConfirmed || terminalCommands?.state !== 'listed'),
+    // A failed snapshot confirms neither the command list nor the version warning.
+    settled: settled && (!describesVersion || turnConfirmed),
     over,
     liveScreen,
     bound,
