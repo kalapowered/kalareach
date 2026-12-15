@@ -91,7 +91,27 @@ since it was drawn, in which case the button works again when the package draws 
 control declares a parameter, or sits in a form with fields or an entry that takes a file, because
 the conversation cannot take that input yet; or the document does not say what the action takes.
 
-A session has three views: the conversation, the raw terminal and its output. The output view reads
+A session has three views: the conversation, the raw terminal and its output.
+
+At the shell prompt, tap "Chat" on your phone. (If no agent is running, tap "Try Claude Code" or
+"Try Codex CLI" if offered under "Run in Terminal", which opens "Terminal" and attempts to
+launch the agent.)
+
+With an agent running, tap "Chat" and scroll to the bottom. Slash commands are listed only if
+the agent package provides them for the installed build. Neither package in the tester catalog
+provides a list of slash commands. With access to the live screen, tap a listed slash command.
+This opens "Terminal". The command is not entered or executed.
+
+Tap "Terminal", then "More keys and options" (three dots), then "Output". (If "Open the output"
+appears in "Terminal" when the live screen is unavailable, tap it instead of the three dots.)
+
+Let’s say your shell prompt prints the time and updates every 30 seconds, from 09:00:00 to
+09:02:00. Only the time changes. "Compact" ("Last" when space is limited) displays just the
+09:02:00 prompt. Tap "Show 4 earlier versions" ("Show 4") to see all five, then
+"Hide 4 earlier versions" ("Hide 4") to hide the first four. "All versions" ("All") shows all versions of all
+groups in the loaded output.
+
+The output view reads
 what the session wrote, as the host keeps it, with `history.page`: from the live end, a page at a
 time with a cursor and a byte bound, towards older output as the reader scrolls up and newer output
 as they scroll down. A pane whose text is short reads older output by itself until the text fills it, the
@@ -104,7 +124,10 @@ why. Over a host this device is paired with, the host serves the output the devi
 from the first of it, and the view says that the output before it is not available to this device
 rather than that the host kept none; a session that has written nothing the grant reaches says so
 too. Each view keeps its own place across a change of view: the conversation and the output return
-the reader to the node or page they were reading, or to the live end if they were following it. On the phone the three views are the tabs under the session's header; the output fills the room under them and the composer is not drawn there, and the draft is there when the conversation comes back. There the output is read under the screen's opening, so it is the output the grant the session was opened under reaches: nothing is read until the host says the opening is open, an answer to a read made under an opening that was replaced is not shown, and what was read under another grant is cleared when the session is opened under this one.
+the reader to the node or page they were reading, or to the live end if they were following it.
+
+On a phone screen, Output fills the area under the two tabs. Output hides the composer, and if
+you tap "Chat" while an agent is still bound to the session, the composer will reappear with your draft text. There the output is read under the screen's opening, so it is the output the grant the session was opened under reaches: nothing is read until the host says the opening is open, an answer to a read made under an opening that was replaced is not shown, and what was read under another grant is cleared when the session is opened under this one.
 
 A session exports two files, each where the platform's save dialog puts it. The semantic archive
 holds each entry of every live agent's history as the session's worker gives it, with its time, at
@@ -133,8 +156,7 @@ Terminal can show up in Chat. They’re all from packages on your computer. It�
 your shell is configured to look for programs in different places, or you have an alias, so this
 doesn’t tell you whether the program is installed or not.
 
-To try running a command, tap “Try Codex CLI” under “Run in Terminal”. This will actually try to
-launch it for you in the Terminal. Your phone can take control if the input is free, and submit
+Your phone can take control if the input is free, and submit
 the command in the terminal only after the host verifies that the prompt is empty. Look in the
 Terminal to see what happens. The shortcut row in Terminal disappears when the software keyboard
 opens or the window leaves too little room.
