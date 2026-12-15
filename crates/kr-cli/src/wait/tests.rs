@@ -464,6 +464,62 @@ async fn a_worker_that_never_answers_ends_the_wait_by_the_deadline_with_the_host
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_silent_first_question_reports_a_close_only_before_the_total_deadline() {
+    // The registry knows the session closed. Only a wait with time left
+    // after the first question's ten seconds can ask it.
+    for (spent, advance, word, line, code) in [
+        (0, 10, "closed", "session closed", 13),
+        (11, 1, "timed_out", "time ran out", 15),
+    ] {
+        let (door, script) = scripted(vec![Reply::Silence]);
+        script
+            .registry
+            .lock()
+            .expect("the script")
+            .push_back(Standing::Closed);
+        let deadline = Deadline::start(&script.clock, Duration::from_secs(12));
+        script.clock.advance(Duration::from_secs(spent));
+
+        // Check at the start and just before the earlier limit. Move the
+        // continuous clock and Tokio's paused timers together.
+        let mut wait = std::pin::pin!(drive(&door, &deadline, Pace::LIVE));
+        let margin = Duration::from_millis(50);
+        for elapsed in [Duration::from_secs(advance) - margin, margin] {
+            let poll =
+                std::future::poll_fn(|cx| std::task::Poll::Ready(wait.as_mut().poll(cx))).await;
+            assert!(poll.is_pending());
+            assert_eq!(serials(&script), [None]);
+            script.clock.advance(elapsed);
+            tokio::time::advance(elapsed).await;
+        }
+        let outcome = tokio::time::timeout(margin, wait)
+            .await
+            .expect("the first limit ends the wait")
+            .expect("the worker was reached");
+        assert_eq!(serials(&script), [None]);
+        assert_eq!(
+            script.registry.lock().expect("the script").is_empty(),
+            word == "closed"
+        );
+        assert_eq!(outcome.line().as_str(), line);
+        assert_eq!(
+            outcome.document().json(),
+            serde_json::json!({
+                "outcome": word,
+                "exit_status": null,
+                "duration_ms": null,
+                "started_at_ms": null,
+                "ended_at_ms": null,
+            })
+        );
+        let Completion::Reported(error) = finish(outcome, true).expect("report the result") else {
+            panic!("a wait without a status must report its own exit code");
+        };
+        assert_eq!(error.exit_code(), code);
+    }
+}
+
 #[tokio::test]
 async fn a_command_that_does_not_end_gives_the_time_ran_out() {
     let (door, _) = scripted((0..400).map(|_| running(1)).collect());
