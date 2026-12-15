@@ -110,7 +110,16 @@ describe('a phone whose drafts could not be opened', () => {
 })
 
 describe('a draft whose host stops answering while the phone stays in front (KR-REQ-13.13)', () => {
-  it('is detached from the conversation, keeps its text, and is bound again when the host returns', async () => {
+  it.each([
+    {
+      title: 'is detached from the conversation, keeps its text, and is bound again when the host returns',
+      readOnly: false
+    },
+    {
+      title: 'keeps its text when the host returns read-only and later allows messages',
+      readOnly: true
+    }
+  ])('$title', async ({ readOnly }) => {
     const device = new FakeDraftStore()
     const person = userEvent.setup()
     const { controls } = open(device)
@@ -132,15 +141,40 @@ describe('a draft whose host stops answering while the phone stays in front (KR-
     expect(screen.getByLabelText('Message this session')).toHaveValue('half a thought')
     expect(device.all().map((draft) => draft.text)).toEqual(['half a thought'])
 
-    // The host is back: the same draft is bound to the conversation it was written for.
     act(() => {
+      if (readOnly) controls.setRights(['session.view'])
       controls.setConnected(true)
     })
+    const reason = 'This device needs permission to send messages.'
+    if (readOnly) {
+      await waitFor(() => {
+        const send = screen.getByRole('button', { name: 'Send' })
+        expect(send).toBeDisabled()
+        expect(send).toHaveAccessibleDescription(reason)
+      })
+      expect(screen.getByText(reason)).toBeVisible()
+      expect(screen.getByLabelText('Message this session')).toHaveValue('half a thought')
+
+      act(() => {
+        controls.setRights(['session.view', 'agent.prompt'])
+      })
+    }
+
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
     })
     expect(screen.queryByText('Not in contact with this host. The draft is kept here.')).toBeNull()
+    expect(screen.queryByText(reason)).toBeNull()
+    expect(screen.getByRole('button', { name: 'Send' })).not.toHaveAccessibleDescription()
+    if (readOnly) {
+      expect(screen.getByTestId('attach-reason')).toHaveTextContent('This device needs permission to attach files.')
+    } else {
+      expect(screen.queryByTestId('attach-reason')).toBeNull()
+    }
     expect(screen.getByLabelText('Message this session')).toHaveValue('half a thought')
+    expect(device.all().map((draft) => draft.text)).toEqual(['half a thought'])
+    expect(controls.submissions).toBe(0)
+    expect(controls.uploaded).toEqual([])
   })
 })
 
