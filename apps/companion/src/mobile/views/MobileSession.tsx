@@ -1851,6 +1851,21 @@ export function MobileSession({
       placeholder="Message"
       rows={1}
       aria-describedby={describedBy}
+      onFocus={(event) => {
+        // WebKit can reveal only the caret line on Tab from a file. Leave the phone's
+        // keyboard lift and any later movement by the reader alone.
+        if (!paired || pane !== 'semantic' || keyboardUp || draftFileCount === 0) return
+        const root = document.documentElement
+        if (root.dataset.input !== 'keyboard' || root.hasAttribute('data-native-ime')) return
+        const area = event.currentTarget
+        const main = area.closest<HTMLElement>('.m-main')
+        if (main === null) return
+        const view = main.getBoundingClientRect()
+        const box = area.getBoundingClientRect()
+        if (box.height > view.height || box.height === 0) return
+        if (box.bottom > view.bottom) main.scrollTop += Math.ceil(box.bottom - view.bottom)
+        else if (box.top < view.top) main.scrollTop -= Math.ceil(view.top - box.top)
+      }}
       onChange={(event) => {
         typedHere.current = true
         typeInto(event.target.value)
