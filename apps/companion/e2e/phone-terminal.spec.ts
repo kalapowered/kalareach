@@ -9,7 +9,7 @@ import { platform } from 'node:os'
 
 import { expect, test, type Page } from './page-errors'
 
-import { androidWindow, bringAboveKeyboard, keyboard, expectKeyboardDown } from './keyboard'
+import { androidWindow, bringAboveKeyboard, keyboard, expectKeyboardDown, settled } from './keyboard'
 import { expectGivingWay, roomSums } from './layout'
 import { screenshotPath } from './evidence'
 import { LARGEST, SCREENS, TARGET, withSystemTextScale } from './phone-sizes'
@@ -198,6 +198,72 @@ test.describe('the viewport notice in the terminal tray', () => {
       await expect(notice).toBeFocused()
     })
   }
+
+  test('the entire Output button clears the tray grip above the keyboard at 320x480', async ({ page, browserName }) => {
+    const surface = browserName === 'webkit' ? 'ios' : 'android'
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await withSystemTextScale(page, LARGEST)
+    await page.setViewportSize({ width: 320, height: 480 })
+    await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+    if (surface === 'ios') await page.evaluate(() => document.documentElement.style.setProperty('--safe-bottom', '34px'))
+    await page.getByRole('tab', { name: 'Terminal' }).tap()
+    await takeControl(page)
+    const field = page.getByLabel('Type to the program')
+    await field.focus()
+    if (surface === 'android') await androidWindow(page, 480 - 260, true)
+    else await keyboard(page, 260)
+    await expect(page.locator('.m-session[data-keyboard]')).toHaveAttribute('data-typing', 'program')
+    await expect(field).toBeFocused()
+    const more = page.getByRole('button', { name: 'More keys and options' })
+    await more.tap()
+    await expect(more).toHaveAttribute('aria-expanded', 'true')
+    const tray = page.locator('.ms-tray')
+    const output = tray.getByRole('button', { name: 'Output', exact: true })
+    await expect(output).toBeEnabled()
+
+    // Scroll the tray itself. A locator action on Output could reposition the button.
+    const wheel = await tray.evaluate(async (node) => {
+      await document.fonts.ready
+      const box = node.getBoundingClientRect()
+      const grip = node.querySelector('.ms-tray-grab')!.getBoundingClientRect()
+      return {
+        x: box.left + parseFloat(getComputedStyle(node).paddingLeft) / 2,
+        y: (grip.bottom + box.bottom) / 2,
+        distance: node.scrollHeight
+      }
+    })
+    await page.mouse.move(wheel.x, wheel.y)
+    await page.mouse.wheel(0, wheel.distance)
+    await expect.poll(() => tray.evaluate(node => node.scrollTop)).toBeGreaterThan(0)
+    await settled(page)
+    const area = await output.evaluate((button) => {
+      const panel = button.closest('.ms-tray')!
+      const grip = panel.querySelector('.ms-tray-grab')!.getBoundingClientRect()
+      const viewport = window.visualViewport!
+      const bottom = Math.min(
+        viewport.offsetTop + viewport.height,
+        panel.getBoundingClientRect().bottom - parseFloat(getComputedStyle(panel).borderBottomWidth)
+      )
+      const box = button.getBoundingClientRect()
+      const words = document.createRange()
+      words.selectNodeContents(button)
+      const fits = (r: DOMRect) => r.top >= grip.bottom && r.bottom <= bottom
+      const hit = (y: number) => button.contains(document.elementFromPoint(box.left + box.width / 2, y))
+      return {
+        height: box.height,
+        width: box.width,
+        clear: fits(box) && fits(words.getBoundingClientRect()),
+        reachable: hit(box.top + 1) && hit(box.bottom - 1)
+      }
+    })
+    expect(Math.min(area.height, area.width)).toBeGreaterThanOrEqual(TARGET[surface])
+    expect(area, 'Output and its label fit below the grip at the end of the tray').toMatchObject({
+      clear: true,
+      reachable: true
+    })
+    await expect(field).toBeFocused()
+    expect(await programInputs(page)).toEqual([])
+  })
 
   test('a tap keeps the program field focused with its keyboard up', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' })

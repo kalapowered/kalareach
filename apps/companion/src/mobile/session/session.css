@@ -869,8 +869,8 @@
   display: grid;
   place-items: center;
   /* Keep the top padding inside the sticky grip so no text scrolls above it. */
-  padding-block-start: var(--gap-2);
-  min-block-size: calc(var(--gap-4) + var(--gap-2));
+  padding-block-start: var(--tray-pad, var(--gap-2));
+  min-block-size: calc(var(--gap-4) + var(--tray-pad, var(--gap-2)));
   background: var(--raised, var(--surface));
   touch-action: none;
 }
@@ -1574,9 +1574,31 @@
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
   /* The smaller of its own limit and the room above the dock (written by the dock), so that it lies whole in the window. */
-  max-block-size: min(60dvh, calc(var(--tray-room, 100dvh) - var(--gap-1)));
-  margin-block-end: var(--gap-1);
+  max-block-size: min(60dvh, calc(var(--tray-room, 100dvh) - var(--tray-gap, var(--gap-1))));
+  margin-block-end: var(--tray-gap, var(--gap-1));
   overflow-y: auto;
+}
+
+/* Keep Output whole at the end of the scroll. Reserve the grip, a full
+   button line with its borders, the tray borders and two pixels for rounding.
+   Share the rest between the dock gap and the padding above and below. */
+.m-session[data-keyboard] .ms-tray {
+  --tray-spare: calc(
+    min(60dvh, var(--tray-room, 100dvh)) - var(--gap-4) - max(var(--target), 0.75rem * 1.4 + 2px) - 4px
+  );
+  --tray-gap: clamp(1px, var(--tray-spare) / 3, var(--gap-1));
+  --tray-pad: clamp(1px, (var(--tray-spare) - var(--tray-gap)) / 2, var(--gap-2));
+  padding-block-end: var(--tray-pad);
+}
+
+.m-session[data-keyboard] .ms-tray-body > .ms-tray-line:last-child > .btn {
+  --tray-button-space: calc(var(--tray-spare) - var(--tray-gap) - 2 * var(--tray-pad));
+  padding-block: clamp(0px, var(--tray-button-space) / 2, 8px);
+}
+
+.m-session[data-keyboard] .ms-tray-body > .ms-tray-line:last-child > .btn:focus-visible {
+  /* Allow for the two 8px paddings and the 2px stroke before moving it outside. */
+  outline-offset: clamp(-2px, var(--tray-button-space) - 18px, 4px);
 }
 
 /* Stop is the tray's first item, at its own size, while the agent offers it. */
