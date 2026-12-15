@@ -402,25 +402,33 @@ describe('a failure and the connection that gave it', () => {
       showOnPort(port)
       await waitFor(() => {
         expect(rowsStand()).toBe(true)
+        expect(document.querySelector('[data-connection="true"]')).not.toBeNull()
       })
       // A read is on its way when the failure is decided, and is answered only when the test says.
       controls.failSessionListsByVersion('older')
       const held = controls.hold('sessionList')
       readAgain()
       await waitFor(() => {
-        expect(held.count).toBeGreaterThan(0)
+        expect(held.count).toBe(1)
       })
       if (replaced) {
+        // The host captures each failure when asked. Give the replacement a distinct answer.
+        controls.failSessionListsByVersion('newer')
         act(() => {
           controls.replaceConnection()
         })
+        await waitFor(() => expect(held.count).toBe(2))
+        expect(rowsStand()).toBe(true)
+        expect(document.querySelector('.pl-row[data-session] .pl-meta')).toBeNull()
+        expect(document.querySelector('.pl-row[data-session] .pl-status')).toBeNull()
       }
-      await act(async () => {
-        held.release()
-        await Promise.resolve()
-      })
+      await act(async () => held.answer(0))
       expect(screen.queryAllByTestId('version-fit-line')).toHaveLength(replaced ? 0 : 1)
-      // What was read stays, as it does at a replacement today.
+      expect(rowsStand()).toBe(true)
+      await act(async () => held.release())
+      expect(screen.getByTestId('version-fit-line')).toHaveTextContent(
+        replaced ? 'studio has a newer KalaReach than this app.' : OLDER_TITLE
+      )
       expect(rowsStand()).toBe(true)
     })
   }

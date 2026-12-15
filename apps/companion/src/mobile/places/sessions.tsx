@@ -21,7 +21,7 @@ import { useChannelMessages } from '../../app/channel-messages'
 import { useBook } from '../../app/drafts'
 import { useHeldConnection } from '../../app/rights'
 import { keptEntry } from '../../model/draft-book'
-import { failureMessage, keyOfState, type HostContact, type HostRow, type VersionFit } from '../../host/port'
+import { failureMessage, keyOfState, sameKey, type HostContact, type HostRow, type VersionFit } from '../../host/port'
 import { ShownTitle } from '../../components/ShownTitle'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { Banner, Button } from '../../components/ui'
@@ -34,7 +34,8 @@ import {
   shownTitle,
   sourceLabel,
   useDescriptions,
-  useOnScreen
+  useOnScreen,
+  type Described
 } from '../../model/describe'
 import type { SessionVisit } from '../model/back'
 import { useHeld } from '../model/held'
@@ -58,7 +59,7 @@ import {
 } from './model'
 import { NewSessionControl, NewSessionSheet, startFolders, type OpenStarted, type StartList } from './new-session'
 import { SessionGlyph, StatusPill } from './parts'
-import { FRESH_FOR_MS, connectionIdentity, connectionKey, useFresh, useRead } from './reach'
+import { FRESH_FOR_MS, connectionIdentity, useFresh, useRead } from './reach'
 
 /** How often the words that count time ("read 40 seconds ago", "offline for 3 minutes") move on. */
 const CLOCK_MS = 5_000
@@ -183,14 +184,20 @@ function NoSessions({
 }
 
 /** A change of computer retires these rows, their descriptions and pending reads together. */
-function DescribedRows({ rows, labelledBy, children }: {
+function DescribedRows({ rows, listed, labelledBy, children }: {
   readonly rows: readonly Row[]
+  /** Wait for the current connection to list a session before asking it for a description. */
+  readonly listed: boolean
   readonly labelledBy: string | undefined
   readonly children: (row: Row, track: ReturnType<typeof useOnScreen>['track'], described: Described | undefined) => ReactNode
 }): ReactNode {
   const { port } = useApp()
   const { onScreen, track } = useOnScreen()
-  const descriptions = useDescriptions(port, rows.filter(row => onScreen.has(row.id)).map(row => row.id), rows)
+  const descriptions = useDescriptions(
+    port,
+    listed ? rows.filter(row => onScreen.has(row.id)).map(row => row.id) : [],
+    rows
+  )
   return (
     <ul className="pl-list" aria-labelledby={labelledBy}>
       {rows.map(row => {
@@ -259,7 +266,13 @@ export function MobileSessions({
     computers !== null &&
     computers !== 'unavailable' &&
     !computers.some((each) => each.in_use)
-  const key = connectionKey(connected, environmentId, inUseHost?.reference ?? null)
+  // The first local report supplies the rights for the list already on screen. Keep that list
+  // and its controls in place. A paired host or a new link or epoch needs its own read.
+  const current = latest === null ? null : keyOfState(latest)
+  const [first, setFirst] = useState(current)
+  if (first === null && current !== null) setFirst(current)
+  const initialLocal = first?.host?.kind === 'local' && current !== null && sameKey(first, current)
+  const key = connected === true ? JSON.stringify([environmentId, initialLocal ? null : current]) : String(connected)
   const readList = useCallback(
     (): Promise<SessionListResult> => port.sessionList({ environment_id: null, include_closed: false }),
     [port]
@@ -270,7 +283,16 @@ export function MobileSessions({
     [listed.value]
   )
   // After an uncertain start the old rows remain useful, but an old empty list cannot rule out a new session.
-  const rows = listed.beforeReload && listedRows?.length === 0 ? null : listedRows
+  const readRows = listed.beforeReload && listedRows?.length === 0 ? null : listedRows
+  // A replacement changes the link and can also change the inbox epoch. Keep the numbers and
+  // folders on screen only for the same computer and environment, until its new list arrives.
+  const computer =
+    connected === true && current?.host && !lacksView ? JSON.stringify([environmentId, current.host]) : null
+  const [known, setKnown] = useState({ computer, rows: listedRows })
+  if (known.computer !== computer || (listedRows !== null && known.rows !== listedRows)) {
+    setKnown({ computer, rows: listedRows })
+  }
+  const rows = readRows ?? (computer !== null && known.computer === computer && known.rows?.length ? known.rows : null)
   // A status is drawn only from a read that is still young.
   const fresh = useFresh(listed.readAt)
   const readAt = listed.readAt
@@ -294,7 +316,7 @@ export function MobileSessions({
   const closeStart = useCallback(() => {
     setSheetOpen(false)
   }, [])
-  const folders = useMemo(() => startFolders(rows ?? []), [rows])
+  const folders = useMemo(() => startFolders(listedRows ?? []), [listedRows])
 
   // The other computers: every one the pairing list names, with the contact the connection holds of
   // it and the session numbers its inbox gave. A group stands from the pairing list at once, so no
@@ -505,11 +527,12 @@ export function MobileSessions({
         <DescribedRows
           key={JSON.stringify([key, latest?.inbox_epoch])}
           rows={rows}
+          listed={listedRows !== null}
           labelledBy={heading === null ? undefined : 'own-sessions-heading'}
         >
           {(row, track, described) => {
             const application = fresh && !failure?.refused ? row.application : null
-            const meta = [application, row.meta].filter(Boolean).join(' · ')
+            const meta = listedRows === null ? '' : [application, row.meta].filter(Boolean).join(' · ')
             const label = sourceLabel(described)
             const activity = activityLine(described)
             const overtaken = freshnessNote(described)
