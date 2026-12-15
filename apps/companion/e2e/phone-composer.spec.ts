@@ -2661,9 +2661,7 @@ function sameBox(a: Box, b: Box): boolean {
 
 /**
  * Where in the field a tap reaches the field itself, as an offset from its top left corner: its middle where nothing
- * stands over it, else the nearest point of its text on its start side. The field's own mark of more lines stands over
- * the field, and on the smallest screen at the largest text it takes about two thirds of it, the middle included.
- * Nine points are tried at most, the middle first.
+ * stands over it, else the nearest point of its text on its start side. Try the middle before the other eight points.
  */
 async function fieldPoint(page: Page): Promise<{ readonly x: number; readonly y: number; readonly middle: boolean }> {
   return page.evaluate(() => {
@@ -2978,4 +2976,103 @@ test('Android keyboard resize lets Tab reach the clipped navigation without clos
   await expect(tabs).toBeVisible()
   await expect(tabs).toHaveCSS('clip-path', 'none')
   await expect(tabs).toBeInViewport({ ratio: 0.99 })
+})
+
+// At 200% the controls wrap on a 320px screen. At 390px they fit beside the
+// field, leaving less room for text. Resize with a draft in place in both directions.
+for (const phone of [PHONES[1], PHONES[3]]) {
+  for (const [scale, sizes] of [
+    // Window width, compact mark, minimum text width in em.
+    [1, [[320, true, 3], [390, false, 3], [320, true, 3]]],
+    [2, [[320, false, 3], [373, true, 1.5], [390, true, 2], [320, false, 3]]],
+    [LARGEST, [[320, true, 3], [390, true, 3], [320, true, 3]]]
+  ] as const) {
+    test(`the line count leaves room to edit on ${phone.surface} at ${String(Math.round(100 * scale))}%`, async ({ page }) => {
+      await withSystemTextScale(page, scale)
+      await openSession(page, phone)
+      const field = page.getByLabel('Message this session')
+      const mark = page.getByRole('button', { name: /^\d+ lines\. Show more of the draft$/ })
+      await field.focus()
+      await keyboard(page, phone.keyboard)
+
+      const checkRoom = async (compact: boolean, minimum: number): Promise<void> => {
+        await expect(mark).toBeVisible()
+        const rest = await expectRest(page, 'with the keyboard up', true, true)
+        await expect(mark).toHaveAccessibleDescription('Closes the keyboard.')
+        await expectTouchTarget(mark, phone.target)
+        await expectCaretInView(field, phone.keyboard)
+        const room = await field.evaluate((area: HTMLTextAreaElement) => {
+          const style = getComputedStyle(area)
+          const frame = area.getBoundingClientRect()
+          const text = area.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+          const centre = document.elementFromPoint(frame.left + frame.width / 2, frame.top + frame.height / 2)
+          return { text, em: parseFloat(style.fontSize), width: frame.width, editable: centre === area }
+        })
+        expect(room.editable).toBe(true)
+        expect(room.text).toBeGreaterThanOrEqual(room.em * minimum)
+        expect(room.width).toBeGreaterThanOrEqual(4.5 * room.em - 1)
+        const count = mark.locator('.ms-field-more-count')
+        await expect(count).toBeVisible()
+        await expect(count).toHaveText(String(rest.drawn))
+        const caption = await count.evaluate((node) => parseFloat(getComputedStyle(node).fontSize))
+        expect(caption).toBeGreaterThanOrEqual(12 * scale - 0.1)
+        await expect(mark.locator('svg')).toBeVisible({ visible: compact })
+        await expect(mark.locator('.ms-field-more-unit')).toBeVisible({ visible: !compact })
+      }
+
+      if (scale === LARGEST) {
+        await page.keyboard.type('check the draft')
+        await checkRoom(true, 3)
+        await page.keyboard.type('!')
+        await expect(field).toHaveValue('check the draft!')
+        for (const lines of [9, 10, 99, 100, 10]) {
+          await field.fill(Array.from({ length: lines }, () => 'x').join('\n'))
+          await checkRoom(true, 3)
+          await expect(mark).toHaveText(`${String(lines)} lines`)
+        }
+      }
+
+      const draft = 'i\n'.repeat(99) + 'W'
+      await field.fill(draft)
+      for (const [width, compact, minimum] of sizes) {
+        await page.setViewportSize({ width, height: phone.height })
+        await checkRoom(compact, minimum)
+        await expect(mark).toHaveText('100 lines')
+        await expect(field).toHaveValue(draft)
+      }
+      await mark.click()
+      await expectKeyboardDown(page, 'after expanding the draft')
+      await expect(mark).toHaveCount(0)
+      await expect(field).toHaveValue(draft)
+      await expect(page.locator('.m-composer-line')).toBeFocused()
+    })
+  }
+}
+
+// Just above the width at which the buttons wrap, a 48px target takes almost half the field.
+test('a wide letter fits beside the line count at the Android wrap boundary', async ({ page }) => {
+  await withSystemTextScale(page, 1.36)
+  await openSession(page, PHONES[3])
+  await page.setViewportSize({ width: 321, height: 640 })
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await keyboard(page, PHONES[3].keyboard)
+  const inset = (): Promise<number> => field.evaluate((area) => parseFloat(getComputedStyle(area).paddingInlineStart))
+  expect(await inset()).toBeGreaterThan(0)
+  await field.fill('i\n'.repeat(99))
+  await page.keyboard.type('W')
+  await expectRest(page, 'at the Android wrap boundary', true, true)
+  await expectCaretInView(field, PHONES[3].keyboard)
+  const mark = page.getByRole('button', { name: '100 lines. Show more of the draft' })
+  await expectTouchTarget(mark, PHONES[3].target)
+  const space = await field.evaluate((area) => {
+    const style = getComputedStyle(area)
+    const room = area.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd)
+    const left = area.getBoundingClientRect().left
+    const button = area.parentElement?.querySelector('.ms-field-more')
+    return { room, em: parseFloat(style.fontSize), target: (button?.getBoundingClientRect().left ?? left) - left }
+  })
+  expect(space.room).toBeGreaterThanOrEqual(space.em)
+  expect(space.target).toBeGreaterThanOrEqual(PHONES[3].target)
+  expect(await inset()).toBeGreaterThan(0)
 })
