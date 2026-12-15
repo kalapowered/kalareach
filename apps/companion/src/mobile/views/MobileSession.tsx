@@ -2019,9 +2019,12 @@ export function MobileSession({
         {recoveryBlocked ? 'A steer carries text only.' : 'A steer carries text only. Remove the files on this draft to steer with it.'}
       </p>
     ) : null
+  // A turn number can recur under another opening, agent or binding.
+  const turnTarget = JSON.stringify([sessionId, token, liveInstance, liveBinding?.binding_revision, liveBinding?.turn_id])
   // Steering the turn that is running with what was written. The text stays where it was written.
-  const steerAction: SendAction | null = offers.steer.offered
+  const steerAction = offers.steer.offered
     ? {
+        turn: turnTarget,
         id: steerId,
         testId: 'composer-steer',
         describedBy: steerNote === null ? undefined : [steerNoteId, sharedReason].filter(Boolean).join(' '),
@@ -2039,10 +2042,7 @@ export function MobileSession({
     : null
   // The composer and tray show Stop only for a confirmed turn. A pending prompt or
   // an unknown submission outcome does not prevent an interrupt.
-  // The same turn number can recur under another opening, agent or binding.
-  const stopTurn = turnConfirmed && offers.interrupt.offered
-    ? JSON.stringify([sessionId, token, liveInstance, liveBinding?.binding_revision, liveBinding?.turn_id])
-    : null
+  const stopTurn = turnConfirmed && offers.interrupt.offered ? turnTarget : null
   const trayStop = useTurnPress(connected === true ? stopTurn : null)
   const stopTurnNow = () => {
     send('interrupt', '')

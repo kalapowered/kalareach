@@ -45,6 +45,8 @@ export interface SendAction {
   readonly run: () => void
 }
 
+type TurnAction = SendAction & { readonly turn: string }
+
 /** What each extra action does, in five words. */
 const WHAT: Readonly<Record<'steer' | 'queue' | 'stop', string>> = {
   steer: 'Change the running turn now',
@@ -156,10 +158,10 @@ export function SendControl({
   readonly onSend: () => void
   /** Whether the field holds nothing to send. */
   readonly fieldEmpty: boolean
-  readonly steer: SendAction | null
+  readonly steer: TurnAction | null
   readonly queue: SendAction | null
   /** Present only while the host says that the agent works. */
-  readonly stop: (SendAction & { readonly turn: string }) | null
+  readonly stop: TurnAction | null
   readonly target: number
   /** Takes the focus from the field as the sheet opens. */
   readonly leaveField: () => void
@@ -187,6 +189,7 @@ export function SendControl({
   // of the sheet, so every action stays reachable whatever the field holds.
   const stopInSlot = stop !== null && fieldEmpty
   const sheetStop = useTurnPress(stop !== null && !stopInSlot && !stop.disabled ? stop.turn : null)
+  const sheetSteer = useTurnPress(steer !== null && !steer.disabled ? steer.turn : null)
   const role: Role = stopInSlot ? 'stop' : 'send'
   // Whether the control in the place takes a press now.
   const live = !(stopInSlot ? stop.disabled : sendDisabled)
@@ -532,7 +535,7 @@ export function SendControl({
             <CommitButton
               key={kind}
               id={action.id}
-              guard={kind === 'stop' ? sheetStop : undefined}
+              guard={kind === 'stop' ? sheetStop : kind === 'steer' ? sheetSteer : undefined}
               data-testid={action.testId}
               aria-label={name}
               aria-describedby={[`${action.id}-what`, action.describedBy].filter(Boolean).join(' ')}

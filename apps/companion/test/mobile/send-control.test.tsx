@@ -59,7 +59,7 @@ function Harness({
         calls.sent.push('send')
       }}
       fieldEmpty={empty}
-      steer={action('steer', () => calls.steered.push('steer'))}
+      steer={{ ...action('steer', () => calls.steered.push('steer')), turn: 'turn' }}
       queue={null}
       stop={{ ...action('stop', () => calls.stopped.push('stop')), turn: 'turn' }}
       target={44}

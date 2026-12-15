@@ -209,3 +209,79 @@ for (const place of ['Chat', 'the send sheet', 'the terminal tray']) {
     })
   }
 }
+
+for (const changed of [false, true]) {
+  const target = changed ? 'does not steer the next turn' : 'steers the same turn once'
+  it('a Steer press across a poll ' + target + ' and keeps the draft', async () => {
+    vi.useFakeTimers()
+    const { port, controls } = fakeHost()
+    const { records } = controls
+    controls.reachAsPairedDevice()
+    const instance = records.sessionAgents(SESSION).instances.instances[0].application_instance_id
+    const first = records.agentOf(SESSION).binding
+    expect(first.turn_id).not.toBeNull()
+    const revision = first.binding_revision
+    const text = 'Use the other file'
+    controls.drafts.save({
+      id: null, expectedRevision: null, sessionId: SESSION, state: 'open', text, attachments: [],
+      applicationInstanceId: instance, agentBindingRevision: revision
+    })
+    const steer = vi.spyOn(port, 'composerSteer')
+    render(<AppProvider port={port}><Session /></AppProvider>)
+    await advance(0)
+    const [draft] = controls.drafts.all()
+    const field = screen.getByLabelText('Message this session')
+    expect(field).toHaveValue(text)
+    fireEvent.click(screen.getByRole('button', { name: 'More ways to send' }))
+    const button = screen.getByRole('button', { name: 'Steer' })
+    expect(button).toBeEnabled()
+    await advance(AGENT_READ_CADENCE_MS - 40)
+    const snapshots = controls.hold('agentSnapshot')
+    const finger = { pointerId: 1, isPrimary: true, pointerType: 'touch', button: 0, clientX: 0, clientY: 0 }
+    fireEvent.pointerDown(button, finger)
+    if (changed) {
+      records.endTurn(SESSION)
+      records.startTurn(SESSION)
+    }
+    const current = records.agentOf(SESSION).binding
+    expect(current.binding_revision).toBe(revision)
+    expect(current.turn_id).not.toBeNull()
+    expect(current.turn_id !== first.turn_id).toBe(changed)
+    await advance(80)
+    expect(snapshots.count).toBe(1)
+    await act(async () => { snapshots.release() })
+    expect(screen.getByRole('button', { name: 'Steer' })).toBeEnabled()
+    expectNoActions(controls)
+    fireEvent.pointerUp(button, finger)
+    if (button.isConnected) fireEvent.click(button, { detail: 1 })
+    await advance(0)
+    expect(field).toBeInTheDocument()
+    expect(field).toHaveValue(text)
+    expect(controls.drafts.all()).toMatchObject([{
+      id: draft.id, text, applicationInstanceId: instance, agentBindingRevision: revision
+    }])
+    expect(controls.interrupts).toBe(0)
+    expect(controls.submissions).toBe(0)
+    expect(controls.launches).toEqual([])
+    expect(controls.terminalViews).toEqual([])
+    const turns = steer.mock.calls.map(([params]) => params.turn_id)
+    expect(turns, 'Steer targets after the poll').toEqual(changed ? [] : [first.turn_id])
+    if (changed) {
+      expectNoActions(controls)
+      const fresh = screen.getByRole('button', { name: 'Steer' })
+      fireEvent.pointerDown(fresh, finger)
+      fireEvent.pointerUp(fresh, finger)
+      await advance(0)
+    }
+    expect(steer).toHaveBeenCalledTimes(1)
+    const [params, opening] = steer.mock.calls[0]
+    expect(params).toMatchObject({
+      text, turn_id: current.turn_id,
+      target: { binding_revision: revision, subject: { application_instance_id: instance, session_id: SESSION } }
+    })
+    expect(opening).toBe(controls.standings.opens[0].opening)
+    expect(field).toBeInTheDocument()
+    expect(field).toHaveValue(text)
+    expect(controls.drafts.all()).toMatchObject([{ id: draft.id, text }])
+  })
+}
