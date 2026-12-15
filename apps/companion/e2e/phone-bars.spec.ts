@@ -5,7 +5,7 @@
  * and no sideways scroll. Each case keeps a picture of the largest text.
  */
 
-import { expect, test } from './page-errors'
+import { expect, test, type Locator } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { LARGEST, SCREENS, TARGET, TEXTS, raiseRequests, withSystemTextScale } from './phone-sizes'
@@ -113,3 +113,38 @@ for (const surface of ['ios', 'android'] as const) {
     }
   }
 }
+
+test('the bars and session list respect the physical safe edges in RTL', async ({ page, browserName }) => {
+  const surface = browserName === 'webkit' ? 'ios' : 'android'
+  const insets = { left: 44, right: 4 }
+  await page.setViewportSize({ width: 320, height: 568 })
+  const open = async (query: string) => {
+    await page.goto(`/harness.html?surface=${surface}&${query}`)
+    await page.evaluate(({ left, right }) => {
+      const root = document.documentElement
+      root.dir = 'rtl'
+      root.style.setProperty('--safe-left', `${left}px`)
+      root.style.setProperty('--safe-right', `${right}px`)
+    }, insets)
+  }
+
+  const check = async (part: string, left: Locator, right = left) => {
+    await expect(left).toBeVisible()
+    await expect(right).toBeVisible()
+    const leftGap = (await left.evaluate((el) => el.getBoundingClientRect().left)) - insets.left
+    const rightGap = (await right.evaluate((el) => innerWidth - el.getBoundingClientRect().right)) - insets.right
+    expect.soft(Math.min(leftGap, rightGap), `${part} clears both insets`).toBeGreaterThanOrEqual(-0.5)
+    expect.soft(leftGap, `${part} keeps equal gaps inside the safe area`).toBeCloseTo(rightGap, 0)
+  }
+
+  await open('tab=sessions')
+  const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
+  await check('tab bar', tabs.last(), tabs.first())
+  await check('session row', page.locator('button.pl-row[data-session]').first())
+  await open('session=8a7b6c50-22bb-4c3d-8e4f-000000000101')
+  await check(
+    'session bar',
+    page.getByRole('button', { name: 'Settings', exact: true }),
+    page.getByRole('button', { name: /^Back to sessions/ })
+  )
+})

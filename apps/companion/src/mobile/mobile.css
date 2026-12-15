@@ -188,7 +188,8 @@
   --bar-spare: calc(100% - var(--safe-left) - var(--safe-right) - 5 * var(--target) - 12px);
   column-gap: clamp(0px, var(--bar-spare) / 2, var(--gap-2));
   --bar-side: clamp(0px, var(--bar-spare) / 2 - var(--gap-2), var(--gap-4));
-  padding-inline: calc(var(--safe-left) + var(--bar-side)) calc(var(--safe-right) + var(--bar-side));
+  padding-left: calc(var(--safe-left) + var(--bar-side));
+  padding-right: calc(var(--safe-right) + var(--bar-side));
   --sb-state-size: min(calc(var(--chrome-unit) * 0.75), 14px);
 }
 
@@ -324,7 +325,8 @@
   z-index: 3;
   overflow-y: auto;
   overscroll-behavior-y: contain;
-  padding-inline: calc(var(--safe-left) + var(--gap-4)) calc(var(--safe-right) + var(--gap-4));
+  padding-left: calc(var(--safe-left) + var(--gap-4));
+  padding-right: calc(var(--safe-right) + var(--gap-4));
   /* While a passing message stands, the list ends above it: the page takes the message's own measured
      height (`--toast-room`, which the message publishes) as room at its end, so that the last card
      can be brought whole into view above it. The room comes with the message's own motion and goes
@@ -391,7 +393,8 @@
   grid-auto-columns: minmax(0, 1fr);
   border-block-start: 1px solid var(--line);
   padding-block-end: max(calc(var(--safe-bottom) - var(--tabbar-sink)), 0px);
-  padding-inline: calc(var(--safe-left)) calc(var(--safe-right));
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
 }
 
 @media (max-width: 20rem) {
@@ -2276,7 +2279,8 @@
 
 @media (min-width: 40rem) {
   .m-main {
-    padding-inline: calc(var(--safe-left) + var(--gap-5)) calc(var(--safe-right) + var(--gap-5));
+    padding-left: calc(var(--safe-left) + var(--gap-5));
+    padding-right: calc(var(--safe-right) + var(--gap-5));
   }
 
   .m-list {
