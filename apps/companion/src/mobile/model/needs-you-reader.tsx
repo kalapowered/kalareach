@@ -49,6 +49,7 @@ import {
 import { applicationName } from '../../model/describe'
 import { useConfirmations } from '../../pairing/Confirmations'
 import type { WorkingSession } from '../needs-you/cards'
+import { sessionStatus } from '../places/model'
 import { useFresh } from '../places/reach'
 import { ask } from './call'
 import { useWaitingInvitationKeys, useWaitingInvitations } from './held'
@@ -269,8 +270,8 @@ function useRead(): NeedsYouRead {
           }
           const busy: WorkingSession[] = []
           for (const session of answer.value.sessions) {
-            // "Working" is told only where the host's own summary says an agent is busy.
-            if (session.application_state === 'agent_busy' && session.state !== 'closed') {
+            // A closing session can still carry its last busy state.
+            if (sessionStatus(session).kind === 'working') {
               busy.push({
                 id: session.session_id,
                 number: session.display_number,

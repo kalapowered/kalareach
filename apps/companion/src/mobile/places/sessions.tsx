@@ -542,6 +542,10 @@ export function MobileSessions({
           {(row, track, described) => {
             const application = fresh && !failure?.refused ? row.application : null
             const meta = listedRows === null ? '' : [application, row.meta].filter(Boolean).join(' · ')
+            const number = `Session ${row.number}`
+            const fallback = row.directory ?? number
+            const titleIsNumber = shownTitle(fallback, described) === number
+            const sessionNumber = <span data-testid="session-number">{number}</span>
             const label = sourceLabel(described)
             const activity = activityLine(described)
             const overtaken = freshnessNote(described)
@@ -578,7 +582,7 @@ export function MobileSessions({
                   <span className="pl-body">
                     <span className="pl-line">
                       <span className="pl-title" data-testid="description-title">
-                        <ShownTitle directoryName={row.directory ?? `Session ${row.number}`} described={described} />
+                        {titleIsNumber ? sessionNumber : <ShownTitle directoryName={fallback} described={described} />}
                         {label ? (
                           <span className="pl-label" data-testid="description-source">
                             {' '}
@@ -589,7 +593,7 @@ export function MobileSessions({
                       {fresh ? <StatusPill status={row.status} /> : null}
                     </span>
                     <span className="pl-second" data-testid="session-second-line">
-                      <span data-testid="session-number">{`Session ${row.number}`}</span> ·{' '}
+                      {titleIsNumber ? null : <>{sessionNumber} · </>}
                       <TechnicalWord text={row.cwd} />
                     </span>
                     {activity ? (

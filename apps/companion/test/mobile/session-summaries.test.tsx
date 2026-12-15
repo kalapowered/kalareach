@@ -71,6 +71,68 @@ function rowOn(computer: HostRow, id: string) {
   return row
 }
 
+it('drops a closing session from Working when the filter returns to Needs you', async () => {
+  const { port, controls } = fakeHost()
+  controls.reachAsPairedDevice()
+  const first = controls.addWorkingSession()
+  let closing = false
+  const host: HostPort = {
+    ...port,
+    sessionNumbers: async () => {
+      const answer = await port.sessionNumbers()
+      // The worker retains the last foreground state until the session closes.
+      const sessions = answer.value.sessions.map((session) =>
+        closing && session.session_id === first ? { ...session, state: 'closing' as const } : session
+      )
+      return { ...answer, value: { sessions } }
+    }
+  }
+  render(
+    <AppProvider port={host}>
+      <MobileApp surface="ios" storage={null} />
+    </AppProvider>
+  )
+  const before = within(await screen.findByTestId('needs-you-working'))
+  const original = before.getByRole('button', { name: /^Session 4\s*Claude Code\s*Working$/ })
+  expect(original).toHaveAttribute('data-session', first)
+  const filters = within(screen.getByRole('group', { name: 'Filter the inbox' }))
+  fireEvent.click(filters.getByRole('button', { name: 'All' }))
+  expect(screen.queryByTestId('needs-you-working')).toBeNull()
+  closing = true
+  const next = controls.addWorkingSession()
+  fireEvent(document, new Event('visibilitychange'))
+  fireEvent.click(filters.getByRole('button', { name: /^Needs you/ }))
+  const after = within(await screen.findByTestId('needs-you-working'))
+  const current = await after.findByRole('button', { name: /^Session 5\s*Claude Code\s*Working$/ })
+  expect(current).toHaveAttribute('data-session', next)
+  const ids = after.getAllByRole('button').map((row) => row.getAttribute('data-session'))
+  expect(ids, 'closing session in Working').not.toContain(first)
+})
+
+it('shows the number once when the new title matches it on return to Sessions', async () => {
+  const { controls, job } = await phone()
+  tab('Sessions')
+  await screen.findByText('Checks the archive')
+  const row = rowOn(studio, job)
+  expect(within(row).getByTestId('session-second-line')).toHaveTextContent('Session 4 · /Users/rs/work/project-1')
+  fireEvent.click(row)
+  const back = await screen.findByRole('button', { name: /^Back to sessions/ })
+  controls.setForeground(job, null)
+  controls.describe(job, { title: 'Session 4', activity_text: 'Checked the installer' })
+  fireEvent.click(back)
+
+  const activity = await screen.findByText('Checked the installer')
+  const returned = rowOn(studio, job)
+  expect(returned).toContainElement(activity)
+  expect(within(returned).getByTestId('description-title')).toHaveTextContent(/^Session 4 Generated$/)
+  expect(within(returned).queryByTestId('status-pill')).toBeNull()
+  expect(returned).toHaveTextContent('Terminal')
+  expect(returned).not.toHaveTextContent('Checks the archive')
+  const second = within(returned).getByTestId('session-second-line')
+  expect(second.textContent, 'repeated session number').toBe('/Users/rs/work/project-1')
+  expect(returned).not.toHaveAccessibleName(/Session 4(?!\d).*Session 4(?!\d)/)
+})
+
 it('keeps the laptop summary when the previous tab visits return a list and a description late', async () => {
   const { controls, job, shell } = await phone()
   const words = controls.hold('sessionDescribe')
