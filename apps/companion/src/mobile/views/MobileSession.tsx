@@ -936,6 +936,7 @@ export function MobileSession({
     const root = document.documentElement
     // The keyboard's height the composer's extra lift was worked out for.
     let liftedFor = 0
+    let lastLineHeight = 0
     let wasOpen = false
     // Whether the last measure found a keyboard over the session.
     let wasUp = false
@@ -972,6 +973,12 @@ export function MobileSession({
       const room = parseFloat(getComputedStyle(element).getPropertyValue('--composer-low-room'))
       const field = element.querySelector<HTMLElement>('.m-composer textarea:not([data-program-keyboard])')
       const line = field === null ? 0 : parseFloat(getComputedStyle(field).lineHeight)
+      // A text-size change can leave both the frame and the count button the same width.
+      // The line height comes from the type alone, so refitting cannot change it.
+      if (line > 0 && line !== lastLineHeight) {
+        lastLineHeight = line
+        refit.current?.()
+      }
       // What shows of the session is what lies above the keyboard, and no more than the session is. The part of the
       // session that the page has scrolled up under the top bar is not shown: the box's top is taken no higher than the
       // top of the area that scrolls it.
