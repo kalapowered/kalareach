@@ -8,7 +8,7 @@ export interface Versions {
 
 /** Both lists are in byte order. One shared return identifies the same line even when
  * the oldest and newest pages both change. Store no text or references to past pages. */
-export function matchVersions(choice: Versions, runs: readonly OutputRepaint[] | null): Versions {
+export function matchVersions(choice: Versions, runs: Versions['expanded'] | null): Versions {
   const prior = choice.expanded
   if (prior.length === 0 || runs === null) return choice
   let index = 0

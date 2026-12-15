@@ -8,15 +8,17 @@
  */
 
 import type { ReactNode } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
+import { AGENT_READ_CADENCE_MS } from '../../src/app/agent'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort, SessionStanding } from '../../src/host/port'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
+import { OUTPUT_PAGE_BYTES, OUTPUT_WINDOW_BYTES } from '../../src/model/output'
 
 const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SHARE = '5d0e2a40-77aa-4b2c-9d3e-000000000901'
@@ -33,11 +35,14 @@ const OPEN_UNDER_SHARE: SessionStanding = {
 }
 
 /** The session view on its own, as the phone's shell renders it, under `grantId` when it names one. */
-function OnSession({ grantId = null }: { readonly grantId?: string | null }): ReactNode {
+function OnSession({ grantId = null, sessionId = SESSION_MAIN }: {
+  readonly grantId?: string | null
+  readonly sessionId?: string
+}): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
-      sessionId={SESSION_MAIN}
+      sessionId={sessionId}
       grantId={grantId}
       surface="ios"
       lifecycle={lifecycle}
@@ -267,13 +272,143 @@ describe("the phone's output is the grant the screen opened the session under (K
 
 const erase = '\r\u001b[K'
 const clock = ['10:00:00', '10:00:30', '10:01:00', '10:01:30']
+const reset = '\r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J'
 
 describe('phone output versions', () => {
+  it('leaves a Zsh clock unread in Chat and counts only retained redraws around a command on return', async () => {
+    const { port, controls } = fakeHost()
+    const id = controls.addShellSession()
+    const ends: number[] = []
+    const host: HostPort = {
+      ...port,
+      historyPage: async (params, opening) => {
+        if (ends.length >= 20) throw new Error('Unexpected history read beyond the fixture')
+        const answer = await port.historyPage(params, opening)
+        ends.push(Number(answer.next_cursor))
+        return answer
+      }
+    }
+    const advance = async (ms: number) => {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    }
+    const show = async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }))
+      await advance(0)
+      fireEvent.click(screen.getByRole('button', { name: 'More keys and options' }))
+      fireEvent.click(screen.getByTestId('tray-output'))
+      await advance(0)
+    }
+    const old = 'previous output\r\n'
+    controls.records.appendOutput(id, old)
+    vi.useFakeTimers()
+    const view = render(<AppProvider port={host}><OnSession sessionId={id} /></AppProvider>)
+    try {
+      await advance(0)
+      await show()
+      expect(held()).toEqual(['0'])
+      fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
+      expect(screen.queryByTestId('retained-output')).toBeNull()
+      const reads = ends.length
+
+      // One ASCII frame every 30 seconds. The command at midnight also occupies one 64-byte slot.
+      const prompts = Array.from({ length: 11 * 1024 }, (_, tick) =>
+        'user@studio ~/work/kalareach % ' + new Date(tick * 30_000).toISOString().slice(11, 19) + ' > ')
+      const frames = prompts.map((prompt) => reset + prompt + '\u001b[K')
+      const split = 2 * 24 * 120
+      frames.splice(split, 0, 'cat build.log\u001b[?2004l\r\r\nbuild completed successfully\r\n00:00:00\r\n')
+      expect(frames.every((frame) => frame.length === 64)).toBe(true)
+      controls.records.appendOutput(id, frames.join(''))
+      await advance(30_000)
+      expect(screen.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+      expect(ends).toHaveLength(reads)
+
+      await show()
+      const output = screen.getByTestId('output-scroll').querySelector('.output-text')
+      if (!output) throw new Error('Missing retained output')
+      const result = 'cat build.log\nbuild completed successfully\n00:00:00\n\n'
+      const starts = new Set<number>()
+      const end = Number(controls.records.outputEnd(id))
+      // The host can answer short at its memory boundary. Check each full window independently.
+      for (let read = 0; read < 14; read++) {
+        expect(ends.length - reads).toBe(read + 1)
+        const through = ends[ends.length - 1]
+        const added = through - ends[ends.length - 2]
+        expect(added).toBeGreaterThan(0)
+        expect(added).toBeLessThanOrEqual(OUTPUT_PAGE_BYTES)
+        if (through - old.length >= OUTPUT_WINDOW_BYTES) {
+          const pages = held().map(Number)
+          const from = pages[0]
+          expect(pages).toEqual(ends.slice(-pages.length - 1, -1))
+          expect(through - from).toBeLessThanOrEqual(OUTPUT_WINDOW_BYTES)
+          expect(through - from).toBeGreaterThan(OUTPUT_WINDOW_BYTES - OUTPUT_PAGE_BYTES)
+          const first = (from - old.length) / 64
+          const last = (through - old.length) / 64 - 2 // The command takes one slot.
+          starts.add(first)
+          // One page span and one text span per page, plus two disclosure buttons and their fragments.
+          expect(output.querySelectorAll('*').length).toBeLessThanOrEqual(2 * pages.length + 8)
+          const buttons = Array.from(output.querySelectorAll('button'), (button) => button.getAttribute('aria-label'))
+          expect(buttons).toEqual([
+            'Show ' + (split - first - 1) + ' earlier versions',
+            'Show ' + (last - split) + ' earlier versions'
+          ])
+          const shown = Array.from(output.querySelectorAll('[data-after]'), (part) => part.textContent).join('')
+          expect(shown.length).toBe(2 * prompts[0].length + result.length)
+          expect(shown).toBe(prompts[split - 1] + result + prompts[last])
+          if (through === end) {
+            expect(starts.size).toBeGreaterThanOrEqual(4)
+            fireEvent.click(screen.getByRole('button', { name: 'All versions' }))
+            const all = prompts.slice(first, split).join('\n') + result + prompts.slice(split).join('\n')
+            expect(output.textContent === all, 'every retained prompt and command in order').toBe(true)
+            return
+          }
+        }
+        await advance(AGENT_READ_CADENCE_MS)
+      }
+      throw new Error('The reader did not reach the end in 14 reads')
+    } finally {
+      view.unmount()
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not carry an unfinished disclosure to another session with the same return offsets', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    const first = controls.addShellSession()
+    const second = controls.addShellSession()
+    expect(first).not.toBe(second)
+    const later = clock.map((time) => time.replace(/^10/, '11'))
+    controls.records.appendOutput(first, clock.join(erase))
+    controls.records.appendOutput(second, later.join(erase))
+    const end = controls.records.outputEnd(first)
+    expect(controls.records.outputEnd(second)).toBe(end)
+    const session = (id: string) => <AppProvider port={port}><OnSession sessionId={id} /></AppProvider>
+    const view = render(session(first))
+    await openOutput(person)
+    await person.click(await screen.findByRole('button', { name: 'Show 3 earlier versions' }))
+    expect(screen.getByRole('button', { name: 'Hide 3 earlier versions' })).toHaveAttribute('aria-expanded', 'true')
+    const key = () => document.querySelector('[data-version]')?.getAttribute('data-version')
+    const original = key()
+    expect(original).toBeTruthy()
+    controls.records.appendOutput(first, '\r\u001b[')
+    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => { expect(held().at(-1)).toBe(String(end)) }, { timeout: 5000 })
+    const text = () => screen.getByTestId('output-scroll').querySelector('.output-text')?.textContent
+    expect(text()).toBe(clock.join('\n'))
+
+    view.rerender(session(second))
+    expect(await screen.findByRole('button', { name: 'Show 3 earlier versions' })).toHaveAttribute('aria-expanded', 'false')
+    expect(key()).toBe(original)
+    expect(text()).toContain(later[3])
+    expect(text()).not.toContain(later[0])
+    await person.click(screen.getByRole('button', { name: 'All versions' }))
+    expect(text()).toBe(later.join('\n'))
+  })
+
   it('drops a revealed Zsh frame when a new grant starts within the next reset', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()
     const records = controls.records
-    const reset = '\r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J'
     records.appendOutput(SESSION_MAIN, reset + 'private\u001b[K\r')
     const boundary = records.outputEnd(SESSION_MAIN)
     records.appendOutput(SESSION_MAIN, reset.slice(1) + 'fragment\u001b[K' +

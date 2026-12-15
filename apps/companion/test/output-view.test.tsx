@@ -854,6 +854,98 @@ describe('the view reading older pages by itself while its text does not fill it
     expect(held()).toHaveLength(9)
   })
 
+  it('keeps a revealed clock when wake splits the next line erase between reads', async () => {
+    const { port, controls } = scripted()
+    const records = controls.records
+    const phone = outputVersions('build')
+    const times = ['10:00:01', '10:00:02', '10:00:03']
+    const prompts = times.map((time) => 'work % ' + time)
+    const printed = ['work % cat build.log', ...times, 'build complete'].join('\r\n') + '\r\n'
+    records.appendOutput(SESSION_BUILD, printed + prompts.join(REPAINT))
+    render(
+      <AppProvider port={port}>
+        <RetainedOutput sessionId={SESSION_BUILD} phone={phone} cadenceMs={600_000} />
+      </AppProvider>
+    )
+    const show = await screen.findByRole('button', { name: 'Show 2 earlier versions' })
+    const output = screen.getByTestId('output-scroll').querySelector('.output-text')
+    const shown = () => Array.from(output?.querySelectorAll('[data-after]') ?? [], (node) => node.textContent).join('')
+    const prefix = printed.replaceAll('\r\n', '\n')
+    expect(shown()).toBe(prefix + prompts[2])
+    fireEvent.click(show)
+    expect(shown()).toBe(prefix + prompts.join('\n'))
+    const wake = async (part: string) => {
+      const cursor = String(records.outputEnd(SESSION_BUILD))
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      try {
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        records.appendOutput(SESSION_BUILD, part)
+        visibility.mockReturnValue('visible')
+        act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        await waitFor(() => { expect(held().at(-1)).toBe(cursor) })
+      } finally {
+        visibility.mockRestore()
+      }
+    }
+
+    // An unfinished escape leaves every version visible, with no disclosure until it completes.
+    await wake('\r\u001b[')
+    expect(output?.textContent).toBe(prefix + prompts.join('\n'))
+    const next = 'work % 10:00:04'
+    await wake('K' + next)
+    const disclosure = screen.getByRole('button', { name: /3 earlier versions/ })
+    expect(disclosure.getAttribute('aria-expanded'), 'the clock stays revealed across a split erase').toBe('true')
+    const revealed = prefix + [...prompts, next].join('\n')
+    expect(shown()).toBe(revealed)
+
+    // A title change and real command output separate the next group from the one the reader opened.
+    await wake('\r\n\u001b]0;finished\u0007' + printed + ['1s', '2s', '3s'].join(REPAINT))
+    expect(screen.getByRole('button', { name: 'Show 2 earlier versions' })).toHaveAttribute('aria-expanded', 'false')
+    expect(shown()).toBe(revealed + '\n' + prefix + '3s')
+    fireEvent.click(screen.getByRole('button', { name: 'All versions' }))
+    expect(output?.textContent).toBe(revealed + '\n' + prefix + '1s\n2s\n3s')
+  })
+
+  it.each(['newline', 'page eviction'])('forgets the unfinished clock at %s before another group arrives', async (end) => {
+    const { port, controls } = scripted()
+    const phone = outputVersions('build')
+    const clock = ['10:00:00', '10:00:01', '10:00:02'].join(REPAINT)
+    const first = ['1s', '2s', '3s', '4s'].join(REPAINT) + '\n' + clock
+    const partial = '\r\u001b['
+    const drop = end === 'page eviction'
+    // The last byte of the erase alone pushes the first page out of the smaller window.
+    const bound = drop ? first.length + partial.length : 2 * first.length
+    controls.records.appendOutput(SESSION_BUILD, first)
+    render(
+      <AppProvider port={port}>
+        <RetainedOutput sessionId={SESSION_BUILD} phone={phone} pageBytes={first.length} windowBytes={bound} cadenceMs={600_000} />
+      </AppProvider>
+    )
+    const append = async (text: string) => {
+      const from = String(controls.records.outputEnd(SESSION_BUILD))
+      controls.records.appendOutput(SESSION_BUILD, text)
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      await waitFor(() => { expect(held().at(-1)).toBe(from) })
+    }
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 3 earlier versions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show 2 earlier versions' }))
+    const both = phone.read().expanded
+    expect(both).toHaveLength(2)
+    await append(partial)
+    expect(phone.read().expanded).toEqual(both)
+    expect(screen.getByRole('button', { name: 'Hide 3 earlier versions' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.queryByRole('button', { name: /2 earlier versions/ })).toBeNull()
+
+    await append(drop ? 'K' : 'K\n')
+    expect(held()[0]).toBe(drop ? String(first.length) : '0')
+    const kept = drop ? [] : [both[0]]
+    expect(phone.read().expanded).toEqual(kept)
+    await append(clock)
+    expect(phone.read().expanded).toEqual(kept)
+    expect(screen.getByRole('button', { name: 'Show 2 earlier versions' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryAllByRole('button', { name: 'Hide 3 earlier versions' })).toHaveLength(drop ? 0 : 1)
+  })
+
   it('keeps an expanded line as older and newer pages replace both of its ends', async () => {
     laidOut(600)
     const { port, controls } = scripted()

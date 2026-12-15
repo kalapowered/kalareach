@@ -224,7 +224,17 @@ export function RetainedOutput({
   const mobile = phone !== undefined
   const runs = useMemo(() => mobile ? compactRuns(output.pages, begins) : [], [mobile, output.pages, begins])
   const [savedChoice, setChoice] = useState<Versions>(() => phone?.read() ?? { all: true, expanded: [] })
-  const choice = useMemo(() => matchVersions(savedChoice, runs), [savedChoice, runs])
+  const choice = useMemo(() => {
+    const lastOpen = savedChoice.expanded.at(-1)
+    const newest = runs?.at(-1)
+    // A read can stop inside the next erase. Remember the unfinished line's return
+    // range for the next read. Only complete groups get a disclosure button.
+    if (runs && lastOpen && (!newest || BigInt(newest.lastKey) < BigInt(lastOpen.key)) &&
+        onLastLine(output.pages, BigInt(lastOpen.lastKey))) {
+      return matchVersions(savedChoice, [...runs, lastOpen])
+    }
+    return matchVersions(savedChoice, runs)
+  }, [savedChoice, runs, output.pages])
   if (choice !== savedChoice) setChoice(choice)
   useLayoutEffect(() => { phone?.save(choice) }, [phone, choice])
   const expanded = useMemo(() => new Set(choice.expanded.map(({ key }) => key)), [choice.expanded])
@@ -991,6 +1001,19 @@ function reachedStart(window: OutputWindow): boolean {
   if (first === undefined) return true
   if (BigInt(first.from) === 0n) return true
   return window.gap !== null && BigInt(first.from) <= BigInt(window.gap.to_cursor)
+}
+
+/** The return must still be in the window, with no line feed after it. */
+function onLastLine(pages: readonly OutputPage[], cursor: bigint): boolean {
+  for (let i = pages.length - 1; i >= 0; i -= 1) {
+    const page = pages[i]
+    if (cursor >= BigInt(page.next)) return false
+    const from = BigInt(page.from)
+    const newline = page.bytes.lastIndexOf(10)
+    if (newline >= 0 && from + BigInt(newline) > cursor) return false
+    if (cursor >= from) return true
+  }
+  return false
 }
 
 /**
