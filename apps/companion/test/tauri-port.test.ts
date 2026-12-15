@@ -22,6 +22,7 @@ import {
   RECOVERY_EVENT,
   SETTINGS_EVENT,
   STANDING_EVENT,
+  receivedFailure,
   tauriPort
 } from '../src/host/tauri'
 
@@ -1416,6 +1417,103 @@ describe('the desktop port and a refusal in the connection state', () => {
       refusal: { line: expect.stringContaining('Pair this device with the host again.') as unknown }
     })
     expect(c?.contact).toEqual({ state: 'out_of_contact', since_ms: 5, escalates_at_ms: 9 })
+  })
+})
+
+// A host that answered and whose answer this build could not read is a state of its own: `unread`,
+// with the fit beside it only where native code says the two releases explain it. The page takes
+// `older` and `newer` and reads any other word as no fit, as it reads a slow-try mark it does not know.
+describe('the desktop port and an unread contact in the connection state', () => {
+  const unread = (version_fit?: unknown) =>
+    version_fit === undefined ? { state: 'unread' } : { state: 'unread', version_fit }
+
+  it('takes the three wire forms of an unread host in use in, from a read, a change, a choice and a replay', async () => {
+    const forms: readonly [unknown, unknown][] = [
+      [unread(), { state: 'unread' }],
+      [unread('older'), { state: 'unread', version_fit: 'older' }],
+      [unread('newer'), { state: 'unread', version_fit: 'newer' }]
+    ]
+    for (const [sent, kept] of forms) {
+      // Each form meets a port that has taken in nothing yet, so no revision is one it has seen.
+      const port = tauriPort()
+      const said = published('env-a', 2, { contact: sent })
+      shell.answers.set('connection_state', said)
+      expect((await port.connectionState()).contact).toEqual(kept)
+      shell.answers.set('hosts_use', said)
+      expect((await port.hostsUse('x')).contact).toEqual(kept)
+      shell.answers.set('connection_since', { revision: 2, resync: false, states: [said] })
+      expect((await port.connectionSince(1)).states[0]?.contact).toEqual(kept)
+      const told: { contact: unknown }[] = []
+      port.watchConnection(
+        (each) => {
+          told.push(each)
+        },
+        () => undefined
+      )
+      await settle()
+      shell.handlers.get(CONNECTION_EVENT)?.({ payload: said })
+      expect(told[0]?.contact).toEqual(kept)
+    }
+  })
+
+  it('takes the three wire forms of an unread other host in', async () => {
+    const said = published('env-a', 2, {
+      others: [
+        { reference: 'b', name: 'B', contact: unread(), inbox_epoch: 3 },
+        { reference: 'c', name: 'C', contact: unread('older'), inbox_epoch: 3 },
+        { reference: 'd', name: 'D', contact: unread('newer'), inbox_epoch: 3 }
+      ]
+    })
+    shell.answers.set('connection_state', said)
+    const contacts = (await tauriPort().connectionState()).others.map((each) => each.contact)
+    expect(contacts).toEqual([
+      { state: 'unread' },
+      { state: 'unread', version_fit: 'older' },
+      { state: 'unread', version_fit: 'newer' }
+    ])
+  })
+
+  it('reads a fit that is another word as no fit, and keeps the host unread', async () => {
+    for (const word of ['same', 'unknown', 'Older', '', 'future', 1, true, null, {}]) {
+      shell.answers.set('connection_state', published('env-a', 2, { contact: unread(word) }))
+      const contact = (await tauriPort().connectionState()).contact
+      expect(contact, JSON.stringify(word)).toEqual({ state: 'unread' })
+      expect(Object.hasOwn(contact, 'version_fit'), JSON.stringify(word)).toBe(false)
+    }
+  })
+
+  it('takes the fit of the last failed try in as the state’s own, and any other word as none', async () => {
+    shell.answers.set('connection_state', published('env-a', 2, { version_fit: 'older' }))
+    expect((await tauriPort().connectionState()).version_fit).toBe('older')
+    shell.answers.set('connection_state', published('env-a', 2, { version_fit: 'newer' }))
+    expect((await tauriPort().connectionState()).version_fit).toBe('newer')
+    for (const word of ['same', 'unknown', '', 'Newer', 3, null]) {
+      shell.answers.set('connection_state', published('env-a', 2, { version_fit: word }))
+      const state = await tauriPort().connectionState()
+      expect(Object.hasOwn(state, 'version_fit'), String(word)).toBe(false)
+    }
+    shell.answers.set('connection_state', published('env-a', 2))
+    expect(Object.hasOwn(await tauriPort().connectionState(), 'version_fit')).toBe(false)
+  })
+
+  it('leaves the generic advice to update out of a failure that carries a fit, and keeps it otherwise', async () => {
+    const failure = (version_fit?: string) => ({
+      code: 'INVALID_ARGUMENT',
+      message: 'INVALID_ARGUMENT: the host said so',
+      user_action: 'update',
+      retry: 'no_retry' as const,
+      ...(version_fit === undefined ? {} : { version_fit })
+    })
+    expect(receivedFailure(failure('older')).line).toBe('the host said so')
+    expect(receivedFailure(failure()).line).toBe(
+      'the host said so. Update this app or the host: their versions do not agree.'
+    )
+    expect(receivedFailure(failure('newer')).versionFit).toBe('newer')
+    for (const word of ['same', 'unknown', 'other']) {
+      const kept = receivedFailure(failure(word))
+      expect(kept.line, word).toContain('their versions do not agree')
+      expect(kept.versionFit, word).toBeUndefined()
+    }
   })
 })
 

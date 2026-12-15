@@ -142,6 +142,7 @@ import type {
   VoiceScope,
   VoiceScopeAction,
   VoiceStartRequest,
+  VersionFit,
   Written
 } from './port'
 import { createConnectionFeed } from './connection-feed'
@@ -192,6 +193,14 @@ export const FAKE_NOW_MS = 1_763_000_000_000
 const UNREACHABLE = 'this host cannot be contacted right now'
 
 /**
+ * What native code says of an answer that the host gave and this application could not read: the
+ * words hold nothing of the answer. A shape that this build does not know says so; any other failure
+ * to read says only that the answer could not be read.
+ */
+const UNKNOWN_SHAPE_WORDS = "the host's answer holds something that this application does not know"
+const UNREAD_WORDS = "the host's answer could not be read"
+
+/**
  * A failure shaped the way a command's failure arrives: native code's, which this stand-in plays,
  * handed through the conversion the real commands go through.
  */
@@ -200,7 +209,8 @@ export class FakeHostError extends Error {
     readonly code: string,
     message: string,
     readonly user_action = 'nothing',
-    readonly startAgainFor?: string
+    readonly startAgainFor?: string,
+    readonly versionFit?: VersionFit
   ) {
     super(message)
     this.name = 'FakeHostError'
@@ -213,7 +223,8 @@ export class FakeHostError extends Error {
       message: this.message,
       user_action: this.user_action,
       retry: fakeRetryOf(this.code),
-      ...(this.startAgainFor === undefined ? {} : { start_again_for: this.startAgainFor })
+      ...(this.startAgainFor === undefined ? {} : { start_again_for: this.startAgainFor }),
+      ...(this.versionFit === undefined ? {} : { version_fit: this.versionFit })
     })
   }
 }
@@ -747,6 +758,32 @@ export interface FakeHostControls {
    */
   setContact(contact: HostContact | null): void
   /**
+   * Gives the result of an open of the host in use whose answer the host gave and this application
+   * could not read, whole and in one revision, as native code says it: not connected, the reason in
+   * native code's words, the contact `unread` and the fit. The fit stands in the contact and in the
+   * state alike where the two releases differ and that explains the failure (`versionFit`), and in
+   * neither otherwise. `null` ends it: the host is reached again and its contact is the
+   * connection's own. A case for an open that could not be read uses this.
+   */
+  setOpenUnread(unread: { readonly versionFit?: VersionFit } | null): void
+  /**
+   * Sets contact with the host in use as the host having answered a read in a way this application
+   * could not read, as native code says it after a read on a live connection: the connection stays
+   * live, and the state holds no fit (it rides only while no connection is held). The contact carries
+   * the fit where the two releases differ and that explains it (`versionFit`), and none otherwise. A
+   * case for a read that could not be read uses this, with the failure of that read.
+   */
+  setUnreadContact(versionFit?: VersionFit): void
+  /**
+   * Sets how the host in use's release compares with this application's in the connection's state,
+   * as native code does after a try that failed in a way the difference explains, or `null` for none.
+   * It is kept as given: native code says none while a connection is held, and a test may set it
+   * over a live one, or beside a contact that says another fit, to see that the page ignores it. A
+   * guard uses it, and so does the one case of an open that the host refused with the fit in the
+   * state; every other case uses `setOpenUnread`.
+   */
+  setVersionFit(versionFit: VersionFit | null): void
+  /**
    * Says which host a slow try is still trying to reach, as native code does a few seconds into a
    * try, or `null` when no try is slow. It is told as a revision of its own that moves nothing else,
    * and it is kept as given: native code sets it only while no connection is live, and a test may
@@ -889,8 +926,23 @@ export interface FakeHostControls {
    * the two writes of description setup, which only its own socket may make.
    */
   reachAsPairedDevice(): void
-  /** The next read of the host's sessions fails for a reason that is not a refusal. */
+  /**
+   * The next read of the host's sessions fails for a reason that is not a refusal. The next read is
+   * whichever of the page's readers asks first (the place's own list and the reader that counts
+   * sessions both ask), so a case that must fail the place's own read uses `failSessionListsWith`.
+   */
   failNextSessionList(message: string): void
+  /**
+   * From now on every read of the host's sessions fails for a reason that is not a refusal and that
+   * no fit explains, whichever reader asks. Null ends it, and the reads answer as before.
+   */
+  failSessionListsWith(message: string | null): void
+  /**
+   * From now on every read of the host's sessions fails as an answer of a shape this build cannot
+   * read, which the two versions explain: the failure carries the fit, as native code marks it. Null
+   * ends it, and the reads answer as before.
+   */
+  failSessionListsByVersion(versionFit: VersionFit | null): void
   /** The next read of what this machine can do fails for a reason that is not a refusal. */
   failNextCapabilities(message: string): void
   /**
@@ -2032,6 +2084,8 @@ export function fakeHost(
   let sessionListRefused = false
   let attentionReadEmpty = false
   let sessionListFailure: string | null = null
+  let sessionListsFailWith: string | null = null
+  let sessionListVersionFit: VersionFit | null = null
   let capabilitiesFailure: string | null = null
   let environmentListRefused = false
   /** Whether the host is one this device is paired with, not the one on its own computer. */
@@ -2039,9 +2093,13 @@ export function fakeHost(
   let organisationHost = false
   /** How many times a connection the host withdrew has been replaced. */
   let replacements = 0
+  /** The number of the installed connection: it moves at every connection installed, as native code's does. */
+  let links = 1
   const hostDrafts = scriptedHostDrafts()
   /** How contact with the host in use stands when a test said so: otherwise the connection says. */
   let statedContact: HostContact | null = null
+  /** How the release of the host in use fits this application's when a test said so; otherwise none. */
+  let statedFit: VersionFit | null = null
   /** Which host a slow try is still trying to reach when a test said so: otherwise no try is slow. */
   let statedReaching: StillReaching | null = null
   /** The revision of the newest state, and how many states are kept for a replay. */
@@ -2077,7 +2135,7 @@ export function fakeHost(
     paired: connected && pairedDevice,
     organisation: connected && pairedDevice && organisationHost,
     replaced: replacements,
-    link: 1 + replacements,
+    link: links,
     host:
       namedHost !== undefined
         ? namedHost
@@ -2093,6 +2151,7 @@ export function fakeHost(
             since_ms: lostAt ?? 0,
             escalates_at_ms: (lostAt ?? 0) + ESCALATION_MS
           }),
+    ...(statedFit === null ? {} : { version_fit: statedFit }),
     inbox_epoch: namedEpoch ?? (pairedDevice ? 1 : 0),
     others: namedHost === undefined ? otherHosts : otherHosts.filter((each) => listedAsOther(each.reference))
   })
@@ -2390,6 +2449,19 @@ export function fakeHost(
       const words = sessionListFailure
       sessionListFailure = null
       refuse('UPSTREAM_UNAVAILABLE', words)
+    }
+    if (sessionListsFailWith !== null) refuse('UPSTREAM_UNAVAILABLE', sessionListsFailWith)
+    if (sessionListVersionFit !== null) {
+      // An answer of a shape this build cannot read: native code's own words for it, the library's
+      // own code and action, and the fit that native code attaches where the two versions explain it.
+      // eslint-disable-next-line @typescript-eslint/only-throw-error -- see `refuse`
+      throw new FakeHostError(
+        'INVALID_ARGUMENT',
+        UNKNOWN_SHAPE_WORDS,
+        'update',
+        undefined,
+        sessionListVersionFit
+      ).toPayload()
     }
     if (sessionListRefused) {
       refuse('PERMISSION_DENIED', 'This device may not list the sessions of this host.')
@@ -3768,6 +3840,7 @@ export function fakeHost(
         in_use_settled: true
       })
       connected = true
+      links += 1
       // A host the test named follows the choice, and a choice moves the epoch.
       if (namedHost !== undefined) {
         const chosen = pairing.hosts.find((host) => host.reference === reference)
@@ -4901,6 +4974,8 @@ export function fakeHost(
       for (const listener of pairingListeners) listener({ unavailable: RECORDS_UNAVAILABLE_WORDS })
     },
     setConnected(next, reason = UNREACHABLE) {
+      // A connection that comes back after a loss is a connection installed: the number moves.
+      if (next && !connected) links += 1
       connected = next
       lostBecause = reason
       lostAt = next ? null : (lostAt ?? Date.now())
@@ -4918,6 +4993,31 @@ export function fakeHost(
     },
     setContact(contact) {
       statedContact = contact
+      publishConnection()
+    },
+    setOpenUnread(unread) {
+      if (unread === null) {
+        if (!connected) links += 1
+        connected = true
+        lostBecause = UNREACHABLE
+        lostAt = null
+        statedContact = null
+        statedFit = null
+      } else {
+        const fit = unread.versionFit ?? null
+        connected = false
+        lostBecause = fit === null ? UNREAD_WORDS : UNKNOWN_SHAPE_WORDS
+        statedContact = fit === null ? { state: 'unread' } : { state: 'unread', version_fit: fit }
+        statedFit = fit
+      }
+      publishConnection()
+    },
+    setUnreadContact(versionFit) {
+      statedContact = versionFit === undefined ? { state: 'unread' } : { state: 'unread', version_fit: versionFit }
+      publishConnection()
+    },
+    setVersionFit(versionFit) {
+      statedFit = versionFit
       publishConnection()
     },
     setStillReaching(reaching) {
@@ -4938,7 +5038,9 @@ export function fakeHost(
       return shortcutPauses.size
     },
     replaceConnection() {
+      if (!connected) return
       replacements += 1
+      links += 1
       publishConnection()
     },
     setHostInUse(host) {
@@ -5105,6 +5207,12 @@ export function fakeHost(
     failNextSessionList(message) {
       sessionListFailure = message
     },
+    failSessionListsWith(message) {
+      sessionListsFailWith = message
+    },
+    failSessionListsByVersion(versionFit) {
+      sessionListVersionFit = versionFit
+    },
     failNextCapabilities(message) {
       capabilitiesFailure = message
     },
@@ -5137,6 +5245,7 @@ export function fakeHost(
       pairedDevice = false
       organisationHost = false
       connected = true
+      links += 1
       publishConnection()
     },
     changeDescriptionSetup(change) {

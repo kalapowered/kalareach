@@ -82,6 +82,7 @@ import type {
   TerminalViewState,
   VoiceCallState,
   VoiceClosure,
+  VersionFit,
   VoiceScope,
   Written
 } from './port'
@@ -128,6 +129,12 @@ export const PUSH_EVENT = 'kr://push'
 export const CONFIRMATIONS_EVENT = 'kr://confirmations'
 
 /**
+ * How the two releases fit, as native code says it: only `older` and `newer` say anything. Any other
+ * word is no fit, as a slow-try mark the page does not know is no mark.
+ */
+const toldFit = (word: unknown): VersionFit | undefined => (word === 'older' || word === 'newer' ? word : undefined)
+
+/**
  * What a person can do about a failure, in words, for each key native code names an action by.
  *
  * Section 23 has the interface translate a code into a direct action rather than show the code.
@@ -171,9 +178,16 @@ export function receivedFailure(native: {
   readonly start_again_for?: string
   readonly noPairedProof?: boolean
   readonly heldRefusal?: boolean
+  readonly version_fit?: string
 }): HostError {
   const said = failureWords(native)
-  const action = Object.hasOwn(ACTION_WORDS, native.user_action) ? ACTION_WORDS[native.user_action] : undefined
+  // A failure that a difference of versions explains has a line of its own on the place that shows
+  // it, which names the computer and the one act, so no action word stands beside it here. Only a
+  // failure that carries the update action carries a fit today, so the advice to update is the one
+  // that is left out; a failure with another action and a fit would lose that action's words too.
+  const fit = toldFit(native.version_fit)
+  const action =
+    fit === undefined && Object.hasOwn(ACTION_WORDS, native.user_action) ? ACTION_WORDS[native.user_action] : undefined
   const sentence = said.trimEnd()
   return {
     code: native.code,
@@ -182,6 +196,7 @@ export function receivedFailure(native: {
     ...(native.noPairedProof === true && native.code === 'OUTCOME_UNKNOWN' && { noPairedProof: true as const }),
     ...(native.heldRefusal === true && native.code === 'OUTCOME_UNKNOWN' && { heldRefusal: true as const }),
     ...(native.start_again_for === undefined ? {} : { startAgainFor: native.start_again_for }),
+    ...(fit === undefined ? {} : { versionFit: fit }),
     line: action === undefined ? said : `${sentence}${/[.!?…]$/.test(sentence) ? '' : '.'} ${action}`
   }
 }
@@ -192,34 +207,48 @@ type NativeFailure = Parameters<typeof receivedFailure>[0]
 /** A call's closure as native code answers with it, before its host failure is made the page's. */
 type NativeClosure = Omit<VoiceClosure, 'host_failure'> & { readonly host_failure: NativeFailure | null }
 
-/** How contact with a host stands as native code sends it: a refusal is a native failure. */
+/**
+ * How contact with a host stands as native code sends it: a refusal is a native failure, and the
+ * fit of an answer that could not be read is a word that is read before the page holds it.
+ */
 type NativeContact =
-  | Exclude<HostContact, { readonly state: 'refused' }>
+  | Exclude<HostContact, { readonly state: 'refused' | 'unread' }>
   | (Omit<Extract<HostContact, { readonly state: 'refused' }>, 'refusal'> & {
       readonly state: 'refused'
       readonly refusal: NativeFailure
     })
+  | { readonly state: 'unread'; readonly version_fit?: string }
 
 /** The connection's state as native code sends it, before each refusal in it is made the page's. */
-type NativeConnection = Omit<ConnectionState, 'contact' | 'others'> & {
+type NativeConnection = Omit<ConnectionState, 'contact' | 'others' | 'version_fit'> & {
   readonly contact: NativeContact
   readonly others: readonly (Omit<OtherHost, 'contact'> & { readonly contact: NativeContact })[]
+  readonly version_fit?: string
 }
 
 /** What native code answers a request for the states a page missed with. */
 type NativeSince = Omit<ConnectionSince, 'states'> & { readonly states: readonly NativeConnection[] }
 
-const receivedContact = (native: NativeContact): HostContact =>
-  native.state === 'refused' ? { ...native, refusal: receivedFailure(native.refusal) } : native
+function receivedContact(native: NativeContact): HostContact {
+  if (native.state === 'refused') return { ...native, refusal: receivedFailure(native.refusal) }
+  if (native.state === 'unread') {
+    const fit = toldFit(native.version_fit)
+    return fit === undefined ? { state: 'unread' } : { state: 'unread', version_fit: fit }
+  }
+  return native
+}
 
 /**
  * A connection state as the page takes it in, from a read, a change or a replay alike: a blank
- * reason is none, and the refusal of the host in use or of another host is the page's failure, with
- * the words of what the person can do about it kept.
+ * reason is none, the refusal of the host in use or of another host is the page's failure, with
+ * the words of what the person can do about it kept, and a fit that is not older or newer is none.
  */
 function receivedPublication(native: NativeConnection): ConnectionState {
+  const { version_fit: told, ...state } = native
+  const fit = toldFit(told)
   return receivedConnection({
-    ...native,
+    ...state,
+    ...(fit === undefined ? {} : { version_fit: fit }),
     contact: receivedContact(native.contact),
     others: native.others.map((other) => ({ ...other, contact: receivedContact(other.contact) }))
   })

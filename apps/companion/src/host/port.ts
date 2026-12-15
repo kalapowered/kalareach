@@ -224,7 +224,17 @@ export interface HostError {
    * confirmed yet. The refusal is final; only the check of the draft waits.
    */
   readonly heldRefusal?: true
+  /**
+   * How the computer's KalaReach compares with this application's, only where native code has data
+   * that the difference explains this failure: the computer answered in a shape this build cannot
+   * read, or it refused a method that its release does not have. A failure that has no such cause,
+   * and every failure at one version, has none. It belongs to that one computer and that one attempt.
+   */
+  readonly versionFit?: VersionFit
 }
+
+/** Which of the two sides is behind: the computer's KalaReach (`older`) or this application (`newer`). */
+export type VersionFit = 'older' | 'newer'
 
 /**
  * What a mutation is about.
@@ -303,6 +313,12 @@ export interface ConnectionState {
   /** How contact with the host in use stands. */
   readonly contact: HostContact
   /**
+   * How the computer's KalaReach compares with this application's, while no connection is held and
+   * only where the last try failed in a way that the difference explains. A held connection has
+   * none, and so has a try that failed for any other reason.
+   */
+  readonly version_fit?: VersionFit
+  /**
    * What the page shows of the host in use is valid only under this epoch. It is 0 when no host is
    * in use.
    */
@@ -319,13 +335,15 @@ export type HostLabel =
 /**
  * How contact with one host stands. `unknown` is nothing known: no attempt has ended, or the host on
  * this computer was never reached. `refused` is the host answering and refusing, in its own words,
- * and is not a loss; `out_of_contact` is the host not being reached, since when this device's clock
- * says and when the loss reaches its next level.
+ * and is not a loss; `unread` is the host answering in a way this application could not read, which
+ * is neither a loss nor a connection; `out_of_contact` is the host not being reached, since when this
+ * device's clock says and when the loss reaches its next level.
  */
 export type HostContact =
   | { readonly state: 'unknown' }
   | { readonly state: 'in_contact' }
   | { readonly state: 'refused'; readonly refusal: HostError; readonly request: RefusedRequest }
+  | { readonly state: 'unread'; readonly version_fit?: VersionFit }
   | { readonly state: 'out_of_contact'; readonly since_ms: number; readonly escalates_at_ms: number }
 
 /** A host that is not the one in use and holds an outcome. */
@@ -3950,6 +3968,13 @@ export const FAILED_WORDS = 'That did not work. Try again.'
 /** The protocol code of a failure, or null when it did not carry one. */
 export function failureCode(value: unknown): string | null {
   return isHostError(value) ? value.code : null
+}
+
+/** How the computer's version compares with this application's where it explains the failure, else null. */
+export function failureVersionFit(value: unknown): VersionFit | null {
+  return isHostError(value) && (value.versionFit === 'older' || value.versionFit === 'newer')
+    ? value.versionFit
+    : null
 }
 
 /** The earlier start that a failure names for "Start again", or null when it names none. */
