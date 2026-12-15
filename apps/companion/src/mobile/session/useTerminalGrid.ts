@@ -40,9 +40,10 @@ export function useTerminalGrid(): GridMeasure {
     const down =
       surfaceElement.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
     const columns = Math.floor(across / cell.width)
-    const rows = Math.floor(down / cell.height)
+    // A partial first row can still scroll. A zero-height grid still needs the fallback.
+    const rows = down / cell.height
     return Number.isFinite(columns) && Number.isFinite(rows) && columns > 0 && rows > 0
-      ? { columns, rows }
+      ? { columns, rows: Math.max(1, Math.floor(rows)) }
       : FALLBACK_GRID
   }, [])
   const terminalRoom = useCallback((): TerminalRoom | null => {
