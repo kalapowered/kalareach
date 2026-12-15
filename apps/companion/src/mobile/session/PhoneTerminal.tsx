@@ -188,6 +188,47 @@ export function PhoneTerminal({
   // mouse: it has no wheel to turn, and the window's place never changes who holds the input.
   const draggable = (mode === 'view' || (controlling && programWheel === 'unreported')) && !ended
 
+  // A history drag can start a browser fling even with touch-action: none.
+  // After the first row moves, the original touch target can leave the grid.
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current
+    if (!surface || mode !== 'view' || ended) return
+    let contact: AbortController | undefined
+    const clear = () => {
+      contact?.abort()
+      contact = undefined
+    }
+    const pan = (event: TouchEvent) => {
+      const held = dragging.current
+      const finger = touch.current
+      const target = event.target
+      if (!event.cancelable || event.defaultPrevented || !held || !finger) return
+      if (event.touches.length !== 1 || event.changedTouches.length !== 1 ||
+          event.changedTouches[0]?.identifier !== finger.identifier) return
+      if (!(target instanceof HTMLElement) || target.closest('button')) return
+      // Only the first touchmove may be cancelable. Claim a drag toward history
+      // before it crosses a row and keep that contact if the person reverses it.
+      if (!contact && held.drag.sent.down >= 0) {
+        const { origin } = held.drag
+        if (held.last.y - origin.y <= Math.abs(held.last.x - origin.x) || !roomNow()?.up) return
+      }
+      event.preventDefault()
+      if (contact) return
+      contact = new AbortController()
+      const { signal } = contact
+      if (target !== surface) target.addEventListener('touchmove', pan, { passive: false, signal })
+      target.addEventListener('touchend', clear, { passive: true, signal })
+      target.addEventListener('touchcancel', clear, { passive: true, signal })
+    }
+    surface.addEventListener('touchstart', clear, { passive: true })
+    surface.addEventListener('touchmove', pan, { passive: false })
+    return () => {
+      clear()
+      surface.removeEventListener('touchstart', clear)
+      surface.removeEventListener('touchmove', pan)
+    }
+  }, [surfaceRef, mode, ended, openingKey, roomNow])
+
   /** Draws the part of the drag not sent. */
   const drawDrag = (at: Point) => {
     const layer = dragLayer.current

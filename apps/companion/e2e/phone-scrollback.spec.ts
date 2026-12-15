@@ -429,3 +429,94 @@ function cappedAgainstUncapped(page: Page): Promise<{
     return { capped, uncapped }
   })
 }
+
+test.describe('Live in View mode', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce' })
+
+  test('the first tap returns to Live after scrolling replaces the row under the finger', async ({ page, browserName }) => {
+    const touch = browserName === 'chromium'
+    await withSystemTextScale(page, TEXTS[1].scale)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto(`/harness.html?surface=${touch ? 'android' : 'ios'}&session=${SESSION}`)
+    await reportsNoMouse(page)
+    await page.getByRole('tab', { name: 'Terminal' }).tap()
+    const terminal = page.getByTestId('mobile-terminal')
+    const first = terminal.getByTestId('mobile-terminal-line').first()
+    await expect(first).toContainText(LIVE_ROW)
+    await expect(terminal).toHaveAttribute('data-mode', 'view')
+    await page.evaluate(() => document.fonts.ready.then(() => true))
+
+    const client = touch ? await page.context().newCDPSession(page) : null
+    const scroll = async () => {
+      if (client === null) {
+        // Playwright provides a mouse drag and a touch tap in WebKit.
+        await dragDown(page, 3)
+        return null
+      }
+      const press = await terminalPress(page)
+      if (!press) throw new Error('No point reaches the terminal')
+      const { x, pitch } = press
+      const y = Math.round(press.y + pitch)
+      // Chromium keeps delivering touch events to the original text after the grid replaces it.
+      const drag = await page.evaluateHandle(({ x, y }) => {
+        const line = document.elementFromPoint(x, y)
+        if (!(line instanceof HTMLElement) || !line.closest('[data-testid="mobile-terminal-line"]')) throw new Error('No text')
+        const moves: { event: TouchEvent; attached: boolean }[] = []
+        const stop = new AbortController()
+        line.addEventListener('touchmove', event => moves.push({ event, attached: line.isConnected }),
+          { capture: true, passive: true, signal: stop.signal })
+        return { moves, stop }
+      }, { x, y })
+      try {
+        for (let i = 0; i <= 6; i++) {
+          const dy = i === 1 ? Math.floor(pitch / 2) : Math.round(i * pitch / 2)
+          await client.send('Input.dispatchTouchEvent', {
+            type: i ? 'touchMove' : 'touchStart', touchPoints: [{ id: 0, x, y: y + dy }]
+          })
+        }
+        await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+        const moves = await drag.evaluate(({ moves }, y) => moves.map(({ event, attached }) => ({
+          dy: event.changedTouches[0].clientY - y, trusted: event.isTrusted,
+          cancelable: event.cancelable, claimed: event.defaultPrevented, attached
+        })), y)
+        return { moves, pitch }
+      } finally {
+        await drag.evaluate(({ stop }) => stop.abort()).finally(() => drag.dispose())
+      }
+    }
+
+    try {
+      const contact = await scroll()
+      await expect(first).toContainText(HISTORY_ROW)
+      const before = await movesTaken(page)
+      expect(before.live).toBe(0)
+      const button = live(page)
+      const clicks = await button.evaluateHandle(node => {
+        const seen: boolean[] = []
+        node.addEventListener('click', event => seen.push(event.isTrusted), { passive: true })
+        return seen
+      })
+      try {
+        await button.tap()
+        if (contact !== null) {
+          const { moves, pitch } = contact
+          expect(moves[0].dy).toBeGreaterThan(0)
+          expect(moves[0].dy).toBeLessThan(pitch / 2)
+          expect.soft(moves[0]).toMatchObject({ trusted: true, cancelable: true, claimed: true, attached: true })
+          expect(moves.some(move => !move.attached)).toBe(true)
+          expect.soft(moves.filter(move => !move.attached).every(move => move.claimed)).toBe(true)
+        }
+        await expect(first).toContainText(LIVE_ROW)
+        await expect(button).toHaveCount(0)
+        expect(await clicks.jsonValue()).toEqual([true])
+        expect(await movesTaken(page)).toEqual({ live: 1, all: before.all + 1 })
+        expect(await inputKinds(page)).toEqual([])
+        await expect(terminal).toHaveAttribute('data-mode', 'view')
+      } finally {
+        await clicks.dispose()
+      }
+    } finally {
+      await client?.detach()
+    }
+  })
+})
