@@ -531,6 +531,178 @@ async function aboveInset(control: Locator, inset: number) {
   }, inset), 'the control takes a press above the inset').toBe(true)
 }
 
+// The whole sheet scrolls in a short window. Only the warning scrolls at full height.
+// Check each button separately, before Tab can scroll it into view.
+async function readCloseConfirmation(scroller: Locator, inset: number, target: number): Promise<void> {
+  const page = scroller.page()
+  const measure = () => scroller.evaluate((node, { inset, target }) => {
+    const sheet = node.closest('[role="dialog"]')
+    const grip = sheet?.querySelector('.sheet-grip')
+    const words = sheet?.querySelector('[data-testid="close-session-words"]')
+    const close = sheet?.querySelector('[data-testid="close-session-confirm"]')
+    const cancel = sheet?.querySelector('[data-close-cancel]')
+    if (!grip || !words || !close || !cancel) throw new Error('Missing close confirmation')
+    const clip = node.getBoundingClientRect()
+    const top = grip.getBoundingClientRect().bottom
+    const bottom = (window.visualViewport?.height ?? innerHeight) - inset
+    const whole = (element: Element, box: DOMRect) =>
+      box.top >= top - 0.5 && box.bottom <= bottom + 0.5 && box.left >= 0 && box.right <= innerWidth &&
+      element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+    const reachable = (button: Element) => {
+      const box = button.getBoundingClientRect()
+      return Math.min(box.width, box.height) >= target && whole(button, box)
+    }
+    const range = document.createRange()
+    range.selectNodeContents(words)
+    const lines = Array.from(range.getClientRects()).filter((box) => box.width > 0)
+    return {
+      offset: node.scrollTop,
+      remaining: node.scrollHeight - node.clientHeight - node.scrollTop,
+      lines: lines.map((box) =>
+        whole(words, box) && box.top >= clip.top - 0.5 && box.bottom <= clip.bottom + 0.5 &&
+        box.left >= clip.left && box.right <= clip.right
+      ),
+      close: reachable(close),
+      cancel: reachable(cancel)
+    }
+  }, { inset, target })
+
+  const box = await scroller.boundingBox()
+  if (!box) throw new Error('Missing scroll area')
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeLessThanOrEqual(1)
+  let view = await measure()
+  expect(view.remaining).toBeGreaterThan(0)
+  expect(view.lines.length).toBeGreaterThan(1)
+  const seen = [...view.lines]
+  let close = view.close
+  let cancel = view.cancel
+  for (let step = 0; step < 40 && view.remaining > 1; step++) {
+    await page.mouse.wheel(0, 64)
+    // WebKit can keep scrolling after the wheel event. Wait for movement and then rest.
+    let last = view.offset
+    await expect.poll(async () => {
+      const offset = await scroller.evaluate((node) => node.scrollTop)
+      const stopped = offset > view.offset && offset === last
+      last = offset
+      return stopped
+    }, { intervals: [50], message: 'the sheet scrolls and comes to rest' }).toBe(true)
+    view = await measure()
+    expect(view.lines).toHaveLength(seen.length)
+    view.lines.forEach((visible, index) => {
+      if (visible) seen[index] = true
+    })
+    close ||= view.close
+    cancel ||= view.cancel
+  }
+  expect(view.remaining, 'the sheet scrolled to its end').toBeLessThanOrEqual(1)
+  expect(seen, 'every line of the computer name and warning was readable').toEqual(seen.map(() => true))
+  expect(close, 'Close session was reachable above the inset').toBe(true)
+  expect(cancel, 'Cancel was reachable above the inset').toBe(true)
+}
+
+test.describe('resizing an open close confirmation', () => {
+  test.use({ hasTouch: true })
+  const combo: Combo = { screen: SCREENS[1], text: TEXTS[1], inset: 34 }
+  const computer = 'studio-with-a-long-name-that-has-to-wrap'
+  for (const [surface, change] of [['android', 'keyboard'], ['android', 'rotation'], ['ios', 'rotation']] as const) {
+    test(`Cancel keeps the draft after ${change} resize on ${surface} at the largest text size`, async ({ page, browserName }) => {
+      const option = browserName === 'webkit' && platform() === 'darwin'
+      const next = option ? 'Alt+Tab' : 'Tab'
+      const previous = option ? 'Alt+Shift+Tab' : 'Shift+Tab'
+      await begin(page, surface, combo, 'tab=attention')
+      await page.evaluate((name) => {
+        const host = window.krTestHost!
+        host.reachAsPhone({ host: name, rights: ['session.view', 'agent.prompt', 'terminal.input', 'session.close'] })
+        host.setHostInUse({ kind: 'paired', reference: 'studio-reference', name })
+      }, computer)
+      await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+      await page.locator(`.pl-row[data-session="${SESSION}"]`).press('Enter')
+      const title = page.getByRole('heading', { level: 1 })
+      const caption = page.getByTestId('mobile-conversation').locator(':scope > .m-caption').first()
+      await expect(title).toHaveText('kalareach')
+      await expect(caption).toHaveText('Claude Code · kalareach')
+      const draft = page.getByLabel('Message this session')
+      await draft.focus()
+      await page.keyboard.type('Keep this draft')
+      await expect(draft).toHaveValue('Keep this draft')
+
+      const actions = page.getByRole('button', { name: 'Session actions' })
+      await actions.press('Enter')
+      await atRest(page)
+      await page.keyboard.press(next)
+      await expect(page.getByTestId('close-session-action')).toBeFocused()
+      await page.keyboard.press('Enter')
+      const sheet = page.getByRole('dialog', { name: 'Close this session?' })
+      const cancel = sheet.getByRole('button', { name: 'Cancel', exact: true })
+      const close = sheet.getByRole('button', { name: 'Close session', exact: true })
+      const words = sheet.getByTestId('close-session-words')
+      const warning = `Its terminal on ${computer} ends. Claude Code stops, and its work ends.`
+      await expect(words).toHaveText(warning)
+      await expect(cancel).toBeFocused()
+      await expect(sheet).toHaveAttribute('data-presentation', 'here')
+      await page.evaluate(async () => { await document.fonts.ready })
+      const opening = await visibleLines(words)
+      expect(opening.font).toBeGreaterThanOrEqual(43)
+      expect(opening.visible.slice(0, 3)).toEqual([true, true, true])
+      await aboveInset(close, combo.inset)
+      await aboveInset(cancel, combo.inset)
+
+      if (change === 'keyboard') {
+        await androidWindow(page, 300, true)
+        await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+      } else {
+        await page.setViewportSize({ width: 568, height: 320 })
+        await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([568, 320])
+      }
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
+      await expect(cancel).toBeFocused()
+      await expect(words).toHaveText(warning)
+      expect((await visibleLines(words)).font).toBeGreaterThanOrEqual(43)
+      await page.keyboard.press('End')
+      await expect.poll(() => sheet.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop))
+        .toBeLessThanOrEqual(1)
+      await aboveInset(cancel, combo.inset)
+      await page.keyboard.press('Home')
+      await readCloseConfirmation(sheet, combo.inset, TARGET[surface])
+      await expect(cancel).toBeFocused()
+      await page.screenshot({ path: screenshotPath(pictureOf(`close-${change}-short`, surface, combo)) })
+      await page.keyboard.press(previous)
+      await expect(close).toBeFocused()
+      await page.keyboard.press(next)
+      await expect(cancel).toBeFocused()
+
+      if (change === 'keyboard') {
+        await androidWindow(page, 568, false)
+        await expect(page.locator('.m-session')).not.toHaveAttribute('data-keyboard')
+      } else {
+        await page.setViewportSize({ width: 320, height: 568 })
+        await expect.poll(() => page.evaluate(() => [innerWidth, innerHeight])).toEqual([320, 568])
+      }
+      await expect(page.locator('.m-tabbar')).toHaveCount(0)
+      await expect(words).toHaveText(warning)
+      expect((await visibleLines(words)).font).toBeGreaterThanOrEqual(43)
+      await expect(cancel).toBeFocused()
+      await aboveInset(close, combo.inset)
+      await aboveInset(cancel, combo.inset)
+      await page.screenshot({ path: screenshotPath(pictureOf(`close-${change}-restored`, surface, combo)) })
+      await readCloseConfirmation(sheet.locator('.dialog-body'), combo.inset, TARGET[surface])
+      await expect(cancel).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(actions).toBeFocused()
+      await expect(actions).toBeInViewport({ ratio: 1 })
+      await expect(actions).toHaveCSS('outline-style', 'solid')
+      await expect(title).toHaveText('kalareach')
+      await expect(caption).toHaveText('Claude Code · kalareach')
+      await expect(draft).toHaveValue('Keep this draft')
+      expect(await page.evaluate(() => window.krTestHost!.submissions)).toBe(0)
+      const closes = await page.evaluate(() => window.krTestHost!.standings.carried.filter((c) => c.command === 'sessionClose'))
+      expect(closes).toEqual([])
+    })
+  }
+})
+
 test.describe('reading session sheets', () => {
   test.use({ hasTouch: true })
   const combo: Combo = { screen: SCREENS[1], text: TEXTS[1], inset: 34 }
