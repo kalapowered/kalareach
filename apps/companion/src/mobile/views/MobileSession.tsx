@@ -1436,7 +1436,7 @@ export function MobileSession({
 
         // A native bind can finish after the window read the files. An edit can already have
         // changed the text. The host still admits an ID without a content revision.
-        let warning = 'The files changed. Check the draft and try again.'
+        let readWarning: string | null = null
         const result = await fileTurn.run(async () => {
           const subject = await nameSession()
           const updated = await marked.draftSetText(subject, sessionId, text)
@@ -1444,7 +1444,7 @@ export function MobileSession({
           try {
             confirmed = await readKeptDraft(marked, sessionId, subject)
           } catch (failure) {
-            warning = failureMessage(failure)
+            readWarning = failureMessage(failure)
             return null
           }
           if (
@@ -1474,7 +1474,14 @@ export function MobileSession({
           rememberField()
           await uploads.reconcile(sessionId)
         }
-        if (stillHere()) say(account.current === mark ? warning : SIGN_IN_AGAIN, 'danger')
+        if (stillHere()) {
+          const warning = account.current === mark ? readWarning : SIGN_IN_AGAIN
+          if (warning !== null) say(warning, 'danger')
+          else say('The files changed. Check the draft and try again.', {
+            tone: 'danger',
+            held: { result: 'Check files', file: '' }
+          })
+        }
         return null
       })
         .then((answer) => {
