@@ -1394,19 +1394,30 @@
 /* Give up padding before line spacing. Keep the enlarged row inside the focus ring. */
 @supports (height: 1cqh) {
   .m-session[data-typing='program'] .m-terminal[data-zoomed] {
-    container-type: size;
+    container: terminal-row / size;
   }
 
-  .m-session[data-typing='program'] .m-terminal[data-zoomed] .m-terminal-grid {
+  /* A short phone can also have a hardware keyboard. Fit the same row with
+     the usual padding as its upper limit, even while Live covers its end. */
+  @media (max-height: 640px) {
+    .m-session[data-composer='line']:not([data-keyboard]) .ms-view > .m-terminal[data-mode='control'][data-zoomed]:only-child {
+      container: terminal-row / size;
+      --terminal-pad-limit: var(--gap-2);
+    }
+  }
+}
+
+@container terminal-row (min-height: 0px) {
+  .m-terminal-grid {
     --terminal-natural-line: calc(1em * var(--terminal-leading));
-    --terminal-pad-block: clamp(2px, (100cqh - var(--terminal-natural-line)) / 2, var(--gap-1));
+    --terminal-pad-block: clamp(2px, (100cqh - var(--terminal-natural-line)) / 2, var(--terminal-pad-limit, var(--gap-1)));
     --terminal-pitch: clamp(1em, 100cqh - 2 * var(--terminal-pad-block), var(--terminal-natural-line));
     line-height: var(--terminal-pitch);
   }
 
   /* Keep the cell and its clip at the full pitch. When leading is tight, move the
      text baseline up by a quarter of the lost leading to leave room for descenders. */
-  .m-session[data-typing='program'] .m-terminal[data-zoomed] .m-terminal-grid [data-cells] {
+  .m-terminal-grid [data-cells] {
     block-size: var(--terminal-pitch);
     line-height: calc(var(--terminal-pitch) - (var(--terminal-natural-line) - var(--terminal-pitch)) / 2);
   }

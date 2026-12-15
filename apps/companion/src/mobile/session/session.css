@@ -1170,18 +1170,31 @@
 
 /* ---- Under the terminal ---------------------------------------------------------------------- */
 
-/* At large type the field and its actions occupy separate rows. Reserve five targets
-   (tabs, Live, status, actions and keys), the field line and the fixed spacing.
-   The 13px covers the switch frame, field and terminal borders and program field.
-   Divide the rest between the switch padding, two half gaps and the dock. */
+/* At large type the field and actions occupy separate rows. Leave room for
+   the tabs, status, actions, keys and field. The 13px covers the switch frame,
+   field and terminal borders and program field. */
 @media (max-height: 640px) {
-  .m-session[data-pane='terminal'][data-composer='line']:not([data-keyboard]):has(.ms-field):has(.ms-view > .m-terminal:only-child) {
-    --terminal-gap: clamp(
+  .m-main:has(> .m-session[data-pane='terminal'][data-composer='line']:not([data-keyboard])) {
+    --terminal-space: calc(
+      100dvh - var(--topbar-room, 0px) - var(--safe-bottom) - 4 * var(--target)
+        - var(--field-size) * var(--field-leading) - 4 * var(--gap-2) - 13px
+    );
+  }
+
+  /* At zoom, share the gap above the switch as well. Reserve the larger
+     of Live and one enlarged em with two insets and border clearance. */
+  .m-main:has(> .m-session[data-pane='terminal'][data-composer='line']:not([data-keyboard]) .ms-view > .m-terminal[data-mode='control'][data-zoomed]:only-child):has(.ms-field) {
+    --zoom-gap: clamp(
       2px,
-      (100dvh - var(--topbar-room, 0px) - var(--safe-bottom) - 5 * var(--target)
-        - var(--field-size) * var(--field-leading) - 5 * var(--gap-2) - 13px) / 3,
+      (var(--terminal-space) - max(var(--target), 2 * var(--terminal-size) + 6px)) / 4,
       var(--gap-2)
     );
+    padding-block-start: var(--zoom-gap);
+  }
+
+  .m-session[data-pane='terminal'][data-composer='line']:not([data-keyboard]):has(.ms-field):has(.ms-view > .m-terminal:only-child) {
+    /* Switch padding, two half gaps and the dock. */
+    --terminal-gap: var(--zoom-gap, clamp(2px, (var(--terminal-space) - var(--gap-2) - var(--target)) / 3, var(--gap-2)));
     row-gap: calc(var(--terminal-gap) / 2);
   }
 

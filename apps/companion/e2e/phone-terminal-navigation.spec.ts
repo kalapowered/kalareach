@@ -216,16 +216,16 @@ async function ink(item: Locator, name: string) {
 }
 
 // Use the fractional inner edges of every clipping box. A whole-pixel clientHeight
-// can discard part of the last row even when the button ends exactly at that edge.
-function fullLiveTarget(button: Element): boolean {
-  const box = button.getBoundingClientRect()
+// can discard part of the last row even when the element ends exactly at that edge.
+function fullyExposed(element: Element): boolean {
+  const box = element.getBoundingClientRect()
   const viewport = window.visualViewport
   if (!viewport || box.width <= 0 || box.height <= 0) return false
   let left = viewport.offsetLeft
   let top = viewport.offsetTop
   let right = left + viewport.width
   let bottom = top + viewport.height
-  for (let node = button.parentElement; node; node = node.parentElement) {
+  for (let node = element.parentElement; node; node = node.parentElement) {
     const style = getComputedStyle(node)
     const bounds = node.getBoundingClientRect()
     if (style.overflowX !== 'visible') {
@@ -241,10 +241,10 @@ function fullLiveTarget(button: Element): boolean {
   const x = Math.round(box.left + box.width / 2)
   const y = Math.round(box.top + box.height / 2)
   for (let row = Math.ceil(box.top); row < box.bottom; row++) {
-    if (!button.contains(document.elementFromPoint(x, row))) return false
+    if (!element.contains(document.elementFromPoint(x, row))) return false
   }
   for (let col = Math.ceil(box.left); col < box.right; col++) {
-    if (!button.contains(document.elementFromPoint(col, y))) return false
+    if (!element.contains(document.elementFromPoint(col, y))) return false
   }
   return true
 }
@@ -280,7 +280,7 @@ for (const surface of ['ios', 'android'] as const) {
       expect(tap.visible, 'Live exposes its full target below the switch').toBeGreaterThanOrEqual(TARGET[surface])
       expect(tap.width).toBeGreaterThanOrEqual(TARGET[surface])
       await expect(live).toBeVisible()
-      expect(await live.evaluate(fullLiveTarget), 'Live is entirely inside every clip and reachable on both axes').toBe(true)
+      expect(await live.evaluate(fullyExposed), 'Live is entirely inside every clip and reachable on both axes').toBe(true)
       expect(tap.clear && tap.hits).toBe(true)
       const before = await snapshot(page)
       await page.touchscreen.tap(tap.x, tap.y)
@@ -292,6 +292,33 @@ for (const surface of ['ios', 'android'] as const) {
       if (inset > 0) await expect(field).toBeFocused()
     })
   }
+
+  test(`Live restores the whole first zoomed row on ${surface} at 320x480`, async ({ page, browserName }) => {
+    await withSystemTextScale(page, LARGEST)
+    await openSession(page, surface, 720)
+    const { terminal, lines, live } = await takeTerminal(page, surface, 720, 0)
+    await pinch(terminal, browserName === 'chromium')
+    const row = lines.first().locator('[data-cells]')
+    await expect(row).toHaveCSS('font-size', '52px')
+    await expect(row).toHaveText('$ cargo')
+    const reference = await ink(row, `live-row-${surface}-720-${browserName}`)
+
+    // The host returns to its first live line. Its cursor is on a later line.
+    await move(terminal, -1)
+    await page.setViewportSize({ width: 320, height: 480 })
+    await expect(lines).toHaveCount(1)
+    await expect(row).toContainText('$ echo')
+    await live.focus()
+    await expect(live).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(live).toHaveCount(0)
+    await expect(terminal).toHaveAttribute('aria-busy', 'false')
+    await expect(row).toHaveText('$ cargo')
+    const returned = await ink(row, `live-row-${surface}-480-${browserName}`)
+    expect(returned.font).toEqual(reference.font)
+    expect.soft(await row.evaluate(fullyExposed), 'Live exposes the entire first row').toBe(true)
+    expect(returned.rows, 'Live restores every pixel of the first row').toEqual(reference.rows)
+  })
 
   test(`the enlarged terminal preserves descenders and the whole cursor above the keyboard on ${surface}`, async ({
     page, browserName
