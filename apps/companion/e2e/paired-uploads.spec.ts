@@ -329,3 +329,88 @@ for (const surface of ['ios', 'android'] as const) {
     })
   })
 }
+
+test.describe('a published file after the session reopens', () => {
+  test.use({ hasTouch: true })
+
+  test('a cancelled touch on Add to draft binds nothing until a separate tap', async ({ page, browserName }) => {
+    test.skip(browserName !== 'chromium', 'Only Chromium exposes an external touch cancellation in Playwright.')
+    test.setTimeout(60_000)
+    const { attach, added, field } = await twoFiles(page, 'ios')
+    await page.setViewportSize({ width: 402, height: 874 })
+    const session = await page.evaluate(() => {
+      const uploads = window.krTestHost!.pairedUploads
+      const id = uploads.started[0]?.sessionId
+      if (!id) throw new Error('Missing session')
+      const kept = uploads.kept.bind(uploads)
+      const prior = kept(id).draftId
+      // The last edit is unconfirmed. Both earlier files remain on this draft.
+      uploads.kept = (key) => {
+        const draft = kept(key)
+        return draft.draftId === prior ? { ...draft, revision: null } : draft
+      }
+      return id
+    })
+    await attach.click()
+    await page.locator('input[type="file"][accept="*/*"]').setInputFiles({
+      name: 'next.pdf', mimeType: 'application/pdf', buffer: Buffer.from('third file')
+    })
+    await expect.poll(() => page.evaluate(() => window.krTestHost?.pairedUploads.started.length)).toBe(3)
+    await page.evaluate(() => {
+      const uploads = window.krTestHost!.pairedUploads
+      uploads.finish(uploads.started[2].key)
+    })
+    const hide = page.getByRole('button', { name: 'Hide this file, next.pdf' })
+    await expect(hide).toBeEnabled()
+    await expect(page.locator('.toast')).toHaveCount(0, { timeout: 15_000 })
+    await hide.tap()
+    await page.getByRole('button', { name: /^Back to sessions/ }).tap()
+    await page.getByRole('button', { name: /Session 1/ }).tap()
+    await page.getByRole('tab', { name: 'Chat', exact: true }).tap()
+    const add = page.getByRole('button', { name: 'Add to draft', exact: true })
+    await expect(add).toBeEnabled()
+    await expect(added).toHaveCount(2)
+    await expect(page.locator('.toast')).toHaveCount(0, { timeout: 15_000 })
+    await add.scrollIntoViewIfNeeded()
+    await expect.poll(() => insideChat(add)).toBe(true)
+    const point = await add.evaluate((node) => {
+      const box = node.getBoundingClientRect()
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    })
+    const events = await add.evaluateHandle((node) => {
+      const seen: string[] = []
+      for (const type of ['pointerdown', 'pointercancel', 'pointerup', 'click']) {
+        node.addEventListener(type, (event) => seen.push(event.isTrusted ? type : 'untrusted'), { passive: true })
+      }
+      return seen
+    })
+    const state = () => page.evaluate((id) => {
+      const host = window.krTestHost!
+      const uploads = host.pairedUploads
+      return {
+        draft: uploads.kept(id), pending: uploads.open(), uploads: uploads.started.length,
+        binds: uploads.binds.length, ends: uploads.ended.length, sends: host.promptParams.length + host.queuedParams.length
+      }
+    }, session)
+    const before = await state()
+    expect(before).toMatchObject({ uploads: 3, binds: 3, ends: 0, sends: 0, pending: [{ fileName: 'next.pdf' }] })
+    const touch = await page.context().newCDPSession(page)
+    try {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+    } finally {
+      await touch.detach()
+    }
+    // Leave time for a compatibility click. A cancelled press must not produce one.
+    await page.waitForTimeout(400)
+    expect(await events.jsonValue()).toEqual(['pointerdown', 'pointercancel'])
+    expect(await state()).toEqual(before)
+    await expect(add).toBeEnabled()
+    await page.touchscreen.tap(point.x, point.y)
+    await expect(page.getByRole('button', { name: 'Add again', exact: true })).toBeEnabled()
+    expect(await events.jsonValue()).toEqual(['pointerdown', 'pointercancel', 'pointerdown', 'pointerup', 'click'])
+    expect(await state()).toEqual({ ...before, binds: before.binds + 1 })
+    await expect(added).toHaveCount(2)
+    await expect(field).toHaveValue('check the draft')
+  })
+})
