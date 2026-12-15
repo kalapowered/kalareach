@@ -702,6 +702,43 @@ fn a_bound_wait_is_answered_for_its_own_serial_and_never_for_another() {
 }
 
 #[test]
+fn two_waiters_keep_the_first_result_after_the_next_command_ends() {
+    let mut records = CommandRecords::default();
+    let first = start(4, 1_000, "make");
+    feed(&mut records, first.clone());
+    let waiters = [wait(11), wait(12)];
+    for id in waiters {
+        assert_eq!(
+            records.answer(id, None, true),
+            SessionCommandResultResult::of(CommandResultState::Running, 1)
+        );
+    }
+
+    // The same command runs again before either waiter reads the first result.
+    feed(&mut records, end(&first, 10, 7));
+    let second = start(5, 1_010, "make");
+    feed(&mut records, second.clone());
+    feed(&mut records, end(&second, 1, 23));
+    let later = records.standing(2);
+    assert_eq!(later.state, CommandResultState::Ended);
+    assert_eq!(later.exit_status, Nullable::some(U64::new(23)));
+
+    let expected = SessionCommandResultResult {
+        state: CommandResultState::Ended,
+        serial: Nullable::some(U64::new(1)),
+        exit_status: Nullable::some(U64::new(7)),
+        duration_ms: Nullable::some(DurationMs::new(10)),
+        started_at_ms: Nullable::some(TimestampMs::new(1_000)),
+        ended_at_ms: Nullable::some(TimestampMs::new(1_010)),
+    };
+    for id in waiters {
+        assert_eq!(records.answer(id, Some(1), true), expected);
+        // A read by serial alone can succeed even if the binding was lost.
+        assert_eq!(records.answer(id, None, true), expected);
+    }
+}
+
+#[test]
 fn a_wait_that_asks_in_privacy_mode_binds_to_nothing_and_never_binds_later() {
     let mut records = CommandRecords::default();
     assert_eq!(
