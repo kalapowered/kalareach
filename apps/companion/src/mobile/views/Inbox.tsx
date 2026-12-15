@@ -19,16 +19,15 @@
  * the list, which is read again while it is shown: a card that moved under the thumb could put the
  * wrong request under it. Review opens one sheet that holds one request, with the decisions its
  * decoder offered, and each control commits on a completed action, so a pocket press decides
- * nothing. An agent that waits, and an agent that finished a turn, are cards whose one control is
- * the way to the session's terminal. "All" adds every other kind, each in its own words and its own
- * order.
+ * nothing. Waiting and finished agent cards link to Chat and offer a separate terminal button.
+ * "All" adds every other kind, each in its own words and its own order.
  */
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { Badge, Banner, Button, Sheet } from '../../components/ui'
 import { useApp } from '../../app/state'
-import { failureMessage, type HostError, type RefusedRequest } from '../../host/port'
+import { failureMessage, keyOfState, sameKey, type HostError, type RefusedRequest } from '../../host/port'
 import {
   contactWords,
   describeElapsed,
@@ -46,7 +45,7 @@ import {
 import { outcomeMessage, outcomeTone } from '../../model/receipts'
 import { Confirmations, useConfirmations } from '../../pairing/Confirmations'
 import { KeptAnswers, type SendLocks } from '../../views/Questions'
-import type { SessionVisit } from '../model/back'
+import type { Place, SessionVisit } from '../model/back'
 import { ask } from '../model/call'
 import { useKeepPlace } from '../model/keep-place'
 import { useNeedsYouCount, useNeedsYouRead } from '../model/needs-you-reader'
@@ -57,6 +56,7 @@ import {
   NeedsYouLine,
   NothingWaits,
   WorkingList,
+  type AgentVisit,
   type CardFacts
 } from '../needs-you/cards'
 import { FollowedAnswers } from '../needs-you/follow'
@@ -118,11 +118,15 @@ interface Unread {
 /** The inbox screen. */
 export function Inbox({
   surface,
+  place,
+  onVisitAgent,
   onOpenSession,
   onOpenTerminal,
   onOpenSessions
 }: {
   readonly surface: Surface
+  readonly place: Place
+  readonly onVisitAgent: ((visit: AgentVisit) => void) | null
   readonly onOpenSession: (visit: SessionVisit) => void
   /** Opens a session on its terminal; given, an approval that cannot be answered here offers it. */
   readonly onOpenTerminal?: (visit: SessionVisit) => void
@@ -313,8 +317,7 @@ export function Inbox({
   const rest = hosted.filter(
     (each) => !waiting.includes(each) && (chosen === 'all' || each.row.kind === 'failed_action')
   )
-  // An agent's card is never a line: its one control is the way to its terminal. Only what is
-  // decided here is counted toward the one-line form.
+  // Agent cards stay full size. Only decisions count toward the one-line form.
   const decisions = waiting.filter((each) => each.row.kind === 'pending_decision').length
   // What the computer in use was last read to say of its sessions is not "working" now when it is out
   // of contact, and a session that has something waiting is told by its card, not as working too.
@@ -418,6 +421,49 @@ export function Inbox({
   const openCurrentSession = useCallback((sessionId: string) => {
     onOpenSession({ sessionId, visitComputerKey: null })
   }, [onOpenSession])
+  // A successful choice refreshes the other computers even if the person has since left this tab.
+  const selectHost = useCallback(
+    async (reference: string) => {
+      const selected = await port.hostsUse(reference)
+      seeOthersAgain()
+      return selected
+    },
+    [port, seeOthersAgain]
+  )
+
+  // A refresh can replace a card during a visit. A change of place, including Settings, cancels it.
+  const pendingVisit = useRef<AgentVisit | null>(null)
+  useLayoutEffect(() => {
+    return () => {
+      pendingVisit.current = null
+    }
+  }, [place])
+
+  const visitAgent = onVisitAgent === null ? null : (visit: AgentVisit) => {
+    if (pendingVisit.current !== null || place.settings) return
+    pendingVisit.current = visit
+    const { facts, pane } = visit
+    const { reference } = facts.entry.host
+    void (async () => {
+      try {
+        const selected = reference === null ? port.connectionLatest() : await selectHost(reference)
+        if (pendingVisit.current !== visit || selected === null || selected.host === null) return
+        if (pane === 'chat' && !selected.connected) return
+        const selectedReference = selected.host.kind === 'paired' ? selected.host.reference : null
+        if (computerKey(selectedReference) !== facts.computerKey) return
+        const current = port.connectionLatest()
+        if (current !== null && current.revision > selected.revision) {
+          if (!current.connected || !sameKey(keyOfState(current), keyOfState(selected))) return
+        }
+        onVisitAgent(visit)
+      } catch (failure: unknown) {
+        if (pendingVisit.current === visit) say(failureMessage(failure), 'danger')
+      } finally {
+        if (pendingVisit.current === visit) pendingVisit.current = null
+      }
+    })()
+  }
+
   // A row of another host is answered or opened where that host's worker is, so the host is taken
   // into use first. A host that cannot be taken says why, and nothing opens.
   const takeIntoUse = useCallback(
@@ -426,16 +472,15 @@ export function Inbox({
       // The connection feed may still name the computer we just left.
       let visitComputerKey: string | undefined
       try {
-        const { host } = await port.hostsUse(entry.host.reference)
+        const { host } = await selectHost(entry.host.reference)
         if (host !== null) visitComputerKey = host.kind === 'local' ? THIS_COMPUTER : host.reference
       } catch (failure: unknown) {
         say(failureMessage(failure), 'danger')
         return null
       }
-      seeOthersAgain()
       return { visitComputerKey }
     },
-    [port, say, seeOthersAgain]
+    [selectHost, say]
   )
   const choose = useCallback(
     (entry: HostedRow, button: HTMLButtonElement) => {
@@ -557,12 +602,6 @@ export function Inbox({
             // the one strong control of the place.
             const first = index === 0
             if (entry.row.kind === 'agent_waiting' || isFinishedTurn(entry.row.item)) {
-              const canOpen = entry.row.item.session_id !== null && onOpenTerminal !== undefined
-              const openTerminal = canOpen
-                ? () => {
-                    openTerminalOf(entry)
-                  }
-                : undefined
               return (
                 <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
                   {entry.row.kind === 'agent_waiting' ? (
@@ -572,14 +611,14 @@ export function Inbox({
                       primary={first}
                       // Under the chip 'Needs you' every card needs the person: the pill says nothing there.
                       pill={chosen === 'all'}
-                      onOpenTerminal={openTerminal}
+                      onVisit={visitAgent}
                     />
                   ) : (
                     <FinishedTurnCard
                       facts={facts}
                       minTarget={target}
                       primary={first}
-                      onOpenTerminal={openTerminal}
+                      onVisit={visitAgent}
                       onDismiss={() => {
                         dismiss(entry)
                       }}

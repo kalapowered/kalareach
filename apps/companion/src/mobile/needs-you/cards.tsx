@@ -128,6 +128,14 @@ export function NeedsYouLine({
   )
 }
 
+/** One press on the session link or its terminal button. */
+export interface AgentVisit {
+  readonly facts: CardFacts
+  readonly sessionId: string
+  readonly origin: string
+  readonly pane: 'chat' | 'terminal'
+}
+
 /** What the card of an agent's item says and does, whichever of its two kinds it is. */
 interface AgentCardProps {
   readonly facts: CardFacts
@@ -136,21 +144,19 @@ interface AgentCardProps {
   readonly primary: boolean
   /** Whether the card says 'Needs you': not where every card on the screen needs the person. */
   readonly pill: boolean
-  readonly onOpenTerminal: (() => void) | undefined
+  readonly onVisit: ((visit: AgentVisit) => void) | null
 }
 
 /**
  * The body of the cards of an agent's items: the host's own words and how long, the session, and the
- * way to its terminal, where the person answers the agent's own prompt or reads what it did. Nothing
- * on the card answers or decides, and nothing on the phone ends it: it goes when the host's item
- * goes. Without a way to the terminal the card has no control for it.
+ * session link and the separate way to its terminal. Neither action answers a request.
  */
 function AgentCard({
   facts,
   minTarget,
   primary,
   pill,
-  onOpenTerminal,
+  onVisit,
   onDismiss,
   testId,
   time
@@ -161,29 +167,53 @@ function AgentCard({
   /** Sends the item away for this person, where its kind may be sent away; the card then has a quiet second control. */
   readonly onDismiss: (() => void) | undefined
 }): ReactNode {
+  const { item } = facts.entry.row
+  const sessionId = item.session_id
+  const origin = JSON.stringify([facts.computerKey, sessionId, item.key, item.revision])
+  const label = `${facts.session} · ${facts.computer}`
+  const visit = sessionId === null || onVisit === null
+    ? null
+    : (pane: AgentVisit['pane']) => onVisit({ facts, sessionId, origin, pane })
   const openTerminal =
-    onOpenTerminal === undefined ? null : (
+    visit === null ? null : (
       <button
         type="button"
         className={actionClass(primary)}
         data-open-terminal=""
         style={{ minBlockSize: minTarget, minInlineSize: minTarget }}
         aria-label={`Open terminal. ${facts.entry.row.announcement} ${facts.where}.`}
-        onClick={onOpenTerminal}
+        onClick={() => visit('terminal')}
       >
         Open terminal
       </button>
     )
   return (
-    <article className="nu-card nu-agent" data-testid={testId} {...marks(facts)}>
+    <article className="nu-card nu-agent" data-testid={testId} data-agent-origin={origin} {...marks(facts)}>
       <div className="nu-head">
         <h3 className="nu-title">{facts.entry.row.title}</h3>
         <span className="nu-wait">{time}</span>
       </div>
       <div className="nu-sub">
-        <p className="nu-who">
-          {facts.session} · {facts.computer}
-        </p>
+        {visit === null ? (
+          <p className="nu-who">{label}</p>
+        ) : (
+          // A session URL cannot select the paired computer. Keep this link inside the shell.
+          <span
+            role="link"
+            tabIndex={0}
+            className="nu-who nu-chat"
+            aria-label={`Open the session. ${label}. Chat.`}
+            style={{ minBlockSize: minTarget }}
+            onClick={() => visit('chat')}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.repeat) return
+              event.preventDefault()
+              visit('chat')
+            }}
+          >
+            {label}
+          </span>
+        )}
         {pill ? (
           <span className="nu-pill" data-state="needs">
             Needs you

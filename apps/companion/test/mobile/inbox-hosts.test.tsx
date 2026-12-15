@@ -639,6 +639,80 @@ describe('the inbox of a phone paired with two hosts', () => {
     expect(await screen.findByRole('button', { name: /^Back to Needs you/ })).toBeInTheDocument()
   })
 
+  for (const change of ['computer', 'tab'] as const) {
+    it(`ignores a late session link after the person changes the ${change}`, async () => {
+      const { port, controls } = fakeHost()
+      controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+      controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+      find(controls, [laptopRead()])
+      let release: () => void = () => undefined
+      const pending = new Promise<void>((resolve) => { release = resolve })
+      const delayed: HostPort = {
+        ...port,
+        hostsUse: async (reference) => {
+          const selected = await port.hostsUse(reference)
+          await pending
+          return selected
+        }
+      }
+      render(
+        <AppProvider port={delayed}>
+          <MobileApp surface="ios" storage={null} />
+        </AppProvider>
+      )
+      const title = await screen.findByText('Three files changed on the laptop')
+      const card = title.closest('article')
+      if (!card) throw new Error('Missing finished turn')
+      await userEvent.click(within(card).getByText('Session 7 · laptop'))
+      expect(controls.usedHosts, 'the session link selects the computer').toEqual([LAPTOP.reference])
+      expect(controls.standings.opens).toHaveLength(0)
+      if (change === 'computer') {
+        await act(async () => { await port.hostsUse(STUDIO.reference) })
+      } else {
+        await userEvent.click(screen.getByRole('button', { name: 'Computers' }))
+      }
+      await act(async () => {
+        release()
+        await pending
+      })
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(change === 'tab' ? 'Computers' : 'Needs you')
+      expect(controls.standings.opens).toHaveLength(0)
+      expect(controls.terminalViews).toHaveLength(0)
+    })
+  }
+
+  it('reports a failed Chat choice on the inbox and accepts a later retry', async () => {
+    const { port, controls } = fakeHost()
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    find(controls, [laptopRead()])
+    const reason = 'This computer is not paired with that host.'
+    let failed = false
+    const firstFails: HostPort = {
+      ...port,
+      hostsUse: async (reference) => {
+        if (failed) return port.hostsUse(reference)
+        failed = true
+        throw new Error(reason)
+      }
+    }
+    render(
+      <AppProvider port={firstFails}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    const link = await screen.findByRole('link', { name: 'Open the session. Session 7 · laptop. Chat.' })
+    await userEvent.click(link)
+    expect(await screen.findByText(reason, { selector: '.toast-text' })).toBeVisible()
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Needs you')
+    expect(controls.standings.opens).toHaveLength(0)
+    expect(controls.terminalViews).toHaveLength(0)
+    await userEvent.click(link)
+    await screen.findByRole('button', { name: /^Back to Needs you/ })
+    expect(controls.usedHosts).toEqual([LAPTOP.reference])
+    expect(document.querySelector('.m-session')).toHaveAttribute('data-pane', 'semantic')
+  })
+
   it('takes the other host into use before it opens the terminal of its notice', async () => {
     const person = userEvent.setup()
     const { controls } = start()

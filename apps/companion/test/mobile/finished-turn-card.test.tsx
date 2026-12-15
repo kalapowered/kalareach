@@ -1,8 +1,8 @@
 /**
- * An agent that finished a turn is drawn in the place "Needs you" as one card with one control, the
- * way to its terminal: the host's own words, the session, how long ago it ended, and no way to
- * answer. The tab's number counts it, a tap on a push opens the place that shows it, and it goes when
- * the host's item goes. An item with no session is no card, and a line that is empty is no heading.
+ * A finished turn has a session link, a terminal button and Dismiss. The card shows the host's words,
+ * the session and how long ago the turn ended. It has no way to answer.
+ * The tab counts it until the host clears it. A tap on a push opens the list. An item without a
+ * session has no card, and an empty line is never the heading.
  */
 
 import type { ReactNode } from 'react'
@@ -18,7 +18,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { count } from '../../src/model/attention'
 import { MobileApp } from '../../src/mobile/MobileApp'
-import type { SessionVisit } from '../../src/mobile/model/back'
+import type { AgentVisit } from '../../src/mobile/needs-you/cards'
 import { Inbox } from './with-reader'
 
 afterEach(() => {
@@ -77,11 +77,11 @@ function twoSessions(controls: ReturnType<typeof fakeHost>['controls']): readonl
   return [first, second]
 }
 
-/** The place, drawn by itself, with a way to a terminal. */
-function placeOf(port: HostPort, onOpenTerminal: (visit: SessionVisit) => void = () => undefined): void {
+/** The inbox with both destinations available. */
+function placeOf(port: HostPort, onVisitAgent: (visit: AgentVisit) => void = () => undefined): void {
   render(
     <AppProvider port={port}>
-      <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={onOpenTerminal} />
+      <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={onVisitAgent} />
     </AppProvider>
   )
 }
@@ -165,9 +165,11 @@ describe('an agent that finished a turn is one card with the way to its terminal
       raised(items, 'attention.review_ready', 'first', first, 'First agent finished a turn'),
       raised(items, 'attention.review_ready', 'second', second, 'Second agent finished a turn')
     ])
-    const opened: SessionVisit[] = []
-    placeOf(shown, (visit) => {
-      opened.push(visit)
+    const opened: string[] = []
+    const panes: string[] = []
+    placeOf(shown, ({ sessionId, pane }) => {
+      panes.push(pane)
+      opened.push(sessionId)
     })
     await waitFor(() => {
       expect(screen.getAllByTestId('needs-you-finished-card')).toHaveLength(2)
@@ -180,15 +182,16 @@ describe('an agent that finished a turn is one card with the way to its terminal
     }
     await userEvent.click(within(of('Second agent finished a turn')).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
-      expect(opened).toEqual([{ sessionId: second, visitComputerKey: null }])
+      expect(opened).toEqual([second])
     })
     await userEvent.click(within(of('First agent finished a turn')).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
-      expect(opened).toEqual([
-        { sessionId: second, visitComputerKey: null },
-        { sessionId: first, visitComputerKey: null }
-      ])
+      expect(opened).toEqual([second, first])
     })
+    expect(panes).toEqual(['terminal', 'terminal'])
+    await userEvent.click(within(of('Second agent finished a turn')).getByRole('link', { name: /Chat\.$/ }))
+    expect(opened).toEqual([second, first, second])
+    expect(panes).toEqual(['terminal', 'terminal', 'chat'])
   })
 
   it('counts_in_the_chip_the_badge_and_the_badges_spoken_name_and_not_an_item_without_a_session', async () => {
@@ -441,7 +444,7 @@ describe('a finished turn is sent away with Dismiss, for this person, through th
     const failing = acknowledging(port, calls, () => Promise.reject(new Error('The host is busy.')))
     render(
       <AppProvider port={failing}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={() => undefined} />
         <Said />
       </AppProvider>
     )
@@ -474,7 +477,7 @@ describe('a finished turn is sent away with Dismiss, for this person, through th
     )
     render(
       <AppProvider port={moved}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={() => undefined} />
         <Said />
       </AppProvider>
     )

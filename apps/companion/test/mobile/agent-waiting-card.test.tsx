@@ -1,7 +1,7 @@
 /**
- * An agent that waits for the person is drawn in the place "Needs you" as one card with one control,
- * the way to its terminal: the host's own words, the session, a pill that says "Needs you", and no
- * way to answer. The tab's number counts it, and it goes when the host's item goes.
+ * A waiting agent has a session link and one terminal button. Its card shows the host's own words,
+ * the session and a pill that says "Needs you". It has no way to answer.
+ * The tab's number counts it, and it goes when the host's item goes.
  */
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
@@ -14,7 +14,6 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
-import type { SessionVisit } from '../../src/mobile/model/back'
 import { Inbox } from './with-reader'
 
 afterEach(() => {
@@ -74,7 +73,7 @@ function twoSessions(controls: ReturnType<typeof fakeHost>['controls']): readonl
 
 const WORDS = 'Claude Code needs you'
 
-describe('an agent that waits for the person is one card with one control', () => {
+describe('an agent that waits for the person has one card', () => {
   it('draws_the_hosts_words_the_session_a_wait_pill_and_one_open_terminal_button', async () => {
     const { port, controls } = fakeHost()
     const [sessionId] = twoSessions(controls)
@@ -84,7 +83,7 @@ describe('an agent that waits for the person is one card with one control', () =
     const shown = withItems(port, (items) => [...items, agentItem(items, 'agent|~one', sessionId, WORDS)])
     render(
       <AppProvider port={shown}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={() => undefined} />
       </AppProvider>
     )
     const card = await screen.findByTestId('needs-you-agent-card')
@@ -124,7 +123,7 @@ describe('an agent that waits for the person is one card with one control', () =
     const shown = withItems(port, (items) => [...items, agentItem(items, 'agent|~one', sessionId, null)])
     render(
       <AppProvider port={shown}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={() => undefined} />
       </AppProvider>
     )
     const card = await screen.findByTestId('needs-you-agent-card')
@@ -139,14 +138,19 @@ describe('an agent that waits for the person is one card with one control', () =
       agentItem(items, 'agent|~first', first, 'First agent is waiting'),
       agentItem(items, 'agent|~second', second, 'Second agent is waiting')
     ])
-    const opened: SessionVisit[] = []
+    const opened: string[] = []
+    const panes: string[] = []
+    const notice = vi.fn()
     render(
       <AppProvider port={shown}>
         <Inbox
           surface="ios"
+          place={{ tab: 'attention' }}
           onOpenSession={() => undefined}
-          onOpenTerminal={(visit) => {
-            opened.push(visit)
+          onOpenTerminal={notice}
+          onVisitAgent={({ sessionId, pane }) => {
+            panes.push(pane)
+            opened.push(sessionId)
           }}
         />
       </AppProvider>
@@ -162,15 +166,17 @@ describe('an agent that waits for the person is one card with one control', () =
     }
     await userEvent.click(within(of('Second agent is waiting')).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
-      expect(opened).toEqual([{ sessionId: second, visitComputerKey: null }])
+      expect(opened).toEqual([second])
     })
     await userEvent.click(within(of('First agent is waiting')).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
-      expect(opened).toEqual([
-        { sessionId: second, visitComputerKey: null },
-        { sessionId: first, visitComputerKey: null }
-      ])
+      expect(opened).toEqual([second, first])
     })
+    expect(panes).toEqual(['terminal', 'terminal'])
+    await userEvent.click(within(of('Second agent is waiting')).getByRole('link', { name: /Chat\.$/ }))
+    expect(opened).toEqual([second, first, second])
+    expect(panes).toEqual(['terminal', 'terminal', 'chat'])
+    expect(notice).not.toHaveBeenCalled()
   })
 
   it('has_no_answer_control_and_no_sheet_and_a_tap_on_the_card_does_nothing', async () => {
@@ -180,7 +186,7 @@ describe('an agent that waits for the person is one card with one control', () =
     const opened = vi.fn()
     render(
       <AppProvider port={shown}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={opened} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={opened} />
       </AppProvider>
     )
     const card = await screen.findByTestId('needs-you-agent-card')
@@ -205,7 +211,7 @@ describe('an agent that waits for the person is one card with one control', () =
     // The terminal can be opened, but the first item names no session.
     const { rerender } = render(
       <AppProvider port={shown}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={() => undefined} />
       </AppProvider>
     )
     await waitFor(() => {
@@ -217,14 +223,25 @@ describe('an agent that waits for the person is one card with one control', () =
         .map((each) => each.querySelectorAll('button').length)
         .sort()
     expect(buttons()).toEqual([0, 1])
-    // No way to a terminal is given at all.
+    const links = screen.getAllByTestId('needs-you-agent-card').map((card) => within(card).queryAllByRole('link').length)
+    expect(links.sort()).toEqual([0, 1])
+    // Without a visit callback, the terminal handler for notices cannot open an agent card.
     rerender(
       <AppProvider port={shown}>
-        <Inbox surface="ios" onOpenSession={() => undefined} />
+        <Inbox
+          surface="ios"
+          place={{ tab: 'attention' }}
+          onVisitAgent={null}
+          onOpenSession={() => undefined}
+          onOpenTerminal={() => undefined}
+        />
       </AppProvider>
     )
     await waitFor(() => {
       expect(buttons()).toEqual([0, 0])
+      for (const card of screen.getAllByTestId('needs-you-agent-card')) {
+        expect(within(card).queryByRole('link')).toBeNull()
+      }
     })
   })
 
@@ -282,7 +299,7 @@ describe('an agent that waits for the person is one card with one control', () =
     )
     render(
       <AppProvider port={shown}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={() => undefined} />
       </AppProvider>
     )
     await screen.findByTestId('needs-you-agent-card')
@@ -306,7 +323,7 @@ describe('an agent that waits for the person is one card with one control', () =
     ])
     render(
       <AppProvider port={crowded}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onOpenSession={() => undefined} onVisitAgent={() => undefined} />
       </AppProvider>
     )
     await waitFor(() => {

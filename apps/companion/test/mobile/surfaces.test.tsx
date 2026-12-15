@@ -182,7 +182,7 @@ describe('an inbox that holds an item whose upstream result is unknown', () => {
           }
         }}
       >
-        <Inbox surface="ios" onOpenSession={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onVisitAgent={null} onOpenSession={() => undefined} />
       </AppProvider>
     )
     await showAll()
@@ -242,7 +242,7 @@ describe('an inbox that holds an item for action results that cannot be read', (
           }
         }}
       >
-        <Inbox surface="ios" onOpenSession={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onVisitAgent={null} onOpenSession={() => undefined} />
       </AppProvider>
     )
     await showAll()
@@ -1175,7 +1175,7 @@ describe('the shell and the inbox read once they are listening (KR-REQ-13.02)', 
             })
         }}
       >
-        <Inbox surface="ios" onOpenSession={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onVisitAgent={null} onOpenSession={() => undefined} />
       </AppProvider>
     )
     await act(async () => {

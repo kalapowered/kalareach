@@ -51,6 +51,7 @@ import { KeptDrafts } from '../views/KeptDrafts'
 import type { Channel } from '../model/account'
 import { useReachedHost } from './model/held'
 import { NeedsYouReader, useNeedsYouCount } from './model/needs-you-reader'
+import type { AgentVisit } from './needs-you/cards'
 import { useSayNewWaiting } from './session/announce'
 import { useKeyboardInset, useLifecycle } from './useLifecycle'
 import { PHONE_SHOWS } from './hidden-features'
@@ -295,6 +296,38 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   }, [])
 
   const inSession = place.tab === 'sessions' && place.sessionId !== undefined
+  const main = useRef<HTMLElement>(null)
+  const returnTo = useRef<{ origin: string; selector: string } | null>(null)
+  const openAgent = ({ facts, sessionId, origin, pane }: AgentVisit) => {
+    // The card's computer has been taken into use, so the visit names it; this computer reads the feed.
+    const visitComputerKey = facts.entry.host.reference === null ? null : facts.computerKey
+    if (pane === 'terminal') {
+      returnTo.current = { origin, selector: '[data-open-terminal]' }
+      openTerminal({ sessionId, visitComputerKey })
+    } else {
+      returnTo.current = { origin, selector: '.nu-chat' }
+      openSession({
+        sessionId,
+        visitComputerKey,
+        where: { title: facts.session, computer: facts.computer, application: null, folder: null, listedAt: null }
+      })
+    }
+  }
+
+  // Both Back paths remount the list. Never focus the next item that took the opener's place.
+  useLayoutEffect(() => {
+    if (!inSession) {
+      const target = returnTo.current
+      returnTo.current = null
+      if (target !== null && place.tab === 'attention' && !place.settings && main.current !== null) {
+        const card = [...main.current.querySelectorAll<HTMLElement>('[data-agent-origin]')]
+          .find((element) => element.dataset.agentOrigin === target.origin)
+        const fallback = main.current.querySelector<HTMLElement>('.m-filter[aria-pressed="true"]')
+        const opener = card?.querySelector<HTMLElement>(target.selector) ?? fallback
+        opener?.focus()
+      }
+    }
+  }, [inSession, place])
   const inVoice = place.tab === 'sessions' && place.voice === true && !inSession
   const inDrafts = place.tab === 'sessions' && place.drafts === true && !inSession && !inVoice
   const inAccount = place.tab === 'account'
@@ -462,11 +495,13 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
         />
       )}
 
-      <main className="m-main" id="main" tabIndex={-1}>
+      <main ref={main} className="m-main" id="main" tabIndex={-1}>
         <PhoneBoundary form="place" placeKey={shownKey}>
           {place.tab === 'attention' ? (
             <Inbox
               surface={resolved}
+              place={place}
+              onVisitAgent={openAgent}
               onOpenSession={openSession}
               onOpenTerminal={openTerminal}
             />

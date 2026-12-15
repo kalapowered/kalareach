@@ -147,7 +147,7 @@ describe('what waits for the person is drawn as cards that answer nothing', () =
     const onOpenSessions = vi.fn()
     render(
       <AppProvider port={empty}>
-        <Inbox surface="ios" onOpenSession={() => undefined} onOpenSessions={onOpenSessions} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onVisitAgent={null} onOpenSession={() => undefined} onOpenSessions={onOpenSessions} />
       </AppProvider>
     )
     expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
@@ -269,7 +269,7 @@ describe('a host that cannot be reached', () => {
     }
     render(
       <AppProvider port={flaky}>
-        <Inbox surface="ios" onOpenSession={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onVisitAgent={null} onOpenSession={() => undefined} />
       </AppProvider>
     )
     expect(await screen.findByText('Nothing needs you.')).toBeInTheDocument()
@@ -316,7 +316,7 @@ describe('what the list says of a running session', () => {
     expect(free).toBeDefined()
     render(
       <AppProvider port={summarised(port, (sessionId) => sessionId === free?.session_id)}>
-        <Inbox surface="ios" onOpenSession={() => undefined} />
+        <Inbox surface="ios" place={{ tab: 'attention' }} onVisitAgent={null} onOpenSession={() => undefined} />
       </AppProvider>
     )
     const working = await screen.findByTestId('needs-you-working')
