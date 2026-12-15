@@ -849,11 +849,11 @@ describe('a stored card, when the list of uploads cannot be read', () => {
     listing.mockResolvedValue([])
     await reconcile()
     const key = 'file-t-bound'
-    const remove = result.current.remove
+    const previous = result.current
     expect(uploads.snapshot().get(key)?.phase.kind).toBe('bound')
     rerender({ busy: true })
     await act(async () => {
-      remove(key)
+      previous.remove(key)
       await tick()
     })
     expect(controls.pairedUploads.ended).toEqual([])
