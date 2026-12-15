@@ -334,6 +334,34 @@ describe('the computers place of a phone', () => {
       .map((each) => each.textContent)
     expect(notes).toEqual(['3fa9', '41b2'])
   })
+
+  it('shows only the groups that distinguish each computer with the same name', async () => {
+    const { port, controls } = fakeHost()
+    const hosts = [
+      STUDIO,
+      { ...LAPTOP, name: 'STUDIO' },
+      { ...LAPTOP, reference: 'east', name: ' Studio ', mark: '3fa9-9c0d-77e1-02aa' },
+      { ...LAPTOP, reference: 'west', name: 'Studio', mark: '3fa9-1c07-77e1-02aa' },
+      { ...LAPTOP, reference: 'outside', name: 'Office', mark: '3fa9-9c0d-77e1-1234' }
+    ]
+    controls.setPairing({ hosts })
+    show(port)
+    const cards = await screen.findByTestId('computer-cards')
+    const notes = within(cards).getAllByTestId('host-mark-note').map(note => note.textContent)
+    expect(notes.sort()).toEqual(['3fa9-1c07-77e1', '3fa9-1c07-b2e4', '3fa9-9c0d', '41b2'])
+    expect(controls.usedHosts).toHaveLength(0)
+  })
+
+  it('shows both complete marks when all four groups match', async () => {
+    const { port, controls } = fakeHost()
+    const twin = { ...LAPTOP, name: STUDIO.name, mark: STUDIO.mark }
+    controls.setPairing({ hosts: [STUDIO, twin] })
+    show(port)
+    const cards = await screen.findByTestId('computer-cards')
+    const notes = within(cards).getAllByTestId('host-mark-note').map(note => note.textContent)
+    expect(notes).toEqual([STUDIO.mark, STUDIO.mark])
+    expect(controls.usedHosts).toHaveLength(0)
+  })
 })
 
 describe('forgetting a computer from its card', () => {

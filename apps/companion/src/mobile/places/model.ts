@@ -132,17 +132,20 @@ export function stillReaching(
   return live && connected !== true && (contact === null || contact === undefined || contact.state === 'unknown')
 }
 
-/**
- * The first group of a computer's mark, where another paired computer has the same name, so that two
- * computers with one name are told apart where the name stands; null where the name is its own.
- */
+/** Show the shortest whole groups that distinguish computers with the same name. */
 export function markNote(
   host: Pick<HostRow, 'name' | 'mark'>,
   paired: readonly Pick<HostRow, 'name' | 'mark'>[]
 ): string | null {
   const name = host.name.trim().toLowerCase()
   const same = paired.filter((each) => each.name.trim().toLowerCase() === name)
-  return same.length > 1 ? (host.mark.split('-')[0] ?? null) : null
+  if (same.length < 2) return null
+  const groups = host.mark.split('-')
+  for (let count = 1; count < groups.length; count += 1) {
+    const prefix = groups.slice(0, count).join('-')
+    if (same.filter((row) => row.mark.startsWith(prefix)).length === 1) return prefix
+  }
+  return host.mark
 }
 
 /** When the list was read, in the one quiet line that says so. */

@@ -896,3 +896,84 @@ test.describe('cancelling a phone session close', () => {
     })
   }
 })
+
+test.describe('computer marks in New session and Close', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce', actionTimeout: 10_000 })
+
+  for (const surface of SURFACES) {
+    for (const length of [2, 4]) {
+      test(`shows ${length} mark groups to distinguish the selected computer on ${surface}`, async ({ page }) => {
+        await page.setViewportSize({ width: 320, height: 568 })
+        await withSystemTextScale(page, SIZES[1].text.scale)
+        const { studio, build } = await sessions(page, surface, 'Studio', 'Office')
+        const other = { ...build, name: 'STUDIO', mark: length === 2 ? '3fa9-9c0d-77e1-02aa' : '3fa9-1c07-b2e4-02aa' }
+        await page.evaluate(hosts => window.krTestHost!.setPairing({ hosts }), [studio, other])
+        const here = page.getByTestId('computer-heading').locator('.pl-mark')
+        const there = page.locator('[data-computer="build-reference"] .pl-mark')
+        await expect(here).toBeVisible()
+        await expect(there).toBeVisible()
+        const headings = [await here.textContent(), await there.textContent()]
+        const opener = page.getByTestId('new-session-control')
+        const markFits = (mark: Locator) => mark.evaluate(node => {
+          const sheet = node.closest('.sheet')!
+          const box = sheet.getBoundingClientRect()
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const lines = [...range.getClientRects()].filter(r => r.width > 0)
+          return lines.length > 0 && sheet.scrollWidth - sheet.clientWidth <= 1 &&
+            lines.every(line => line.left >= box.left - 0.5 && line.right <= box.right + 0.5)
+        })
+        const description = async (button: Locator) => {
+          const value = await button.evaluate(node =>
+            document.getElementById(node.getAttribute('aria-describedby') ?? '')?.textContent ?? '')
+          await expect(button).toHaveAccessibleDescription(value)
+          return value
+        }
+        const picture = (name: string) => page.screenshot({
+          path: screenshotPath(`mark-${length}-${name}-${surface}-${test.info().project.name}`)
+        })
+        await opener.tap()
+        const sheet = page.getByRole('dialog', { name: 'New session' })
+        await expect(sheet).toHaveAttribute('data-presentation', 'here')
+        const start = sheet.getByRole('button', { name: 'Start', exact: true })
+        const computer = sheet.getByTestId('new-session-computer')
+        const newMark = computer.locator('.pl-mark')
+        await expect(newMark).toBeVisible()
+        await page.evaluate(async () => { await document.fonts.ready })
+        expect(await computer.evaluate(node => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(43)
+        const added = [await computer.textContent(), await description(start)]
+        const newFits = await markFits(newMark)
+        await expectReached(start, TARGET[surface])
+        await picture('new')
+        await sheet.getByRole('button', { name: 'Close new session' }).tap()
+        await expect(opener).toBeFocused()
+
+        await page.locator(`.pl-row[data-session="${SESSION}"]`).tap()
+        const { question, cancel, confirm } = await askToClose(page)
+        const words = question.getByTestId('close-session-words')
+        const closeMark = words.locator('.pl-mark')
+        await expect(closeMark).toBeVisible()
+        await expect(words).toContainText('Claude Code stops')
+        const closed = [await words.textContent(), await description(confirm)]
+        const closeFits = await markFits(closeMark)
+        await picture('close')
+        await expectReached(cancel, TARGET[surface])
+        await cancel.tap()
+        await expect(page.getByTestId('session-actions')).toBeFocused()
+        await expectNoClose(page)
+        expect((await currentComputer(page)).reference).toBe(studio.reference)
+        expect(await page.evaluate(() => {
+          const host = window.krTestHost!
+          return [host.usedHosts.length, host.sessionCreates.length, host.submissions, host.launches.length]
+        })).toEqual([0, 0, 0, 0])
+        const expected = length === 2 ? '3fa9-1c07' : studio.mark
+        expect.soft(headings, 'computer headings').toEqual([expected, length === 2 ? '3fa9-9c0d' : other.mark])
+        expect.soft(added, 'New session text and Start description').toEqual([`On Studio ${expected}`, `On Studio ${expected}`])
+        expect.soft(closed, 'Close warning and button description').toEqual([
+          `Its terminal on Studio ${expected} ends. Claude Code stops, and its work ends.`, `Studio ${expected}`
+        ])
+        expect([newFits, closeFits]).toEqual([true, true])
+      })
+    }
+  }
+})
