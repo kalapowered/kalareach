@@ -485,6 +485,93 @@ test('Android Back keeps the inline version and the same session after rotation'
   expect(actions).toEqual({ leaves: 1, closes: 0, exits: 0 })
 })
 
+test('Cancel and Android Back keep the expanded Output line after a close question', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const versions = clocks(100)
+  await open(page, 'android', 'begin\n' + versions.join(erase) + '\nend')
+  const opening = await page.evaluate((id) => window.krTestHost!.standings.tokenOf(id), session)
+  expect(opening).toBeDefined()
+  const scroll = page.getByTestId('output-scroll')
+  await scroll.getByRole('button', { name: 'Show 99 earlier versions' }).press('Enter')
+  const expanded = scroll.getByRole('button', { name: 'Hide 99 earlier versions' })
+  await expect(expanded).toBeFocused()
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+  await page.evaluate(async () => { await document.fonts.ready })
+
+  // Track a particular earlier clock reading. The same scroll offset could show a different line.
+  const line = () => scroll.evaluate((node, clock) => {
+    const part = node.querySelector('[data-version]')
+    const text = part?.firstChild
+    if (!part || !(text instanceof Text)) throw new Error('Missing expanded output')
+    const start = text.data.indexOf(clock)
+    if (start < 0) throw new Error('Missing earlier clock reading')
+    const range = document.createRange()
+    range.setStart(text, start)
+    range.setEnd(text, start + clock.length)
+    const box = range.getBoundingClientRect()
+    const pane = node.getBoundingClientRect()
+    return {
+      version: part.getAttribute('data-version'),
+      top: box.top - pane.top,
+      visible: box.top >= pane.top && box.bottom <= pane.bottom &&
+        part.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+    }
+  }, versions[50])
+  await scroll.evaluate((node, by) => { node.scrollTop += by }, (await line()).top - 12)
+  const before = await line()
+  expect(before.visible).toBe(true)
+  expect(Math.abs(before.top - 12)).toBeLessThanOrEqual(1)
+  const back = () => page.evaluate(() => window.krTestHost!.pressBack())
+  const actions = page.getByRole('button', { name: 'Session actions' })
+  for (const step of ['Cancel', 'Back', 'reopen'] as const) {
+    if (step === 'reopen') {
+      await back()
+      await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+      await expect(scroll).toHaveCount(0)
+      await expect(page.locator('.ms-view')).toBeFocused()
+      await page.getByRole('button', { name: 'More keys and options' }).press('Enter')
+      await page.getByTestId('tray-output').press('Enter')
+    } else {
+      await actions.press('Enter')
+      const list = page.getByRole('dialog', { name: 'Session actions' })
+      await expect(list).toHaveAttribute('data-presentation', 'here')
+      await list.getByTestId('close-session-action').press('Enter')
+      const question = page.getByRole('dialog', { name: 'Close this session?' })
+      const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
+      await expect(cancel).toBeFocused()
+      await expect(cancel).toBeInViewport({ ratio: 1 })
+      await expect(question.getByTestId('close-session-confirm')).toBeEnabled()
+      if (step === 'Cancel') await cancel.click()
+      else await back()
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(actions).toBeFocused()
+    }
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'output')
+    await expect(expanded).toHaveAttribute('aria-expanded', 'true')
+    await expect(scroll).toHaveAttribute('data-following', 'false')
+    const current = await line()
+    expect(current.version, step).toBe(before.version)
+    expect(current.visible, step).toBe(true)
+    expect(Math.abs(current.top - before.top), step).toBeLessThanOrEqual(1)
+    expect(await page.evaluate((id) => window.krTestHost!.standings.tokenOf(id), session)).toBe(opening)
+    await page.screenshot({ path: screenshotPath(`output-close-${step}-${test.info().project.name}`) })
+  }
+  const effects = await page.evaluate((token) => {
+    const host = window.krTestHost!
+    return {
+      leaves: host.standings.leaves.filter((item) => item.opening === token).length,
+      closes: host.standings.carried.filter((call) => call.command === 'sessionClose').length,
+      exits: host.appLeft.count,
+      launches: host.launches.length,
+      submissions: host.submissions,
+      inputs: host.terminalViews.flatMap((view) => view.inputs)
+    }
+  }, opening)
+  expect(effects).toEqual({ leaves: 0, closes: 0, exits: 0, launches: 0, submissions: 0, inputs: [] })
+})
+
 test('a keyboard mode change preserves a selected earlier version and its place', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const versions = clocks(100)
