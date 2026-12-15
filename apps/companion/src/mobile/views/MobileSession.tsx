@@ -162,6 +162,7 @@ import { useCameraControl } from '../model/camera'
 import { afterKey, held as holds, NO_LATCH, type Latch, type PressOrigin } from '../model/accessory'
 import { ask } from '../model/call'
 import { lastReplyOf, lastRowOf } from '../model/stream'
+import type { ForegroundRequest } from '../model/session-status'
 import { captionOf, type Where } from '../model/where'
 import { describeMode } from '../model/gestures'
 import { ComputerGlyph } from '../places/parts'
@@ -242,6 +243,7 @@ export function MobileSession({
   lostSince = null,
   initialPane,
   where,
+  instanceAtRequest,
   onOpenKept,
   onBack
 }: {
@@ -250,6 +252,8 @@ export function MobileSession({
   readonly grantId?: string | null
   /** What the place that opened the session knew of where it is, or nothing. */
   readonly where?: Where
+  /** The instance the phone knew when it asked for the foreground, absent for a list caption. */
+  readonly instanceAtRequest?: ForegroundRequest
   readonly surface: Surface
   readonly lifecycle: Lifecycle
   /**
@@ -320,7 +324,20 @@ export function MobileSession({
   const read = session.loaded || unread !== null ? { refusal: unread } : null
   // What the person has opened in the conversation: kept here, since the stream is unmounted whenever another view shows.
   const keeper = useStreamKeeper()
-  const caption = captionOf(where)
+  // The first confirmed agent leaves the list's foreground intact. After a switch, wait for
+  // a session read started under the replacement, even if an earlier reply arrives now.
+  const [seen, setSeen] = useState<{ opening: string; instance: string; waiting: boolean } | null>(null)
+  const previous = seen?.opening === token ? seen : null
+  const instance = session.agent.instance
+  if (turnConfirmed && token !== undefined && instance !== null && instance !== previous?.instance) {
+    setSeen({ opening: token, instance, waiting: previous !== null })
+  } else if (
+    previous?.waiting && instanceAtRequest && instanceAtRequest.instance === instance &&
+    instanceAtRequest.unfinished === session.agent.unfinished
+  ) {
+    setSeen({ ...previous, waiting: false })
+  }
+  const caption = captionOf(where && previous?.waiting ? { ...where, application: null } : where)
   // The last row of the host's log: where a send that is made now stands among the rows.
   const lastRow = lastRowOf(session.conversation.nodes)
   // A new message from the agent is said once, here and not by the stream, so that it is said while the

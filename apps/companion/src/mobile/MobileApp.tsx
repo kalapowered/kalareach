@@ -355,7 +355,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   // it is heard, and not from the screens that draw it, which come and go.
   useReachedHost(connection)
 
-  const { status, application } = useSessionStatus(
+  const { status, application, instanceAtRequest } = useSessionStatus(
     inSession ? place.sessionId : undefined,
     connection?.connected ?? null,
     connection?.environmentId ?? null,
@@ -425,6 +425,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               grantId={place.grantId ?? null}
               initialPane={place.pane}
               where={whereNow(place.where, application)}
+              instanceAtRequest={instanceAtRequest}
               surface={resolved}
               lifecycle={lifecycle}
               connected={connection?.connected ?? null}
