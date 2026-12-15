@@ -135,6 +135,7 @@ import { AttachControl } from '../session/AttachControl'
 import { BannerStack } from '../session/BannerStack'
 import { useCompositionGuard } from '../session/composition-guard'
 import { useAfterRelease } from '../session/use-after-release'
+import { useDraftPlace } from '../session/use-draft-place'
 import { fitField } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
 import { AgentSetup, setupPrompt } from '../session/AgentSetup'
@@ -618,6 +619,7 @@ export function MobileSession({
   // until a prompt is sent from it.
   const guard = useCompositionGuard(fieldRef, typeInto, sessionId, draft.text)
   const guardCommitted = guard.committed
+  const rememberField = useDraftPlace(fieldRef, busy && pane === 'semantic' && !keyboardUp, draft.attachments.length)
 
   /** Changes the files on this session's draft, whatever else changed it meanwhile. */
   const changeFiles = useCallback(
@@ -1468,7 +1470,10 @@ export function MobileSession({
           })
         }
         // Reconciliation takes its own turn. No send follows it without another press.
-        if (current()) await uploads.reconcile(sessionId)
+        if (current()) {
+          rememberField()
+          await uploads.reconcile(sessionId)
+        }
         if (stillHere()) say(account.current === mark ? warning : SIGN_IN_AGAIN, 'danger')
         return null
       })
@@ -1577,6 +1582,7 @@ export function MobileSession({
       liveInstance,
       liveBinding,
       guardCommitted,
+      rememberField,
       lastRow,
       atLive
     ]
