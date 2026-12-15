@@ -4425,9 +4425,9 @@ async fn kr_req_12_07_a_command_the_integration_reports_starting_asks_the_watch_
             ..Effects::default()
         });
     };
-    let block = |exit_status: Option<u64>| RootCommandBlockParams {
+    let block = |line, exit_status: Option<u64>| RootCommandBlockParams {
         session_id: session(),
-        prompt_generation: PromptGeneration::new(1),
+        prompt_generation: PromptGeneration::new(line),
         command: "claude".to_owned(),
         started_at_ms: TimestampMs::new(1),
         duration_ms: Nullable(exit_status.map(|_| kr_protocol::scalars::DurationMs::new(1))),
@@ -4452,9 +4452,9 @@ async fn kr_req_12_07_a_command_the_integration_reports_starting_asks_the_watch_
         },
     ));
     assert!(activity.take_foreground(), "the invocation asked about");
-    hook(CommandHook::Block(Box::new(block(None))));
+    hook(CommandHook::Block(Box::new(block(1, None))));
     assert!(activity.take_foreground(), "a command starting");
-    hook(CommandHook::Block(Box::new(block(Some(0)))));
+    hook(CommandHook::Block(Box::new(block(1, Some(0)))));
     assert!(
         !activity.take_foreground(),
         "a command's end asks for nothing"
@@ -4469,7 +4469,7 @@ async fn kr_req_12_07_a_command_the_integration_reports_starting_asks_the_watch_
     tokio::time::sleep(QUIET_AFTER).await;
     typing.quiet("a session nothing has happened in").await;
     let before = typing.reads();
-    hook(CommandHook::Block(Box::new(block(None))));
+    hook(CommandHook::Block(Box::new(block(2, None))));
     assert!(
         within(Duration::from_secs(1), || typing.reads() > before).await,
         "a command starting asks the watch to look"

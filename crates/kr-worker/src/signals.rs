@@ -2393,7 +2393,31 @@ if [ "$n" -le 0 ]; then echo $$; exec cat; fi
 
             /// As [`Tree::start`], with the levels under the top one run by `shell` where it is
             /// given.
+            ///
+            /// A program that was copied a moment ago may be held open for writing by a process
+            /// that another case of this test program forked at that instant, until that process
+            /// runs its own program. The system then refuses to run the copy, as busy, and the
+            /// shell that was to run it ends, which closes the tree's output with no line. That is
+            /// the likely cause of a red that was seen, not a proven one. The copy is complete, so
+            /// that one answer is met by starting the tree again a moment later. Any other start
+            /// that gives no process number fails with what the tree did.
             fn start_under(depth: u32, shell: Option<&std::path::Path>) -> Self {
+                let mut busy = 0;
+                loop {
+                    match Self::try_start(depth, shell) {
+                        Ok(tree) => return tree,
+                        Err(why) if why.contains("Text file busy") && busy < 50 => {
+                            busy += 1;
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                        Err(why) => panic!("{why}"),
+                    }
+                }
+            }
+
+            /// Starts a tree once, and says why when the process at the bottom did not name itself.
+            fn try_start(depth: u32, shell: Option<&std::path::Path>) -> Result<Self, String> {
+                let errors = tempfile::NamedTempFile::new().expect("a file for the errors");
                 let mut command = Command::new("sh");
                 match shell {
                     Some(shell) => command.env("SH", shell),
@@ -2407,7 +2431,7 @@ if [ "$n" -le 0 ]; then echo $$; exec cat; fi
                     .env("TREE", TREE)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
+                    .stderr(Stdio::from(errors.reopen().expect("the errors file opens")))
                     .spawn()
                     .expect("a shell starts");
                 let input = top.stdin.take();
@@ -2423,11 +2447,34 @@ if [ "$n" -le 0 ]; then echo $$; exec cat; fi
                     let _ = std::io::BufReader::new(output).read_line(&mut line);
                     let _ = told.send(line);
                 });
-                let line = heard
-                    .recv_timeout(Duration::from_secs(30))
-                    .expect("the process at the bottom names itself");
-                tree.hook = line.trim().parse().expect("a process number");
-                tree
+                let heard = heard.recv_timeout(Duration::from_secs(30));
+                if let Ok(line) = &heard
+                    && let Ok(hook) = line.trim().parse()
+                {
+                    tree.hook = hook;
+                    return Ok(tree);
+                }
+                let top = tree.how_the_top_process_stands();
+                let written = std::fs::read_to_string(errors.path()).unwrap_or_default();
+                Err(format!(
+                    "the process at the bottom did not name itself: the tree's output gave \
+                     {heard:?}; the top shell {top}; what the tree wrote as errors: {written:?}"
+                ))
+            }
+
+            /// Says, for at most five seconds, whether the top process has ended and how.
+            fn how_the_top_process_stands(&mut self) -> String {
+                let began = Instant::now();
+                loop {
+                    match self.top.try_wait() {
+                        Ok(Some(status)) => return format!("ended with {status}"),
+                        Ok(None) if began.elapsed() < Duration::from_secs(5) => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Ok(None) => return "was still running".to_owned(),
+                        Err(error) => return format!("could not be asked: {error}"),
+                    }
+                }
             }
 
             fn identity(pid: u32) -> ProcessStartIdentity {

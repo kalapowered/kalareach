@@ -809,7 +809,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "run",
                 kinds: &[SightKind::Target],
-                now: "78db64fd3a3f8804252872f3a1732ed37f4295d44a4c57c23fc850076ebfc1be",
+                now: "f33af09d865dfebdcc8b9f31875090aa9b30fb973dd8ec7a19235105da9b5eb4",
                 why: "The CLI sends none of the six methods and sets no application instance. Bare `kr`, `kr doctor` and `kr setup` call the search path reporter covered by `send`. The `kr host power --json` report combines HostInfo with the local configuration.",
             },
             Account {

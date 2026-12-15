@@ -1744,6 +1744,35 @@ impl Session {
         }
     }
 
+    /// Answers one question of a wait for the end of a command of this session: `asked` is the
+    /// serial the wait is bound to, and none on the question that binds it.
+    ///
+    /// Privacy mode, and a session that cannot say whether it is in it, answer `gone` and bind the
+    /// wait to nothing; a session that is closing says `closed`; a session whose shell has no
+    /// integration, or whose integration was refused, says `no_integration`. A managed session whose
+    /// shell has not registered yet has no command to report, which is `none_yet` like any session
+    /// at rest.
+    pub fn command_result(
+        &mut self,
+        wait: kr_protocol::ids::CommandWaitId,
+        asked: Option<u64>,
+    ) -> kr_protocol::session_command_result::SessionCommandResultResult {
+        use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+        let keeping = self.retains_content();
+        if keeping {
+            if !self.state().is_running() {
+                return SessionCommandResultResult::only(CommandResultState::Closed);
+            }
+            let refused = self
+                .fence()
+                .is_some_and(|driver| driver.qualification_refusal().is_some());
+            if self.config().shell_mode == ShellMode::NativeCompat || refused {
+                return SessionCommandResultResult::only(CommandResultState::NoIntegration);
+            }
+        }
+        self.command_records.answer(wait, asked, keeping)
+    }
+
     /// Returns how many launch confirmations this session is still waiting on its reader for.
     ///
     /// `None` for a session that cannot have one, which is one with no managed root editor. Every

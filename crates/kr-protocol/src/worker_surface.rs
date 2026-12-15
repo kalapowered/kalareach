@@ -75,6 +75,7 @@ use crate::session::{
     ClosureRecord, SESSION_CLOSED_EVENT, SessionCloseParams, SessionCloseResult, SessionReadParams,
     SessionReadResult,
 };
+use crate::session_command_result::{SessionCommandResultParams, SessionCommandResultResult};
 use crate::session_external::{SessionExternalStartParams, SessionExternalStartResult};
 use crate::sharing::{SessionScreenPreviewParams, SessionScreenPreviewResult};
 use crate::signal::{AgentSignalSetParams, AgentSignalSetResult};
@@ -191,6 +192,9 @@ fn table() -> Vec<ServedMethod> {
         // The reads, and the keystrokes a client sends as requests.
         method::<SessionReadParams, SessionReadResult>(Method::SessionRead),
         method::<SessionGlanceParams, SessionGlanceResult>(Method::SessionGlance),
+        method::<SessionCommandResultParams, SessionCommandResultResult>(
+            Method::SessionCommandResult,
+        ),
         method::<SessionScreenPreviewParams, SessionScreenPreviewResult>(
             Method::SessionScreenPreview,
         ),

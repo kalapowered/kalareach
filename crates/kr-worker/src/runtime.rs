@@ -841,18 +841,17 @@ pub(crate) fn try_lock_session(session: &Mutex<Session>) -> Option<MutexGuard<'_
     }
 }
 
-/// Takes the session, waiting for it no longer than `bound`. The tries are a fixed step apart,
-/// so a session that is free is taken at once and one that is not is looked at about every
-/// [`crate::published::TAKE_STEP`] until `bound` has passed.
-pub(crate) fn lock_session_within(
-    session: &Mutex<Session>,
-    bound: Duration,
-) -> std::sync::LockResult<Option<MutexGuard<'_, Session>>> {
-    #[cfg(debug_assertions)]
-    crate::input_domain::assert_not_held("a bounded wait for the session");
-    let until = Instant::now() + bound;
+/// Takes a lock, waiting for it until `until` and no longer. The tries are a fixed step apart, so
+/// a lock that is free is taken at once, even when `until` has passed, and one that is not is
+/// looked at about every [`crate::published::TAKE_STEP`] until `until` has passed.
+///
+/// The wait blocks its thread, so it is made off the executor.
+pub(crate) fn lock_until<T>(
+    lock: &Mutex<T>,
+    until: Instant,
+) -> std::sync::LockResult<Option<MutexGuard<'_, T>>> {
     loop {
-        match session.try_lock() {
+        match lock.try_lock() {
             Ok(guard) => return Ok(Some(guard)),
             Err(std::sync::TryLockError::Poisoned(poisoned)) => {
                 return Err(std::sync::PoisonError::new(Some(poisoned.into_inner())));
@@ -1954,7 +1953,20 @@ impl SessionRuntime {
     ///
     /// Panics when the lock is poisoned, as [`Self::session`] does.
     pub fn session_within(&self, bound: Duration) -> Option<MutexGuard<'_, Session>> {
-        lock_session_within(&self.session, bound).expect("the session lock is not poisoned")
+        self.session_until(Instant::now() + bound)
+    }
+
+    /// Locks the session for one operation, waiting for it until `until` and no longer, so that
+    /// one deadline can cover this wait and others. A session that is free is taken even when
+    /// `until` has passed.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the lock is poisoned, as [`Self::session`] does.
+    pub fn session_until(&self, until: Instant) -> Option<MutexGuard<'_, Session>> {
+        #[cfg(debug_assertions)]
+        crate::input_domain::assert_not_held("a bounded wait for the session");
+        lock_until(&self.session, until).expect("the session lock is not poisoned")
     }
 
     /// Returns the session's summary as it was last published, which is read without the session.

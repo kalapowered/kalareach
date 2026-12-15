@@ -1158,6 +1158,129 @@ worker names the newest one in its refusal, and that is the action the flag take
 control daemon's own connection to the worker reaches `kr` as the daemon's refusal, and is reported
 as that refusal, without the action named.
 
+## `kr wait`
+
+`kr wait` waits for the end of one command that runs in another session and prints how it ended. It
+is for a program that started a long command in a session, such as a build or a test run, and has to
+know when that command is over. It reads nothing else of the session: no command line, no directory
+and no output.
+
+```text
+kr wait <session> [--timeout <time>] [--json]
+```
+
+`<session>` is a display number or an identifier, looked for in the environment the command runs in:
+inside a session, that session's environment; outside any session, as a plain terminal of the same
+person is, this installation's own. A session of another environment is answered as one that does
+not exist, in the same words. Where the caller cannot be placed, because the session variables are
+set and no worker claims the process or the caller's own session cannot be read, the command does
+not start, and exits with 3. A session cannot wait for its own command: that is refused, with 2.
+
+`--timeout` is a whole number followed by `s`, `m` or `h`, from `1s` to `24h`. The default is `10m`.
+The time starts before the session is looked for and covers every stage: each connection and each
+question has a bound of its own, never more than the time left, and a question that is not answered
+has its connection closed and not used again. The clock counts a computer's sleep, and the time is
+tested before an answer is taken, so an answer that arrives after a pause past the time is not taken.
+The time cannot stop a call that blocks: the lookup of the session and of the environments, which
+read the host's files and its registry, and the writing of the last line. While one blocks, neither
+the time nor a signal acts until it returns.
+
+The wait binds once. It binds to the command that runs in the session when its first question is
+answered or, when none runs, to the next command that starts there. It then asks about that command
+alone, and never about another, over one connection, once a second. A lost first answer is asked
+again with the wait's own identifier, so that, while the worker holds the wait's binding (it holds
+the newest 256 waits), it never leads to a binding to a later command, and a wait never binds again
+to a replacement of the session or of its worker. While the control daemon says that the session
+lives, the wait goes on through a restart of the daemon.
+
+The status of the command is printed and is never this command's own exit code, which would collide
+with the codes below. A script reads the status from `--json`.
+
+| Outcome | Text | Exit code |
+| --- | --- | --- |
+| `ended` | `ended with status 7 after 4.2 s` | 0 |
+| `not_available` | `not available` | 12 |
+| `closed` | `session closed` | 13 |
+| `no_shell_integration` | `no shell integration in that session` | 14 |
+| `timed_out` | `time ran out` | 15 |
+| `interrupted` | `interrupted` | none: a signal ends it |
+
+`not available` is said when the worker cannot tell how the command ended and never will: it no
+longer holds the command, another command followed it before it ended, a report of its own line
+and stamp was left out by the time boundary, privacy mode is on in that session, or the caller's
+history of the session does not reach its start. A session that closes during the wait ends it
+with `closed`, also while its worker still answers. `no shell integration` is said for a shell
+with none or one whose handshake failed; a managed session whose shell has not finished its
+handshake has no command yet, and the wait goes on. The host not being reached for the rest of the
+time ends the wait with 3, and a host that must be updated before it can be asked, such as one
+under an organisation's rule that holds new methods, is refused with 8 and is sent nothing.
+
+What the serials show. A serial counts the commands that were kept, plus the serials that were
+spent for a wait bound at rest. A privacy turn-on, a report of a new line that is not a kept start
+and a report about no command that runs here each spend, once, the serial that some wait held at
+that moment, whatever was typed. So the serials are not an exact count of the kept commands, and
+the waits of other callers spend them too. Any caller with the right can see a spent
+serial in a later answer, so it learns that some wait, not only its own, was bound at rest when a
+period began; a period spends at most one serial. No answer carries a time or a count of the
+reports that were processed while privacy mode was on.
+
+One thing remains visible after privacy mode is turned off. A line that was typed while it was on
+can report its start after the turn-off, and the time boundary then leaves it out. While such a
+line runs, a wait on that session asked again and again ends at once with `not available` (12),
+where on an idle session it goes on until its time runs out (15). A caller that binds a fresh wait
+at rest in each gap between two such reports can count them one at a time, and a waiter in a loop
+leaves that count readable later in one serial.
+
+With `--json` the command prints one document with five members, always: `outcome` (the word in the
+first column), `exit_status`, `duration_ms`, `started_at_ms` and `ended_at_ms`. The last four are
+`null` unless the command ended; the end is the start plus the duration, added by the session's
+worker, which reports the command as not available when the sum does not fit. No command line,
+directory, serial, identifier or name is in it. An ordinary failure, such as a usage mistake, an
+unknown session or a host that is not reached, is not this document: it is the ordinary failure
+document, with its own code.
+
+Who may ask. The local owner alone may. The control daemon has no route for the read, so a paired
+device, a share guest, a workflow and a local caller under a grant cannot ask through it. The worker
+takes every process of the same account for its local owner, as it does for `session.read`; the
+limit of a wait to the environment of the session that runs it is this command's, not a boundary of
+the worker, and a process bridge is a second way to ask that gives no more than `session.read`
+gives over the same bridge. The right to view the session and the history are decided before any
+state or count of commands is given, at every question, and a right that was withdrawn ends the wait.
+
+An interrupt, a hang-up and a terminate each print `interrupted`, or its document with `--json`, and
+then end the command by that signal, so that a loop that called it stops. The three are watched from
+before the session is looked for, and a signal that comes while a call that cannot be stopped
+blocks acts when that call returns. The one exception is a signal that was ignored when the command
+started, as `nohup` leaves a hang-up: it stays ignored. On Windows a console
+interrupt or break prints the same line and ends the command with the status 0xC000013A, which is
+what the console gives a process that an interrupt ended.
+
+The cost is about 600 questions for the default time and at most 86,400 in a day for one waiter, over
+one connection. Each question takes the privacy fence's note, the session and the fence's lease
+within one budget of 250 ms for the three together, and then the session's input domain with no
+budget. The questions go to the worker alone, but the command reads the session's entry in the
+control daemon's registry (`session.read`) when it looks for the session and each time a worker does
+not answer. No attachment is made and no journal entry is written. A privacy turn-on of the session
+waits up to five seconds after the last answer to a wait, because the answer is made under a lease
+of that length. The worker remembers what each of
+the 256 newest waits of a session was bound to. A wait whose first answer was lost, and that asks its
+first question again after 256 newer waits have bound, is bound again as a new wait, to what runs
+then. A wait that names its serial is answered from the worker's records for that serial, whatever
+the 256 hold, so a long wait does not end because other waits came.
+
+The connections are shared. A wait keeps one connection to its session's worker for as long as it
+runs, and that worker serves 64 connections in all, attachments and the control daemon's link
+among them. New waits can hold up to 32 of them for their whole life, and while the attachments are
+at their own limit a reconnect or the daemon's link then finds no place until a wait ends. A
+question that names a serial is never counted, so a wait that reconnects, or a new wait that took
+the place of one, is answered at any count. A question
+that would bind a new wait is refused while the worker serves more than 32 connections, the
+asking one among them, and the command ends with code 8; a wait that is bound goes on at any
+count. The count is taken at the moment of the question and keeps no place: connections that come
+later can still fill the worker's 64, and a client that is refused need not go away. When the three
+acquisitions of a question take longer than their 250 ms budget the worker answers `busy`, and the
+command asks again over the same connection.
+
 ## `kr export`
 
 `kr export` writes the output a closed session retained to a file you name. The session is named by
@@ -1532,8 +1655,14 @@ Before it reads a request, `kr agent-tools --stdio` will search for a session to
 | 5 | A display number names sessions in more than one environment |
 | 6 | The command needed a terminal, or the terminal could not be changed, or a command that had otherwise succeeded wrote to a stream that refused it, as a full disk does. A refused standard error changes no status when standard output holds a `--json` document or a protocol's frames, nor when the line was refused before a package manager's `kr` handed the command to the store's `kr`, which then ends the command as it would have ended it |
 | 7 | No terminal application could be opened |
-| 8 | The host refused the request |
+| 8 | The host refused the request, or, for `kr wait`, the host must be updated before it can be asked, as a host under an organisation's rule that holds new methods must |
 | 9 | An update of this host waits: a live session runs at a level the new release does not retain, something does not answer, another install or update is running, a control daemon of the store has been starting for more than thirty seconds, a control daemon answers that it does not stop, a control daemon on Windows is not one the environment's scheduled task would start again as it is (it was started by hand, with another key store, in another directory or with another home, or the task is missing or is not this installation's), a release an earlier install or update left in the store is held by a running program, or a command that writes a stored record holds the writers' lock for more than thirty seconds. Nothing was replaced, and whatever the update stopped runs again. A command that waits that long for an update's switch or for the install lock it holds exits with 9 as well, and does not make the write it waited for |
+| 10 | A guided `kr pair` was cancelled: the invitation was withdrawn, or the device that answered it was denied, and nothing was paired |
+| 11 | A guided `kr pair` ended with its invitation and the person did not ask for a new one |
+| 12 | `kr wait`: the end of the command is not available, because the session's worker cannot say how it ended and never will |
+| 13 | `kr wait`: the session closed |
+| 14 | `kr wait`: the session has no shell integration, so none of its commands is reported |
+| 15 | `kr wait`: the time ran out before the command ended |
 | 69 | The security library of this copy of KalaReach did not start, so the command did not run and changed nothing. Two lines on standard error say so and where to get help; `--json` gives the code `LIBRARY_UNAVAILABLE` in the document, and the second line stays on standard error |
 
 A command that sent nothing before its connection ended exits with 3. `kr close` and `kr question
@@ -3422,6 +3551,8 @@ session object:
   "closure": null
 }
 ```
+
+`kr wait --json` returns the document of five members that the `kr wait` section describes.
 
 `application` is the name of the program in the session's foreground, as the session's worker reports
 it, and `null` at a shell prompt, for a closed session and for a session whose worker does not report

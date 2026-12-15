@@ -1765,6 +1765,16 @@ pub fn each_line_reports_its_block_with_status_duration_and_directory(kind: Shel
                 finished.command,
                 format!("kr-probe joined {continuation}\ncontinued")
             );
+            let joined = &session.commands.blocks[reported..];
+            let first = joined.first().expect("the joined line started");
+            assert!(
+                first.exit_status.0.is_none()
+                    && (kind != ShellKind::Bash || joined.len() >= 3)
+                    && joined
+                        .iter()
+                        .all(|block| block.started_at_ms == first.started_at_ms),
+                "every start and the end must carry the first stamp: {joined:?}"
+            );
             assert_eq!(last_run(&probes).arguments, ["joined", "continued"]);
 
             // An empty line runs nothing and reports nothing: the next block is the next command's.

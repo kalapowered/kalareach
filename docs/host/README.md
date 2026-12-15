@@ -7879,6 +7879,8 @@ machine's continuous clock, after which the daemon releases none of that text. I
 from when the worker decided the answer. Without an acknowledgement the worker commits only once
 every lease it has issued has ended, and with one, once every lease it issued to any other daemon
 has ended, since the acknowledging daemon's barrier holds back only what that daemon holds itself.
+The answers to `session.command.result` carry a lease of their own that no daemon's acknowledgement
+covers, so a turn-on waits for the last of those too, up to five seconds after the last answer.
 No lease is issued after the raise, so the wait for leases is at most one lease, five seconds,
 however the daemon behaves. A second transition waits for the first to be settled, and completion
 waits for the daemon, as below.

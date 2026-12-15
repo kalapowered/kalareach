@@ -754,6 +754,15 @@ async fn run(cli: Cli) -> Result<Completion> {
             }
             Ok(Completion::Done)
         }
+        Command::Wait(arguments) => {
+            kr_cli::wait::wait_and_report(
+                &paths,
+                &arguments.session,
+                arguments.timeout.as_deref(),
+                cli.json,
+            )
+            .await
+        }
         Command::Status(arguments) => {
             let selector = session_selector(arguments.session.as_deref())?;
             let wanted = parse_environment(arguments.environment.as_deref())?;

@@ -1073,6 +1073,14 @@ pub struct RootCommandResolveResult {
 /// Section 25: the shell adapter reports command blocks with their exit status, duration and
 /// working directory, from the same private hooks the fence rests on. All four come from the
 /// reader's own boundaries rather than from parsed terminal output.
+///
+/// One shell reports its commands one at a time and in order. A command is reported at its start,
+/// again at its start with more text when a continuation line goes on, and at most once at its
+/// end. A repeated start and the end carry the `started_at_ms` of the first start, and each new
+/// command has a greater `prompt_generation` than every command before it.
+///
+/// `started_at_ms` says which command a report is about, together with `prompt_generation`. It
+/// never decides the order of commands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RootCommandBlockParams {

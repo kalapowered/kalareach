@@ -382,6 +382,12 @@ uuid_id!(
     TransferId,
     "One upload or download transfer."
 );
+uuid_id!(
+    /// One wait for the end of a command of a session. The waiting client makes it and repeats it
+    /// with every question of the wait.
+    CommandWaitId,
+    "One wait for the end of a command of a session, named by the client that waits."
+);
 
 uuid_id!(
     /// One stored mailbox envelope. 128 random bits.

@@ -82,6 +82,11 @@ async fn host_with(journal: bool) -> Host {
 }
 
 async fn host_with_reader(journal: bool, reader: bool) -> Host {
+    host_in(journal, reader, ShellMode::NativeCompat).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn host_in(journal: bool, reader: bool, mode: ShellMode) -> Host {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
@@ -114,7 +119,7 @@ async fn host_with_reader(journal: bool, reader: bool) -> Host {
         environment_id,
         display_number: DisplayNumber::new(1),
         shell: kr_worker::testing::posix_script("sleep 30"),
-        shell_mode: ShellMode::NativeCompat,
+        shell_mode: mode,
         worker_profile: WorkerProfile::HeadlessUser,
         desktop: DesktopBinding::none(),
         dimensions: Dimensions::new(80, 24),
@@ -128,6 +133,30 @@ async fn host_with_reader(journal: bool, reader: bool) -> Host {
     };
     let mut session = Session::open(config).expect("opens the session");
     session.launch().expect("launches the shell");
+    if mode == ShellMode::Managed {
+        session.install_fence(kr_worker::fence::FenceDriver::new(
+            session_id,
+            kr_shell_integration::contract::fence::LeaseView::unheld(
+                kr_protocol::ids::InputLeaseEpoch::new(0),
+            ),
+            Arc::new(kr_transport::clock::SystemContinuousClock::new()),
+        ));
+        let mut driver = session.fence_mut().expect("a driver");
+        assert!(driver.registered(
+            kr_shell_integration::contract::qualification::ShellKind::Zsh,
+            "zle-5.9"
+        ));
+        let _ = driver.bridge_event(
+            RequestId::new(1),
+            &kr_shell_integration::contract::events::BridgeEvent::HooksActivated(
+                kr_shell_integration::contract::events::HooksActivated {
+                    session_id,
+                    prompt_generation: kr_protocol::root::PromptGeneration::new(1),
+                    modules: Vec::new(),
+                },
+            ),
+        );
+    }
     let runtime = Arc::new(
         SessionRuntime::start(session, Arc::new(kr_ipc::clock::SystemSharedClock))
             .expect("starts the runtime"),
@@ -2655,6 +2684,75 @@ async fn without_an_acknowledgement_the_commit_waits_out_the_last_lease() {
         Nullable::some(U64::ZERO),
         "nothing was committed"
     );
+}
+
+/// KR-REQ-24.11: the answer to a wait for a command's end, with a daemon that acknowledges the
+/// raise. The lease of that answer is made for a program on this computer and under a key that no
+/// generation of the daemon is, so the daemon's acknowledgement does not cover it: the raise does
+/// not return at the acknowledgement, and returns once the lease has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_acknowledged_raise_still_waits_out_the_lease_of_an_answer_to_a_wait() {
+    use kr_protocol::session_command_result::{
+        CommandResultState, SessionCommandResultParams, SessionCommandResultResult,
+    };
+    let host = host_in(true, true, ShellMode::Managed).await;
+    host.service.runtime().session().feed_command_block(
+        kr_protocol::root::RootCommandBlockParams {
+            session_id: host.session_id,
+            prompt_generation: kr_protocol::root::PromptGeneration::new(1),
+            command: "make test".to_owned(),
+            started_at_ms: TimestampMs::new(1_700_000_000_000),
+            duration_ms: Nullable::null(),
+            exit_status: Nullable::null(),
+            cwd: "/work".to_owned(),
+            cwd_revision: kr_protocol::root::CwdRevision::new(1),
+        },
+    );
+    let mut link = daemon(&host, ControllerConnectionRole::Attention).await;
+    let mut owner = LocalClient::connect(&host.endpoint, LocalClientKind::Cli, build())
+        .await
+        .expect("connects");
+    let answer: SessionCommandResultResult = tokio::time::timeout(
+        Duration::from_secs(10),
+        owner.request(
+            Method::SessionCommandResult,
+            &SessionCommandResultParams {
+                session_id: host.session_id,
+                wait_id: kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid()),
+                serial: Nullable::null(),
+            },
+        ),
+    )
+    .await
+    .expect("the worker answers in time")
+    .expect("the call reaches the worker")
+    .expect("the worker answers")
+    .to_typed()
+    .expect("decodes");
+    assert_eq!(
+        answer,
+        SessionCommandResultResult::of(CommandResultState::Running, 1)
+    );
+
+    let mut raising = raise(&host);
+    let raised = link.statement(Duration::from_secs(5)).await;
+    assert!(raised.raised, "the raise is stated");
+    link.acknowledge(&raised).await;
+    // The lease of the answer lasts five seconds, and a raise that the acknowledgement let go of
+    // would have returned long before this second is over.
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut raising).await;
+    assert!(
+        early.is_err(),
+        "the raise did not return at the acknowledgement, which does not cover the lease of the \
+         answer to a wait"
+    );
+    let transition = tokio::time::timeout(Duration::from_secs(15), raising)
+        .await
+        .expect("the raise returns once the lease has ended")
+        .expect("the raise finishes");
+    transition.settle().await;
+    let settled = link.statement(Duration::from_secs(5)).await;
+    assert!(!settled.raised);
 }
 
 /// KR-REQ-24.11: a request that names a generation behind the worker's is answered with no text,

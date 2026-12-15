@@ -117,6 +117,7 @@ pub mod unknown;
 pub mod update;
 pub mod update_notice;
 pub mod voice_credential;
+pub mod wait;
 pub mod windows;
 pub mod workflow;
 pub mod workspace;

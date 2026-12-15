@@ -3,7 +3,8 @@
 An agent running inside a KalaReach session can reach the person whose computer it is. It asks a
 question, the person answers from the companion app or from the terminal, and the answer comes back
 to the agent that asked. Nothing else: the tools cannot list another session, read its history or
-send it input.
+send it input. Beside the tools, the command `kr wait <session>` is not a tool: it tells a program
+how one command of another session in this environment ended, and nothing else.
 
 ## The pieces
 

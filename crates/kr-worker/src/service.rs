@@ -602,6 +602,11 @@ pub struct WorkerService {
     /// is compiled away in every shipped build.
     #[cfg(feature = "testing")]
     receipt_pauses: Arc<ReceiptPauses>,
+    /// Where a `session.command.result` question stands when this host's own tests arm it: after
+    /// it let go of the session and before it takes the fence's lease. It is compiled away in
+    /// every shipped build.
+    #[cfg(feature = "testing")]
+    result_stall: crate::testing::Stall,
     /// How many description facts requests this service is holding at this moment, waiting for a
     /// fact to change, for this host's own tests. It is compiled away in every shipped build.
     #[cfg(feature = "testing")]
@@ -1684,6 +1689,8 @@ impl WorkerService {
             #[cfg(feature = "testing")]
             receipt_pauses: Arc::new(ReceiptPauses::default()),
             #[cfg(feature = "testing")]
+            result_stall: crate::testing::Stall::default(),
+            #[cfg(feature = "testing")]
             facts_held: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(feature = "testing")]
             facts_holds_begun: std::sync::atomic::AtomicUsize::new(0),
@@ -2725,6 +2732,23 @@ impl WorkerService {
         std::sync::mpsc::Sender<()>,
     ) {
         self.receipt_pauses.before_the_send.arm_blocking()
+    }
+
+    /// Stops the next `session.command.result` question after it let go of the session and before
+    /// it takes the fence's lease, for this host's own tests. The question's thread stands there,
+    /// holding neither the session nor the fence.
+    ///
+    /// Returns the end that says the question has arrived, and the end that lets it go. The stop
+    /// fires once.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn pause_a_command_result_before_its_lease(
+        &self,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        self.result_stall.arm_blocking()
     }
 
     /// How many description facts requests this service is holding at this moment, for the host
@@ -5960,6 +5984,7 @@ impl WorkerService {
                     kr_protocol::local::LOCAL_ACCESS,
                     kr_protocol::local::AGENT_INSTANCES_READ,
                     kr_protocol::local::SHELL_LAUNCH_SURFACE_READ,
+                    kr_protocol::local::SESSION_COMMAND_RESULT_READ,
                     kr_protocol::local::INPUT_LANE,
                     kr_protocol::local::UNKNOWN_REVOCATION,
                     kr_protocol::action::DRAFT_REVISION_CAPABILITY,
@@ -8372,6 +8397,7 @@ impl WorkerService {
         // thread the executor can do without.
         let outcome = off_the_executor(|| match method {
             Method::SessionRead => self.session_read(&request.params, caller),
+            Method::SessionCommandResult => self.session_command_result(&request.params, caller),
             Method::SessionScreenPreview => self.session_screen_preview(&request.params, caller),
             Method::EventsSnapshot => self.events_snapshot(state, &request.params, caller),
             Method::AgentInstances => self.agent_instances(state, &request.params, caller),
@@ -11951,6 +11977,88 @@ impl WorkerService {
             .filter(|counted| !counted.is_empty()),
             held: false,
         })
+    }
+
+    /// Serves `session.command.result`: where one command of the session stands, to a program at
+    /// this machine that waits for its end.
+    ///
+    /// The caller's right comes first, before the session is taken and before any state or count of
+    /// commands is read: the right to view the session and a history that reaches back to the
+    /// session's start, which the owner has and a viewer has only when its grant gives history from
+    /// the start. A caller without it is answered `gone`, with no serial and no other member. The
+    /// question is decided again at every poll, and a right withdrawn between two polls is refused
+    /// by the authority check that follows every read.
+    ///
+    /// A question that binds a wait is refused while this worker serves more than half of the
+    /// connections it admits (`MAX_CONNECTIONS / 2`, the asking connection among them): waits keep
+    /// a connection for as long as they run, and the same listener serves the attachments and the
+    /// control daemon's link. It is a count at the moment of the question and keeps no place: later
+    /// connections can still fill the listener, and a refused client need not go away. A question
+    /// that names a serial, a wait that is bound already, is answered at any count. The refusal
+    /// comes after the right is decided, so a caller without the right is told nothing of the load.
+    ///
+    /// One deadline, [`crate::published::TAKE_BOUND`] from the moment the question passed those
+    /// checks, covers every wait that follows: the fence's note, the session's take and the fence's
+    /// lease. Whichever runs out is answered `busy`, which a waiter takes as 'ask again'; a timeout
+    /// is never read as an unchanged fence. The method runs inside [`off_the_executor`], so the
+    /// waits block no task of the executor.
+    ///
+    /// An answer decided before privacy mode turned on is not decided again after it: the fence's
+    /// transitions are noted before the session is taken, and the answer is made under the fence's
+    /// lease, as the text of records is. An answer that a transition overtook is `gone`; a
+    /// transition raised after the lease was taken waits for the lease to end before it commits.
+    /// The lease covers the making of the answer and not the writing of its bytes, which has a
+    /// bound of its own, five seconds from the start of the write: a reader that does not read can
+    /// get the bytes after the commit. The reader is a process of the same account on the same
+    /// computer, so the answer does not leave the computer.
+    fn session_command_result(&self, params: &ParamsValue, caller: &Caller) -> Result<ParamsValue> {
+        use crate::attention_fence::Leased;
+        use kr_protocol::session_command_result::{
+            CommandResultState, SessionCommandResultParams, SessionCommandResultResult,
+        };
+        let params: SessionCommandResultParams = parse(params)?;
+        let admitted = caller
+            .history_filter(Method::SessionCommandResult.entry())
+            .is_some_and(|filter| {
+                filter
+                    .admit_at(crate::history_filter::Surface::EventPage, 0)
+                    .is_ok()
+            });
+        if !admitted {
+            return encode(&SessionCommandResultResult::only(CommandResultState::Gone));
+        }
+        if params.serial.0.is_none()
+            && self.connections.load(std::sync::atomic::Ordering::Acquire) > MAX_CONNECTIONS / 2
+        {
+            return Err(WorkerError::ResourceUnavailable {
+                detail: "this worker serves too many connections to begin another wait".to_owned(),
+            });
+        }
+        let until = std::time::Instant::now() + crate::published::TAKE_BOUND;
+        let busy = || encode(&SessionCommandResultResult::only(CommandResultState::Busy));
+        let Ok(noted) = self.attention_fence.note_until(until) else {
+            return busy();
+        };
+        let Some(mut session) = self.runtime.session_until(until) else {
+            return busy();
+        };
+        Self::check_session(&session, params.session_id)?;
+        let mut answer = session.command_result(params.wait_id, params.serial.0.map(U64::get));
+        drop(session);
+        #[cfg(feature = "testing")]
+        self.result_stall.stand();
+        // The key is one that no daemon's generation can be, so a daemon's acknowledgement of the
+        // fence never covers this lease. An answer that says `gone` carries nothing to hold back.
+        if answer.state != CommandResultState::Gone {
+            match self.attention_fence.lease_until(noted, u64::MAX, until) {
+                Leased::Held(_) => {}
+                Leased::Refused => {
+                    answer = SessionCommandResultResult::only(CommandResultState::Gone);
+                }
+                Leased::Busy => return busy(),
+            }
+        }
+        encode(&answer)
     }
 
     /// Answers `session.read` for a session that something else holds.

@@ -514,6 +514,17 @@ async fn forwarded<T: serde::Serialize>(
     method: Method,
     params: &T,
 ) -> Result<ParamsValue, ProtocolError> {
+    forwarded_as(daemon, device(), scope, method, params).await
+}
+
+/// Forwards one read as the daemon does for `actor`, with the scope of that actor's grant.
+async fn forwarded_as<T: serde::Serialize>(
+    daemon: &mut Client<impl Codec>,
+    actor: ActorEnvelope,
+    scope: Option<HistoryScope>,
+    method: Method,
+    params: &T,
+) -> Result<ParamsValue, ProtocolError> {
     let request_id = next_request();
     let read = ControlFrame::ForwardedRead(Box::new(ForwardedRequest {
         request: Request {
@@ -525,7 +536,7 @@ async fn forwarded<T: serde::Serialize>(
         authority_deadline_boot_ms: Nullable::some(U64::new(
             kr_ipc::clock::boot_elapsed_ms() + 30_000,
         )),
-        actor: device(),
+        actor,
         history: scope,
     }));
     within("the worker's answer", async {
@@ -1602,4 +1613,771 @@ async fn kr_req_13_11_a_device_that_cannot_see_the_screen_is_told_neither_the_ed
         "a device that sees the screen is told which reason holds"
     );
     assert_eq!(seeing.input, LaunchInput::Free);
+}
+
+/// One question of a wait, asked as the local owner asks it.
+async fn wait_question(
+    client: &mut LocalClient,
+    host: &Host,
+    wait_id: kr_protocol::ids::CommandWaitId,
+    serial: Option<u64>,
+) -> kr_protocol::session_command_result::SessionCommandResultResult {
+    within(
+        "the worker's answer",
+        client.request(
+            Method::SessionCommandResult,
+            &kr_protocol::session_command_result::SessionCommandResultParams {
+                session_id: host.session_id,
+                wait_id,
+                serial: Nullable(serial.map(U64::new)),
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect("the worker answers")
+    .to_typed()
+    .expect("decodes")
+}
+
+/// The block the shell reports for the line accepted at `generation`: running when `ended` is
+/// none, and ended with its status and how long it ran otherwise.
+fn command_block(
+    host: &Host,
+    generation: u64,
+    ended: Option<(u64, u64)>,
+) -> kr_protocol::root::RootCommandBlockParams {
+    kr_protocol::root::RootCommandBlockParams {
+        session_id: host.session_id,
+        prompt_generation: kr_protocol::root::PromptGeneration::new(generation),
+        command: "make test".to_owned(),
+        started_at_ms: TimestampMs::new(1_700_000_000_000),
+        duration_ms: Nullable(ended.map(|(_, ran)| kr_protocol::scalars::DurationMs::new(ran))),
+        exit_status: Nullable(ended.map(|(status, _)| U64::new(status))),
+        cwd: "/work".to_owned(),
+        cwd_revision: kr_protocol::root::CwdRevision::new(1),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_end_of_a_command_is_read_by_the_owner_through_one_binding() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let wait = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+
+    let bound = wait_question(&mut client, &host, wait, None).await;
+    assert_eq!(
+        bound,
+        SessionCommandResultResult::of(CommandResultState::NoneYet, 1),
+        "a wait at rest is bound to the next command"
+    );
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 3, None));
+    assert_eq!(
+        wait_question(&mut client, &host, wait, Some(1)).await,
+        SessionCommandResultResult::of(CommandResultState::Running, 1)
+    );
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 3, Some((7, 4_200))));
+    let ended = wait_question(&mut client, &host, wait, Some(1)).await;
+    assert_eq!(ended.state, CommandResultState::Ended);
+    let held = |member: Option<&U64>| member.map(|value| value.get());
+    assert_eq!(held(ended.exit_status.as_ref()), Some(7));
+    assert_eq!(
+        ended.duration_ms.as_ref().map(|duration| duration.get()),
+        Some(4_200)
+    );
+    assert_eq!(
+        ended.started_at_ms.as_ref().map(|at| at.get()),
+        Some(1_700_000_000_000)
+    );
+    assert_eq!(
+        ended.ended_at_ms.as_ref().map(|at| at.get()),
+        Some(1_700_000_004_200),
+        "the end is the start plus the duration"
+    );
+    assert_eq!(
+        wait_question(&mut client, &host, wait, None).await,
+        ended,
+        "a repeat of the first question returns the first binding"
+    );
+    let other = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    assert_eq!(
+        wait_question(&mut client, &host, other, None).await,
+        SessionCommandResultResult::of(CommandResultState::NoneYet, 2),
+        "another wait binds to the command after the one that ended"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_without_a_managed_shell_answers_no_integration() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    let host = host().await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let wait = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    assert_eq!(
+        wait_question(&mut client, &host, wait, None).await,
+        SessionCommandResultResult::only(CommandResultState::NoIntegration)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn privacy_mode_answers_gone_binds_nothing_and_a_bound_wait_stays_gone() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    use kr_worker::privacy::PrivacyGeneration;
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let gone = SessionCommandResultResult::only(CommandResultState::Gone);
+    let bound_before = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+    assert_eq!(
+        wait_question(&mut client, &host, bound_before, None)
+            .await
+            .state,
+        CommandResultState::Running
+    );
+
+    host.runtime
+        .session()
+        .enable_privacy(PrivacyGeneration::new(1), &mut [])
+        .expect("enables");
+    assert_eq!(
+        wait_question(&mut client, &host, bound_before, Some(1)).await,
+        gone
+    );
+    let during = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    assert_eq!(wait_question(&mut client, &host, during, None).await, gone);
+
+    host.runtime
+        .session()
+        .disable_privacy(PrivacyGeneration::new(2))
+        .expect("disables");
+    assert_eq!(
+        wait_question(&mut client, &host, bound_before, Some(1)).await,
+        gone,
+        "the command's record was removed, and the wait is not bound again"
+    );
+    assert_eq!(
+        wait_question(&mut client, &host, during, None).await,
+        gone,
+        "a wait that asked under privacy mode is not bound to a later command"
+    );
+
+    // A privacy period that starts when no command runs and none is left out: a question under it
+    // binds to nothing either, and so does not read the next command as its own.
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 2, None));
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 2, Some((0, 50))));
+    host.runtime
+        .session()
+        .enable_privacy(PrivacyGeneration::new(3), &mut [])
+        .expect("enables again");
+    let at_rest = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    assert_eq!(
+        wait_question(&mut client, &host, at_rest, None).await,
+        gone,
+        "a question that asks under privacy mode with no command running binds to nothing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_the_daemon_forwards_is_not_served_the_end_of_a_command() {
+    let host = host_in(ShellMode::Managed).await;
+    let mut daemon = daemon(&host).await;
+    let params = kr_protocol::session_command_result::SessionCommandResultParams {
+        session_id: host.session_id,
+        wait_id: kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid()),
+        serial: Nullable::null(),
+    };
+    forwarded(
+        &mut daemon,
+        Some(reaching_back_to(0)),
+        Method::SessionCommandResult,
+        &params,
+    )
+    .await
+    .expect_err("the table gives a paired device no such read");
+}
+
+/// A local caller that acts under a grant is answered by what its grant's history reaches: from the
+/// start of the session it is bound like the owner, and a grant that reaches back only to a later
+/// moment, or to none, is answered `gone` with no serial and nothing of the state of the commands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_local_caller_under_a_grant_is_served_only_when_its_history_reaches_the_start() {
+    use kr_protocol::session_command_result::{
+        CommandResultState, SessionCommandResultParams, SessionCommandResultResult,
+    };
+    let host = host_in(ShellMode::Managed).await;
+    let mut daemon = daemon(&host).await;
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+    let grantee = ActorEnvelope {
+        ingress: ActorIngress::LocalIpc,
+        device_id: Nullable::null(),
+        ..device()
+    };
+    let from_its_own_start = HistoryScope {
+        lower_bound_ms: Nullable::null(),
+        ..reaching_back_to(0)
+    };
+    for (what, scope, expected) in [
+        (
+            "a grant from the start of the session",
+            reaching_back_to(0),
+            SessionCommandResultResult::of(CommandResultState::Running, 1),
+        ),
+        (
+            "a grant from a later moment",
+            reaching_back_to(3_000),
+            SessionCommandResultResult::only(CommandResultState::Gone),
+        ),
+        (
+            "a grant from its own start",
+            from_its_own_start,
+            SessionCommandResultResult::only(CommandResultState::Gone),
+        ),
+    ] {
+        let params = SessionCommandResultParams {
+            session_id: host.session_id,
+            wait_id: kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid()),
+            serial: Nullable::null(),
+        };
+        let answer: SessionCommandResultResult = forwarded_as(
+            &mut daemon,
+            grantee.clone(),
+            Some(scope),
+            Method::SessionCommandResult,
+            &params,
+        )
+        .await
+        .expect("the worker answers")
+        .to_typed()
+        .expect("decodes");
+        assert_eq!(answer, expected, "{what}");
+    }
+}
+
+/// A session that closes ends the wait: the worker says `closed` for as long as it answers, to a
+/// wait that was bound before the close and to a question that would bind a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_that_closes_is_answered_closed_while_its_worker_still_answers() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    let host = host_in(ShellMode::Managed).await;
+    let mut before = owner(&host, ReceiveLimits::default()).await;
+    let wait = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+    assert_eq!(
+        wait_question(&mut before, &host, wait, None).await,
+        SessionCommandResultResult::of(CommandResultState::Running, 1)
+    );
+
+    {
+        let mut session = host.runtime.session();
+        session.begin_close(kr_protocol::session::ClosureReason::CloseRequested);
+        session.finish_close();
+        assert_eq!(
+            session.state(),
+            kr_protocol::session::SessionState::Closed,
+            "the session is closed and its worker is still serving"
+        );
+    }
+    let closed = SessionCommandResultResult::only(CommandResultState::Closed);
+    let mut after = owner(&host, ReceiveLimits::default()).await;
+    assert_eq!(
+        wait_question(&mut after, &host, wait, Some(1)).await,
+        closed,
+        "a wait bound before the close is told the session closed"
+    );
+    let later = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    assert_eq!(
+        wait_question(&mut after, &host, later, None).await,
+        closed,
+        "a question after the close binds nothing"
+    );
+}
+
+/// An answer given while a privacy transition is raised does not leave: the worker says `gone`,
+/// and the wait goes on from the same serial once the transition has settled, because nothing was
+/// removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_is_gone_while_a_privacy_transition_is_raised() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let wait = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+    let running = SessionCommandResultResult::of(CommandResultState::Running, 1);
+    assert_eq!(wait_question(&mut client, &host, wait, None).await, running);
+
+    let transition = within(
+        "the transition is raised",
+        host.service.raise_privacy_transition(),
+    )
+    .await;
+    assert!(
+        host.service.attention_transition_raised(),
+        "a transition is raised"
+    );
+    assert_eq!(
+        wait_question(&mut client, &host, wait, Some(1)).await,
+        SessionCommandResultResult::only(CommandResultState::Gone),
+        "an answer made while a transition is raised does not leave"
+    );
+    within("the transition settles", transition.settle()).await;
+    assert!(
+        !host.service.attention_transition_raised(),
+        "the transition settled"
+    );
+    assert_eq!(
+        wait_question(&mut client, &host, wait, Some(1)).await,
+        running
+    );
+}
+
+/// An answer is made under the fence's lease: a privacy transition that is raised after the answer
+/// was made does not let its commit proceed until the lease has ended. The lease does not cover
+/// the writing of the answer's bytes, so this case asserts the order of the commit and the lease
+/// alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_privacy_transition_raised_after_an_answer_waits_for_the_answers_lease() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let wait = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+    assert_eq!(
+        wait_question(&mut client, &host, wait, None).await,
+        SessionCommandResultResult::of(CommandResultState::Running, 1)
+    );
+
+    // No daemon is on the attention connection here, so a commit waits the fence's own time for an
+    // acknowledgement whatever the leases are, and a commit that is still waiting after a second
+    // shows nothing of the lease. The lease of the answer lasts five seconds, so a commit that
+    // waits for it comes out after more than the wait for an acknowledgement and two seconds
+    // besides; one that does not wait for it comes out at the wait for an acknowledgement.
+    let began = std::time::Instant::now();
+    let transition = within(
+        "the lease ends and the transition is raised",
+        host.service.raise_privacy_transition(),
+    )
+    .await;
+    let waited = began.elapsed();
+    let acknowledgement = kr_worker::attention_fence::ATTENTION_BARRIER_WAIT;
+    assert!(
+        waited > acknowledgement + std::time::Duration::from_millis(2_000),
+        "the commit waits for the lease of the answer that left, past the wait for an \
+         acknowledgement of {acknowledgement:?}: {waited:?}"
+    );
+    within("the transition settles", transition.settle()).await;
+}
+
+/// Holds the session on a thread of its own until the returned end is dropped or sent to.
+fn hold_the_session(host: &Host) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
+    let runtime = Arc::clone(&host.runtime);
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let (held, taken) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let _session = runtime.session();
+        let _ = held.send(());
+        let _ = wait.recv();
+    });
+    taken
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the session is held");
+    (thread, release)
+}
+
+/// Holds the attention fence's lock on a thread of its own for `time`, and returns once it holds it.
+fn hold_the_fence_for(host: &Host, time: std::time::Duration) -> std::thread::JoinHandle<()> {
+    let service = Arc::clone(&host.service);
+    let (held, taken) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let fence = service.hold_the_attention_fence_for_tests();
+        let _ = held.send(());
+        std::thread::sleep(time);
+        drop(fence);
+    });
+    taken
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the fence is held");
+    thread
+}
+
+/// The longest that [`hold_the_fence_until_let_go`] holds the fence's lock when nothing lets go of
+/// it: a worker whose question waits for the lock without a bound is let go of by this, and fails
+/// the case's assertions after it.
+const FENCE_HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Holds the attention fence's lock on a thread of its own until the returned end is sent to or
+/// dropped, and for [`FENCE_HOLD_LIMIT`] at most, and returns once it holds it. The hold ends with
+/// the case's word and not with a clock the case's set-up shares, so a case that asks whether the
+/// thread has ended reads an order of events and not a time.
+fn hold_the_fence_until_let_go(
+    host: &Host,
+) -> (std::thread::JoinHandle<()>, std::sync::mpsc::Sender<()>) {
+    let service = Arc::clone(&host.service);
+    let (let_go, wait) = std::sync::mpsc::channel::<()>();
+    let (held, taken) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let fence = service.hold_the_attention_fence_for_tests();
+        let _ = held.send(());
+        let _ = wait.recv_timeout(FENCE_HOLD_LIMIT);
+        drop(fence);
+    });
+    taken
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the fence is held");
+    (thread, let_go)
+}
+
+/// One question of a wait as the local owner asks it, with the worker's refusal as it came.
+async fn wait_asked(
+    client: &mut LocalClient,
+    host: &Host,
+    wait_id: kr_protocol::ids::CommandWaitId,
+    serial: Option<u64>,
+) -> Result<kr_protocol::session_command_result::SessionCommandResultResult, ProtocolError> {
+    within(
+        "the worker's answer",
+        client.request(
+            Method::SessionCommandResult,
+            &kr_protocol::session_command_result::SessionCommandResultParams {
+                session_id: host.session_id,
+                wait_id,
+                serial: Nullable(serial.map(U64::new)),
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .map(|value| value.to_typed().expect("decodes"))
+}
+
+/// Connects owners until the worker serves `total` connections, and says so. It opens no more
+/// connections than the worker admits: a worker whose count does not rise fails the case at that
+/// limit and does not take every descriptor of the test program.
+async fn serve_connections(host: &Host, held: &mut Vec<LocalClient>, total: usize) {
+    let limit = kr_worker::service::MAX_CONNECTIONS;
+    assert!(
+        total <= limit,
+        "the case asks for no more than the worker admits"
+    );
+    while host.service.connections_held_for_tests() < total {
+        assert!(
+            held.len() < limit,
+            "the worker's count of connections rises as the case connects: {} held by the case, \
+             {} counted, {total} asked for",
+            held.len(),
+            host.service.connections_held_for_tests()
+        );
+        held.push(owner(host, ReceiveLimits::default()).await);
+    }
+    assert_eq!(
+        host.service.connections_held_for_tests(),
+        total,
+        "the worker serves the connections the case holds, the asking one among them"
+    );
+}
+
+/// Above half of its connections a worker refuses a question that would bind a wait, with the
+/// refusal of an unavailable resource, before it takes the session. A wait that is bound goes on at
+/// any count, and a caller without the right is told `gone` and nothing of the load.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn above_half_its_connections_a_worker_refuses_a_new_wait_and_goes_on_with_a_bound_one() {
+    use kr_protocol::error::ErrorCode;
+    use kr_protocol::session_command_result::{
+        CommandResultState, SessionCommandResultParams, SessionCommandResultResult,
+    };
+    let limit = kr_worker::service::MAX_CONNECTIONS / 2;
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let mut daemon = daemon(&host).await;
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+    let running = SessionCommandResultResult::of(CommandResultState::Running, 1);
+    let new_wait = || kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    let mut others = Vec::new();
+
+    // At the limit, the asking connection and the daemon's among them: a new wait is bound.
+    serve_connections(&host, &mut others, limit).await;
+    let bound = new_wait();
+    let at_the_limit = wait_asked(&mut client, &host, bound, None).await;
+    assert_eq!(
+        at_the_limit.as_ref().ok(),
+        Some(&running),
+        "a wait is bound at the limit, the count being the limit and not above it: {at_the_limit:?}"
+    );
+
+    // One connection above it: a question that would bind a wait is refused, and the refusal
+    // comes before the session is taken, so a session that is held does not make it `busy`.
+    serve_connections(&host, &mut others, limit + 1).await;
+    let (holder, release) = hold_the_session(&host);
+    let refused = wait_asked(&mut client, &host, new_wait(), None).await;
+    drop(release);
+    holder.join().expect("the holder ends");
+    let Err(refusal) = refused else {
+        panic!("a new wait is refused above the limit: {refused:?}");
+    };
+    assert_eq!(refusal.code, ErrorCode::ResourceUnavailable);
+
+    // The wait bound at the limit is answered above it, and so is its repeat's twin: a question
+    // that names the serial.
+    let continued = wait_asked(&mut client, &host, bound, Some(1)).await;
+    assert_eq!(
+        continued.as_ref().ok(),
+        Some(&running),
+        "a wait that is bound goes on above the limit: {continued:?}"
+    );
+
+    // A caller without the right is told `gone`, as at any count, and nothing of the load.
+    let params = SessionCommandResultParams {
+        session_id: host.session_id,
+        wait_id: new_wait(),
+        serial: Nullable::null(),
+    };
+    let grantee = ActorEnvelope {
+        ingress: ActorIngress::LocalIpc,
+        device_id: Nullable::null(),
+        ..device()
+    };
+    let told = forwarded_as(
+        &mut daemon,
+        grantee,
+        Some(reaching_back_to(3_000)),
+        Method::SessionCommandResult,
+        &params,
+    )
+    .await;
+    assert!(
+        told.is_ok(),
+        "a caller without the right is told `gone` at any count, and nothing of the load: {:?}",
+        told.as_ref().err()
+    );
+    let told: SessionCommandResultResult = told.expect("is answered").to_typed().expect("decodes");
+    assert_eq!(
+        told,
+        SessionCommandResultResult::only(CommandResultState::Gone)
+    );
+}
+
+/// A question that finds the fence's lock held waits for it no longer than the one deadline of the
+/// question, and answers `busy`: nothing was decided, its thread is free afterwards, and the next
+/// question is answered.
+///
+/// The lock is held until the case lets go of it and not for a time, so the answer is read against
+/// an order of events: it came while the lock was held, after the whole of the question's bound.
+/// How long the question took past its bound is the scheduler's, and no assertion reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_is_busy_within_its_bound_while_the_fence_is_held_at_the_note() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let wait = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+
+    let (held, let_go) = hold_the_fence_until_let_go(&host);
+    let started = std::time::Instant::now();
+    let answer = wait_question(&mut client, &host, wait, None).await;
+    let took = started.elapsed();
+    let still_held = !held.is_finished();
+    drop(let_go);
+    held.join().expect("the holder ends");
+    assert!(
+        still_held,
+        "the question gave up at its bound while the fence was held, and did not wait for it: \
+         {took:?}"
+    );
+    assert_eq!(
+        answer,
+        SessionCommandResultResult::only(CommandResultState::Busy)
+    );
+    assert!(
+        took >= kr_worker::published::TAKE_BOUND,
+        "the question waited for the fence for the whole of its bound of {:?} and no less: \
+         {took:?}",
+        kr_worker::published::TAKE_BOUND
+    );
+    assert_eq!(
+        wait_question(&mut client, &host, wait, None).await,
+        SessionCommandResultResult::of(CommandResultState::Running, 1),
+        "the thread of the question is free, and the wait is answered"
+    );
+}
+
+/// The fence is free when the question notes it and held when the question comes to lease the
+/// answer: the question is `busy`, and it is not read as a fence that did not move, a lease that
+/// was taken, or a transition that overtook the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_question_is_busy_when_the_fence_is_held_at_its_lease() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let wait = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+
+    let (arrived, go) = host.service.pause_a_command_result_before_its_lease();
+    let question = wait_question(&mut client, &host, wait, None);
+    let steps = async {
+        within("the question arrives at its lease", arrived)
+            .await
+            .expect("the question arrives");
+        let held = hold_the_fence_for(&host, std::time::Duration::from_secs(3));
+        go.send(()).expect("lets the question go");
+        held
+    };
+    let started = std::time::Instant::now();
+    let (answer, held) = tokio::join!(question, steps);
+    let took = started.elapsed();
+    // The hold of three seconds started when the question stood at its stop, so it is the order of
+    // events that is asserted: the answer came while the fence was still held, and not before the
+    // question's own bound was spent.
+    let still_held = !held.is_finished();
+    assert_eq!(
+        answer,
+        SessionCommandResultResult::only(CommandResultState::Busy)
+    );
+    assert!(
+        still_held,
+        "the question gave up at its bound while the fence was held: {took:?}"
+    );
+    assert!(
+        took >= kr_worker::published::TAKE_BOUND,
+        "the question waited for the lease for the whole of its bound of {:?}: {took:?}",
+        kr_worker::published::TAKE_BOUND
+    );
+    held.join().expect("the holder ends");
+    assert_eq!(
+        wait_question(&mut client, &host, wait, None).await,
+        SessionCommandResultResult::of(CommandResultState::Running, 1),
+        "the wait was bound by the first question, and its repeat is answered"
+    );
+}
+
+/// The waits of one question share one deadline: the fence is held for most of the bound and the
+/// session for all of it, and the question is `busy` at the bound and not at the sum of two.
+///
+/// The session is held first, and the fence's hold of 200 ms starts as the last act before the
+/// question, so that nothing of the set-up is spent from it: a question that waits for the session
+/// with a bound of its own begins that wait when the fence lets go, and ends at 450 ms. The case
+/// asserts the whole bound as a least time, which no delay of the scheduler can fail, and 350 ms as
+/// the most: 100 ms of the scheduler's delay either way. The product has no stop before the
+/// fence's note that the hold could start from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_waits_of_one_question_share_one_deadline() {
+    use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let wait = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+
+    let (holder, release) = hold_the_session(&host);
+    let fence = hold_the_fence_for(&host, std::time::Duration::from_millis(200));
+    let started = std::time::Instant::now();
+    let answer = wait_question(&mut client, &host, wait, None).await;
+    let took = started.elapsed();
+    drop(release);
+    holder.join().expect("the holder ends");
+    fence.join().expect("the fence holder ends");
+    assert_eq!(
+        answer,
+        SessionCommandResultResult::only(CommandResultState::Busy)
+    );
+    assert!(
+        took >= kr_worker::published::TAKE_BOUND,
+        "the question waited the whole of its bound of {:?}: {took:?}",
+        kr_worker::published::TAKE_BOUND
+    );
+    assert!(
+        took < std::time::Duration::from_millis(350),
+        "the fence's wait and the session's wait are one bound of 250 ms, not two: {took:?}"
+    );
+}
+
+/// The session as its owner sees it: the cursor its events have reached and who is attached.
+async fn snapshot_of(
+    client: &mut LocalClient,
+    host: &Host,
+) -> kr_protocol::recovery::EventsSnapshotResult {
+    within(
+        "the snapshot",
+        client.request(
+            Method::EventsSnapshot,
+            &kr_protocol::recovery::EventsSnapshotParams {
+                session_id: host.session_id,
+                agent_resources_from: Nullable::null(),
+            },
+        ),
+    )
+    .await
+    .expect("the call reaches the worker")
+    .expect("the worker answers")
+    .to_typed()
+    .expect("decodes")
+}
+
+/// Asking how a command ended leaves nothing in the session: no attachment is made, and the
+/// cursor of the session's events does not move, however many questions are asked and however many
+/// waits are bound.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asking_how_a_command_ended_makes_no_attachment_and_moves_no_event() {
+    use kr_protocol::session_command_result::CommandResultState;
+    let host = host_in(ShellMode::Managed).await;
+    let mut client = owner(&host, ReceiveLimits::default()).await;
+    let first = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    assert_eq!(
+        wait_question(&mut client, &host, first, None).await.state,
+        CommandResultState::NoneYet
+    );
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, None));
+    host.runtime
+        .session()
+        .feed_command_block(command_block(&host, 1, Some((0, 10))));
+
+    let before = snapshot_of(&mut client, &host).await;
+    for _ in 0..3 {
+        assert_eq!(
+            wait_question(&mut client, &host, first, Some(1))
+                .await
+                .state,
+            CommandResultState::Ended
+        );
+    }
+    let another = kr_protocol::ids::CommandWaitId::new(kr_ipc::new_uuid());
+    assert_eq!(
+        wait_question(&mut client, &host, another, None).await.state,
+        CommandResultState::NoneYet
+    );
+    let after = snapshot_of(&mut client, &host).await;
+    assert!(
+        before.attachments.is_empty() && after.attachments.is_empty(),
+        "no attachment was made"
+    );
+    assert_eq!(
+        before.cursor, after.cursor,
+        "the questions moved no event of the session"
+    );
 }

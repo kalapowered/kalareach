@@ -1271,12 +1271,14 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
         );
     }
 
-    // Two methods section 23's table does not list: the local owner's read of what the host made
-    // of a suite's test reports, and of the processes a session's worker recorded.
+    // Methods section 23's table does not list: the local owner's read of what the host made of a
+    // suite's test reports, of the processes a session's worker recorded, and of how a command of a
+    // session ended.
     let test_reports = [
         "changeset.test_reports",
         "session.processes",
         "session.external.start",
+        "session.command.result",
     ];
     for name in test_reports {
         assert!(
@@ -1587,6 +1589,7 @@ fn only_raw_input_uses_the_ordered_stream_contract() {
 fn history_bearing_reads_apply_the_grant_filter() {
     for name in [
         "session.read",
+        "session.command.result",
         "session.describe",
         "agent.snapshot",
         "events.subscribe",
@@ -2073,6 +2076,37 @@ fn the_processes_of_a_session_are_read_at_the_host_and_nowhere_else() {
     let entry = lookup(name).expect("the method is in the registry");
     assert_eq!(entry.effect, EffectClass::Read);
     assert_eq!(entry.ingress, &[ActorIngress::LocalIpc]);
+    for ingress in [ActorIngress::PairedDevice, ActorIngress::Workflow] {
+        assert!(
+            matches!(
+                decide(name, MethodVersion::V1, ingress),
+                AuthorityDecision::Denied(DenialReason::ForbiddenIngress { .. })
+            ),
+            "{ingress:?} is refused"
+        );
+    }
+}
+
+/// The end of a command of a session is read at the host and nowhere else. A paired device and a
+/// workflow are refused by the table, so no route of theirs has to narrow it; the right to view the
+/// session and a history that reaches the whole session are what a local caller under a grant needs.
+#[test]
+fn the_end_of_a_command_is_read_at_the_host_and_nowhere_else() {
+    let name = "session.command.result";
+    let entry = lookup(name).expect("the method is in the registry");
+    assert_eq!(entry.effect, EffectClass::Read);
+    assert_eq!(entry.ingress, &[ActorIngress::LocalIpc]);
+    assert_eq!(entry.history_filter, HistoryFilter::GrantLowerBound);
+    assert!(
+        entry.required_rights.iter().any(|required| {
+            required.when == RightCondition::Always
+                && required.authority
+                    == RequiredAuthority::Right {
+                        right: ActionRight::SessionView,
+                    }
+        }),
+        "the right to view the session is always required"
+    );
     for ingress in [ActorIngress::PairedDevice, ActorIngress::Workflow] {
         assert!(
             matches!(

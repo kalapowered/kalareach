@@ -822,6 +822,69 @@ async fn every_read_the_method_table_admits_for_a_device_is_served_or_refused_by
     world.serving.abort();
 }
 
+/// How a command of a session ended is read at the local socket of the session's own worker and
+/// nowhere else. This host has no route for that read, for a read or for a write, and a paired
+/// device whose grant holds every right is refused by the method table before any worker is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paired_device_cannot_read_how_a_command_ended_and_no_worker_is_asked() {
+    use std::sync::Arc;
+
+    use kr_protocol::envelope::{ControlFrame, Outcome, Request, Response};
+    use kr_protocol::error::ErrorCode;
+    use kr_protocol::session_command_result::SessionCommandResultParams;
+
+    use crate::service::a_close_a_worker_never_answers as fake;
+
+    let method = Method::SessionCommandResult;
+    assert!(
+        super::routes::DeviceRead::of(method).is_none(),
+        "this host routes the read of how a command ended for a paired device"
+    );
+    assert!(
+        super::writes::DeviceWrite::of(method).is_none(),
+        "this host routes the read of how a command ended as a write"
+    );
+
+    let recorded: fake::Recorded = Arc::default();
+    let world = fake::fake_worker(Some(Arc::clone(&recorded))).await;
+    let controller = &world.controller;
+    fake::acknowledged(controller, world.session_id);
+    let device = paired_with_every_right(controller, 9);
+    let connection = super::RemoteConnection::for_test(controller, device);
+    let answer = connection
+        .read(&Request {
+            request_id: RequestId::new(1),
+            method: method.into(),
+            method_version: MethodVersion::V1,
+            params: ParamsValue::from_typed(&SessionCommandResultParams {
+                session_id: world.session_id,
+                wait_id: kr_protocol::ids::CommandWaitId::new(Uuid::from_bytes([7; 16])),
+                serial: Nullable::null(),
+            })
+            .expect("encodes"),
+        })
+        .await;
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Error(error),
+        ..
+    }) = &answer
+    else {
+        panic!("a refusal was expected: {answer:?}");
+    };
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    let asked = recorded
+        .lock()
+        .expect("the worker's record")
+        .iter()
+        .any(|frame| match frame {
+            ControlFrame::Request(request) => request.method.method() == Some(method),
+            ControlFrame::Mutation(mutation) => mutation.method.method() == Some(method),
+            _ => false,
+        });
+    assert!(!asked, "a worker was asked how a command ended");
+    world.serving.abort();
+}
+
 /// KR-REQ-23.41: every write the method table admits for a paired device is served by the daemon,
 /// forwarded to a worker that lists it, or refused by name with the reason. Each has a routing
 /// decision, so none reaches the refusal the routing keeps for a method it does not know, and none

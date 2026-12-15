@@ -74,10 +74,11 @@ impl BridgeServer {
 
     /// Accepts and serves the root integration until the session closes.
     ///
-    /// One registration at a time. A second connection is refused by the contract, because the
-    /// session already has a registered root integration; a connection that ends is reported to the
-    /// driver as a lost bridge and the endpoint goes on listening, so a reader that was restarted
-    /// inside the same shell can register again.
+    /// One registration for the session. A second connection is refused by the contract, because
+    /// the session already has a registered root integration, and that holds after a bridge is
+    /// lost. A connection that ends is reported to the driver as a lost bridge and the endpoint
+    /// goes on listening, but a reader that was restarted inside the same shell cannot register
+    /// again.
     pub async fn serve(self) {
         loop {
             let Ok((connection, peer)) = self.endpoint.listener().accept().await else {

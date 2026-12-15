@@ -78,8 +78,11 @@ asks nothing and returns nothing to wait on.
 ## What these tools are not
 
 They reach the person running *this* session. They cannot list other sessions, read history or send
-input anywhere. Answering `yes` here resolves this question and nothing else: it produces no
-approval inside any other tool and widens no permission you did not already have.
+input anywhere. Beside these tools, the command `kr wait <session>`, which is not a tool, tells a
+program how one command of another session in this environment ended: its status, how long it ran
+and when. It reads no command line, folder or output of that session. Answering `yes` here resolves
+this question and nothing else: it produces no approval inside any other tool and widens no
+permission you did not already have.
 
 Outside a KalaReach session every tool answers `NOT_IN_KR_SESSION` and creates nothing. Start the
 agent inside a session (`kr new --attach`) and the tools work.

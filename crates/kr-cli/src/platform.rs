@@ -62,6 +62,20 @@ pub fn end_by_signal(signal: std::os::raw::c_int) -> ! {
     std::process::exit(128 + signal)
 }
 
+/// Whether `signal` is ignored now: the disposition a process has from its start when its parent
+/// ignored the signal, as `nohup` leaves a hang-up. Reading it changes nothing.
+#[cfg(unix)]
+#[must_use]
+pub fn is_ignored(signal: std::os::raw::c_int) -> bool {
+    // SAFETY: every field of a `sigaction` is an integer, a pointer or a mask of integers, for
+    // which all-zero bytes are a valid value.
+    let mut present: libc::sigaction = unsafe { std::mem::zeroed() };
+    // SAFETY: with no new action `sigaction` only writes the present one into `present`, which
+    // is valid for the write.
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), &raw mut present) };
+    read == 0 && present.sa_sigaction == libc::SIG_IGN
+}
+
 /// Which of two descriptors a wait found ready to be read.
 #[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

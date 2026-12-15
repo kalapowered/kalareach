@@ -739,7 +739,7 @@ async fn the_repository_is_read_off_the_hook_path_and_follows_the_directory() {
     assert_eq!(found.branch.0.as_deref(), Some("main"));
 
     // Leaving the repository leaves its facts behind: the repository goes with the directory.
-    report(&host, block("ls", &outside.to_string_lossy(), None));
+    report(&host, block_at(2, "ls", &outside.to_string_lossy(), None));
     let left = ask(&mut link, id, after, 30_000, Some(0)).await;
     let facts = left.facts.0.expect("facts");
     assert_eq!(facts.directory.0.as_deref(), Some("elsewhere"));

@@ -144,6 +144,8 @@ deadline the installation declared.
 ## Limits of these tools
 
 They reach the person running this session only. They cannot enumerate another session, read its
-history or send it input. An answer is not an approval inside any other tool: it cannot produce an
+history or send it input. Beside these tools, the command `kr wait <session>`, which is not a tool,
+tells a program how one command of another session in this environment ended (its status, how long
+it ran and when) and nothing else. An answer is not an approval inside any other tool: it cannot produce an
 upstream approval identifier and it does not widen any permission. A question identifier on its own
 retrieves nothing; the token and the verified application together are what reach an answer.

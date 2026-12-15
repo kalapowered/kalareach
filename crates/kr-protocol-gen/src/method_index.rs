@@ -214,7 +214,8 @@ pub(crate) const fn described_in(method: Method) -> Section {
         Method::SessionList
         | Method::SessionRead
         | Method::SessionGlance
-        | Method::SessionProcesses => at(METHOD_REFERENCE, "Reading sessions"),
+        | Method::SessionProcesses
+        | Method::SessionCommandResult => at(METHOD_REFERENCE, "Reading sessions"),
         Method::SessionCreate => at(HOST, "Creating a session"),
         Method::SessionClose => at(HOST, "Closure"),
         Method::SessionExternalStart => at(METHOD_REFERENCE, "Starting an external resource"),

@@ -1,15 +1,13 @@
-//! `kr status` against a session whose reader is scripted: the launch surface it reports is the
-//! one the session's own worker answers, and the application it names is the one the worker was
-//! told holds the foreground.
+//! The launch surface and command results that `kr status` and `kr wait` read from a managed session.
 //!
-//! The session is a managed one, hosted by this test with a real worker and a real bridge endpoint.
-//! The reader on the other end of the bridge is the contract's reference bridge, so the test
-//! decides when the reader enters a prompt and when it proves its queues, and the worker's answer
-//! is decided by those events and nothing else.
+//! The reference bridge lets the test choose when the reader enters a prompt, proves its queues
+//! or reports a command. The worker answers the real command line.
 
 #![cfg(unix)]
 
+use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use kr_ipc::endpoint::Listener;
 use kr_ipc::testing::started_environment::StartedEnvironment;
@@ -26,7 +24,7 @@ use kr_protocol::root::{
     KeyQueueSnapshot, PendingReaderInput, PromptGeneration, QueueDrainReport, ReaderContext,
     ReaderRevision, RootCommandBlockParams, RootEditorEnterParams, RootEditorFenceResult,
 };
-use kr_protocol::scalars::{CanonicalSet, Nullable, TimestampMs};
+use kr_protocol::scalars::{CanonicalSet, DurationMs, Nullable, TimestampMs, U64};
 use kr_protocol::session::{ClosureReason, Dimensions, DisplayNumber, ShellMode};
 use kr_protocol::worker::WorkerDescriptor;
 use kr_shell_integration::contract::events::{BridgeEvent, HooksActivated};
@@ -51,11 +49,13 @@ mod support;
 use support::kr;
 
 /// How long the test waits for a frame the worker should already have sent.
-const SOON: std::time::Duration = std::time::Duration::from_secs(5);
+const SOON: Duration = Duration::from_secs(5);
+const PROCESS_LIMIT: Duration = Duration::from_secs(30);
 
 /// The numbers the scripted reader reports, all different, so that a report that reads one for
 /// another shows.
 const PROMPT: u64 = 12;
+const START: u64 = 1_700_000_000_000;
 const BUFFER: u64 = 3;
 const DIRECTORY: u64 = 5;
 
@@ -65,7 +65,7 @@ struct Hosted {
     session_id: SessionId,
     runtime: Arc<SessionRuntime>,
     bridge: ScriptedBridge,
-    _service: Arc<WorkerService>,
+    service: Arc<WorkerService>,
     serving: tokio::task::JoinHandle<kr_worker::Result<()>>,
     bridge_task: tokio::task::JoinHandle<()>,
     // Declared last: the directory is removed after every field above has let go of its files.
@@ -121,37 +121,39 @@ impl Hosted {
             }))
             .await
             .expect("enters");
-        self.settled().await;
+        // The worker acknowledges this block after it handles the prompt.
+        self.report(PROMPT, START, None).await;
     }
 
-    /// Returns once the worker has handled every event sent before this call.
-    ///
-    /// The worker handles the reader's events in the order they came, and answers a later one after
-    /// an earlier one, so the answer to a command block sent now is only here once everything
-    /// sent before it has been handled.
-    async fn settled(&mut self) {
-        self.bridge
-            .send_event(BridgeEvent::CommandBlock(Box::new(
-                RootCommandBlockParams {
-                    session_id: self.session_id,
-                    prompt_generation: PromptGeneration::new(PROMPT),
-                    command: "true".to_owned(),
-                    started_at_ms: TimestampMs::new(1_700_000_000_000),
-                    duration_ms: Nullable::null(),
-                    exit_status: Nullable::null(),
-                    cwd: "/tmp".to_owned(),
-                    cwd_revision: CwdRevision::new(DIRECTORY),
-                },
-            )))
-            .await
-            .expect("reports");
-        loop {
-            if let ToBridge::EventResult { result, .. } = self.next().await
-                && matches!(*result, EventOutcome::CommandBlockRecorded(_))
-            {
-                return;
+    /// A start has no status. The corresponding end repeats its line and start stamp.
+    async fn report(&mut self, line: u64, start: u64, status: Option<u64>) {
+        let generation = PromptGeneration::new(line);
+        let block = RootCommandBlockParams {
+            session_id: self.session_id,
+            prompt_generation: generation,
+            command: "true".to_owned(),
+            started_at_ms: TimestampMs::new(start),
+            duration_ms: Nullable(status.map(|_| DurationMs::new(4_200))),
+            exit_status: Nullable(status.map(U64::new)),
+            cwd: "/tmp".to_owned(),
+            cwd_revision: CwdRevision::new(DIRECTORY),
+        };
+        tokio::time::timeout(SOON, async {
+            self.bridge
+                .send_event(BridgeEvent::CommandBlock(Box::new(block)))
+                .await
+                .expect("reports");
+            loop {
+                if let ToBridge::EventResult { result, .. } = self.next().await
+                    && let EventOutcome::CommandBlockRecorded(record) = *result
+                {
+                    assert_eq!(record.prompt_generation, generation);
+                    return;
+                }
             }
-        }
+        })
+        .await
+        .expect("the worker acknowledges the command block");
     }
 
     /// The reader answers the worker's request for a fence, and the worker publishes it.
@@ -193,39 +195,67 @@ impl Hosted {
         }
     }
 
-    /// Runs `kr` with `arguments` against this host and returns what it printed.
-    async fn kr(&self, arguments: &[&str]) -> std::process::Output {
-        let arguments: Vec<String> = arguments.iter().map(|word| (*word).to_owned()).collect();
-        let root = self.temp.root().to_path_buf();
-        let runtime = self.temp.paths().runtime_root().display().to_string();
-        let state = self.temp.paths().state_root().display().to_string();
-        tokio::task::spawn_blocking(move || {
-            let mut command = std::process::Command::new(kr());
-            StartedEnvironment::within(&root).apply(&mut command);
-            command
-                .args(&arguments)
-                // Never this test's own directory: the build tree can be on a removable volume.
-                .current_dir(root)
-                .env("KR_RUNTIME_DIR", runtime)
-                .env("KR_STATE_DIR", state)
-                .output()
-                .expect("runs kr")
-        })
-        .await
-        .expect("joins")
+    fn command(&self, arguments: &[&str]) -> tokio::process::Command {
+        let root = self.temp.root();
+        let mut command = std::process::Command::new(kr());
+        StartedEnvironment::within(root).apply(&mut command);
+        command
+            .args(arguments)
+            .current_dir(root)
+            .env("KR_RUNTIME_DIR", self.temp.paths().runtime_root())
+            .env("KR_STATE_DIR", self.temp.paths().state_root())
+            .stdin(Stdio::null());
+        let mut command = tokio::process::Command::from(command);
+        command.kill_on_drop(true);
+        command
     }
 
-    /// Closes the session and waits for it, so the shell ends with it.
-    async fn close(self) {
+    async fn kr(&self, arguments: &[&str]) -> std::process::Output {
+        tokio::time::timeout(PROCESS_LIMIT, self.command(arguments).output())
+            .await
+            .expect("kr finishes")
+            .expect("runs kr")
+    }
+
+    /// The worker has bound the first question when it reaches the lease. Only then may
+    /// the reader send the reports that decide this wait.
+    async fn bound_wait(&self, arguments: &[&str]) -> tokio::process::Child {
+        let (bound, resume) = self.service.pause_a_command_result_before_its_lease();
+        let child = self
+            .command(arguments)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("starts kr wait");
+        tokio::time::timeout(PROCESS_LIMIT, bound)
+            .await
+            .expect("the wait reaches the worker")
+            .expect("the worker binds the wait");
+        resume.send(()).expect("resumes the worker");
+        child
+    }
+
+    async fn wait_output(self, child: tokio::process::Child, code: i32) -> Vec<u8> {
+        let result = tokio::time::timeout(PROCESS_LIMIT, child.wait_with_output()).await;
+        self.close().await;
+        let output = result.expect("kr wait finishes").expect("reads kr wait");
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(output.stderr.is_empty(), "{output:?}");
+        output.stdout
+    }
+
+    fn request_close(&self) {
         self.runtime
             .close(ClosureReason::CloseRequested)
             .1
             .release();
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            self.runtime.wait_closed(),
-        )
-        .await;
+    }
+
+    async fn close(self) {
+        self.request_close();
+        tokio::time::timeout(PROCESS_LIMIT, self.runtime.wait_closed())
+            .await
+            .expect("the session closes");
     }
 
     /// The `--json` document `kr status` prints for this session.
@@ -243,6 +273,8 @@ impl Hosted {
 
 impl Drop for Hosted {
     fn drop(&mut self) {
+        // An assertion can fail before close. A second request joins the first.
+        self.request_close();
         self.serving.abort();
         self.bridge_task.abort();
     }
@@ -407,7 +439,7 @@ async fn hosted() -> Hosted {
         session_id,
         runtime,
         bridge,
-        _service: service,
+        service,
         serving,
         bridge_task,
     }
@@ -502,4 +534,79 @@ async fn kr_req_13_10_status_names_the_application_in_the_foreground() {
     let back = hosted.status().await;
     assert_eq!(back["application"], Value::Null, "{back}");
     hosted.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_reports_the_first_matching_end_and_exits_successfully_for_a_nonzero_status() {
+    let mut host = hosted().await;
+    host.report(PROMPT, START, None).await;
+    let wait = host
+        .bound_wait(&["wait", "1", "--timeout", "15s", "--json"])
+        .await;
+    host.report(PROMPT, START, None).await;
+    host.report(PROMPT, START + 1, Some(91)).await;
+    host.report(PROMPT, START, Some(7)).await;
+    host.report(PROMPT, START, Some(92)).await;
+
+    let output = host.wait_output(wait, 0).await;
+    let document: Value = serde_json::from_slice(&output).expect("one command result");
+    assert_eq!(
+        document,
+        serde_json::json!({
+            "outcome": "ended",
+            "exit_status": 7,
+            "duration_ms": 4_200,
+            "started_at_ms": START,
+            "ended_at_ms": START + 4_200
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_at_rest_prints_only_status_and_duration_for_the_next_command() {
+    let mut host = hosted().await;
+    let wait = host.bound_wait(&["wait", "1", "--timeout", "15s"]).await;
+    host.report(PROMPT, START, None).await;
+    host.report(PROMPT, START, Some(7)).await;
+    assert_eq!(
+        host.wait_output(wait, 0).await.as_slice(),
+        b"ended with status 7 after 4.2 s\n"
+    );
+}
+
+fn assert_no_end(output: &[u8], outcome: &str) {
+    let document: Value = serde_json::from_slice(output).expect("one command result");
+    assert_eq!(
+        document,
+        serde_json::json!({
+            "outcome": outcome,
+            "exit_status": null,
+            "duration_ms": null,
+            "started_at_ms": null,
+            "ended_at_ms": null
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_reports_no_status_when_the_next_command_starts_before_the_bound_one_ends() {
+    let mut host = hosted().await;
+    host.report(PROMPT, START, None).await;
+    let wait = host
+        .bound_wait(&["wait", "1", "--timeout", "15s", "--json"])
+        .await;
+    host.report(PROMPT + 1, START, None).await;
+    host.report(PROMPT, START, Some(7)).await;
+    host.report(PROMPT + 1, START, Some(93)).await;
+    assert_no_end(&host.wait_output(wait, 12).await, "not_available");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_times_out_without_a_status_when_the_command_keeps_running() {
+    let mut host = hosted().await;
+    host.report(PROMPT, START, None).await;
+    let wait = host
+        .bound_wait(&["wait", "1", "--timeout", "3s", "--json"])
+        .await;
+    assert_no_end(&host.wait_output(wait, 15).await, "timed_out");
 }

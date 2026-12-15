@@ -254,6 +254,9 @@ use crate::session::{
     SessionCreateResult, SessionListParams, SessionListResult, SessionOpenParams,
     SessionOpenResult, SessionReadParams, SessionReadResult, SessionSummary,
 };
+use crate::session_command_result::{
+    CommandResultState, SessionCommandResultParams, SessionCommandResultResult,
+};
 use crate::session_external::{SessionExternalStartParams, SessionExternalStartResult};
 use crate::session_processes::{
     ProcessBoot, ProcessListing, ProcessRole, ProcessStanding, SessionProcess,
@@ -806,6 +809,9 @@ pub fn protocol_schema() -> Value {
         "process_role" => ProcessRole,
         "process_standing" => ProcessStanding,
         "session_process" => SessionProcess,
+        "command_result_state" => CommandResultState,
+        "session_command_result_params" => SessionCommandResultParams,
+        "session_command_result_result" => SessionCommandResultResult,
         "session_external_start_params" => SessionExternalStartParams,
         "session_external_start_result" => SessionExternalStartResult,
         "session_processes_params" => SessionProcessesParams,

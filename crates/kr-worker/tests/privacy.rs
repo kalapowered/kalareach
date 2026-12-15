@@ -2494,6 +2494,12 @@ fn the_end_of_a_command_whose_start_was_left_out_stays_out_whatever_its_stamp_sa
         None,
         "the ending of a command whose start was left out is not kept, whatever its stamp says"
     );
+    let facts = session
+        .description_facts()
+        .read(0, Some(2))
+        .facts
+        .expect("the facts are read");
+    assert_eq!(facts.completion.0, None, "no ending is described");
 }
 
 /// KR-REQ-24.27: the ending of a command whose record was removed when privacy mode turned on is
@@ -2516,6 +2522,12 @@ fn the_end_of_a_command_removed_at_the_turn_on_stays_out_whatever_its_stamp_says
         None,
         "the ending of a command removed at the turn-on is not kept, whatever its stamp says"
     );
+    let facts = session
+        .description_facts()
+        .read(0, Some(2))
+        .facts
+        .expect("the facts are read");
+    assert_eq!(facts.completion.0, None, "no ending is described");
 }
 
 /// KR-REQ-24.27: a line that was left out leaves out its own reports and no other line's: the next

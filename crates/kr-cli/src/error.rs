@@ -114,6 +114,9 @@ pub enum CliError {
         /// The exit status.
         status: u8,
     },
+    /// A wait for the end of a command of another session ended with no status to give. The
+    /// command has written its own result, which says why.
+    NoEnd(crate::wait::NoEnd),
     /// Something else failed.
     Other(Shown),
 }
@@ -135,6 +138,7 @@ impl Said for CliError {
             | Self::Other(said)
             | Self::Unfinished { message: said, .. }
             | Self::AnswerKept { message: said, .. } => said.clone(),
+            Self::NoEnd(why) => Shown::said(why.line()),
             Self::UnknownSession(selector) => shown!("no session {}", selector.clone()),
             Self::AmbiguousSession(selector) => shown!(
                 "{} names a session in more than one environment; give the session identifier",
@@ -264,6 +268,7 @@ impl CliError {
             Self::TerminalUnavailable(_) => 7,
             Self::Refused(_) | Self::ServiceRefused { .. } | Self::ReadRefused { .. } => 8,
             Self::UpdateDeferred(_) => 9,
+            Self::NoEnd(why) => why.exit_code(),
             Self::PairingCancelled(_) => Self::PAIRING_CANCELLED,
             Self::PairingNotRenewed(_) => Self::PAIRING_NOT_RENEWED,
             Self::LibraryUnavailable { status, .. } => *status,
@@ -293,7 +298,13 @@ impl CliError {
             Self::Refused(error)
             | Self::ServiceRefused { error, .. }
             | Self::ReadRefused { error, .. } => error.code,
-            Self::SessionClosed(_) => kr_protocol::error::ErrorCode::SessionClosed,
+            Self::SessionClosed(_) | Self::NoEnd(crate::wait::NoEnd::Closed) => {
+                kr_protocol::error::ErrorCode::SessionClosed
+            }
+            Self::NoEnd(crate::wait::NoEnd::NoShellIntegration) => {
+                kr_protocol::error::ErrorCode::ShellIntegrationUnsupported
+            }
+            Self::NoEnd(_) => kr_protocol::error::ErrorCode::ResourceUnavailable,
             Self::PairingCancelled(_) => kr_protocol::error::ErrorCode::PairingRejected,
             Self::PairingNotRenewed(_) => kr_protocol::error::ErrorCode::PairingExpired,
             Self::Unfinished { code, .. } | Self::AnswerKept { code, .. } => *code,

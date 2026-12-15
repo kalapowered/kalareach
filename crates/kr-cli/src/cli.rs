@@ -191,6 +191,9 @@ pub enum Command {
     /// Show a session's connection, process and adapter state.
     #[command(visible_alias = "s")]
     Status(StatusArguments),
+    /// Wait for the end of the command that runs in another session, or of the next one to start
+    /// there, and print how it ended.
+    Wait(WaitArguments),
     /// Read and answer the questions agents in this host's sessions are waiting on.
     #[command(subcommand)]
     Question(QuestionCommand),
@@ -2745,6 +2748,18 @@ pub struct StatusArguments {
     /// The environment, when a display number is ambiguous.
     #[arg(long)]
     pub environment: Option<String>,
+}
+
+/// `kr wait`.
+#[derive(Args)]
+pub struct WaitArguments {
+    /// The session whose command to wait for, by display number or identifier. It is looked for in
+    /// the environment this command runs in.
+    pub session: String,
+    /// How long to wait: a whole number and `s`, `m` or `h`, from `1s` to `24h`. Ten minutes when
+    /// not given.
+    #[arg(long, value_name = "TIME")]
+    pub timeout: Option<String>,
 }
 
 /// `kr doctor`.

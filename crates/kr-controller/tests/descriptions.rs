@@ -197,11 +197,25 @@ impl Worker {
     /// [`Self::report`] for the line accepted at prompt generation `generation`, stamped with the
     /// clock's reading, as the shell's hook stamps the start of the line its editor accepts.
     fn report_at(&self, generation: u64, command: &str, cwd: &str, status: Option<u64>) {
+        self.report_started(generation, now(), command, cwd, status);
+    }
+
+    /// [`Self::report_at`] for a command the shell stamped as started at `started_at_ms`. The
+    /// worker leaves out a command whose start is not after the moment privacy mode was turned
+    /// off, so a command meant to follow a turn-off is stamped from the clock after it.
+    fn report_started(
+        &self,
+        generation: u64,
+        started_at_ms: TimestampMs,
+        command: &str,
+        cwd: &str,
+        status: Option<u64>,
+    ) {
         let block = RootCommandBlockParams {
             session_id: self.session_id,
             prompt_generation: PromptGeneration::new(generation),
             command: command.to_owned(),
-            started_at_ms: now(),
+            started_at_ms,
             duration_ms: Nullable(status.map(|_| DurationMs::new(1))),
             exit_status: Nullable(status.map(U64::new)),
             cwd: cwd.to_owned(),
@@ -1584,7 +1598,8 @@ async fn privacy_mode_removes_the_description_and_describes_nothing_captured_whi
     // line the shell accepts has a prompt generation of its own.
     environment.workers[0].report_at(2, "secret", "/home/a/while-private", None);
     // Turned off: a fresh change is described under the new generation, and the one from while
-    // private never is.
+    // private never is. The worker keeps a command only when its start is after the moment it
+    // resumed, so the command after the turn-off is stamped once the clock has passed it.
     environment.privacy(false).await;
     environment.until_privacy_settled().await;
     // The next line is a new one that a person types after the turn-off: it has a prompt

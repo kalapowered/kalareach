@@ -27,6 +27,38 @@
 //! that the foreground read still knows the line the shell runs, and so that a command that failed
 //! is queued for the attention store once, with its status and nothing of the line.
 //!
+//! # Which command is which
+//!
+//! A shell reports its commands one at a time and in order, from one registration, and its counter
+//! of prompts only goes up. For each command it sends a start, maybe that start again with more
+//! text and the same stamp, and at most one end, which carries its start's stamp. The worker gives
+//! each command a serial when the command starts, from 1, and never gives one twice.
+//!
+//! The worker settles first which of three kinds a report is. A report whose line is above every
+//! line taken before, kept or left out, begins a new line: it gives up every command that has not
+//! ended, and a start that is kept takes the next serial. A report that carries the line and the
+//! start stamp of the command that runs belongs to that command: a start replaces its text, an
+//! ending completes it, and a report that is left out gives it up. Every other report is about no
+//! command that runs here: a later report of a command that was left out, given up or removed, or
+//! a report outside the order that the shell reports in. It keeps nothing, completes nothing and
+//! gives nothing up. A command that was given up reads `gone` for ever after.
+//!
+//! No clock orders commands: the time that a shell reports for a command's start tells which
+//! command a report is about, with the line, and decides no order, because a shell's clock can step
+//! back or repeat. The time is kept and shown. The other use of a clock is the rule above, which
+//! decides whether a command is kept. An ending that begins a new line with no start is still the
+//! last command that the readers of the session show. Its record has no serial, so it can never be
+//! answered as the end of a command that a wait is bound to. Where the worker cannot tell which
+//! command is meant, [`CommandRecords::standing`] says `gone`.
+//!
+//! A report of a new line that is not a kept start takes no serial, and a report about no command
+//! that runs here takes none either. When a wait is bound to the serial that the next command
+//! would have had, that serial is spent, once, for such a report. The wait reads `gone` from then
+//! on, and no command that is kept takes the serial. With no such wait nothing is spent, so
+//! the serials hold no count of the commands that were left out while privacy mode was on. A late
+//! start that the time boundary leaves out after the turn-off can still be counted, one at a time,
+//! by waits bound at rest between such reports.
+//!
 //! # Limits
 //!
 //! The shell stamps a command's start where its editor accepts the line. The worker reads its own
@@ -54,8 +86,10 @@
 
 use std::collections::VecDeque;
 
+use kr_protocol::ids::CommandWaitId;
 use kr_protocol::root::{PromptGeneration, RootCommandBlockParams};
-use kr_protocol::scalars::{TimestampMs, U64};
+use kr_protocol::scalars::{Nullable, TimestampMs, U64};
+use kr_protocol::session_command_result::{CommandResultState, SessionCommandResultResult};
 
 use crate::privacy::{
     Cancelled, Fenced, PrivacyGeneration, PrivacySubsystem, Removed, Unavailable,
@@ -75,10 +109,10 @@ pub enum Admission {
 /// or its folder.
 ///
 /// The slot knows one line, and rests on the premise that a shell reports one command at a time
-/// and in order, so only the newest line's reports are still to come. A shell whose counter of
-/// prompts starts again can bring a new line that looks like the slot's: if the slot's line was
-/// left out, that line's start and its end are left out with it, and its failure notice too when
-/// the slot's line had ended already.
+/// and in order, so only the newest line's reports are still to come. If the slot's line was left
+/// out, that line's start and its end are left out with it, and its failure notice too when the
+/// slot's line had ended already. A report of another line that is about no command that runs
+/// leaves the slot as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Newest {
     /// The prompt generation the line was accepted at.
@@ -89,22 +123,76 @@ struct Newest {
     left_out: bool,
 }
 
+/// Which of three kinds a report is, settled by [`CommandRecords::take`] before it changes anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// The report's line is above every line the records have taken: the shell went on to a new
+    /// line.
+    NewLine,
+    /// The report carries the line and the start stamp of the command that runs, which is the
+    /// record at this place.
+    OfRunning(usize),
+    /// Any other report: it is about no command that runs here, whether it is a later report of a
+    /// command that was left out, given up or removed, or a report outside the order that a shell
+    /// reports in.
+    Other,
+}
+
+/// One command's record, and the serial the worker gave the command when it started.
+///
+/// A record made by an ending whose start the worker never saw has no serial: readers of the
+/// session see it, and no wait can read it as the end of its command. A record that was given up
+/// keeps its serial, and that serial reads `gone`.
+#[derive(Debug)]
+struct Record {
+    serial: Option<u64>,
+    block: RootCommandBlockParams,
+    /// Whether the worker gave this command up before its ending came: the shell went on to a later
+    /// line, a report of its own line and stamp was left out, or another command started after it.
+    /// A record is marked only while its command has not ended, and nothing clears the mark. Every
+    /// answer for its serial is `gone`, no ending completes it, and no report that comes
+    /// afterwards, whatever its line, brings the command back.
+    given_up: bool,
+}
+
 /// A session's command records, oldest first.
 #[derive(Debug, Default)]
 pub struct CommandRecords {
     /// Bounded: a session that runs for a week must not grow a record of every command it ever
     /// ran in memory. What a reader of this needs is what happened recently, and the durable
     /// record of a command is its own.
-    blocks: VecDeque<RootCommandBlockParams>,
+    blocks: VecDeque<Record>,
     /// The newest line taken, whether or not its record was kept.
     newest: Option<Newest>,
+    /// The greatest line the records have taken, kept or left out. A report of a greater line
+    /// begins a new line. A report of the line and stamp of the command that runs is in the order
+    /// too. Every other report is about no command that runs here. It holds no content, and
+    /// privacy mode leaves it as it is.
+    furthest: Option<PromptGeneration>,
     /// The latest moment this session resumed keeping records, once it has resumed.
     resumed_at: Option<TimestampMs>,
+    /// How many serials the worker has spent: one for each command kept. A report of a new line
+    /// that is not a kept start, a report about no command that runs here and a removal spend one
+    /// more while a wait is bound to the serial next in line. The next command to start has the
+    /// serial after it.
+    issued: u64,
+    /// What each wait was bound to by its first question, oldest first, and none for a wait that
+    /// was answered `gone`. A serial and an identifier are no content, so privacy mode leaves this
+    /// as it is: a wait that asks again is told its first binding and never gets a later command.
+    /// Only the newest `BOUND_WAITS` are held: the binding of an older wait is dropped.
+    bindings: VecDeque<(CommandWaitId, Option<u64>)>,
 }
 
 impl CommandRecords {
     /// The most records one session keeps.
     const RETAINED: usize = 64;
+
+    /// The most waits whose binding is remembered. A question that names a serial, from a wait
+    /// whose binding was dropped because more than this many others have bound since, or from a
+    /// wait that never bound here, is answered from the records alone. A question that names none,
+    /// the repeat of a first question whose answer was lost after the binding was dropped, is bound
+    /// again as a new wait, to what runs then.
+    const BOUND_WAITS: usize = 256;
 
     /// Notes that this session resumed keeping records at `at`: a command whose start is not after
     /// it is left out.
@@ -187,52 +275,170 @@ impl CommandRecords {
     /// `admission` is what [`Self::admit`] answered for this very block, asked once by the one
     /// caller, which hands the same answer to every store before it calls this.
     ///
-    /// A block arrives twice for one command: once when it starts, with no status, and once when
-    /// it ends. The second replaces the first rather than joining it, so a reader sees one entry
-    /// per command. Every block sets the newest line, kept or left out.
+    /// A shell reports a command at its start with no status, again at its start when a
+    /// continuation line goes on, and at most once at its end. It reports its commands one at a
+    /// time and in order, so each report is one of three kinds, settled first (`Kind`):
+    ///
+    /// * A report of a line above every line taken before begins a new line. It gives up every
+    ///   command that has not ended, and then, if it is kept, a start makes the record of a new
+    ///   command with the next serial and an ending is kept for the readers with no serial. A
+    ///   report that is left out, and an ending with no start, take no serial.
+    /// * A report that carries the line and the start stamp of the command that runs belongs to it:
+    ///   a kept start replaces its text, a kept ending completes it, and a report that is left out
+    ///   gives it up.
+    /// * Every other report is about no command that runs here. It keeps nothing, completes
+    ///   nothing and gives nothing up, and no command takes a serial for it.
+    ///
+    /// A report of a new line that is not a kept start, or that is about no command that runs
+    /// here, spends the serial that a wait at rest holds (`Self::spend_when_bound`). Every block
+    /// sets the newest line, kept or left out, except a report of another line that is about no
+    /// command that runs here.
     ///
     /// Returns the status of a command that ended with one other than nought and whose ending was
     /// not taken before: the attention store reads it, once, whether or not the block is kept.
     pub fn take(&mut self, block: RootCommandBlockParams, admission: Admission) -> Option<U64> {
         let generation = block.prompt_generation;
-        let failed = block.exit_status.0.filter(|status| status.get() != 0);
         let finished = block.finished();
-        if admission == Admission::LeaveOut {
-            let repeated = self
-                .newest
-                .is_some_and(|newest| newest.generation == generation && newest.ended);
+        let kept = admission == Admission::Keep;
+        let kind = self.kind_of(&block);
+        let failed = block.exit_status.0.filter(|status| status.get() != 0);
+        let repeated = self
+            .newest
+            .is_some_and(|newest| newest.generation == generation && newest.ended);
+        let notice = match kind {
+            Kind::NewLine => {
+                // The shell went on to a new line: no command that has not ended can end as told.
+                // The give-up comes before any record is pushed out, so a command that runs is
+                // never pushed out while it can still end.
+                self.give_up();
+                self.furthest = Some(generation);
+                if !kept {
+                    // The line is above every line taken, so it has not ended before.
+                    self.spend_when_bound();
+                    failed
+                } else if finished {
+                    self.spend_when_bound();
+                    self.push(None, block);
+                    failed
+                } else {
+                    self.start(block);
+                    None
+                }
+            }
+            Kind::OfRunning(index) => {
+                if kept {
+                    self.blocks[index].block = block;
+                    failed
+                } else {
+                    // A report of the command that runs that is left out, the end of a start that
+                    // was kept above all, leaves no ending that could complete it: the worker
+                    // gives it up.
+                    self.give_up();
+                    failed.filter(|_| !repeated)
+                }
+            }
+            Kind::Other => {
+                // This report is about no command that runs here, so a wait that was bound to the
+                // next serial never reads the next command as its own.
+                self.spend_when_bound();
+                if kept {
+                    // An ending whose command ended before is not noticed again.
+                    let ended_before = repeated
+                        || self.blocks.iter().any(|held| {
+                            held.block.prompt_generation == generation && held.block.finished()
+                        });
+                    failed.filter(|_| !ended_before)
+                } else {
+                    failed.filter(|_| !repeated)
+                }
+            }
+        };
+        // A report about no command that runs here, of another line than the slot's, changes
+        // nothing but the spend: the slot goes on holding the newest line.
+        if kind == Kind::Other && self.line() != Some(generation) {
+            return notice;
+        }
+        if kept {
             self.newest = Some(Newest {
                 generation,
-                ended: repeated || finished,
-                left_out: true,
+                ended: finished,
+                left_out: false,
             });
-            return failed.filter(|_| !repeated);
-        }
-        let held = self
-            .blocks
-            .iter()
-            .position(|held| held.prompt_generation == generation);
-        let repeated = held.is_some_and(|index| self.blocks[index].finished());
-        if let Some(index) = held {
-            self.blocks[index] = block;
-        } else {
-            if self.blocks.len() == Self::RETAINED {
-                self.blocks.pop_front();
-            }
-            self.blocks.push_back(block);
+            return notice;
         }
         self.newest = Some(Newest {
             generation,
-            ended: finished,
-            left_out: false,
+            ended: repeated || finished,
+            left_out: true,
         });
-        failed.filter(|_| !repeated)
+        notice
     }
 
-    /// Returns the record of the command that was accepted last and is kept.
+    /// Settles which kind of report `block` is, before anything changes. A line above every line
+    /// taken is a new line. A report that carries the line and the start stamp of the command that
+    /// runs belongs to that command. Every other report is about no command that runs here. The
+    /// stamp says which command a report is about; it decides no order.
+    fn kind_of(&self, block: &RootCommandBlockParams) -> Kind {
+        if self
+            .furthest
+            .is_none_or(|furthest| block.prompt_generation > furthest)
+        {
+            return Kind::NewLine;
+        }
+        match self.running().and_then(|_| self.newest_serial()) {
+            Some(index)
+                if self.blocks[index].block.prompt_generation == block.prompt_generation
+                    && self.blocks[index].block.started_at_ms == block.started_at_ms =>
+            {
+                Kind::OfRunning(index)
+            }
+            _ => Kind::Other,
+        }
+    }
+
+    /// Makes the record of a command that starts, with the next serial. The caller has given up
+    /// every command before it that has not ended.
+    fn start(&mut self, block: RootCommandBlockParams) {
+        // The add stops at the top value, so a start after 2^64 - 1 serials repeats the top serial:
+        // a named limit that no code guards.
+        self.issued = self.issued.saturating_add(1);
+        self.push(Some(self.issued), block);
+    }
+
+    /// Keeps `block` as the newest record, and drops the oldest when the records are full.
+    fn push(&mut self, serial: Option<u64>, block: RootCommandBlockParams) {
+        if self.blocks.len() == Self::RETAINED {
+            self.blocks.pop_front();
+        }
+        self.blocks.push_back(Record {
+            serial,
+            block,
+            given_up: false,
+        });
+    }
+
+    /// Gives up every command that has not ended: the mark is permanent. Every place that gives a
+    /// command up calls this, and nothing else sets the mark.
+    fn give_up(&mut self) {
+        for record in &mut self.blocks {
+            if !record.block.finished() {
+                record.given_up = true;
+            }
+        }
+    }
+
+    /// Returns where the newest record that has a serial stands among the records.
+    fn newest_serial(&self) -> Option<usize> {
+        self.blocks
+            .iter()
+            .rposition(|record| record.serial.is_some())
+    }
+
+    /// Returns the record of the command that was accepted last and is kept. It returns the last
+    /// record's block whatever the mark.
     #[must_use]
     pub fn newest(&self) -> Option<&RootCommandBlockParams> {
-        self.blocks.back()
+        self.blocks.back().map(|record| &record.block)
     }
 
     /// Returns the prompt generation of the newest line taken, whether or not its record was
@@ -256,18 +462,165 @@ impl CommandRecords {
         self.blocks.len() as u64
     }
 
+    /// Returns the serial the next command to start will have.
+    #[must_use]
+    pub const fn next_serial(&self) -> u64 {
+        self.issued.saturating_add(1)
+    }
+
+    /// Returns whether a wait is bound to the serial the next command to start will have: it was
+    /// asked while no command ran, and waits for the next one.
+    fn next_is_bound(&self) -> bool {
+        let next = self.next_serial();
+        self.bindings.iter().any(|(_, bound)| *bound == Some(next))
+    }
+
+    /// Spends the serial the next command to start would have, once, where a wait is bound to it:
+    /// the wait reads `gone` from then on, and no command takes the serial. `take` spends it for a
+    /// report that is left out, that comes outside the order, or that is an ending with no start,
+    /// and `remove_all` spends it at a removal.
+    fn spend_when_bound(&mut self) {
+        if !self.next_is_bound() {
+            return;
+        }
+        self.issued = self.issued.saturating_add(1);
+    }
+
+    /// Returns the serial of the command that runs now: the newest record that has one, when it
+    /// has not ended and the worker has not given it up. A report for a later line, an ending that
+    /// has no start of its own among them, shows that the shell went on, so the command is over and
+    /// no ending of it will come. A report of its own line and stamp that was left out, as the
+    /// ending of a start is when the worker's clock is behind its stamp, leaves no ending that
+    /// could complete it. A report for an earlier line, the late ending of a command that another
+    /// followed, changes nothing for the command that runs.
+    #[must_use]
+    pub fn running(&self) -> Option<u64> {
+        let record = &self.blocks[self.newest_serial()?];
+        record
+            .serial
+            .filter(|_| !record.block.finished() && !record.given_up)
+    }
+
+    /// Returns whether the newest line taken was left out and has not ended, so that a command runs
+    /// of which the worker keeps nothing.
+    #[must_use]
+    pub fn withheld_runs(&self) -> bool {
+        self.newest
+            .is_some_and(|newest| newest.left_out && !newest.ended)
+    }
+
+    /// Answers one question of the wait `wait`, which `asked` names the serial of, or none for the
+    /// question that binds it.
+    ///
+    /// The first question binds the wait to the command that runs, or to the serial the next
+    /// command to start will have, and to nothing when this session is not keeping content or a
+    /// command runs of which it keeps nothing. The binding is remembered under the wait's
+    /// identifier, and a later question is answered for that binding alone: a question for another
+    /// serial is `gone`. A question that names a serial of a wait the worker holds no binding for,
+    /// because more than `BOUND_WAITS` others bound after it, or because it never bound here, is
+    /// answered from the records alone: a long wait does not end because other waits came.
+    /// Every answer is `gone` while `keeping` is false.
+    pub fn answer(
+        &mut self,
+        wait: CommandWaitId,
+        asked: Option<u64>,
+        keeping: bool,
+    ) -> SessionCommandResultResult {
+        let known = self
+            .bindings
+            .iter()
+            .find(|(held, _)| *held == wait)
+            .map(|(_, bound)| *bound);
+        let bound = match known {
+            Some(bound) => bound,
+            None if asked.is_none() => {
+                let bound = (keeping && !self.withheld_runs())
+                    .then(|| self.running().unwrap_or_else(|| self.next_serial()));
+                if self.bindings.len() == Self::BOUND_WAITS {
+                    self.bindings.pop_front();
+                }
+                self.bindings.push_back((wait, bound));
+                bound
+            }
+            // The serial is the asker's own. This serves a wait whose binding was dropped, which is
+            // no reason to end a wait, and an identifier that never bound here: the table holds
+            // neither. Both are answered from the records for that serial alone, which is more
+            // than a bound wait gets, since no binding limits the serial to the wait's own.
+            None => asked,
+        };
+        match bound {
+            Some(serial) if keeping && asked.is_none_or(|asked| asked == serial) => {
+                self.standing(serial)
+            }
+            _ => SessionCommandResultResult::only(CommandResultState::Gone),
+        }
+    }
+
+    /// Where the command with `serial` stands: `running` while its record is the newest and has
+    /// not ended, `ended` with what its record holds, `none_yet` for the serial the next command
+    /// will have, and `gone` for every other case: a serial the worker does not hold, a record that
+    /// does not say how long the command ran, a start and duration whose sum does not fit, and a
+    /// command that the worker gave up before it ended. The worker gives a command up when another
+    /// command starts after it, when a report of a new line shows that the shell went on, and when
+    /// a report of its own line and stamp is left out. It stays `gone` for ever after, whatever
+    /// report comes next.
+    #[must_use]
+    pub fn standing(&self, serial: u64) -> SessionCommandResultResult {
+        use CommandResultState::{Ended, Gone, NoneYet, Running};
+        if serial > self.issued {
+            return if serial == self.next_serial() {
+                SessionCommandResultResult::of(NoneYet, serial)
+            } else {
+                SessionCommandResultResult::only(Gone)
+            };
+        }
+        let Some(index) = self
+            .blocks
+            .iter()
+            .position(|record| record.serial == Some(serial))
+        else {
+            return SessionCommandResultResult::only(Gone);
+        };
+        let record = &self.blocks[index];
+        let block = &record.block;
+        if !block.finished() {
+            return if self.newest_serial() == Some(index) && !record.given_up {
+                SessionCommandResultResult::of(Running, serial)
+            } else {
+                SessionCommandResultResult::only(Gone)
+            };
+        }
+        let (Some(status), Some(duration)) = (block.exit_status.0, block.duration_ms.0) else {
+            return SessionCommandResultResult::only(Gone);
+        };
+        let Some(ended) = block.started_at_ms.get().checked_add(duration.get()) else {
+            return SessionCommandResultResult::only(Gone);
+        };
+        SessionCommandResultResult {
+            state: Ended,
+            serial: Nullable::some(U64::new(serial)),
+            exit_status: Nullable::some(status),
+            duration_ms: Nullable::some(duration),
+            started_at_ms: Nullable::some(block.started_at_ms),
+            ended_at_ms: Nullable::some(TimestampMs::new(ended)),
+        }
+    }
+
     /// Removes every record, and marks the newest line as left out so that its ending is left out
-    /// when it arrives.
+    /// when it arrives. A serial given before reads `gone` from then on, and so does the one the
+    /// next command to start would have had, when a wait was bound to it: that serial is spent. A
+    /// removal spends at most one serial, whatever was typed before it.
     fn remove_all(&mut self) -> Removed {
         let mut removed = Removed::default();
-        for block in &self.blocks {
+        for record in &self.blocks {
             removed.records += 1;
-            removed.bytes += (block.command.len() + block.cwd.len()) as u64;
+            removed.bytes += (record.block.command.len() + record.block.cwd.len()) as u64;
         }
         if let Some(newest) = self.newest.as_mut() {
             newest.left_out = true;
         }
         self.blocks.clear();
+        self.spend_when_bound();
         removed
     }
 }

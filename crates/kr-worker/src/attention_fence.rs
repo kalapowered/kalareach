@@ -35,7 +35,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kr_ipc::clock::SharedClock;
 use kr_protocol::attention::{ATTENTION_TEXT_LEASE_MS, AttentionBarrier};
@@ -136,6 +136,22 @@ pub struct Statement {
     /// the connection it goes on is ended after it, so the next connection reads the journal
     /// again.
     pub unreadable: bool,
+}
+
+/// The fence's lock was not free in time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FenceBusy;
+
+/// What a bounded take of the fence for a lease came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leased {
+    /// The lease is held, and ends at this moment.
+    Held(u64),
+    /// A transition is raised, or one was raised or settled since the answer was noted: the answer
+    /// does not leave.
+    Refused,
+    /// The lock was not free in time, so nothing was decided.
+    Busy,
 }
 
 /// Whether a request's recorded generation is behind the generation an answer was decided under.
@@ -329,7 +345,24 @@ impl AttentionFence {
         decided: Option<u64>,
         recorded: Option<u64>,
     ) -> Option<u64> {
-        let mut state = self.state();
+        self.lease_held(
+            &mut self.state(),
+            noted,
+            daemon_generation,
+            decided,
+            recorded,
+        )
+    }
+
+    /// The take and the test of [`Self::lease`], on a state the caller holds.
+    fn lease_held(
+        &self,
+        state: &mut FenceState,
+        noted: u64,
+        daemon_generation: u64,
+        decided: Option<u64>,
+        recorded: Option<u64>,
+    ) -> Option<u64> {
         if state.raised || state.transitions != noted || behind(recorded, decided) {
             return None;
         }
@@ -340,6 +373,45 @@ impl AttentionFence {
         let latest = state.leases.entry(daemon_generation).or_insert(end);
         *latest = (*latest).max(end);
         Some(end)
+    }
+
+    /// Takes the fence's lock, waiting for it until `until` and no longer. A lock that is free is
+    /// taken even when `until` has passed. A poisoned lock is recovered, as [`Self::state`] does.
+    fn state_until(&self, until: Instant) -> Option<MutexGuard<'_, FenceState>> {
+        crate::runtime::lock_until(&self.state, until).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes where the transitions stand, as [`Self::note`] does, waiting for the lock until
+    /// `until` and no longer.
+    ///
+    /// The wait blocks its thread, so the caller makes it off the executor. A statement holds the
+    /// lock while it reads the journal, and a question that waits for it holds its thread and its
+    /// connection with it, so a question gives up at its deadline.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FenceBusy`] when the lock was not free by `until`.
+    pub fn note_until(&self, until: Instant) -> Result<u64, FenceBusy> {
+        self.state_until(until)
+            .map(|state| state.transitions)
+            .ok_or(FenceBusy)
+    }
+
+    /// Decides as [`Self::lease`] does for an answer that names no generations, waiting for the
+    /// lock until `until` and no longer.
+    ///
+    /// The whole test (a transition raised, or one raised or settled since `noted`) and the lease
+    /// are made under one take. Running out of time is neither of the other two answers: it says
+    /// [`Leased::Busy`], and nothing was decided.
+    #[must_use]
+    pub fn lease_until(&self, noted: u64, daemon_generation: u64, until: Instant) -> Leased {
+        let Some(mut state) = self.state_until(until) else {
+            return Leased::Busy;
+        };
+        match self.lease_held(&mut state, noted, daemon_generation, None, None) {
+            Some(end) => Leased::Held(end),
+            None => Leased::Refused,
+        }
     }
 
     /// Waits until no other transition is in progress, and holds the turn until it is let go of.
@@ -545,6 +617,32 @@ mod tests {
 
     fn connection() -> ConnectionId {
         ConnectionId::new(kr_ipc::new_uuid())
+    }
+
+    /// A bounded take of the fence takes a free lock even when its deadline has passed, says busy
+    /// when the lock is held at the deadline, and never reads that as a transition that did not
+    /// move or one that did.
+    #[test]
+    fn a_bounded_take_of_the_fence_says_busy_at_its_deadline_and_decides_nothing() {
+        let (fence, _clock) = fence();
+        let spent = Instant::now();
+        assert_eq!(fence.note_until(spent), Ok(0));
+        assert!(matches!(
+            fence.lease_until(0, u64::MAX, spent),
+            Leased::Held(_)
+        ));
+        {
+            let _held = fence.state();
+            let soon = Instant::now() + Duration::from_millis(30);
+            assert_eq!(fence.note_until(soon), Err(FenceBusy));
+            assert_eq!(fence.lease_until(0, u64::MAX, soon), Leased::Busy);
+        }
+        // A transition raised after the note refuses the lease, and a settled one does too.
+        let noted = fence.note_until(spent).expect("the lock is free");
+        fence.raise(|| JournalGeneration::Read(Some(0)));
+        assert_eq!(fence.lease_until(noted, u64::MAX, spent), Leased::Refused);
+        fence.settle(|| JournalGeneration::Read(Some(1)));
+        assert_eq!(fence.lease_until(noted, u64::MAX, spent), Leased::Refused);
     }
 
     /// A request that names no recorded generation is behind any, and an answer decided under no
