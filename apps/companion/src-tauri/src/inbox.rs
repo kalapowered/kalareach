@@ -32,6 +32,7 @@ use kr_client::organisation::lease_is_refused;
 use kr_client::pairing::link::{LinkError, Presentation};
 use kr_client::pairing::paired::PairedHost;
 use kr_protocol::attention::{AttentionReadParams, AttentionReadResult};
+use kr_protocol::envelope::ParamsValue;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::{DeviceId, SessionId};
 use kr_protocol::method::Method;
@@ -82,6 +83,7 @@ pub struct HostInbox {
     /// The page may show an inbox of this host only under this epoch.
     pub inbox_epoch: u64,
     read: Option<Arc<StoredRead>>,
+    session_list_empty: bool,
 }
 
 impl HostInbox {
@@ -91,6 +93,7 @@ impl HostInbox {
             name: row.name.clone(),
             inbox_epoch: row.inbox_epoch,
             read: row.read.clone(),
+            session_list_empty: row.read.is_some() && row.session_list_empty,
         }
     }
 
@@ -121,7 +124,7 @@ impl HostInbox {
 
 impl Serialize for HostInbox {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut row = serializer.serialize_struct("HostInbox", 7)?;
+        let mut row = serializer.serialize_struct("HostInbox", 8)?;
         row.serialize_field("reference", &self.reference)?;
         row.serialize_field("name", &self.name)?;
         row.serialize_field("inbox_epoch", &self.inbox_epoch)?;
@@ -129,6 +132,7 @@ impl Serialize for HostInbox {
         row.serialize_field("read_at_ms", &self.read_at_ms())?;
         row.serialize_field("result", &self.result())?;
         row.serialize_field("sessions", self.sessions())?;
+        row.serialize_field("session_list_empty", &self.session_list_empty)?;
         row.end()
     }
 }
@@ -191,10 +195,12 @@ impl Drop for VisitConnection {
     }
 }
 
+type SessionNumbers = Option<Vec<NumberedSession>>;
+
 /// What one visit to a host came to.
 enum Visited {
     /// The host answered with its inbox.
-    Read(VisitConnection, AttentionReadResult, Vec<NumberedSession>),
+    Read(VisitConnection, AttentionReadResult, SessionNumbers),
     /// The host answered, and a second page conflict left no complete inbox.
     Answered(VisitConnection),
     /// The host answered and refused the request named.
@@ -495,7 +501,7 @@ async fn read_kept(
     device: &Arc<Device>,
     host: &PairedHost,
     connection: &Connection,
-) -> Result<Option<(AttentionReadResult, Vec<NumberedSession>)>, Missed> {
+) -> Result<Option<(AttentionReadResult, SessionNumbers)>, Missed> {
     present(device, host, connection, Presentation::IfDue).await?;
     match read_over(connection).await {
         Err(Missed::Refused(_, refusal)) if lease_is_refused(refusal.code, &refusal.message) => {
@@ -547,7 +553,7 @@ async fn present(
 /// cannot read is [`Missed::Unread`], with how the releases fit where the difference explains it.
 async fn read_over(
     connection: &Connection,
-) -> Result<Option<(AttentionReadResult, Vec<NumberedSession>)>, Missed> {
+) -> Result<Option<(AttentionReadResult, SessionNumbers)>, Missed> {
     let session = connection.session();
     let fit = connection.fit();
     let result = match pages(&session, fit).await? {
@@ -569,26 +575,34 @@ async fn read_over(
             },
         )
         .await;
-    let sessions = match listed {
-        Ok(answer) => answer
-            .to_typed::<SessionListResult>()
-            .map_err(|error| Unopened::of_unreadable_answer(fit, error))?
-            .sessions
-            .iter()
-            .map(|each| NumberedSession {
-                session_id: each.session_id,
-                display_number: each.display_number,
-            })
-            .collect(),
+    Ok(Some((result, session_numbers(listed, fit)?)))
+}
+
+fn session_numbers(
+    listed: Result<ParamsValue, ClientError>,
+    fit: Fit,
+) -> Result<SessionNumbers, Missed> {
+    match listed {
+        Ok(answer) => Ok(Some(
+            answer
+                .to_typed::<SessionListResult>()
+                .map_err(|error| Unopened::of_unreadable_answer(fit, error))?
+                .sessions
+                .iter()
+                .map(|each| NumberedSession {
+                    session_id: each.session_id,
+                    display_number: each.display_number,
+                })
+                .collect(),
+        )),
         Err(error) => match Unanswered::of(error) {
             // The host refused its session list: its answer, and the rows say "a session".
-            Err(_) => Vec::new(),
+            Err(_) => Ok(None),
             // Anything else is the connection failing, and the inbox read beside it is not
             // published.
-            Ok(silence) => return Err(Unopened::lost(silence).into()),
+            Ok(silence) => Err(Unopened::lost(silence).into()),
         },
-    };
-    Ok(Some((result, sessions)))
+    }
 }
 
 /// One walk over the inbox's pages, each continuing after the last item of the one before, until
@@ -1069,9 +1083,7 @@ mod tests {
         );
     }
 
-    /// A visit to A that found a whole inbox over a connection of an account that has left, and
-    /// committed it: the flag says when the account leaves.
-    fn read_over(owner: &ContactOwner, byte: u8) -> Arc<std::sync::atomic::AtomicBool> {
+    fn begin_visit(owner: &ContactOwner) -> VisitTicket {
         let target = a();
         let fence = owner.fence();
         let Admit::Admitted { ticket, .. } = owner.admit(&target, fence).value else {
@@ -1080,6 +1092,16 @@ mod tests {
         let Begin::Go(_) = owner.begin_visit(&ticket).value else {
             panic!("the visit begins");
         };
+        ticket
+    }
+
+    /// Commit a complete inbox. The flag says when the account leaves.
+    fn read_over(
+        owner: &ContactOwner,
+        byte: u8,
+        sessions: SessionNumbers,
+    ) -> Arc<std::sync::atomic::AtomicBool> {
+        let ticket = begin_visit(owner);
         let (connection, _, left) = connection_of_an_account(byte);
         let committed = owner.commit_visit(
             &ticket,
@@ -1094,11 +1116,124 @@ mod tests {
                     quiet_now: false,
                     quiet_hours_provable: false,
                 },
-                sessions: Vec::new(),
+                sessions,
             },
         );
         assert!(matches!(committed.value, Committed::Accepted));
         left
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_empty_session_list_confirms_zero() {
+        let empty = ParamsValue::from_typed(&SessionListResult {
+            sessions: Vec::new(),
+        })
+        .expect("list");
+        let denied = kr_protocol::error::ProtocolError::new(ErrorCode::PermissionDenied, "no list");
+        for (answer, confirmed) in [(Ok(empty), true), (Err(ClientError::Host(denied)), false)] {
+            let owner = Arc::new(ContactOwner::new());
+            let Ok(numbers) = session_numbers(answer, Fit::Same) else {
+                panic!("the inbox remains available");
+            };
+            let _left = read_over(&owner, 10, numbers);
+            let desk = InboxDesk::with_owner(owner);
+            let pass = desk.answer(&[host(5)]).await;
+            let row = serde_json::to_value(&pass.hosts[0]).expect("host inbox");
+            assert!(row["result"].is_object());
+            assert!(row["read_serial"].is_u64());
+            assert_eq!(row["sessions"], serde_json::json!([]));
+            assert_eq!(row["session_list_empty"], confirmed);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_visit_clears_the_inbox_and_its_empty_list_confirmation() {
+        let owner = Arc::new(ContactOwner::new());
+        let desk = InboxDesk::with_owner(Arc::clone(&owner));
+        let _left = read_over(&owner, 10, Some(Vec::new()));
+        let before = desk.answer(&[host(5)]).await;
+        assert!(before.hosts[0].session_list_empty);
+        // The account check can also remove a read from just the outgoing snapshot.
+        let mut snapshot = owner.records(&[host(5)]);
+        snapshot.rows[0].clear_read();
+        assert!(!HostInbox::of(&snapshot.rows[0]).session_list_empty);
+
+        let ticket = begin_visit(&owner);
+        let committed = owner.commit_visit(
+            &ticket,
+            Found::Refused {
+                refusal: CommandError::refused("the host will not show its inbox"),
+                request: Asked::AttentionRead,
+            },
+        );
+        assert!(matches!(committed.value, Committed::Accepted));
+        let pass = desk.answer(&[host(5)]).await;
+        assert!(pass.hosts[0].inbox_epoch > before.hosts[0].inbox_epoch);
+        let row = serde_json::to_value(&pass.hosts[0]).expect("host inbox");
+        assert_eq!(row["session_list_empty"], false);
+        assert_eq!(row["sessions"], serde_json::json!([]));
+        for field in ["result", "read_serial", "read_at_ms"] {
+            assert_eq!(row.get(field), Some(&serde_json::Value::Null), "{field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_incomplete_visit_with_unchanged_contact_withdraws_only_the_confirmation() {
+        let owner = Arc::new(ContactOwner::new());
+        let _left = read_over(&owner, 10, Some(Vec::new()));
+        let desk = InboxDesk::with_owner(Arc::clone(&owner));
+        let before = desk.answer(&[host(5)]).await;
+        let mut expected = serde_json::to_value(&before.hosts[0]).expect("host inbox");
+        assert_eq!(expected["session_list_empty"], true);
+        expected["session_list_empty"] = false.into();
+
+        let ticket = begin_visit(&owner);
+        let (connection, _, _next) = connection_of_an_account(11);
+        let committed = owner.commit_visit(
+            &ticket,
+            Found::Answered {
+                connection: Arc::new(connection),
+            },
+        );
+        assert!(matches!(committed.value, Committed::Accepted));
+        let after = desk.answer(&[host(5)]).await;
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(
+            serde_json::to_value(&after.hosts[0]).expect("host inbox"),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn incomplete_recovery_keeps_the_inbox_without_reconfirming_zero() {
+        let owner = Arc::new(ContactOwner::new());
+        let _left = read_over(&owner, 10, Some(Vec::new()));
+        let desk = InboxDesk::with_owner(Arc::clone(&owner));
+        let before = desk.answer(&[host(5)]).await;
+        let mut expected = serde_json::to_value(&before.hosts[0]).expect("host inbox");
+        assert_eq!(expected["session_list_empty"], true);
+        expected["session_list_empty"] = false.into();
+
+        let (connection, _, _next) = connection_of_an_account(11);
+        for found in [
+            Found::Lost,
+            Found::Answered {
+                connection: Arc::new(connection),
+            },
+        ] {
+            let ticket = begin_visit(&owner);
+            let committed = owner.commit_visit(&ticket, found);
+            assert!(matches!(committed.value, Committed::Accepted));
+            let pass = desk.answer(&[host(5)]).await;
+            assert_eq!(
+                serde_json::to_value(&pass.hosts[0]).expect("host inbox"),
+                expected
+            );
+        }
+        let _renewed = read_over(&owner, 12, Some(Vec::new()));
+        let after = desk.answer(&[host(5)]).await;
+        assert!(after.hosts[0].read_serial() > before.hosts[0].read_serial());
+        assert!(after.hosts[0].session_list_empty);
     }
 
     /// The first pass finds the read of A over a connection whose account has left, and is held
@@ -1109,7 +1244,7 @@ mod tests {
     async fn the_pass_returns_no_unchecked_read_when_an_overlapping_visit_replaces_the_one_being_retired()
      {
         let owner = Arc::new(ContactOwner::new());
-        let first = read_over(&owner, 10);
+        let first = read_over(&owner, 10, Some(Vec::new()));
         first.store(true, std::sync::atomic::Ordering::SeqCst);
         let desk = Arc::new(InboxDesk::with_owner(Arc::clone(&owner)));
         let mut checks = desk.watch_checks();
@@ -1123,7 +1258,7 @@ mod tests {
             .expect("a hold");
         // Another visit completes a read over another connection of the account, before the pass
         // retires the first.
-        let second = read_over(&owner, 11);
+        let second = read_over(&owner, 11, Some(Vec::new()));
         second.store(true, std::sync::atomic::Ordering::SeqCst);
         hold.release();
         let answered = answering.await.expect("the pass ran");
@@ -1181,6 +1316,7 @@ mod tests {
             name: "host 5".to_owned(),
             inbox_epoch: 0,
             read: None,
+            session_list_empty: false,
         };
         let seen = desk.seen(&row);
         assert_eq!(seen.state, testing::HostInboxState::Unread);

@@ -96,6 +96,7 @@ function laptopRows(): HostInbox {
     inbox_epoch: 3,
     read_serial: 7,
     read_at_ms: Date.now(),
+    session_list_empty: false,
     result: inboxOf([
       item({
         key: 'attention.pending_approval|~laptop-1',
@@ -150,6 +151,7 @@ function refusingLaptop(
       inbox_epoch: 4,
       read_serial: null,
       read_at_ms: null,
+      session_list_empty: false,
       result: null,
       sessions: []
     },

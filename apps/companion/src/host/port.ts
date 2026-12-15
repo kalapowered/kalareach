@@ -1084,6 +1084,8 @@ export interface HostInbox {
   readonly result: AttentionReadResult | null
   /** The host's sessions by number, when native code holds its inbox. */
   readonly sessions: readonly NumberedSession[]
+  /** The latest visit read the session list and found no rows. */
+  readonly session_list_empty: boolean
 }
 
 /** What a pass of the inbox answers. */

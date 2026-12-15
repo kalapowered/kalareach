@@ -15,6 +15,7 @@ import type { HostError, HostInbox, HostPort, HostRow, OtherHost } from '../../s
 import { receivedFailure } from '../../src/host/tauri'
 import type { SessionVisit } from '../../src/mobile/model/back'
 import { THIS_COMPUTER } from '../../src/mobile/needs-you/locks'
+import { FRESH_FOR_MS } from '../../src/mobile/places/reach'
 import { bookOf } from '../../src/model/held-shares'
 import { MobileSessions } from './with-reader'
 
@@ -58,6 +59,7 @@ function inboxOf(sessions: readonly { session_id: string; display_number: string
     inbox_epoch: 1,
     read_serial: 1,
     read_at_ms: Date.now(),
+    session_list_empty: false,
     result: {
       items: [],
       more: false,
@@ -130,6 +132,70 @@ function show(
     </AppProvider>
   )
 }
+
+describe('an empty session list on another computer', () => {
+  async function open() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: STUDIO.name })
+    controls.setPairing({ hosts: [STUDIO, LAPTOP] })
+    controls.setOtherHosts([{
+      reference: LAPTOP.reference, name: LAPTOP.name, inbox_epoch: 1, contact: { state: 'in_contact' }
+    }])
+    showConnected(port, true)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    const group = document.querySelector<HTMLElement>('[data-computer="laptop-reference"]')
+    if (!group) throw new Error('Missing laptop group')
+    const visit = async (row: HostInbox) => {
+      await act(async () => {
+        controls.setInboxHosts([row])
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(0)
+      })
+    }
+    return { controls, laptop: within(group), visit }
+  }
+
+  it('requires a successful empty list and withdraws the label when the next list is refused', async () => {
+    const { controls, laptop, visit } = await open()
+    const unknown = inboxOf([])
+    const empty = () => laptop.queryByText('No sessions yet.')
+    expect(empty()).toBeNull()
+    await visit(unknown)
+    expect(empty()).toBeNull()
+    await visit({ ...unknown, read_serial: 2, session_list_empty: true })
+    expect(empty()).toBeInTheDocument()
+    expect(laptop.queryByRole('button')).toBeNull()
+    expect(screen.getByTestId('new-session-control')).toBeEnabled()
+    await act(async () => controls.setRights(['session.view']))
+    expect(screen.queryByTestId('new-session-control')).toBeNull()
+    expect(empty()).toBeInTheDocument()
+    await visit({ ...unknown, read_serial: 3 })
+    expect(empty()).toBeNull()
+    expect(laptop.queryByRole('button')).toBeNull()
+    expect(controls.sessionCreates).toEqual([])
+  })
+
+  it('requires a newer list after an incomplete visit and expires the new confirmation', async () => {
+    const { laptop, visit } = await open()
+    const confirmed = { ...inboxOf([]), session_list_empty: true }
+    const empty = () => laptop.queryByText('No sessions yet.')
+    await visit(confirmed)
+    expect(empty()).toBeInTheDocument()
+    await visit({ ...confirmed, session_list_empty: false })
+    expect(empty()).toBeNull()
+    await visit(confirmed)
+    expect(empty()).toBeNull()
+    await visit({ ...confirmed, read_serial: 2 })
+    expect(empty()).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(FRESH_FOR_MS + 1)
+    })
+    expect(empty()).toBeNull()
+  })
+})
 
 describe('the sessions place of a phone', () => {
   // The host says what a session's foreground is doing, and a row claims no more than that.
@@ -228,6 +294,7 @@ describe('the sessions place of a phone', () => {
       inbox_epoch: 3,
       read_serial: 7,
       read_at_ms: Date.now(),
+      session_list_empty: false,
       result: {
         items: [],
         more: false,

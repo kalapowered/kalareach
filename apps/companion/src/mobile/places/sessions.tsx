@@ -92,6 +92,12 @@ interface Other {
   readonly row: HostRow | null
   readonly contact: HostContact | undefined
   readonly sessions: readonly { readonly id: string; readonly number: string }[]
+  readonly emptyAt: number | null
+}
+
+function EmptySessionList({ readAt }: { readonly readAt: number }): ReactNode {
+  const fresh = useFresh(readAt)
+  return fresh ? <p className="pl-read-note">No sessions yet.</p> : null
 }
 
 /**
@@ -330,6 +336,7 @@ export function MobileSessions({
         name: each.name,
         row: each,
         contact: undefined,
+        emptyAt: null,
         sessions: []
       })
     }
@@ -340,6 +347,7 @@ export function MobileSessions({
         name: before?.name ?? each.name,
         row: before?.row ?? null,
         contact: each.contact,
+        emptyAt: null,
         sessions: before?.sessions ?? []
       })
     }
@@ -350,6 +358,7 @@ export function MobileSessions({
         name: before?.name ?? visit.name,
         row: before?.row ?? null,
         contact: before?.contact,
+        emptyAt: visit.session_list_empty ? visit.read_at_ms : null,
         sessions: visit.sessions
           .map((each) => ({ id: each.session_id, number: each.display_number }))
           .sort((left, right) => Number(left.number) - Number(right.number))
@@ -630,6 +639,10 @@ export function MobileSessions({
         const unread = other.contact?.state === 'unread' ? other.contact : null
         const fit = unread?.version_fit ?? null
         const words = unread === null ? null : unreadWords(other.name, fit, other.reference, computers)
+        const emptyAt =
+          other.row?.in_use === false && other.contact?.state === 'in_contact' && !offline && refusal === null
+            ? other.emptyAt
+            : null
         return (
           <section key={other.reference} className="pl-group" data-computer={other.reference}>
             <h2 className="pl-heading" id={`sessions-of-${other.reference}`}>
@@ -679,6 +692,8 @@ export function MobileSessions({
                   )
                 })}
               </ul>
+            ) : emptyAt !== null ? (
+              <EmptySessionList readAt={emptyAt} />
             ) : null}
           </section>
         )

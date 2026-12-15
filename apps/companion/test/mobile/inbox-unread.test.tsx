@@ -43,6 +43,7 @@ function unreadVisit(): HostInbox {
     inbox_epoch: 4,
     read_serial: null,
     read_at_ms: null,
+    session_list_empty: false,
     result: null,
     sessions: []
   }

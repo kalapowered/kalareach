@@ -72,6 +72,7 @@ function laptopInbox(): HostInbox {
     inbox_epoch: 3,
     read_serial: 7,
     read_at_ms: now,
+    session_list_empty: false,
     result: {
       items: [
         {

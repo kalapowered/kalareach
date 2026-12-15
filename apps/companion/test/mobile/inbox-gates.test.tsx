@@ -104,6 +104,7 @@ function laptopRow(epoch: number, serial: number, summary: string): HostInbox {
     inbox_epoch: epoch,
     read_serial: serial,
     read_at_ms: Date.now(),
+    session_list_empty: false,
     result: inboxOf([item(`attention.review_ready|~${summary}`, summary)]),
     sessions: [{ session_id: SESSION, display_number: '7' }]
   }
@@ -655,6 +656,41 @@ describe('what the host in use shows is stored and shown under the owner’s key
 })
 
 describe('what another host shows is cached by epoch and serial', () => {
+  it('keeps a waiting item without announcing it again when the session list becomes unknown', async () => {
+    const { controls } = await startOnFakeClock(null)
+    const turn = item('attention.review_ready|~shared', 'Codex finished a turn')
+    const laptop: HostInbox = {
+      ...laptopRow(3, 7, 'turn'), result: inboxOf([turn]), sessions: [], session_list_empty: true
+    }
+    const badge = () => Number(document.querySelector('.m-tab-badge')?.textContent)
+    const before = badge()
+    const visit = async (row: HostInbox) => {
+      act(() => {
+        controls.setInboxHosts([row])
+        controls.setOtherHosts([laptopOther(3)])
+      })
+      readNow()
+      await settle()
+    }
+    const announcement = () => {
+      const lines = document.querySelectorAll('[data-announcements][aria-live="polite"] > p')
+      return [...lines].filter((line) => line.textContent === 'Something new needs you.')
+    }
+    await visit(laptop)
+    expect(announcement()).toHaveLength(1)
+    const first = announcement()[0]
+    expect(badge()).toBe(before + 1)
+    // An incomplete visit returns serial 7. A refused list can accompany a new inbox at serial 8.
+    for (const serial of [7, 8]) {
+      await visit({ ...laptop, read_serial: serial, session_list_empty: false })
+      expect(rowsOf('laptop')).toHaveLength(1)
+      expect(rowsOf('laptop')[0]).toHaveAttribute('data-attention', turn.key)
+      expect(badge()).toBe(before + 1)
+      expect(announcement()).toHaveLength(1)
+      expect(announcement()[0]).toBe(first)
+    }
+  })
+
   it('announces a new turn but stays silent when the same turn returns after an unread reply', async () => {
     const { controls } = await startOnFakeClock(null)
     const turn = item('attention.review_ready|~shared', 'Codex finished a turn')
@@ -727,6 +763,7 @@ describe('what another host shows is cached by epoch and serial', () => {
           ...studio,
           read_serial: 8,
           read_at_ms: Date.now(),
+          session_list_empty: false,
           sessions: [{ session_id: SESSION, display_number: '7' }],
           result: inboxOf([
             { ...turn, revision: '90', summary: 'Earlier work' },

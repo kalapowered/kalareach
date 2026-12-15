@@ -26,12 +26,7 @@ import { useApp } from '../../app/state'
 import { watch, type ConnectionState, type HostInbox, type OtherHost } from '../../host/port'
 import { ATTENTION_READ_CADENCE_MS } from '../../model/attention'
 
-/** What a pass last answered for one host, and what it was read under. */
-interface Cached {
-  readonly epoch: number
-  readonly serial: number
-  readonly read: HostInbox
-}
+type Cache = ReadonlyMap<string, HostInbox>
 
 /** The other hosts as the connection's state says, with what each pass last read of them. */
 export interface OtherHosts {
@@ -52,28 +47,32 @@ export interface OtherHosts {
   readonly again: () => void
 }
 
-/** Whether a row replaces what is cached: another epoch always, the same epoch only with a higher order. */
-function replaces(row: Cached, held: Cached | undefined): boolean {
-  return held === undefined || row.epoch !== held.epoch || row.serial > held.serial
-}
-
-/** The caches left once every host the state names neither as in use nor among the others is dropped. */
-function pruned(caches: ReadonlyMap<string, Cached>, state: ConnectionState | null): ReadonlyMap<string, Cached> {
-  // Nothing is dropped before the page has a state to say which hosts there are.
-  if (state === null) return caches
-  const named = new Set(state.others.map((each) => each.reference))
-  if (state.host?.kind === 'paired') named.add(state.host.reference)
-  const kept = [...caches].filter(([reference]) => named.has(reference))
-  return kept.length === caches.size ? caches : new Map(kept)
-}
-
-/** The caches with what a pass answered taken in. */
-function taken(caches: ReadonlyMap<string, Cached>, rows: readonly HostInbox[]): ReadonlyMap<string, Cached> {
+/** Only a newer read can confirm zero. A retained read can lose that confirmation. */
+function updated(caches: Cache, state: ConnectionState | null, rows: readonly HostInbox[]): Cache {
+  if (!caches.size && !rows.length) return caches
   const next = new Map(caches)
   for (const row of rows) {
-    if (row.result === null || row.read_serial === null) continue
-    const read: Cached = { epoch: row.inbox_epoch, serial: row.read_serial, read: row }
-    if (replaces(read, next.get(row.reference))) next.set(row.reference, read)
+    const held = next.get(row.reference)
+    const serial = row.read_serial
+    const previous = held?.inbox_epoch === row.inbox_epoch ? held.read_serial : null
+    if (row.result !== null && serial !== null && (previous === null || serial > previous)) {
+      next.set(row.reference, row)
+    } else if (held?.session_list_empty && previous !== null && !row.session_list_empty &&
+               (serial === null || serial === previous)) {
+      next.set(row.reference, { ...held, session_list_empty: false })
+    }
+  }
+  if (state === null || next.size === 0) return next
+  const others = new Map(state.others.map((host) => [host.reference, host]))
+  const current = state.host?.kind === 'paired' ? state.host.reference : null
+  for (const [reference, held] of next) {
+    const other = others.get(reference)
+    if (!other && reference !== current) {
+      next.delete(reference)
+    } else if (held.session_list_empty &&
+      (other?.contact.state !== 'in_contact' || other.inbox_epoch !== held.inbox_epoch)) {
+      next.set(reference, { ...held, session_list_empty: false })
+    }
   }
   return next
 }
@@ -92,7 +91,7 @@ export function useOtherHosts(): OtherHosts {
 export function useReadOtherHosts(): OtherHosts {
   const { port } = useApp()
   const [latest, setLatest] = useState<ConnectionState | null>(null)
-  const [caches, setCaches] = useState<ReadonlyMap<string, Cached>>(new Map())
+  const [caches, setCaches] = useState<Cache>(new Map())
   const [answered, setAnswered] = useState(false)
   const nudge = useRef<() => void>(() => undefined)
 
@@ -105,7 +104,7 @@ export function useReadOtherHosts(): OtherHosts {
           // A cache is dropped by the state the page holds when the answer arrives, which is newer
           // than the pass that was asked, so a host forgotten since is not put back by its answer.
           const state = port.connectionLatest()
-          setCaches((held) => pruned(taken(held, answer.hosts), state))
+          setCaches((held) => updated(held, state, answer.hosts))
           setAnswered(true)
         },
         () => undefined
@@ -117,7 +116,7 @@ export function useReadOtherHosts(): OtherHosts {
     const following = port.watchConnection(
       (state) => {
         if (!live) return
-        setCaches((held) => pruned(held, state))
+        setCaches((held) => updated(held, state, []))
         setLatest(state)
       },
       () => undefined
@@ -142,7 +141,7 @@ export function useReadOtherHosts(): OtherHosts {
     for (const other of latest.others) {
       if (latest.host?.kind === 'paired' && latest.host.reference === other.reference) continue
       const held = caches.get(other.reference)
-      if (held !== undefined && held.epoch === other.inbox_epoch) shown.push(held.read)
+      if (held !== undefined && held.inbox_epoch === other.inbox_epoch) shown.push(held)
     }
     return shown
   }, [answered, latest, caches])

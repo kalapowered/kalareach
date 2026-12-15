@@ -195,8 +195,7 @@ describe('the computers place of a phone', () => {
     expect(within(card).getByTestId('host-refusal-words').textContent).toContain('may not read this host')
   })
 
-  // A computer that refuses its session list reads as an empty list, so a count is drawn only for
-  // the computer in use.
+  // A refused list supplies no session numbers and cannot establish a count.
   it('draws a session count only for the computer in use', async () => {
     const { port, controls } = fakeHost()
     controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
@@ -208,6 +207,7 @@ describe('the computers place of a phone', () => {
         inbox_epoch: 1,
         read_serial: 1,
         read_at_ms: Date.now(),
+        session_list_empty: false,
         result: {
           items: [],
           more: false,

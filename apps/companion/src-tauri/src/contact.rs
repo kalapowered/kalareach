@@ -523,6 +523,8 @@ struct VisitSlot {
     gate: Gate,
     /// The connection the last visit kept, while it answers.
     connection: Option<Held<Arc<Connection>>>,
+    /// Only the latest completed visit can confirm that the list was empty.
+    session_list_empty: bool,
 }
 
 /// The turn the visits to one host take.
@@ -1246,8 +1248,8 @@ pub enum Found {
         connection: Arc<Connection>,
         /// The inbox.
         result: AttentionReadResult,
-        /// The sessions by number.
-        sessions: Vec<NumberedSession>,
+        /// The sessions by number, or none when the host refused the list.
+        sessions: Option<Vec<NumberedSession>>,
     },
     /// The host answered, and no complete inbox came of it.
     Answered {
@@ -1301,6 +1303,8 @@ pub struct Row {
     pub inbox_epoch: u64,
     /// What was last read of the host, when something was.
     pub read: Option<Arc<StoredRead>>,
+    /// Whether the latest visit returned a successful empty list.
+    pub session_list_empty: bool,
 }
 
 impl Row {
@@ -2024,6 +2028,11 @@ impl ContactOwner {
             if !current {
                 return Committed::Rejected(found.into_connection());
             }
+            // Lost and incomplete visits retain the last inbox, but cannot confirm zero.
+            if let Some(record) = state.hosts.get_mut(&key) {
+                record.visit.session_list_empty =
+                    matches!(&found, Found::Inbox { sessions: Some(rows), .. } if rows.is_empty());
+            }
             let now = (state.clock)();
             match found {
                 Found::Inbox {
@@ -2040,7 +2049,7 @@ impl ContactOwner {
                                 serial,
                                 read_at_ms: now,
                                 result,
-                                sessions,
+                                sessions: sessions.unwrap_or_default(),
                                 origin: Held::new(Arc::clone(&connection)),
                             })));
                         disposal
@@ -2095,6 +2104,7 @@ impl ContactOwner {
                     generation: record.generation,
                     inbox_epoch: record.inbox_epoch,
                     read: record.read.clone(),
+                    session_list_empty: record.visit.session_list_empty,
                 })
             })
             .collect();
@@ -5602,7 +5612,7 @@ pub mod tests {
             Found::Inbox {
                 connection: Arc::clone(&connection),
                 result: empty_inbox(),
-                sessions: Vec::new(),
+                sessions: Some(Vec::new()),
             },
             connection,
         )
