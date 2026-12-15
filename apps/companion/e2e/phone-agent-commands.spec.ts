@@ -553,6 +553,84 @@ for (const phone of PHONES) {
   }
 }
 
+test.describe('reading the active command list', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce' })
+
+  test('keeps the last long command in view across rotation and a visit to Terminal', async ({ page, browserName }) => {
+    const phone = browserName === 'webkit' ? PHONES[0] : PHONES[1]
+    await openSession(page, { phone, size: SIZES[2], height: SHORT_WINDOW, answer: 'listed', share: false })
+    const summary = 'Shows the shortcuts the agent takes. Shortens the conversation so far.'
+    const commands = Array.from({ length: 6 }, (_, i) => ({ name: 'compact'.repeat(9) + String(i + 1), summary }))
+    await page.evaluate(({ session, commands }) => {
+      const records = window.krTestHost!.records
+      const binding = records.agentOf(session).binding
+      records.setTerminalCommands(session, { raw: { binding, state: 'listed', commands } })
+    }, { session: SESSION, commands })
+    const list = page.getByTestId('palette-commands')
+    const entries = list.getByRole('button')
+    await expect(entries).toHaveCount(commands.length, { timeout: READ_MS })
+    await expect(list).toHaveAccessibleName(HEADING)
+    const last = entries.last()
+    const name = `/${commands[commands.length - 1].name}`
+    await expect(last).toHaveAccessibleDescription(SHOWS_TERMINAL)
+    await expect(last.locator('code')).toHaveText(name)
+    await expect(last.locator('.m-palette-summary')).toHaveText(summary)
+
+    // Hold the start of the final entry, well above the end of its description.
+    await page.setViewportSize({ width: 568, height: 390 })
+    await page.evaluate(async () => { await document.fonts.ready })
+    expect(await standsStill(last)).toBe(true)
+    await last.evaluate((entry) => {
+      const pane = entry.closest<HTMLElement>('.m-pane')!
+      pane.scrollTop += entry.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientTop - 2
+    })
+    const position = async () => {
+      expect(await standsStill(last)).toBe(true)
+      return last.evaluate((entry) => {
+        const pane = entry.closest<HTMLElement>('.m-pane')!
+        const box = entry.getBoundingClientRect()
+        return {
+          offset: box.top - pane.getBoundingClientRect().top - pane.clientTop,
+          height: box.height, room: pane.clientHeight,
+          fromEnd: pane.scrollHeight - pane.clientHeight - pane.scrollTop
+        }
+      })
+    }
+    const before = await position()
+    expect(Math.abs(before.offset - 2)).toBeLessThanOrEqual(1)
+    expect(before.fromEnd).toBeGreaterThan(8)
+    await expect(last.locator('code')).toBeInViewport()
+    await page.screenshot({ path: screenshotPath(`commands-wide-${browserName}`) })
+    await page.setViewportSize({ width: 390, height: 568 })
+    // Measure before any helper scrolls the item back into view.
+    const after = await position()
+    expect(after.height).toBeGreaterThan(before.height)
+    await page.screenshot({ path: screenshotPath(`commands-rotated-${browserName}`) })
+    expect(Math.abs(after.offset - before.offset), `last command after rotation ${JSON.stringify({ before, after })}`)
+      .toBeLessThanOrEqual(1)
+    for (const text of [last.locator('code'), last.locator('.m-palette-summary')]) {
+      expect(await text.evaluate((node) => node.getBoundingClientRect().height / parseFloat(getComputedStyle(node).lineHeight)))
+        .toBeGreaterThan(1.5)
+    }
+    await expect(last).toHaveAccessibleName(`${name} ${summary}`)
+    await page.waitForTimeout(SETTLE_MS + 100)
+    const hit = await stood(last)
+    expect(hit.met).toBe(NOTHING_ELSE)
+    await page.touchscreen.tap(hit.x, hit.y)
+    await expectTerminalShownAndNothingWritten(page)
+    await page.getByRole('tab', { name: 'Chat' }).tap()
+    await expect(list).toHaveAccessibleName(HEADING)
+    await expect(last).toHaveAccessibleName(`${name} ${summary}`)
+    await expect(last).toHaveAccessibleDescription(SHOWS_TERMINAL)
+    expect(Math.abs((await position()).offset - after.offset), 'last command on return to Chat').toBeLessThanOrEqual(1)
+    await page.setViewportSize({ width: phone.width, height: SHORT_WINDOW })
+    expect(Math.abs((await position()).offset - after.offset), 'last command in the narrow pane').toBeLessThanOrEqual(1)
+    await expectStands(last, 'last command after return', TARGET[phone.surface])
+    expect(await overrunning(page, '[data-testid="palette"]')).toEqual([])
+    await page.screenshot({ path: screenshotPath(`commands-end-${browserName}`) })
+  })
+})
+
 // A version that is not listed: the one sentence and the act that shows the terminal, on the narrowest iOS phone.
 for (const size of SIZES) {
   for (const where of windowsOf(PHONES[0])) {

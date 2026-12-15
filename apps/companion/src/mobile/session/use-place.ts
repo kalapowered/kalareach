@@ -20,11 +20,14 @@ function paneOf(root: HTMLElement | null): HTMLElement | null {
   return root?.closest<HTMLElement>('.m-pane') ?? null
 }
 
-/** Where each row lies on the page now. */
-function placed(root: HTMLElement): Placed[] {
-  return Array.from(root.querySelectorAll<HTMLElement>('[data-row][data-id]'), (row) => {
+/** A command can hold the reader's place below the last message without becoming a message. */
+function placed(root: HTMLElement, commandScope: string | null): Placed[] {
+  const rows = '[data-row][data-id]'
+  const selector = commandScope === null ? rows : `${rows}, .m-palette-commands button[data-command]`
+  return Array.from(root.querySelectorAll<HTMLElement>(selector), (row) => {
     const box = row.getBoundingClientRect()
-    return { id: row.getAttribute('data-id') ?? '', top: box.top, bottom: box.bottom }
+    const id = row.getAttribute('data-id') ?? JSON.stringify([commandScope, row.getAttribute('data-command')])
+    return { id, top: box.top, bottom: box.bottom }
   })
 }
 
@@ -50,6 +53,7 @@ export function useReaderPlace({
   messages,
   sendCount,
   keepTop = false,
+  commandScope = null,
   rowsKey,
   scope
 }: {
@@ -63,6 +67,8 @@ export function useReaderPlace({
   readonly sendCount: number
   /** A ready launcher opens at its first action and keeps any subsequent manual scroll. */
   readonly keepTop?: boolean
+  /** The opening and agent binding that own this list of commands. */
+  readonly commandScope?: string | null
   /** Changes when the rows that are drawn change. */
   readonly rowsKey: string
   /** The log that is read: the opening's token, or the session's identifier where there is no opening. */
@@ -77,13 +83,13 @@ export function useReaderPlace({
 } {
   const { view, setView, setKnown, setAnchor, known } = keeper
   const following = view.pinned === null
-  const latest = useRef({ ids, view, following, keepTop, keeper })
+  const latest = useRef({ ids, view, following, keepTop, keeper, commandScope })
   // Whether the reader has left the end of a log that holds no row. A window with no row to pin stays following, since
   // `pin` has no first row to keep, and with no row there is none for the place to be held by either: the reader is kept
   // where they scrolled to until a row arrives, and no change of size takes them back to the end.
   const awayFromEmpty = useRef(false)
   useLayoutEffect(() => {
-    latest.current = { ids, view, following, keepTop, keeper }
+    latest.current = { ids, view, following, keepTop, keeper, commandScope }
     if (ids.length > 0) awayFromEmpty.current = false
   })
   // The mark belongs to one log: it goes with a change of scope (the first row and a scroll clear it too).
@@ -117,7 +123,7 @@ export function useReaderPlace({
     const element = root.current
     const pane = paneOf(element)
     if (element === null || pane === null) return
-    setAnchor(anchorOf(placed(element), topOf(pane)))
+    setAnchor(anchorOf(placed(element, commandScope), topOf(pane)))
     if (!latest.current.following) return
     setKnown(latest.current.ids.length)
     setView((current) => pin(latest.current.ids, current))
@@ -146,8 +152,8 @@ export function useReaderPlace({
     if (element === null || pane === null) return
     settledHeight.current = pane.clientHeight
     const follows = () => takesToEnd(latest.current, awayFromEmpty.current)
-    settle(element, pane, follows(), keeper, put, written)
-    retakeLater(check, () => retake(element, pane, follows(), keeper, put, written))
+    settle(element, pane, follows(), keeper, put, written, latest.current.commandScope)
+    retakeLater(check, () => retake(element, pane, follows(), keeper, put, written, latest.current.commandScope))
   }, [root, rowsKey, following, keeper])
 
   // A change of size anywhere in the stream (a row above that grew, the pane that a keyboard shrank) puts the place back.
@@ -159,8 +165,10 @@ export function useReaderPlace({
     const watch = new ResizeObserver(() => {
       settledHeight.current = pane.clientHeight
       const follows = takesToEnd(latest.current, awayFromEmpty.current)
-      settle(element, pane, follows, keeper, put, written)
-      retakeLater(check, () => retake(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put, written))
+      settle(element, pane, follows, keeper, put, written, latest.current.commandScope)
+      retakeLater(check, () =>
+        retake(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put, written, latest.current.commandScope)
+      )
     })
     watch.observe(pane)
     watch.observe(element)
@@ -198,7 +206,8 @@ export function useReaderPlace({
       }
       // The engine took the page's last write back: the pane stands where it did before it, and the reader has not moved it.
       const now = latest.current
-      if (!fingerDown() && retake(element, pane, takesToEnd(now, awayFromEmpty.current), now.keeper, put, written)) return
+      const follows = takesToEnd(now, awayFromEmpty.current)
+      if (!fingerDown() && retake(element, pane, follows, now.keeper, put, written, now.commandScope)) return
       written.current = null
       const end = atTheEnd(pane, latest.current.ids, latest.current.view)
       // A multiline paste can replace Stop with Send and then grow the field in one turn.
@@ -214,14 +223,14 @@ export function useReaderPlace({
         setView((current) => unpin(current))
       } else if (!end && latest.current.following) {
         // Where the reader is, before the window stops: the row they hold stays where it is.
-        setAnchor(anchorOf(placed(element), topOf(pane)))
+        setAnchor(anchorOf(placed(element, latest.current.commandScope), topOf(pane)))
         setKnown(latest.current.ids.length)
         setView((current) => pin(latest.current.ids, current))
       }
       if (frame === 0) {
         frame = requestAnimationFrame(() => {
           frame = 0
-          if (!latest.current.following) setAnchor(anchorOf(placed(element), topOf(pane)))
+          if (!latest.current.following) setAnchor(anchorOf(placed(element, latest.current.commandScope), topOf(pane)))
         })
       }
     }
@@ -231,7 +240,7 @@ export function useReaderPlace({
       if (event.isPrimary) down.clear()
       down.add(event.pointerId)
       if (!latest.current.following) return
-      setAnchor(anchorOf(placed(element), topOf(pane)))
+      setAnchor(anchorOf(placed(element, latest.current.commandScope), topOf(pane)))
       setKnown(latest.current.ids.length)
       setView((current) => pin(latest.current.ids, current))
     }
@@ -326,12 +335,13 @@ function retake(
   following: boolean,
   keeper: Keeper,
   put: { current: number | null },
-  written: { current: Written | null }
+  written: { current: Written | null },
+  commandScope: string | null
 ): boolean {
   const last = written.current
   if (last === null || last.tries >= 2) return false
   if (Math.abs(pane.scrollTop - last.before) >= 1 || Math.abs(last.after - last.before) < 1) return false
-  settle(root, pane, following, keeper, put, written)
+  settle(root, pane, following, keeper, put, written, commandScope)
   if (written.current !== null) written.current.tries = last.tries + 1
   return true
 }
@@ -365,7 +375,8 @@ function settle(
   following: boolean,
   keeper: Keeper,
   put: { current: number | null },
-  written: { current: Written | null }
+  written: { current: Written | null },
+  commandScope: string | null
 ): void {
   const before = pane.scrollTop
   if (following) {
@@ -373,7 +384,7 @@ function settle(
   } else {
     const anchor = keeper.getAnchor()
     if (anchor === null) return
-    const delta = scrollFor(anchor, placed(root), topOf(pane))
+    const delta = scrollFor(anchor, placed(root, commandScope), topOf(pane))
     if (delta === null || Math.abs(delta) < 0.5) return
     pane.scrollTop += delta
   }

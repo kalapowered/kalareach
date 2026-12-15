@@ -189,6 +189,7 @@ export function Stream({
     messages: stream.messages,
     sendCount: sends.length,
     keepTop: startsFirst && launcher === 'ready',
+    commandScope: aim && JSON.stringify([opening, aim.applicationInstanceId, aim.agentBindingRevision]),
     rowsKey: `${String(stream.rows.length)}|${first}|${last}`,
     scope: opening === '' ? session : opening
   })
