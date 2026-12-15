@@ -409,6 +409,82 @@ test('Android Back closes Settings and Output in turn and keeps the reading posi
   expect(await page.evaluate(() => window.krTestHost?.appLeft.count)).toBe(0)
 })
 
+test('Android Back keeps the inline version and the same session after rotation', async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 915 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const versions = clocks(100)
+  await open(page, 'android', 'begin\n' + versions.join(erase) + '\nend')
+  const opening = () => page.evaluate((id) => window.krTestHost?.standings.tokenOf(id), session)
+  const original = await opening()
+  expect(original).toBeDefined()
+  const back = () => page.evaluate(() => window.krTestHost?.pressBack())
+  const scroll = page.getByTestId('output-scroll')
+  const hide = page.getByRole('button', { name: 'Hide 99 earlier versions' })
+  await page.getByRole('button', { name: 'Show 99 earlier versions' }).press('Enter')
+  await expect(hide).toBeFocused()
+  const portrait = await scroll.evaluate((node) => node.clientHeight)
+  await page.setViewportSize({ width: 915, height: 412 })
+  await expect.poll(() => scroll.evaluate((node) => node.clientHeight)).toBeLessThan(portrait)
+  await expect(hide).toBeFocused()
+
+  // Read a particular clock line inside the expanded group, away from both ends.
+  const lineTop = () => scroll.evaluate((node, clock) => {
+    const text = node.querySelector('[data-version]')?.firstChild
+    if (!(text instanceof Text)) throw new Error('Missing earlier versions')
+    const start = text.data.indexOf(clock)
+    if (start < 0) throw new Error('Missing clock line')
+    const range = document.createRange()
+    range.setStart(text, start)
+    range.setEnd(text, start + clock.length)
+    return range.getBoundingClientRect().top - node.getBoundingClientRect().top
+  }, versions[50])
+  await scroll.evaluate((node, by) => { node.scrollTop += by }, (await lineTop()) - 12)
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  const before = await lineTop()
+  expect(Math.abs(before - 12)).toBeLessThanOrEqual(1)
+
+  const settings = page.getByRole('button', { name: 'Settings' })
+  await settings.press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveAttribute('data-presentation', 'here')
+  await back()
+  await expect(page.getByTestId('sheet')).toHaveCount(0)
+  await expect(settings).toBeFocused()
+  await scroll.focus()
+  await expect(scroll).toBeFocused()
+  expect(Math.abs((await lineTop()) - before)).toBeLessThanOrEqual(1)
+
+  const more = page.getByRole('button', { name: 'More keys and options' })
+  const backToTerminal = async () => {
+    await back()
+    await expect(scroll).toHaveCount(0)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+    await expect(page.locator('.ms-view')).toBeFocused()
+    await expect(more).toHaveAttribute('aria-expanded', 'false')
+    expect(await opening()).toBe(original)
+  }
+  await backToTerminal()
+  await more.press('Enter')
+  await page.getByTestId('tray-output').press('Enter')
+  await expect(hide).toHaveAttribute('aria-expanded', 'true')
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  expect(Math.abs((await lineTop()) - before)).toBeLessThanOrEqual(1)
+  await page.screenshot({ path: screenshotPath(`output-back-rotated-${test.info().project.name}`) })
+  await backToTerminal()
+
+  await back()
+  await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible()
+  await expect.poll(opening).toBeUndefined()
+  const actions = await page.evaluate((token) => {
+    const host = window.krTestHost
+    return {
+      leaves: host?.standings.leaves.filter((item) => item.opening === token).length,
+      closes: host?.standings.carried.filter((call) => call.command === 'sessionClose').length,
+      exits: host?.appLeft.count
+    }
+  }, original)
+  expect(actions).toEqual({ leaves: 1, closes: 0, exits: 0 })
+})
+
 test('a keyboard mode change preserves a selected earlier version and its place', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const versions = clocks(100)
