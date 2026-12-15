@@ -18,6 +18,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { count } from '../../src/model/attention'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import type { SessionVisit } from '../../src/mobile/model/back'
 import { Inbox } from './with-reader'
 
 afterEach(() => {
@@ -77,7 +78,7 @@ function twoSessions(controls: ReturnType<typeof fakeHost>['controls']): readonl
 }
 
 /** The place, drawn by itself, with a way to a terminal. */
-function placeOf(port: HostPort, onOpenTerminal: (sessionId: string) => void = () => undefined): void {
+function placeOf(port: HostPort, onOpenTerminal: (visit: SessionVisit) => void = () => undefined): void {
   render(
     <AppProvider port={port}>
       <Inbox surface="ios" onOpenSession={() => undefined} onOpenTerminal={onOpenTerminal} />
@@ -164,9 +165,9 @@ describe('an agent that finished a turn is one card with the way to its terminal
       raised(items, 'attention.review_ready', 'first', first, 'First agent finished a turn'),
       raised(items, 'attention.review_ready', 'second', second, 'Second agent finished a turn')
     ])
-    const opened: string[] = []
-    placeOf(shown, (sessionId) => {
-      opened.push(sessionId)
+    const opened: SessionVisit[] = []
+    placeOf(shown, (visit) => {
+      opened.push(visit)
     })
     await waitFor(() => {
       expect(screen.getAllByTestId('needs-you-finished-card')).toHaveLength(2)
@@ -179,11 +180,14 @@ describe('an agent that finished a turn is one card with the way to its terminal
     }
     await userEvent.click(within(of('Second agent finished a turn')).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
-      expect(opened).toEqual([second])
+      expect(opened).toEqual([{ sessionId: second, visitComputerKey: null }])
     })
     await userEvent.click(within(of('First agent finished a turn')).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
-      expect(opened).toEqual([second, first])
+      expect(opened).toEqual([
+        { sessionId: second, visitComputerKey: null },
+        { sessionId: first, visitComputerKey: null }
+      ])
     })
   })
 

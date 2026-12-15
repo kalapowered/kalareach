@@ -46,6 +46,7 @@ import {
 import { outcomeMessage, outcomeTone } from '../../model/receipts'
 import { Confirmations, useConfirmations } from '../../pairing/Confirmations'
 import { KeptAnswers, type SendLocks } from '../../views/Questions'
+import type { SessionVisit } from '../model/back'
 import { ask } from '../model/call'
 import { useKeepPlace } from '../model/keep-place'
 import { useNeedsYouCount, useNeedsYouRead } from '../model/needs-you-reader'
@@ -110,9 +111,9 @@ export function Inbox({
   onOpenSessions
 }: {
   readonly surface: Surface
-  readonly onOpenSession: (sessionId: string) => void
+  readonly onOpenSession: (visit: SessionVisit) => void
   /** Opens a session on its terminal; given, an approval that cannot be answered here offers it. */
-  readonly onOpenTerminal?: (sessionId: string, visitComputerKey: string | null) => void
+  readonly onOpenTerminal?: (visit: SessionVisit) => void
   /** Takes the person to the list of sessions; given, the quiet state offers it. */
   readonly onOpenSessions?: () => void
 }): ReactNode {
@@ -344,28 +345,35 @@ export function Inbox({
   const closeKept = useCallback(() => {
     setKeptOpen(false)
   }, [])
+  const openCurrentSession = useCallback((sessionId: string) => {
+    onOpenSession({ sessionId, visitComputerKey: null })
+  }, [onOpenSession])
   // A row of another host is answered or opened where that host's worker is, so the host is taken
   // into use first. A host that cannot be taken says why, and nothing opens.
   const takeIntoUse = useCallback(
-    async (entry: HostedRow): Promise<boolean> => {
-      if (entry.host.reference === null) return true
+    async (entry: HostedRow): Promise<Pick<SessionVisit, 'visitComputerKey'> | null> => {
+      if (entry.host.reference === null) return { visitComputerKey: null }
+      // The connection feed may still name the computer we just left.
+      let visitComputerKey: string | undefined
       try {
-        await port.hostsUse(entry.host.reference)
+        const { host } = await port.hostsUse(entry.host.reference)
+        if (host !== null) visitComputerKey = host.kind === 'local' ? THIS_COMPUTER : host.reference
       } catch (failure: unknown) {
         say(failureMessage(failure), 'danger')
-        return false
+        return null
       }
       seeOthersAgain()
-      return true
+      return { visitComputerKey }
     },
     [port, say, seeOthersAgain]
   )
   const choose = useCallback(
     (entry: HostedRow) => {
       void (async () => {
-        if (!(await takeIntoUse(entry))) return
+        const visit = await takeIntoUse(entry)
+        if (visit === null) return
         if (entry.row.actionable) setOpen(entry)
-        else if (entry.row.item.session_id) onOpenSession(entry.row.item.session_id)
+        else if (entry.row.item.session_id) onOpenSession({ sessionId: entry.row.item.session_id, ...visit })
       })()
     },
     [takeIntoUse, onOpenSession]
@@ -373,14 +381,13 @@ export function Inbox({
   const openTerminalOf = useCallback(
     (entry: HostedRow) => {
       void (async () => {
-        if (!(await takeIntoUse(entry))) return
+        const visit = await takeIntoUse(entry)
+        if (visit === null) return
         const sessionId = entry.row.item.session_id
-        if (sessionId && onOpenTerminal !== undefined) {
-          onOpenTerminal(sessionId, entry.host.reference ?? inUseComputer)
-        }
+        if (sessionId && onOpenTerminal !== undefined) onOpenTerminal({ sessionId, ...visit })
       })()
     },
-    [takeIntoUse, onOpenTerminal, inUseComputer]
+    [takeIntoUse, onOpenTerminal]
   )
   // The items that a press of Dismiss has sent away and that no answer has come for: a second press
   // on the same card while the first is out asks nothing more.
@@ -529,7 +536,7 @@ export function Inbox({
       ) : null}
 
       {chosen === 'needs' && here !== null && !inUseOutOfContact ? (
-        <WorkingList sessions={workingNow} minTarget={target} onOpen={onOpenSession} />
+        <WorkingList sessions={workingNow} minTarget={target} onOpen={openCurrentSession} />
       ) : null}
 
       {showContacts ? (
@@ -646,9 +653,9 @@ export function Inbox({
         focusWhenGone={focusWhenGone}
         onClose={closeSheet}
         onAnswered={answered}
-        onOpenSession={onOpenSession}
+        onOpenSession={openCurrentSession}
         onOpenTerminal={
-          onOpenTerminal === undefined ? undefined : (sessionId) => onOpenTerminal(sessionId, null)
+          onOpenTerminal === undefined ? undefined : (sessionId) => onOpenTerminal({ sessionId, visitComputerKey: null })
         }
       />
 

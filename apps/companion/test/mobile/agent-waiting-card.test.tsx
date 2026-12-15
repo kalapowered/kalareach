@@ -14,6 +14,7 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import type { SessionVisit } from '../../src/mobile/model/back'
 import { Inbox } from './with-reader'
 
 afterEach(() => {
@@ -138,14 +139,14 @@ describe('an agent that waits for the person is one card with one control', () =
       agentItem(items, 'agent|~first', first, 'First agent is waiting'),
       agentItem(items, 'agent|~second', second, 'Second agent is waiting')
     ])
-    const opened: string[] = []
+    const opened: SessionVisit[] = []
     render(
       <AppProvider port={shown}>
         <Inbox
           surface="ios"
           onOpenSession={() => undefined}
-          onOpenTerminal={(sessionId) => {
-            opened.push(sessionId)
+          onOpenTerminal={(visit) => {
+            opened.push(visit)
           }}
         />
       </AppProvider>
@@ -161,11 +162,14 @@ describe('an agent that waits for the person is one card with one control', () =
     }
     await userEvent.click(within(of('Second agent is waiting')).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
-      expect(opened).toEqual([second])
+      expect(opened).toEqual([{ sessionId: second, visitComputerKey: null }])
     })
     await userEvent.click(within(of('First agent is waiting')).getByRole('button', { name: /^Open terminal/ }))
     await waitFor(() => {
-      expect(opened).toEqual([second, first])
+      expect(opened).toEqual([
+        { sessionId: second, visitComputerKey: null },
+        { sessionId: first, visitComputerKey: null }
+      ])
     })
   })
 

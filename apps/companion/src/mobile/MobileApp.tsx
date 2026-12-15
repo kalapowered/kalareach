@@ -253,11 +253,10 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   )
 
   // A session remembers where it was opened from, so its way back leads there: the inbox, the list.
-  const openTerminal = useCallback((sessionId: string, visitComputerKey: string | null) => {
+  const openTerminal = useCallback((visit: SessionVisit) => {
     setPlace((current) => ({
       tab: 'sessions',
-      sessionId,
-      visitComputerKey,
+      ...visit,
       pane: 'terminal',
       from: { ...current, from: undefined }
     }))
@@ -405,7 +404,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
           {place.tab === 'attention' ? (
             <Inbox
               surface={resolved}
-              onOpenSession={(sessionId) => openSession({ sessionId, visitComputerKey: null })}
+              onOpenSession={openSession}
               onOpenTerminal={openTerminal}
             />
           ) : null}

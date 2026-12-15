@@ -17,7 +17,7 @@ async function flush() {
 
 const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
-it.each(['paired', 'local', 'unknown'])('uses the switch reply when the computer is %s and the previous feed is visible', async reply => {
+async function checkSwitch(reply: string, route: 'Sessions' | 'notice' | 'terminal') {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'session.close'] })
@@ -26,9 +26,15 @@ it.each(['paired', 'local', 'unknown'])('uses the switch reply when the computer
   controls.setPairing({ hosts: [previous, next] })
   controls.setHostInUse({ kind: 'paired', reference: previous.reference, name: previous.name })
   const peer = { reference: next.reference, name: next.name, inbox_epoch: 1 }
+  if (route !== 'Sessions') controls.records.raiseNotices(session, 1)
+  const inbox = controls.records.attentionRead({
+    session_id: null, include_acknowledged: false, max_items: '200', after: null
+  })
+  const notices = inbox.items.filter(item =>
+    item.rule === 'attention.application_notice' && item.session_id === session && item.summary === 'Notice 1')
   controls.setInboxHosts([{
     ...peer, read_serial: 7, read_at_ms: Date.now(),
-    result: { items: [], more: false, dropped: '0', gaps: [], quiet_hours: null, quiet_hours_provable: true, quiet_now: false },
+    result: { items: notices, more: false, dropped: '0', gaps: [], quiet_hours: null, quiet_hours_provable: true, quiet_now: false },
     sessions: [{ session_id: session, display_number: '1' }]
   }])
   controls.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
@@ -41,16 +47,25 @@ it.each(['paired', 'local', 'unknown'])('uses the switch reply when the computer
   })
   render(<AppProvider port={port}><MobileApp surface="ios" storage={null} /></AppProvider>)
   await flush()
-  fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
+  if (route === 'Sessions') {
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
+  } else {
+    expect(notices).toHaveLength(1)
+    fireEvent.click(within(screen.getByRole('group', { name: 'Filter the inbox' })).getByRole('button', { name: 'All' }))
+  }
   await flush()
-  const row = document.querySelector(`button[data-other-session="${session}"]`)
-  if (!row) throw new Error('Missing remote session')
+  const row = route === 'Sessions'
+    ? document.querySelector<HTMLElement>(`button[data-other-session="${session}"]`)
+    : document.querySelector<HTMLElement>('button[data-kind="notice"][data-host="Build"]')
+  if (!row || !row.parentElement) throw new Error('Missing remote session')
+  const target = route === 'terminal' ? within(row.parentElement).getByRole('button', { name: 'Open terminal' }) : row
   const release = controls.holdPublications()
   let shown
   try {
-    fireEvent.click(row)
+    fireEvent.click(target)
     await flush()
     expect(controls.usedHosts).toEqual([next.reference])
+    expect(screen.getByRole('tab', { name: route === 'terminal' ? 'Terminal' : 'Chat' })).toHaveAttribute('aria-selected', 'true')
     expect(port.connectionLatest()?.host).toMatchObject({ kind: 'paired', reference: previous.reference })
     fireEvent.click(screen.getByTestId('session-actions'))
     await flush()
@@ -66,9 +81,18 @@ it.each(['paired', 'local', 'unknown'])('uses the switch reply when the computer
   expect(close).not.toHaveBeenCalled()
   expect(controls.submissions).toBe(0)
   expect(controls.launches).toHaveLength(0)
+  expect(controls.terminalViews.flatMap(view => view.inputs)).toEqual([])
   const expected = reply === 'paired' ? next.name : 'the computer'
   expect(shown).toBe(`Its terminal on ${expected} ends. Claude Code stops, and its work ends.`)
-})
+}
+
+it.each(['paired', 'local', 'unknown'])('uses the switch reply when the computer is %s and the previous feed is visible',
+  reply => checkSwitch(reply, 'Sessions'))
+
+for (const route of ['notice', 'terminal'] as const) {
+  it.each(['paired', 'local', 'unknown'])(`uses the %s switch reply from the ${route} button on an application notice`,
+    reply => checkSwitch(reply, route))
+}
 
 it.each(['paired', 'local', 'unknown'])('uses the first connection for a direct visit when the computer is %s', async kind => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })

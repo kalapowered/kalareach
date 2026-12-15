@@ -977,3 +977,116 @@ test.describe('computer marks in New session and Close', () => {
     }
   }
 })
+
+test.describe('the session opened from an application notice', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
+
+  for (const surface of SURFACES) {
+    for (const source of ['here', 'published', 'delayed'] as const) {
+      test(`Close follows the ${source} computer from the main notice row on ${surface}`, async ({ page }) => {
+        await page.goto('/harness.html?surface=' + surface + '&tab=attention')
+        await expect(page.getByTestId('needs-you-list')).toBeVisible()
+        const { studio, build, key } = await page.evaluate(id => {
+          const host = window.krTestHost
+          if (!host || '__TAURI_INTERNALS__' in window || host.standings.opens.length) throw new Error('Expected a fresh test host')
+          const studio = {
+            reference: 'studio-reference', name: 'Studio', mark: '3fa9-1c07-b2e4-77ab', in_use: true,
+            owner: true, authority: 'view sessions', grant_expires_at_ms: null, in_contact: true
+          }
+          const build = { ...studio, reference: 'build-reference', name: 'STUDIO', mark: '41b2-9c0d-77e1-02aa', in_use: false }
+          host.setHostInUse({ kind: 'paired', reference: studio.reference, name: studio.name })
+          host.setPairing({ hosts: [studio, build] })
+          host.records.raiseNotices(id, 1)
+          const inbox = host.records.attentionRead({
+            session_id: null, include_acknowledged: false, max_items: '200', after: null
+          })
+          const item = inbox.items.find(row =>
+            row.session_id === id && row.rule === 'attention.application_notice' && row.summary === 'Notice 1')
+          if (!item) throw new Error('Missing the application notice')
+          const peer = { reference: build.reference, name: build.name, inbox_epoch: 3 }
+          host.setInboxHosts([{
+            ...peer, read_serial: 7, read_at_ms: Date.now(), result: { ...inbox, items: [item] },
+            sessions: [{ session_id: id, display_number: '1' }]
+          }])
+          host.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
+          document.dispatchEvent(new Event('visibilitychange'))
+          return { studio, build, key: item.key }
+        }, SESSION)
+
+        const inbox = page.getByRole('group', { name: 'Filter the inbox' })
+        const row = (name: string) => page.locator(`button[data-host="${name}"][data-kind="notice"][data-attention="${key}"]`)
+        await expect(row(build.name)).toHaveCount(0)
+        await inbox.getByRole('button', { name: 'All', exact: true }).tap()
+        const selected = source === 'here' ? studio : build
+        const entry = row(selected.name)
+        await expect(entry).toHaveCount(1)
+        await expect(entry).toContainText('Session 1')
+        await expect(entry.locator('..').getByRole('button', { name: 'Open terminal', exact: true })).toHaveCount(1)
+        await entry.scrollIntoViewIfNeeded()
+        const before = await currentComputer(page)
+        expect(before.reference).toBe(studio.reference)
+        const gate = source === 'published' ? null :
+          await page.evaluateHandle(() => ({ release: window.krTestHost!.holdPublications() }))
+        const visits = source === 'here' ? [] : [build.reference]
+        const expected = selected.name + ' ' + selected.mark.split('-')[0]
+        const chat = page.getByRole('tab', { name: 'Chat', exact: true })
+        const actions = page.getByTestId('session-actions')
+        const token = () => page.evaluate(id => window.krTestHost!.standings.tokenOf(id), SESSION)
+        let opening: string | undefined
+        const seen: string[][] = []
+        const inspect = async (stage: string) => {
+          const { question, cancel, confirm } = await askToClose(page)
+          const words = question.getByTestId('close-session-words')
+          try {
+            await expect(words.locator('.pl-mark')).toBeVisible()
+            await expect(words).toContainText('Claude Code stops, and its work ends.')
+            await expect(cancel).toBeFocused()
+            await expectReached(cancel, TARGET[surface])
+            const description = await confirm.evaluate(button =>
+              document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent ?? '')
+            await expect(confirm).toHaveAccessibleDescription(description)
+            seen.push([stage, await words.innerText(), description])
+            await page.screenshot({ path: screenshotPath(`notice-row-${source}-${stage}-${surface}-${test.info().project.name}`) })
+          } finally {
+            await cancel.tap()
+            await expect(page.getByTestId('sheet')).toHaveCount(0)
+            await expect(actions).toBeFocused()
+            await expectNoClose(page)
+          }
+          await expect(chat).toHaveAttribute('aria-selected', 'true')
+          expect(await token()).toBe(opening)
+        }
+        try {
+          // Tap the notice itself. Its adjacent Open terminal button takes a different route.
+          await entry.tap()
+          await expect(actions).toBeVisible()
+          await expect(chat).toHaveAttribute('aria-selected', 'true')
+          await expect(page.getByRole('button', { name: /^Back to Needs you/ })).toBeVisible()
+          opening = await token()
+          expect(opening).toBeDefined()
+          expect((await currentComputer(page)).reference).toBe(selected.reference)
+          expect(await page.evaluate(() => window.krTestHost!.usedHosts)).toEqual(visits)
+          await inspect('first')
+        } finally {
+          if (gate) {
+            await gate.evaluate(held => held.release())
+            await gate.dispose()
+          }
+        }
+        if (source === 'delayed') await inspect('reopened')
+        expect(await page.evaluate(() => {
+          const h = window.krTestHost!
+          return {
+            visits: h.usedHosts, opens: h.standings.opens.map(row => row.sessionId), leaves: h.standings.leaves.length,
+            creates: h.sessionCreates.length, launches: h.launches.length, terminals: h.terminalViews.length,
+            sends: h.submissions, interrupts: h.interrupts, prompts: h.promptParams.length, queued: h.queuedParams.length
+          }
+        })).toEqual({ visits, opens: [SESSION], leaves: 0, creates: 0, launches: 0, terminals: 0, sends: 0, interrupts: 0, prompts: 0, queued: 0 })
+        const stages = source === 'delayed' ? ['first', 'reopened'] : ['first']
+        expect(seen, 'Close and the accessible description must identify the computer of the notice').toEqual(
+          stages.map(stage => [stage, `Its terminal on ${expected} ends. Claude Code stops, and its work ends.`, expected])
+        )
+      })
+    }
+  }
+})
