@@ -455,6 +455,45 @@ async function expectTerminalShownAndNothingWritten(page: Page): Promise<void> {
   expect(await page.evaluate(() => window.krTestHost?.submissions ?? 0), 'messages sent').toBe(0)
 }
 
+for (const size of [SIZES[0], SIZES[2]]) {
+  test(`keeps keyboard focus in the composer after moving a draft, ${size.label}`, async ({ page, browserName }) => {
+    const phone = browserName === 'webkit' ? PHONES[0] : PHONES[1]
+    const scene: Scene = { phone, size, height: phone.height, answer: 'listed', share: false }
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await openSession(page, scene)
+    const field = page.getByRole('textbox', { name: 'Message this session' })
+    const move = page.getByRole('button', { name: 'Move draft here', exact: true })
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await expect(page.getByTestId('palette-commands')).toBeVisible({ timeout: READ_MS })
+    await field.fill('check the draft')
+    const saved = () => page.evaluate(() => window.krTestHost?.drafts.all().some((draft) => draft.text === 'check the draft'))
+    await expect.poll(saved).toBe(true)
+    await page.evaluate((session) => {
+      window.krTestHost?.records.restartAgent(session)
+      window.krTestHost?.setConnected(true)
+    }, SESSION)
+    await expect(move).toBeVisible({ timeout: READ_MS })
+    await expect(send).toBeDisabled()
+    await field.focus()
+    await page.keyboard.press('Control+Shift+Tab')
+    await expect(move).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(move).toHaveCount(0)
+    // A browser can remember the next Tab stop even when the page has lost focus.
+    const line = page.locator('.ms-composer-line')
+    const focus = await line.evaluate((node) => (node === document.activeElement ? 'composer' : document.activeElement?.tagName))
+    expect.soft(focus, 'focus immediately after moving the draft').toBe('composer')
+    await expect(line).toBeInViewport()
+    await expect(send).toBeEnabled()
+    await picture(page, 'draft-moved', scene, 'phone')
+    await page.keyboard.press('Tab')
+    await expect(field).toBeFocused()
+    await expect(field).toHaveValue('check the draft')
+    expect(await page.evaluate(() => window.krTestHost?.drafts.calls.filter((call) => call.kind === 'retarget'))).toHaveLength(1)
+    expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+  })
+}
+
 for (const phone of PHONES) {
   test(`keeps the draft choice whole when the live agent changes, ${phone.surface}`, async ({ page }) => {
     await openSession(page, { phone, size: SIZES[2], height: 568, answer: 'listed', share: false })
