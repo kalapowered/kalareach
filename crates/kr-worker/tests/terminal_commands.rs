@@ -481,7 +481,7 @@ fn a_revoked_release_stops_listing_at_the_next_admission() {
         &worker.admissions,
         &worker.sources,
         &worker.broker,
-        snapshot,
+        snapshot.clone(),
     );
     assert!(
         worker
@@ -493,4 +493,35 @@ fn a_revoked_release_stops_listing_at_the_next_admission() {
     let result = worker.terminal_commands(2);
     assert_eq!(result.state, AgentTerminalCommandsState::NoneDeclared);
     assert!(result.commands.is_empty());
+
+    // Changing policy alone cannot replace the last decision about this release.
+    let revision = result.binding.binding_revision;
+    let warn = kr_protocol::admission::RevocationPolicy::WarnOnly;
+    let disable = snapshot.policy;
+    for (round, policy, unknown, listed) in [
+        (3, warn, true, false),
+        (4, warn, false, true),
+        (5, disable, true, true),
+        (6, disable, false, false),
+    ] {
+        let mut next = snapshot.clone();
+        next.round = round;
+        next.policy = policy;
+        if unknown {
+            next.releases[0].revocation = kr_protocol::scalars::Nullable::null();
+            next.releases[0].revocation_unknown = true;
+        }
+        let frame = testing::hand_over(&worker.admissions, &worker.sources, &worker.broker, next);
+        assert_eq!(worker.admissions.frame(), Some(frame));
+        let answer = worker.terminal_commands(2);
+        assert_eq!(answer.binding.binding_revision, revision);
+        if listed {
+            assert_eq!(answer.state, AgentTerminalCommandsState::Listed);
+            assert_eq!(answer.commands, entries());
+        } else {
+            assert_eq!(answer.state, AgentTerminalCommandsState::NoneDeclared);
+            assert!(answer.commands.is_empty());
+        }
+        assert_eq!(worker.standing_commands(2), 0);
+    }
 }
