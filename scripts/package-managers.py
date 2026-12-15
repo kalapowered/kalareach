@@ -156,7 +156,7 @@ def cask(release, url_prefix, archives):
 
   # The oldest macOS the release runs on, so that Homebrew refuses an older one before the first
   # command of `kr` can fail on it.
-  depends_on macos: ">= :{macos_floor()}"
+  depends_on macos: :{macos_floor()}
 
   # The release stays where Homebrew unpacked it. The first command of this `kr` admits that
   # release into the host's own store, so nothing runs after the unpack, and removing the cask
@@ -332,7 +332,7 @@ def self_test():
         )
         report(
             "the cask asks Homebrew for the macOS the release's Mach-O files are built to",
-            f'depends_on macos: ">= :{macos_floor()}"' in cask_text,
+            f'depends_on macos: :{macos_floor()}' in cask_text,
         )
         report(
             "only the macOS cask tells the user to run kr setup",
