@@ -1,9 +1,9 @@
 import { Profiler } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
-import { fakeHost } from '../../src/host/fake'
+import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
 
@@ -182,11 +182,59 @@ for (const [agent, previous] of [[codex, claude], [claude, codex]] as const) {
   })
 }
 
-it('shows Codex once after installation and never while checking its removal on the same computer', async () => {
+type SetupVisit = 'empty' | 'installed' | 'removed'
+
+function studioShell() {
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
   controls.offerAgents(0)
   const shell = controls.addShellSession()
+
+  function setCodexOffer(visit: SetupVisit) {
+    controls.setSetup({
+      visit, host_device_id: 'studio', environment_id: 'local',
+      rows: visit === 'installed' ? [{
+        plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
+        reference: 'offer-codex', attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
+      }] : []
+    }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+  }
+
+  return { port, controls, shell, setCodexOffer }
+}
+
+async function showSessions(port: HostPort, profilerId: string) {
+  // Include the first render of Chat, before its setup read starts.
+  const counts: number[] = []
+  const observe = () => {
+    counts.push(document.querySelectorAll('button[data-command="kalareach/codex"]').length)
+  }
+  render(
+    <AppProvider port={port}>
+      <Profiler id={profilerId} onRender={observe}>
+        <MobileApp surface="ios" storage={null} />
+      </Profiler>
+    </AppProvider>
+  )
+  await waitFor(() => expect(port.connectionLatest()?.connected).toBe(true))
+  const revision = port.connectionLatest()?.revision
+  expect(revision).toBeDefined()
+  fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
+  return { counts, revision }
+}
+
+function expectNoActions(controls: FakeHostControls) {
+  expect(controls.usedHosts).toEqual([])
+  expect(controls.reviewed).toEqual([])
+  expect(controls.launches).toEqual([])
+  expect(controls.terminalViews).toEqual([])
+  expect(controls.sessionCreates).toEqual([])
+  expect(controls.submissions).toBe(0)
+  expect(controls.interrupts).toBe(0)
+}
+
+it('shows Codex once after installation and never while checking its removal on the same computer', async () => {
+  const { port, controls, shell, setCodexOffer } = studioShell()
 
   // Let the fake record each visit and hold only the last discovery reply.
   let release: () => void = () => { throw new Error('No pending discovery') }
@@ -204,35 +252,14 @@ it('shows Codex once after installation and never while checking its removal on 
     }
   }
 
-  // Include the first render of Chat, before its setup read starts.
-  const counts: number[] = []
-  const observe = () => {
-    counts.push(document.querySelectorAll('button[data-command="kalareach/codex"]').length)
-  }
-  render(
-    <AppProvider port={host}>
-      <Profiler id="setup" onRender={observe}>
-        <MobileApp surface="ios" storage={null} />
-      </Profiler>
-    </AppProvider>
-  )
-  await waitFor(() => expect(port.connectionLatest()?.connected).toBe(true))
-  const revision = port.connectionLatest()?.revision
-  expect(revision).toBeDefined()
-  fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
+  const { counts, revision } = await showSessions(host, 'setup')
 
-  async function enter(visit: 'empty' | 'installed' | 'removed') {
+  async function enter(visit: SetupVisit) {
     const row = await screen.findByRole('button', { name: /Session 4\b/ })
     expect(row).toHaveAttribute('data-session', shell)
     expect(port.connectionLatest()?.host).toMatchObject({ reference: 'studio-reference' })
     expect(port.connectionLatest()?.revision).toBe(revision)
-    controls.setSetup({
-      visit, host_device_id: 'studio', environment_id: 'local',
-      rows: visit === 'installed' ? [{
-        plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
-        reference: 'offer-codex', attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
-      }] : []
-    }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+    setCodexOffer(visit)
     counts.length = 0
     fireEvent.click(row)
     expect(await screen.findByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
@@ -280,11 +307,78 @@ it('shows Codex once after installation and never while checking its removal on 
   expect(controls.setupCalls.map(call => call.startsWith('list:') ? reads.indexOf(call) : call))
     .toEqual([0, 'cancel:empty', 1, 'cancel:installed', 2])
   expect(port.connectionLatest()?.revision).toBe(revision)
-  expect(controls.usedHosts).toEqual([])
-  expect(controls.reviewed).toEqual([])
-  expect(controls.launches).toEqual([])
-  expect(controls.terminalViews).toEqual([])
-  expect(controls.sessionCreates).toEqual([])
-  expect(controls.submissions).toBe(0)
-  expect(controls.interrupts).toBe(0)
+  expectNoActions(controls)
+})
+
+it('withdraws Codex in open Chat while the setup check on return waits and then fails', async () => {
+  const { port, controls, shell, setCodexOffer } = studioShell()
+  setCodexOffer('installed')
+
+  // The fake records the read. The page never receives the empty answer from the computer.
+  let failRead: () => void = () => { throw new Error('No pending setup check') }
+  const host: HostPort = {
+    ...port,
+    async setupList(sessionId, opening) {
+      const list = await port.setupList(sessionId, opening)
+      if (list.visit !== 'removed') return list
+      return new Promise<never>((_, reject) => {
+        failRead = () => { reject(new Error('Discovery unavailable')) }
+      })
+    }
+  }
+
+  const { counts, revision } = await showSessions(host, 'open-chat')
+  const row = await screen.findByRole('button', { name: /Session 4\b/ })
+  expect(row).toHaveAttribute('data-session', shell)
+  fireEvent.click(row)
+  const codex = await screen.findByRole('button', { name: 'Set up Codex CLI' })
+  expect(codex).toBeVisible()
+  expect(codex).toBeEnabled()
+  expect(Math.max(...counts)).toBe(1)
+  const chat = screen.getByRole('tab', { name: 'Chat' })
+  expect(chat).toHaveAttribute('aria-selected', 'true')
+  const read = `list:${shell}:${controls.standings.opens[0].opening}`
+  const calls = () => controls.setupCalls.map(call => {
+    if (call === read) return 'list'
+    return call.startsWith('cancel:') ? call : 'unexpected'
+  })
+  expect(calls()).toEqual(['list'])
+
+  const visibility = vi.spyOn(document, 'visibilityState', 'get')
+  try {
+    visibility.mockReturnValue('hidden')
+    fireEvent(document, new Event('visibilitychange'))
+    expect(codex).not.toBeInTheDocument()
+    expect(calls()).toEqual(['list', 'cancel:installed'])
+    setCodexOffer('removed')
+
+    counts.length = 0
+    visibility.mockReturnValue('visible')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    expect(calls()).toEqual(['list', 'cancel:installed', 'list'])
+    expect(screen.queryByRole('button', { name: 'Set up Codex CLI' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Not now: Codex CLI' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Refresh setup' })).toBeNull()
+    expect(screen.queryByText('Could not check agent setup')).toBeNull()
+    await act(async () => { failRead() })
+  } finally {
+    visibility.mockRestore()
+  }
+
+  const setup = within(screen.getByRole('group', { name: 'Agent setup' }))
+  expect(setup.getByRole('status')).toHaveTextContent(/^Could not check agent setup$/)
+  expect(setup.getByRole('status')).toBeVisible()
+  const refresh = setup.getByRole('button', { name: 'Refresh setup' })
+  expect(refresh).toBeVisible()
+  expect(refresh).toBeEnabled()
+  expect(setup.getAllByRole('button')).toHaveLength(1)
+  expect(Math.max(...counts), 'Codex offers at every commit since return').toBe(0)
+  expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+  expect(screen.getByRole('tab', { name: 'Chat' })).toBe(chat)
+  expect(chat).toHaveAttribute('aria-selected', 'true')
+  expect(port.connectionLatest()?.revision).toBe(revision)
+  expect(controls.standings.opens).toHaveLength(1)
+  expect(controls.standings.leaves).toHaveLength(0)
+  expect(calls()).toEqual(['list', 'cancel:installed', 'list'])
+  expectNoActions(controls)
 })
