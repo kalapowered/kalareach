@@ -218,6 +218,33 @@ test.describe('the viewport notice in the terminal tray', () => {
     expect(await programInputs(page)).toEqual([])
   })
 
+  test('Android Back closes the tray after the keyboard drops and keeps the program field focused', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto(`/harness.html?surface=android&session=${SESSION}`)
+    await page.getByRole('tab', { name: 'Terminal' }).tap()
+    await takeControl(page)
+    const field = page.getByLabel('Type to the program')
+    await field.focus()
+    await androidWindow(page, 308, true)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
+    const notice = page.getByTestId('terminal-presentation')
+    await notice.tap()
+    await expect(page.getByTestId('tray-hide-keyboard')).toBeAttached()
+    await expect(field).toBeFocused()
+
+    // Android handles the first press in the keyboard. Only the next press reaches the page.
+    await androidWindow(page, 568, false)
+    await expect(page.getByTestId('tray-hide-keyboard')).toHaveCount(0)
+    await expect(notice).toHaveAttribute('aria-expanded', 'true')
+    await expect(field).toBeFocused()
+    await page.evaluate(() => window.krTestHost?.pressBack())
+    await expect(notice).toHaveAttribute('aria-expanded', 'false')
+    await expect(field).toBeFocused()
+    await afterTasks(page)
+    expect(await inputs(page)).toEqual(['take'])
+    expect(await page.evaluate(() => window.krTestHost?.appLeft.count)).toBe(0)
+  })
+
   for (const surface of ['ios', 'android'] as const) {
     for (const [size, scale] of [['default', 1], ['largest', LARGEST]] as const) {
       test(`both edges of the statement open the tray above the keyboard on ${surface} at ${size} text`, async ({ page }) => {

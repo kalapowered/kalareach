@@ -50,6 +50,7 @@ import { useSessionOpening } from '../../app/opening'
 import { useHeldConnection } from '../../app/rights'
 import { AttachmentPaths } from '../../components/AttachmentPaths'
 import { AttachmentThumb } from '../../components/AttachmentThumb'
+import { BACK_LAYER, useBackItem } from '../../components/back-stack'
 import { UploadRowView, type UploadActions } from '../components/upload-row'
 import { useDraftReceipt } from '../useDraftReceipt'
 import { laterBind, readKeptDraft, usePairedFiles, type PairedFiles } from '../usePairedFiles'
@@ -1205,10 +1206,6 @@ export function MobileSession({
     drop()
     openOutputView()
   }, [drop, openOutputView])
-  const closeOutput = useCallback(() => {
-    drop()
-    closeOutputView()
-  }, [drop, closeOutputView])
   const goBack = useCallback(() => {
     drop()
     onBack()
@@ -1414,6 +1411,15 @@ export function MobileSession({
     const element = paneRef.current
     if (element) positions.current[pane] = element.scrollTop
   }
+
+  // Output sits above the selected view and below any sheet. Back and the close button return to the same pane.
+  const closeOutput = () => {
+    remember()
+    drop()
+    closeOutputView()
+    paneRef.current?.focus({ preventScroll: true })
+  }
+  useBackItem(BACK_LAYER.page, output, closeOutput)
 
   const showTerminal = () => {
     remember()
@@ -3663,11 +3669,7 @@ export function MobileSession({
             sessionId={sessionId}
             gate={gate}
             phone={versions}
-            onClose={() => {
-              remember()
-              closeOutput()
-              paneRef.current?.focus({ preventScroll: true })
-            }}
+            onClose={closeOutput}
           />
         ) : liveScreen === false ? (
           <div className="m-empty">

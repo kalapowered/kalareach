@@ -363,6 +363,52 @@ test('a mode change keeps a visible source character between two groups', async 
   expect(Math.abs((await marker()) - before)).toBeLessThanOrEqual(2)
 })
 
+test('Android Back closes Settings and Output in turn and keeps the reading position', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await open(page, 'android', 'begin\n' + clocks(100).join(erase) + '\nend')
+  const all = page.getByRole('button', { name: 'All versions' })
+  await all.press('Enter')
+  await atLiveEnd(page)
+  const scroll = page.getByTestId('output-scroll')
+  await scroll.evaluate((node) => { node.scrollTop = (node.scrollHeight - node.clientHeight) / 2 })
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  const position = () => scroll.evaluate((node) => node.scrollTop)
+  const before = await position()
+  expect(before).toBeGreaterThan(0)
+
+  // The stack commits each Back before it returns. Read the pane or the destination of the session's Back.
+  const back = () => page.evaluate(() => {
+    window.krTestHost?.pressBack()
+    return document.querySelector<HTMLElement>('.m-session')?.dataset.pane ?? document.querySelector('h1')?.textContent
+  })
+  const settings = page.getByRole('button', { name: 'Settings' })
+  await settings.press('Enter')
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here')
+  expect(await back()).toBe('output')
+  await expect(page.getByTestId('sheet')).toHaveCount(0)
+  await expect(settings).toBeFocused()
+  await expect(all).toHaveAttribute('aria-pressed', 'true')
+  expect(await position()).toBe(before)
+
+  await all.focus()
+  expect(await back(), 'Back from Output keeps the session open').toBe('terminal')
+  await expect(scroll).toHaveCount(0)
+  await expect(page.locator('.ms-view')).toBeFocused()
+  const more = page.getByRole('button', { name: 'More keys and options' })
+  await expect(more).toHaveAttribute('aria-expanded', 'false')
+  await more.click()
+  await page.getByTestId('tray-output').click()
+  await expect(all).toHaveAttribute('aria-pressed', 'true')
+  await expect(scroll).toHaveAttribute('data-following', 'false')
+  expect(Math.abs((await position()) - before)).toBeLessThanOrEqual(1)
+
+  await page.getByTestId('close-output').click()
+  await expect(scroll).toHaveCount(0)
+  expect(await back()).toBe('Sessions')
+  expect(await page.evaluate(() => window.krTestHost?.appLeft.count)).toBe(0)
+})
+
 test('a keyboard mode change preserves a selected earlier version and its place', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   const versions = clocks(100)
