@@ -120,6 +120,8 @@ export function createPressRecord(): PressRecord {
   }
 }
 
+// The sheet and tray keep focus when a poll replaces one running turn with another.
+// Each target change invalidates presses in progress, even if the first target returns.
 export function useTurnPress(turn: string | null): PressGuard {
   const shown = useRef({ since: 0 })
   useLayoutEffect(() => {
@@ -157,7 +159,7 @@ export function SendControl({
   readonly steer: SendAction | null
   readonly queue: SendAction | null
   /** Present only while the host says that the agent works. */
-  readonly stop: SendAction | null
+  readonly stop: (SendAction & { readonly turn: string }) | null
   readonly target: number
   /** Takes the focus from the field as the sheet opens. */
   readonly leaveField: () => void
@@ -184,6 +186,7 @@ export function SendControl({
   // While the field is empty, Stop is the one control of the slot. Otherwise Stop is one more item
   // of the sheet, so every action stays reachable whatever the field holds.
   const stopInSlot = stop !== null && fieldEmpty
+  const sheetStop = useTurnPress(stop !== null && !stopInSlot && !stop.disabled ? stop.turn : null)
   const role: Role = stopInSlot ? 'stop' : 'send'
   // Whether the control in the place takes a press now.
   const live = !(stopInSlot ? stop.disabled : sendDisabled)
@@ -231,11 +234,17 @@ export function SendControl({
   // handled after it, meets the time rule.
   const version = useRef(0)
   const wasLive = useRef(live)
+  const turn = stopInSlot ? stop.turn : null
+  const previousTurn = useRef(turn)
   useLayoutEffect(() => {
-    if (!live && wasLive.current) version.current += 1
-    if (live && !wasLive.current) readyFrom.current = Math.max(readyFrom.current, performance.now())
+    // Stop can change targets without first turning into Send. Keep the key or pointer
+    // record until its click so a release on the new turn cannot count as a fresh press.
+    const changed = turn !== null && previousTurn.current !== null && turn !== previousTurn.current
+    if (changed || (!live && wasLive.current)) version.current += 1
+    if (changed || (live && !wasLive.current)) readyFrom.current = Math.max(readyFrom.current, performance.now())
     wasLive.current = live
-  }, [live])
+    previousTurn.current = turn
+  }, [live, turn])
   // Whether the control has stood in the place that the mount drew it in.
   const sinceMount = useRef(true)
   // The control the place shows now, read by what listens on the page when a pointer ends.
@@ -523,6 +532,7 @@ export function SendControl({
             <CommitButton
               key={kind}
               id={action.id}
+              guard={kind === 'stop' ? sheetStop : undefined}
               data-testid={action.testId}
               aria-label={name}
               aria-describedby={[`${action.id}-what`, action.describedBy].filter(Boolean).join(' ')}

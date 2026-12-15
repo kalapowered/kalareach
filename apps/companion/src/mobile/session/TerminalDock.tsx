@@ -175,16 +175,33 @@ export function TerminalDock({
     }
   }, [trayOpen])
 
+  const opener = useCallback(() => trayOpener?.isConnected ? trayOpener : more.current, [trayOpener])
+
+  // A turn can end while the tray stays open. Read focus just before React removes Stop,
+  // then return it only if no other control took it during the update.
+  const lostStopFocus = useRef(false)
+  const watchStop = useCallback((slot: HTMLDivElement | null) => {
+    if (slot === null) return
+    return () => {
+      lostStopFocus.current = slot.contains(document.activeElement)
+    }
+  }, [])
+  const showStop = trayOpen && stop !== null
+  useLayoutEffect(() => {
+    if (!lostStopFocus.current) return
+    lostStopFocus.current = false
+    if (trayOpen && !showStop && document.activeElement === document.body) {
+      opener()?.focus({ preventScroll: true })
+    }
+  }, [opener, showStop, trayOpen])
+
   // Restore focus if the tray held it. Keep an active program field and its keyboard undisturbed.
   const closeTray = useCallback((back: boolean) => {
     const active = document.activeElement
     const restore = trayBox.current?.contains(active) || (back && active === document.body)
     onTray(null)
-    if (restore) {
-      if (trayOpener?.isConnected) trayOpener.focus()
-      else more.current?.focus()
-    }
-  }, [onTray, trayOpener])
+    if (restore) opener()?.focus()
+  }, [onTray, opener])
   useBackItem(BACK_LAYER.page, trayOpen, () => { closeTray(true) })
 
   // The tray follows a finger that drags down from its grip, and a second finger changes nothing; the release
@@ -401,7 +418,7 @@ export function TerminalDock({
           >
             <span className="ms-tray-grip" aria-hidden="true" />
           </div>
-          {stop === null ? null : <div className="ms-tray-stop">{stop}</div>}
+          {showStop ? <div ref={watchStop} className="ms-tray-stop">{stop}</div> : null}
           <AccessoryRow
             keys={MORE_KEYS}
             label="More terminal keys"

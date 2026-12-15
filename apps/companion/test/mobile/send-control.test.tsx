@@ -61,7 +61,7 @@ function Harness({
       fieldEmpty={empty}
       steer={action('steer', () => calls.steered.push('steer'))}
       queue={null}
-      stop={action('stop', () => calls.stopped.push('stop'))}
+      stop={{ ...action('stop', () => calls.stopped.push('stop')), turn: 'turn' }}
       target={44}
       leaveField={() => calls.left.push('left')}
       onPress={() => undefined}

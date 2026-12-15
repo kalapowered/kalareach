@@ -850,7 +850,8 @@
 
 /* A long press on Send opens its panel: the system's own answers to a long press stay off it. */
 .ms-send-button,
-.ms-stop {
+.ms-stop,
+.ms-tray-stop > .btn {
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
@@ -860,7 +861,8 @@
   font-weight: 600;
 }
 
-.ms-stop {
+.ms-stop,
+.ms-tray-stop > .btn {
   border-color: var(--danger-line);
   color: var(--danger);
 }

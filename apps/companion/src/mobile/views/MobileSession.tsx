@@ -2037,17 +2037,23 @@ export function MobileSession({
         }
       }
     : null
-  // Interrupting the running turn needs nothing written and is held back by nothing but the
-  // connection: not by a prompt on its way, nor by an action nobody knows the end of, which is when
-  // it is most wanted. Pressed while one is on its way it is not sent again.
-  const stopAction: SendAction | null = offers.interrupt.offered
+  // The composer and tray show Stop only for a confirmed turn. A pending prompt or
+  // an unknown submission outcome does not prevent an interrupt.
+  // The same turn number can recur under another opening, agent or binding.
+  const stopTurn = turnConfirmed && offers.interrupt.offered
+    ? JSON.stringify([sessionId, token, liveInstance, liveBinding?.binding_revision, liveBinding?.turn_id])
+    : null
+  const trayStop = useTurnPress(connected === true ? stopTurn : null)
+  const stopTurnNow = () => {
+    send('interrupt', '')
+  }
+  const stopAction = stopTurn !== null
     ? {
+        turn: stopTurn,
         id: interruptId,
         testId: 'composer-interrupt',
         disabled: connected !== true,
-        run: () => {
-          send('interrupt', '')
-        }
+        run: stopTurnNow
       }
     : null
   // The actions that are not finished, other than the newest, which the badge beside Send shows: an
@@ -2921,21 +2927,18 @@ export function MobileSession({
                 }
               }}
               stop={
-                offers.interrupt.offered ? (
-                  <button
-                    type="button"
+                stopTurn !== null ? (
+                  <CommitButton
                     id={interruptId}
-                    className="btn ms-stop"
                     title="Interrupt the current turn"
                     data-testid="composer-interrupt"
                     disabled={connected !== true}
                     style={{ minBlockSize: target, minInlineSize: target }}
-                    onClick={() => {
-                      send('interrupt', '')
-                    }}
+                    guard={trayStop}
+                    onCommit={stopTurnNow}
                   >
                     Stop
-                  </button>
+                  </CommitButton>
                 ) : null
               }
               trayId={trayId}

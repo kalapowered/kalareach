@@ -541,7 +541,7 @@ function Bare({
       fieldEmpty={empty}
       steer={null}
       queue={choices ? actionOf('queue', () => undefined) : null}
-      stop={choices || empty ? actionOf('stop', () => log.stopped.push('stop'), stopOff) : null}
+      stop={choices || empty ? { ...actionOf('stop', () => log.stopped.push('stop'), stopOff), turn: 'turn' } : null}
       target={44}
       leaveField={() => onLeave?.()}
       onPress={() => log.pressed.push('press')}
