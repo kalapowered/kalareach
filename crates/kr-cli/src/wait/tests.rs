@@ -787,6 +787,31 @@ fn the_line_of_an_end_names_the_status_and_the_time_it_took_and_nothing_else() {
 }
 
 #[test]
+fn a_command_that_succeeds_in_the_same_millisecond_reports_both_zeros() {
+    let mut answer = ended_answer(4, 0);
+    answer.duration_ms = Nullable::some(DurationMs::new(0));
+    answer.ended_at_ms = answer.started_at_ms;
+    let Step::Done(outcome) = step(&mut Some(4), &answer) else {
+        panic!("the command ended");
+    };
+
+    assert_eq!(
+        outcome.document().json(),
+        serde_json::json!({
+            "outcome": "ended",
+            "exit_status": 0,
+            "duration_ms": 0,
+            "started_at_ms": 1_700_000_000_000_u64,
+            "ended_at_ms": 1_700_000_000_000_u64,
+        })
+    );
+    assert_eq!(
+        outcome.line().to_string(),
+        "ended with status 0 after 0.0 s"
+    );
+}
+
+#[test]
 fn the_deadline_is_the_time_left_on_a_clock_moved_by_hand() {
     let clock = ManualClock::new();
     let deadline = Deadline::start(&clock, Duration::from_secs(10));
