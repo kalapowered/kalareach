@@ -13,7 +13,8 @@ import { platform } from 'node:os'
 import { expect, test, type Page } from './page-errors'
 import { screenshotPath } from './evidence'
 import { SETTLE_MS } from '../src/mobile/session/settle'
-import { androidWindow } from './keyboard'
+import { screenshotPath } from './evidence'
+import { androidWindow, expectKeyboardDown, keyboard } from './keyboard'
 import { overrunning } from './layout'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -99,6 +100,168 @@ function tabKeys(): { readonly forward: string; readonly back: string } {
   const option = test.info().project.name === 'webkit' && platform() === 'darwin'
   return option ? { forward: 'Alt+Tab', back: 'Alt+Shift+Tab' } : { forward: 'Tab', back: 'Shift+Tab' }
 }
+
+async function askToClose(page: Page) {
+  await page.getByRole('button', { name: 'Session actions' }).tap()
+  const list = page.getByRole('dialog', { name: 'Session actions' })
+  await expect(list).toHaveAttribute('data-presentation', 'here')
+  await expect(list.getByRole('button', { name: 'Dismiss the actions' })).toBeFocused()
+  await expect(page.getByTestId('close-session-confirm')).toHaveCount(0)
+  await list.getByRole('button', { name: 'Close session', exact: true }).tap()
+  const question = page.getByRole('dialog', { name: 'Close this session?' })
+  await expect(question).toHaveAttribute('aria-modal', 'true')
+  const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
+  await expect(cancel).toBeFocused()
+  return { question, cancel, confirm: question.getByRole('button', { name: 'Close session', exact: true }) }
+}
+
+async function expectNoClose(page: Page): Promise<void> {
+  const closes = await page.evaluate(() => window.krTestHost!.standings.carried.filter((c) => c.command === 'sessionClose'))
+  expect(closes, 'no close request for any session').toEqual([])
+}
+
+test.describe('cancelling a phone session close', () => {
+  test.use({ hasTouch: true })
+
+  for (const surface of SURFACES) {
+    test(`Cancel keeps the draft when the keyboard closes at the largest text size on ${surface}`, async ({ page }) => {
+      await withSystemTextScale(page, SIZES[1].text.scale)
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.goto(`/harness.html?surface=${surface}&tab=sessions&paired=studio`)
+      const row = page.locator(`.pl-row[data-session="${SESSION}"]`)
+      await expect(row.getByTestId('description-title')).toHaveText('kalareach')
+      await row.tap()
+      const title = page.getByRole('heading', { level: 1 })
+      await expect(title).toHaveText('kalareach')
+      const caption = page.getByTestId('mobile-conversation').locator(':scope > .m-caption').first()
+      await expect(caption).toHaveText('Claude Code · kalareach')
+      const draft = page.getByLabel('Message this session')
+      await draft.fill('Keep this draft')
+      if (surface === 'android') await androidWindow(page, 308, true)
+      else await keyboard(page, 260)
+      const session = page.locator('.m-session')
+      await expect(session).toHaveAttribute('data-keyboard', '')
+      await expect(draft).toBeFocused()
+      expect((await reach(page.getByTestId('session-actions'))).reached).toBe(true)
+
+      const { question, confirm, cancel } = await askToClose(page)
+      // Android can restore the full window after the question already has focus.
+      if (surface === 'android') await androidWindow(page, 568, false)
+      else await expectKeyboardDown(page, 'the sheet took focus from the draft')
+      await expect(session).not.toHaveAttribute('data-keyboard')
+      const words = question.getByTestId('close-session-words')
+      await expect(words).toHaveText('Its terminal on studio ends. Claude Code stops, and its work ends.')
+      expect(await words.evaluate((node) => parseFloat(getComputedStyle(node).fontSize))).toBeGreaterThanOrEqual(43)
+      await expect(cancel).toBeFocused()
+      for (const button of [confirm, cancel]) {
+        await expect(button).toBeEnabled()
+        await expect(button).toBeInViewport({ ratio: 1 })
+        const { width, height, reached } = await reach(button)
+        expect(reached).toBe(true)
+        expect(Math.min(width, height)).toBeGreaterThanOrEqual(TARGET[surface])
+      }
+      expect(await overrunning(page, '[role="dialog"]')).toEqual([])
+      await page.screenshot({ path: screenshotPath(`phone-close-keyboard-${surface}-${test.info().project.name}`) })
+      await cancel.tap()
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(page.getByTestId('session-actions')).toBeFocused()
+      await expect(title).toHaveText('kalareach')
+      await expect(caption).toHaveText('Claude Code · kalareach')
+      await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+      await expect(draft).toHaveValue('Keep this draft')
+      expect(await page.evaluate(() => window.krTestHost!.submissions)).toBe(0)
+      await expectNoClose(page)
+    })
+
+    test(`Settings blocks Session actions and a cancelled Space cannot close either session on ${surface}`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.goto(`/harness.html?surface=${surface}&tab=sessions&paired=studio`)
+      await page.getByRole('button', { name: /Session 1\b/ }).tap()
+      const actions = page.getByTestId('session-actions')
+      await expect(actions).toBeVisible()
+      const box = await actions.boundingBox()
+      if (!box) throw new Error('Session actions is missing')
+      await page.getByRole('button', { name: 'Settings' }).tap()
+      await expect(page.getByRole('dialog', { name: 'Settings' })).toHaveAttribute('data-presentation', 'here')
+      expect(await actions.evaluate((node) => node.closest('[inert]') !== null)).toBe(true)
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+
+      const { confirm } = await askToClose(page)
+      await page.keyboard.press(tabKeys().back)
+      await expect(confirm).toBeFocused()
+      await page.keyboard.down('Space')
+      await expect(confirm).toBeEnabled()
+      await expectNoClose(page)
+      if (surface === 'android') await page.evaluate(() => window.krTestHost!.pressBack())
+      else await page.keyboard.press('Escape')
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(actions).toBeFocused()
+      await page.keyboard.up('Space')
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('kalareach')
+      await page.getByRole('button', { name: /^Back to sessions/ }).tap()
+      await page.getByRole('button', { name: /Session 2\b/ }).tap()
+      const title = page.getByRole('heading', { level: 1 })
+      await expect(title).toHaveText('kalareach-web')
+      const { question, cancel } = await askToClose(page)
+      await expect(question.getByTestId('close-session-words')).toHaveText(
+        'Its terminal on studio ends. Codex stops, and its work ends.'
+      )
+      await expect(cancel).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(actions).toBeFocused()
+      await expect(title).toHaveText('kalareach-web')
+      const caption = page.getByTestId('mobile-conversation').locator(':scope > .m-caption').first()
+      await expect(caption).toHaveText('Codex · kalareach-web')
+      await expectNoClose(page)
+    })
+
+    test(`a press interrupted by reconnect cannot close the session after a view change on ${surface}`, async ({ page }) => {
+      await openInControl(page, surface, SIZES[0], 2)
+      const { confirm, cancel } = await askToClose(page)
+      await confirm.hover()
+      await page.mouse.down()
+      await expect(confirm).toBeEnabled()
+      expect(await confirm.evaluate((node) => node.matches(':active'))).toBe(true)
+      await expectNoClose(page)
+      await page.evaluate((id) => {
+        window.krTestHost!.standings.say(id, { state: 'reconnecting', capacity: false, reason: 'Contact lost.' })
+      }, SESSION)
+      const actions = page.getByTestId('session-actions')
+      await expect(actions).toHaveCount(0)
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await page.evaluate((id) => {
+        window.krTestHost!.standings.say(id, {
+          state: 'open', via: 'owner', grant_id: '', actions: ['session.view', 'session.close', 'terminal.input', 'agent.prompt'],
+          includes_live_screen: true, history_from_ms: null, ends_at_ms: null
+        })
+      }, SESSION)
+      await expect(actions).toBeVisible()
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await page.getByRole('tab', { name: 'Terminal' }).press('ArrowLeft')
+      await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+
+      // Reopen with the keyboard. Release the old press over the new confirmation.
+      await actions.press('Enter')
+      const list = page.getByRole('dialog', { name: 'Session actions' })
+      await expect(list).toHaveAttribute('data-presentation', 'here')
+      await list.getByRole('button', { name: 'Close session', exact: true }).press('Enter')
+      await expect(cancel).toBeFocused()
+      await confirm.hover()
+      await page.mouse.up()
+      await expect(confirm).toBeEnabled()
+      await expect(cancel).toBeFocused()
+      await page.keyboard.press('Enter')
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(actions).toBeFocused()
+      await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+      await expectNoClose(page)
+    })
+  }
+})
 
 for (const surface of SURFACES) {
   test(`the keyboard announces a pending close once on ${surface}`, async ({ page }) => {
