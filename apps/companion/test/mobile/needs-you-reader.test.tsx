@@ -56,6 +56,61 @@ function inBar(): number {
 }
 
 describe('the bar’s count is current in every place', () => {
+  it('counts a renewed wait once across pages and keeps a new turn in the same session', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    const { port, controls } = fakeHost()
+    const { records } = controls
+    const session = records.attentionItem('attention.review_ready').session_id
+    if (session === null) throw new Error('the scripted turn has no session')
+    records.raiseAgentWaiting(session, 'prompt', 'An agent needs you')
+    const { key, revision } = records.attentionItem('attention.agent_waiting')
+    render(
+      <AppProvider port={port}>
+        <MobileApp surface="ios" storage={null} />
+      </AppProvider>
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.getByTestId('needs-you-agent-card')).toHaveTextContent('An agent needs you')
+    const before = inBar()
+
+    // The first notice ends the page. Its cursor stays valid when the wait before it ends.
+    const first = await port.attentionRead({
+      session_id: null, include_acknowledged: false, max_items: '200', after: null
+    })
+    controls.pageInboxBy(first.value.items.length + 1)
+    records.raiseNotices(session, 2)
+    const held = controls.hold('attentionRead')
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(held.count).toBe(1)
+
+    // Retire the old wait in the fixture. A later page now holds its replacement and a distinct turn.
+    records.attentionAcknowledge({ items: [{ key, revision }] })
+    records.raiseAgentWaiting(session, 'prompt', 'Claude Code needs you')
+    records.raiseFinishedTurn(session, 'next', 'Codex finished a turn')
+    await act(async () => {
+      held.release()
+    })
+    const chip = within(screen.getByRole('group', { name: 'Filter the inbox' })).getByRole('button', {
+      name: /^Needs you/
+    })
+    const next = screen.getByText('Codex finished a turn').closest('article')
+    expect(next).toHaveAttribute('data-attention', 'attention.review_ready|~next')
+    expect(screen.getAllByTestId('needs-you-finished-card')).toHaveLength(2)
+    const waits = screen.getAllByTestId('needs-you-agent-card').map((card) => within(card).getByRole('heading').textContent)
+    const badge = bar().getByRole('button', { name: /^Needs you/ }).querySelector('.m-tab-badge')
+    const shown = { waits, badge: badge?.textContent, spoken: inBar(), chip: chip.textContent }
+    expect(shown, 'one current waiting card across pages').toEqual({
+      waits: ['Claude Code needs you'],
+      badge: String(before + 1),
+      spoken: before + 1,
+      chip: `Needs you (${before + 1})`
+    })
+  })
+
   for (const place of ['Sessions', 'Computers']) {
     it(`follows_the_host_with_${place}_drawn_with_no_visit_to_needs_you`, async () => {
       const { port, controls } = fakeHost()

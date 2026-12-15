@@ -620,6 +620,60 @@ describe('what the host in use shows is stored and shown under the owner’s key
 })
 
 describe('what another host shows is cached by epoch and serial', () => {
+  it('keeps one turn per computer when a late wait returns after a switch', async () => {
+    const { controls } = await startOnFakeClock(null)
+    const badge = () => Number(document.querySelector('.m-tab-badge')?.textContent)
+    const before = badge()
+    const { records } = controls
+    records.raiseAgentWaiting(SESSION, 'late', 'Claude Code needs you')
+    const held = controls.hold('attentionRead')
+    readNow()
+    await settle()
+    expect(held.count).toBe(1)
+
+    // The switch leaves a read of the studio in flight. Its next visit spans two versions of
+    // the same turn. Revision numbers on a device with limited history have no numeric order.
+    const { key, revision } = records.attentionItem('attention.agent_waiting')
+    records.attentionAcknowledge({ items: [{ key, revision }] })
+    const turn = records.attentionItem('attention.review_ready')
+    const studio: OtherHost = {
+      reference: STUDIO.reference, name: 'studio', inbox_epoch: 4, contact: { state: 'in_contact' }
+    }
+    act(() => {
+      controls.setInboxHosts([
+        {
+          ...studio,
+          read_serial: 8,
+          read_at_ms: Date.now(),
+          sessions: [{ session_id: SESSION, display_number: '7' }],
+          result: inboxOf([
+            { ...turn, revision: '90', summary: 'Earlier work' },
+            { ...turn, revision: '2', summary: 'Latest work' }
+          ])
+        }
+      ])
+      controls.setOtherHosts([studio])
+      controls.setPairing({ hosts: [{ ...STUDIO, in_use: false }, { ...LAPTOP, in_use: true }] })
+    })
+    await settle()
+    act(() => held.answer(0))
+    await settle()
+    expect(held.count).toBe(2)
+    expect(rowsOf('laptop')).toHaveLength(0)
+    expect(screen.queryByTestId('needs-you-agent-card')).toBeNull()
+    const titles = rowsOf('studio').map((card) => within(card).getByRole('heading').textContent)
+    expect({ titles, badge: badge() }, 'only the latest studio turn after the switch').toEqual({
+      titles: ['Latest work'], badge: 1
+    })
+
+    // The laptop has a turn with the same key and session. Both computers count.
+    act(() => held.release())
+    await settle()
+    expect(rowsOf('laptop').filter((row) => row.dataset.attention === turn.key)).toHaveLength(1)
+    expect(rowsOf('studio')).toHaveLength(1)
+    expect(badge()).toBe(before + 1)
+  })
+
   it('a_refused_other_host_shows_no_cached_items', async () => {
     const { controls } = start()
     await shown('laptop')

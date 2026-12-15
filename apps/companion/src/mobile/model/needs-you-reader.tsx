@@ -37,7 +37,13 @@ import {
   type ReadKey,
   type Watch
 } from '../../host/port'
-import { actionableItems, ATTENTION_READ_CADENCE_MS, count, readWholeInbox } from '../../model/attention'
+import {
+  actionableItems,
+  ATTENTION_READ_CADENCE_MS,
+  count,
+  isFinishedTurn,
+  readWholeInbox
+} from '../../model/attention'
 import { applicationName } from '../../model/describe'
 import { useConfirmations } from '../../pairing/Confirmations'
 import type { WorkingSession } from '../needs-you/cards'
@@ -92,6 +98,21 @@ export interface NeedsYouRead {
 
 const Reader = createContext<NeedsYouRead | null>(null)
 
+// A wait can end and return on a later page while the cursor stays valid. Keep the last copy
+// of each card in this host's read. Revisions can be opaque and a session can have several turns.
+function currentAgentCards(inbox: AttentionReadResult): AttentionReadResult {
+  const seen = new Set<string>()
+  const stale = new Set<number>()
+  for (let index = inbox.items.length - 1; index >= 0; index -= 1) {
+    const item = inbox.items[index]
+    if (item.rule !== 'attention.agent_waiting' && !isFinishedTurn(item)) continue
+    if (seen.has(item.key)) stale.add(index)
+    seen.add(item.key)
+  }
+  if (stale.size === 0) return inbox
+  return { ...inbox, items: inbox.items.filter((_, index) => !stale.has(index)) }
+}
+
 /** Reads what waits, on one cadence, for as long as it is mounted. */
 function useRead(): NeedsYouRead {
   const { port } = useApp()
@@ -110,7 +131,15 @@ function useRead(): NeedsYouRead {
     readonly workingAt: number | null
   } | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
-  const { latest, hosts, contacts, again: seeOthersAgain } = useReadOtherHosts()
+  const { latest, hosts: visits, contacts, again: seeOthersAgain } = useReadOtherHosts()
+  const hosts = useMemo(() => {
+    if (visits === null) return null
+    return visits.map((visit) => {
+      if (visit.result === null) return visit
+      const result = currentAgentCards(visit.result)
+      return result === visit.result ? visit : { ...visit, result }
+    })
+  }, [visits])
   const others = useMemo<OtherHosts>(
     () => ({ latest, hosts, contacts, again: seeOthersAgain }),
     [latest, hosts, contacts, seeOthersAgain]
@@ -140,7 +169,7 @@ function useRead(): NeedsYouRead {
           if (!current()) return false
           const now = port.connectionLatest()
           if (now === null || !sameKey(answer.key, keyOfState(now))) return true
-          setInbox({ key: answer.key, result: answer.value, atMs: Date.now() })
+          setInbox({ key: answer.key, result: currentAgentCards(answer.value), atMs: Date.now() })
           setError(null)
           return false
         },
