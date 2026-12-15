@@ -484,7 +484,7 @@ test('reaches both ways on under the words of an ended terminal at the largest t
   await page.evaluate(() => {
     window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
   })
-  await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
+  await expect(page.getByText('Terminal not attached', { exact: true })).toBeVisible()
 
   const view = page.locator('.m-session[data-pane="terminal"] .ms-view')
   const seen = await view.evaluate((node) => {
@@ -525,7 +525,7 @@ test('reaches both ways on under the words of an ended terminal at the largest t
   expect(seen.reached, `both ways on can be brought whole into the view: ${said}`).toEqual([true, true])
 
   // A wheel over the words moves the view down and back.
-  const words = await page.getByText('This terminal has ended', { exact: true }).boundingBox()
+  const words = await page.getByText('Terminal not attached', { exact: true }).boundingBox()
   if (words === null) throw new Error('the words of the ended terminal have no box')
   await page.mouse.move(words.x + words.width / 2, words.y + words.height / 2)
   await page.mouse.wheel(0, 60)
@@ -562,7 +562,7 @@ test('keeps four rows of the last screen under the words of an ended terminal at
   await page.evaluate(() => {
     window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
   })
-  await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
+  await expect(page.getByText('Terminal not attached', { exact: true })).toBeVisible()
   await expect
     .poll(async () => (await pitch()) / first, { message: 'the rows take twice their pitch at zoom 2', timeout: 10_000 })
     .toBeCloseTo(2, 1)

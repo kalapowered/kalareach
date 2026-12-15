@@ -3687,8 +3687,11 @@ export function fakeHost(
       terminalViews.push(view)
       if (!connected) {
         // Native code publishes the failure on the view's channel; the open itself answers.
+        const reason = statedContact?.state === 'unread'
+          ? `The host's answer could not be read for this view: ${lostBecause}`
+          : `This session could not be reached: ${lostBecause}`
         setTimeout(() => {
-          view.end(`This session could not be reached: ${lostBecause}`)
+          view.end(reason)
         }, 0)
       } else if (!holdingTerminalViews) {
         // A view that ended before one of these turns shows nothing after it.

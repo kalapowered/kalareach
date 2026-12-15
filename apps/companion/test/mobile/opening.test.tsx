@@ -1168,7 +1168,7 @@ describe('a terminal that ended while its opening stayed open', () => {
     act(() => {
       controls.terminalViews[0]?.end('The connection to this session ended.')
     })
-    await screen.findByText('This terminal has ended')
+    await screen.findByText('Terminal not attached')
     expect(controls.terminalViews).toHaveLength(1)
 
     // Native code asked the host again on the screen's link, and the host says the session is open.

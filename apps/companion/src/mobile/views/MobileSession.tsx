@@ -3534,7 +3534,7 @@ export function MobileSession({
             {terminal?.state === 'ended' ? (
               <Banner
                 tone="warning"
-                title="This terminal has ended"
+                title="Terminal not attached"
                 detail={terminal.reason}
                 action={
                   <>

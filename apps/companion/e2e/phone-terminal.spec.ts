@@ -544,7 +544,7 @@ test.describe('what reaches the program', () => {
         await page.evaluate(() => {
           window.krTestHost?.terminalViews.at(-1)?.end('The session ended.')
         })
-        await expect(page.getByText('This terminal has ended', { exact: true })).toBeVisible()
+        await expect(page.getByText('Terminal not attached', { exact: true })).toBeVisible()
       }
       const before = await programInputs(page)
       expect(before.length, 'what the program had been sent before any press').toBe(0)
