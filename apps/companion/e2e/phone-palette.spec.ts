@@ -1197,6 +1197,50 @@ for (const action of ['cancel', 'manual', 'reopen', 'resume'] as const) {
 test.describe('a setup offer found on return', () => {
   test.use({ hasTouch: true, reducedMotion: 'reduce', viewport: { width: 412, height: 915 } })
 
+  test('reopening a shell offers newly installed Codex and keeps Claude Code dismissed', async ({ page, browserName }) => {
+    const surface = browserName === 'webkit' ? 'ios' : 'android'
+    await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+    const id = await page.evaluate(() => {
+      const host = window.krTestHost!
+      host.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+      host.offerAgents(0)
+      const session = host.addShellSession()
+      document.dispatchEvent(new Event('visibilitychange'))
+      return session
+    })
+    const offers = (stage: 'before' | 'after') => page.evaluate((visit) => {
+      const claude = { plugin_id: 'kalareach/claude-code', label: 'Claude Code' }
+      const codex = { plugin_id: 'kalareach/codex', label: 'Codex CLI' }
+      const agents = visit === 'before' ? [claude] : [codex, claude]
+      window.krTestHost!.setSetup({
+        visit, host_device_id: 'studio', environment_id: 'local',
+        rows: agents.map((agent) => ({
+          ...agent, status: 'available' as const,
+          reference: `offer-${visit}-${agent.plugin_id}`, attempt: `${visit}-${agent.plugin_id}`,
+          previous_attempt: null, earlier_unknown: false, previous: null
+        }))
+      }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+    }, stage)
+    await offers('before')
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).tap()
+    const row = page.locator(`.pl-row[data-session="${id}"]`)
+    const setup = page.getByRole('group', { name: 'Agent setup' })
+    await row.tap()
+    await setup.getByRole('button', { name: 'Not now: Claude Code' }).tap()
+    await expect(setup.getByRole('button')).toHaveText(['Show hidden agents'])
+    await page.getByRole('button', { name: /^Back to sessions/ }).tap()
+    await offers('after')
+    await row.tap()
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await expect(setup.getByRole('button')).toHaveText(['Set up Codex CLI', 'Not now', 'Show hidden agents'])
+    await expect(setup.getByRole('button', { name: 'Set up Codex CLI' })).toBeEnabled()
+    await expect(page.getByRole('group', { name: 'Terminal shortcuts' })).toHaveCount(0)
+    expect(await page.evaluate(() => window.krTestHost!.setupCalls)).toEqual([
+      expect.stringMatching(/^list:/), 'cancel:before', expect.stringMatching(/^list:/)
+    ])
+    expect(await page.evaluate(() => window.krTestHost!.launches)).toEqual([])
+  })
+
   for (const dismiss of ['Cancel', 'backdrop'] as const) {
     test(`one tap opens the review until a separate tap on ${dismiss}`, async ({ page, browserName }) => {
       const surface = browserName === 'webkit' ? 'ios' : 'android'
