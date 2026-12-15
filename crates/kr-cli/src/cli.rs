@@ -193,6 +193,9 @@ pub enum Command {
     Status(StatusArguments),
     /// Wait for the end of the command that runs in another session, or of the next one to start
     /// there, and print how it ended.
+    #[command(
+        after_long_help = "`kr wait` exits with 0 when it prints the status, even if the command failed."
+    )]
     Wait(WaitArguments),
     /// Read and answer the questions agents in this host's sessions are waiting on.
     #[command(subcommand)]
@@ -2896,6 +2899,27 @@ mod tests {
             panic!("refused");
         };
         assert_ne!(wrong.exit_code(), 0);
+    }
+
+    #[test]
+    fn only_the_long_help_for_wait_explains_its_exit_code() {
+        let note = "`kr wait` exits with 0 when it prints the status, even if the command failed.";
+        let shows_note = |words: &[&str]| {
+            let Err(answer) = Cli::try_parse_from(words.iter().copied()) else {
+                panic!("expected help");
+            };
+            assert_eq!(answer.kind(), clap::error::ErrorKind::DisplayHelp);
+            let help = crate::shown::help(&answer).expect("help");
+            help.as_str()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(note)
+        };
+        assert!(shows_note(&["kr", "wait", "--help"]));
+        assert!(!shows_note(&["kr", "wait", "-h"]));
+        assert!(!shows_note(&["kr", "--help"]));
+        assert!(!shows_note(&["kr", "-h"]));
     }
 
     /// KR-REQ-07.50: `--json` is one option of the whole command line, so every subcommand has it.
