@@ -367,6 +367,7 @@ export function MobileSession({
   lifecycle,
   connected,
   lostSince = null,
+  unreadHost = null,
   initialPane,
   where,
   onViewChange,
@@ -397,6 +398,8 @@ export function MobileSession({
   readonly connected: boolean | null
   /** When this phone first saw the host out of contact, on its own clock; null where the shell has not recorded it. */
   readonly lostSince?: number | null
+  /** The title for a host that answered but whose reply the phone could not read. */
+  readonly unreadHost?: string | null
 }): ReactNode {
   const { port, account, say, drafts: book, paths, uploads, openings, receiptReads } = useApp()
   const camera = useCameraControl(port, say)
@@ -1483,6 +1486,7 @@ export function MobileSession({
     control,
     canControl,
     connected: connected === true,
+    unreadHost,
     inputsSubmitted: inputs.rendered.submitted,
     chips,
     takeControl,
@@ -1577,6 +1581,7 @@ export function MobileSession({
     unread: paletteWanted ? paletteReads.unread : null,
     holdsRight: canControl,
     connected,
+    unreadHost,
     terminalCommands,
     agentName
   })
@@ -2294,13 +2299,17 @@ export function MobileSession({
   const [outAtLoss, setOutAtLoss] = useState<ReadonlySet<string>>(() => new Set())
   const nowOut = outWhileLost(outAtLoss, ownLinkDown ? false : connected, mine)
   if (nowOut !== outAtLoss) setOutAtLoss(nowOut)
-  const contact =
+  const reconnect =
     standing?.state === 'reconnecting' && ownLinkDown
       ? reconnectBanner(false, mine, { noRoom: standing.capacity ? standing.reason : null })
-      : reconnectBanner(connected, mine, null, true, nowOut)
+      : reconnectBanner(connected, mine, null, unreadHost === null, nowOut)
   // A submission whose outcome nobody knows is the one case where sending again could run the
   // same thing twice. Until a receipt settles it, this session sends nothing more.
   const waiting = pendingPrompts
+  // An unread answer says nothing about the outcome of an action that is still waiting.
+  const contact = unreadHost !== null && reconnect !== null
+    ? { ...reconnect, title: unreadHost, detail: waiting.length > 0 ? reconnect.detail : undefined }
+    : reconnect
   const emptyDraft = draft.state === 'bound' && draft.text.trim().length === 0 && draft.attachments.length === 0
   // Why the agent cannot take a message at all comes first, for every draft, an empty one included:
   // a tied agent's notice is the reason Send cannot work. The draft's own words follow it.
@@ -2324,7 +2333,7 @@ export function MobileSession({
         ? 'To send text only, choose Clear draft files. Then choose Hide this file for each remaining upload.'
         : 'To send text only, choose Hide this file for each remaining upload.'
       : 'Files still block text-only messages.'
-    : notSubmittableBecause(draft, carriesFiles, connected !== false)
+    : notSubmittableBecause(draft, carriesFiles, connected !== false || unreadHost !== null)
   const draftReason = restoringFiles ? receiptWarning : withheld ? 'The files changed. Check your file access.' :
     pairedFiles.checkRequired ? clearNotice : checkFiles && !holdsDraft ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
     ? recovering
@@ -2901,7 +2910,8 @@ export function MobileSession({
     pane !== 'terminal'
       ? null
       : statusLineOf({
-          lost: contactInLine && connected === false ? lostWords(lostSince) : null,
+          unread: contactInLine ? unreadHost : null,
+          lost: contactInLine && connected === false && unreadHost === null ? lostWords(lostSince) : null,
           limit: contactInLine && connected === true ? (contact?.title ?? null) : null,
           cannotType: cannotControl ? 'This session does not let you type into the terminal.' : null,
           ended: cannotControl || control === null || control.state === 'taking' || controlling ? null : control.ended,
@@ -3877,7 +3887,11 @@ export function MobileSession({
                   onLive={aboveLive(frame) && movable ? live : null}
                   modeWords={modeWords}
                   contact={
-                    contactInLine && contact !== null ? `${contact.title.replace(/\.$/, '')}. ${contact.detail}` : null
+                    !contactInLine || contact === null
+                      ? null
+                      : contact.detail === undefined
+                        ? contact.title
+                        : `${contact.title.replace(/\.$/, '')}. ${contact.detail}`
                   }
                   unsent={typingToProgram ? unsent : null}
                   attaching={terminal === null}

@@ -61,6 +61,7 @@ export interface AgentStartInput {
   readonly canControl: boolean
   /** Whether the host is in contact. */
   readonly connected: boolean
+  readonly unreadHost: string | null
   /** How many inputs the person has made through the terminal view. */
   readonly inputsSubmitted: number
   /** The row's state, read on the terminal view's own link. */
@@ -184,7 +185,7 @@ export function useAgentStart(input: AgentStartInput): AgentStart {
   const sayUnmade = useCallback(() => {
     const now = latest.current
     const holding = took.current || now.control?.state === 'taking' || now.control?.state === 'controlling'
-    const words = unmadeWords(now.chips.reading, now.canControl, now.connected, holding)
+    const words = now.unreadHost ?? unmadeWords(now.chips.reading, now.canControl, now.connected, holding)
     if (words !== null) say(words, 'danger')
   }, [say])
 

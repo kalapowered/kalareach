@@ -41,10 +41,11 @@ import {
   refusalLine,
   sessionCount,
   stillReaching,
-  systemName
+  systemName,
+  unreadWords
 } from './model'
 import { ComputerGlyph, StatusPill } from './parts'
-import { connectionKey, useFresh, useRead } from './reach'
+import { connectionIdentity, connectionKey, useFresh, useRead } from './reach'
 
 /** What one computer's forget stands at: working, or why it failed. */
 type Forget = { readonly state: 'working' } | { readonly state: 'failed'; readonly message: string }
@@ -86,7 +87,7 @@ export function MobileHosts({
   // with the connection it was read under.
   const key = connectionKey(connected, environmentId, connectedTo)
   const readEnvironments = useCallback((): Promise<EnvironmentListResult> => port.environmentList(), [port])
-  const listed = useRead(key, connected !== false, readEnvironments)
+  const listed = useRead(key, connectionIdentity(latest), connected !== false, readEnvironments)
   const environments = listed.value?.environments ?? null
   const error = listed.failure?.message ?? null
   // The count of sessions is a claim about now, so it stands only while the read is young.
@@ -255,6 +256,10 @@ export function MobileHosts({
       using === host.reference || (host.in_use && !live) || stillReaching(live, connected, contact)
     const status = reaching ? null : computerState({ live, connected, contact, row: host, nowMs: now })
     const refusal = status?.kind === 'refused' ? refusalLine(contact, host) : null
+    // A computer that answered and whose answer could not be read says one line of its own: the act
+    // where the two releases explain it, and none where they do not. It is not lost and not connected.
+    const unread =
+      contact?.state === 'unread' ? unreadWords(host.name, contact.version_fit ?? null, host.reference, paired) : null
     const environment = live ? own : undefined
     // A count is drawn only for the computer in use: another computer that refuses its list would
     // read as none.
@@ -300,6 +305,11 @@ export function MobileHosts({
           {refusal === null ? null : (
             <span className="pl-second" data-testid="host-refusal-words">
               {refusal}
+            </span>
+          )}
+          {unread === null ? null : (
+            <span className="pl-second" data-testid="host-unread-words">
+              {unread.detail === null ? unread.title : `${unread.title} ${unread.detail}`}
             </span>
           )}
         </span>

@@ -7,12 +7,23 @@
  * answer of a read made for an earlier computer is dropped. A state that an agent is working or
  * waits is a claim about now, so it is drawn only from a read that is still young. A read is as old
  * as its request: an answer describes the host as it was when it was asked, however long it took.
+ *
+ * A failure is kept with more than the connection's key: it belongs to the one connection that gave
+ * it. A connection that replaces it, even to the same computer, drops the failure at once, and a
+ * failure that arrives late from the replaced one is never shown. The rows that were read stay.
  */
 
 import { useCallback, useEffect, useState } from 'react'
 
 import { readOnCadence } from '../../app/cadence'
-import { failureCode, failureMessage } from '../../host/port'
+import { useApp } from '../../app/state'
+import {
+  failureCode,
+  failureMessage,
+  failureVersionFit,
+  type ConnectionState,
+  type VersionFit
+} from '../../host/port'
 import { ATTENTION_READ_CADENCE_MS } from '../../model/attention'
 import { ask } from '../model/call'
 
@@ -30,6 +41,16 @@ export function connectionKey(
   reference: string | null
 ): string {
   return connected === true ? `host:${reference ?? ''}:${environmentId ?? ''}` : String(connected)
+}
+
+/**
+ * Which connection a state is of, as one value: the number of the installed connection and how many
+ * times the host's withdrawal has been answered with a replacement. A new connection and a
+ * replacement each move it, even where they are to the same computer. It is null before the page has
+ * heard a state.
+ */
+export function connectionIdentity(state: Pick<ConnectionState, 'link' | 'replaced'> | null): string | null {
+  return state === null ? null : `${String(state.link)}:${String(state.replaced)}`
 }
 
 /** The parts of a connection, as a surface that is bound to one holds them. */
@@ -61,7 +82,12 @@ export interface Read<T> {
   /** When the request of that answer was made, by this device's clock. */
   readonly readAt: number | null
   /** Why the newest read failed, where it did. */
-  readonly failure: { readonly message: string; readonly refused: boolean } | null
+  readonly failure: {
+    readonly message: string
+    readonly refused: boolean
+    /** Where the computer's version explains the failure, which side is behind. */
+    readonly versionFit: VersionFit | null
+  } | null
   /** Reads the list now, as the cadence would next, and goes on reading from here. */
   readonly reload: () => void
   /** The last answer predates an explicit reload. */
@@ -77,16 +103,28 @@ interface Held<T> {
 
 interface Problem {
   readonly at: string
+  /** The connection the read was asked under, or null where the page had heard none yet. */
+  readonly under: string | null
   readonly message: string
   readonly refused: boolean
+  readonly versionFit: VersionFit | null
 }
 
 /**
  * Reads `read` while `enabled`, again each cadence and when the page is shown, and keeps the newest
  * answer under `key`, which names the connection the read is made on. A new key starts afresh: what
- * an earlier key read is not shown, and its late answer changes nothing.
+ * an earlier key read is not shown, and its late answer changes nothing. A failure is also kept under
+ * the `identity` that the feed gave when the read was asked, which says which connection gave it
+ * (`connectionIdentity`): it is shown only while that connection stands, the same turn the connection
+ * is replaced no longer shows it.
  */
-export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>): Read<T> {
+export function useRead<T>(
+  key: string,
+  identity: string | null,
+  enabled: boolean,
+  read: () => Promise<T>
+): Read<T> {
+  const { port } = useApp()
   const [held, setHeld] = useState<Held<T> | null>(null)
   const [problem, setProblem] = useState<Problem | null>(null)
   // Each press of `reload` starts the cadence over, which reads at once; what is held stays shown.
@@ -100,6 +138,9 @@ export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>
     let live = true
     const cadence = readOnCadence(() => {
       const askedAt = Date.now()
+      // The connection is the feed's latest state at this moment, which may be newer than the state
+      // the page has drawn.
+      const askedUnder = connectionIdentity(port.connectionLatest())
       return ask(read).then(
         (answer) => {
           if (!live) return
@@ -110,8 +151,10 @@ export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>
           if (!live) return
           setProblem({
             at: key,
+            under: askedUnder,
             message: failureMessage(failure),
-            refused: failureCode(failure) === 'PERMISSION_DENIED'
+            refused: failureCode(failure) === 'PERMISSION_DENIED',
+            versionFit: failureVersionFit(failure)
           })
         }
       )
@@ -121,14 +164,18 @@ export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>
       live = false
       cadence.stop()
     }
-  }, [key, enabled, read, turn])
+  }, [key, enabled, read, turn, port])
 
   const current = held !== null && held.at === key ? held : null
-  const failure = problem !== null && problem.at === key ? problem : null
+  // A failure is shown only while the connection that gave it stands.
+  const failure = problem !== null && problem.at === key && problem.under === identity ? problem : null
   return {
     value: current?.value ?? null,
     readAt: current?.readAt ?? null,
-    failure: failure === null ? null : { message: failure.message, refused: failure.refused },
+    failure:
+      failure === null
+        ? null
+        : { message: failure.message, refused: failure.refused, versionFit: failure.versionFit },
     reload,
     beforeReload: current !== null && current.turn !== turn
   }

@@ -87,6 +87,7 @@ export interface PaletteInput {
   readonly holdsRight: boolean
   /** Whether the host is in contact: null before the shell's first answer, when it is not known. */
   readonly connected: boolean | null
+  readonly unreadHost: string | null
   /** What the bound agent says of its own terminal commands, or null where it was not read or the host's document was refused. */
   readonly terminalCommands: TerminalCommandsReading | null
   /** The name that the page shows for the bound agent, or null where it has none. */
@@ -244,7 +245,7 @@ export function paletteOf(input: PaletteInput): PaletteState {
   if (reading === null) {
     // Out of contact nothing can be read: the contact is told, whatever the failed read said. Where the contact is not
     // known yet (before the shell's first answer) nothing is told of it: the palette waits as it did.
-    if (connected === false) return { kind: 'reason', words: SURFACE_WORDS.notInContact, act: false }
+    if (connected === false) return { kind: 'reason', words: input.unreadHost ?? SURFACE_WORDS.notInContact, act: false }
     return unread === null
       ? { kind: 'waiting' }
       : { kind: 'reason', words: SURFACE_WORDS.unread(unread), act: false }
@@ -258,7 +259,7 @@ export function paletteOf(input: PaletteInput): PaletteState {
   if (connected === null) return { kind: 'waiting' }
   // Contact is told before the holder and the editor's state: out of contact an old reading names a holder
   // that may be gone, and the Terminal act it would offer cannot reach the terminal.
-  if (!connected || (holdsRight && !reading.contact)) return { kind: 'starts', offers, lit: false, words: SURFACE_WORDS.notInContact, act: false, prompt }
+  if (!connected || (holdsRight && !reading.contact)) return { kind: 'starts', offers, lit: false, words: input.unreadHost ?? SURFACE_WORDS.notInContact, act: false, prompt }
   // The holder is told before the editor's state, and the Terminal act is offered with it.
   const holder = holderReason(reading, holdsRight)
   if (holder !== null) return { kind: 'starts', offers, lit: false, words: holder.words, act: holder.act, prompt }

@@ -12,6 +12,7 @@ import { statusLineOf, lostWords, type StatusFacts } from '../../src/mobile/mode
 import { endRest, keysInView } from '../../src/mobile/model/terminal-room'
 
 const NOTHING: StatusFacts = {
+  unread: null,
   lost: null,
   limit: null,
   cannotType: null,
@@ -29,6 +30,7 @@ describe('the status line', () => {
 
   it('says the first fact that holds, in the fixed order', () => {
     const all: StatusFacts = {
+      unread: null,
       lost: 'lost',
       limit: 'limit',
       cannotType: 'cannot type',
@@ -38,6 +40,7 @@ describe('the status line', () => {
       waiting: 'waiting'
     }
     // Each fact in turn stops holding, in the order it is read: the next one is then the line.
+    expect(statusLineOf({ ...all, unread: 'answer' })).toEqual({ tier: 'unread', words: 'answer' })
     expect(statusLineOf(all)?.tier).toBe('lost')
     expect(statusLineOf({ ...all, lost: null })?.tier).toBe('limit')
     expect(statusLineOf({ ...all, lost: null, limit: null })?.tier).toBe('cannot-type')

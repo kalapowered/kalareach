@@ -30,6 +30,8 @@ export function presentationLabel(view: Presentation | null): string | null {
 
 /** What each fact says, in words, or null where it does not hold now. */
 export interface StatusFacts {
+  /** The host answered, but this phone could not read the answer. */
+  readonly unread: string | null
   /** The host is out of contact, with when this phone first saw it (see `lostWords`). */
   readonly lost: string | null
   /** The session's connection limit, in its own words. */
@@ -47,6 +49,7 @@ export interface StatusFacts {
 }
 
 export type StatusTier =
+  | 'unread'
   | 'lost'
   | 'limit'
   | 'cannot-type'
@@ -66,6 +69,7 @@ export interface StatusLine {
  * reach it first, then where an earlier message stands.
  */
 const ORDER: readonly StatusTier[] = [
+  'unread',
   'lost',
   'limit',
   'cannot-type',
@@ -77,6 +81,8 @@ const ORDER: readonly StatusTier[] = [
 
 function wordsOf(facts: StatusFacts, tier: StatusTier): string | null {
   switch (tier) {
+    case 'unread':
+      return facts.unread
     case 'lost':
       return facts.lost
     case 'limit':

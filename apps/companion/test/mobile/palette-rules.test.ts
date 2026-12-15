@@ -52,6 +52,7 @@ const NO_AGENT: PaletteInput = {
   unread: null,
   holdsRight: true,
   connected: true,
+  unreadHost: null,
   terminalCommands: null,
   agentName: null
 }
@@ -451,4 +452,11 @@ describe('what an empty conversation says', () => {
   it('says_there_is_no_conversation_where_the_session_is_over_and_no_agent_is_bound', () => {
     expect(emptyWordsOf({ ...EMPTY, over: true })).toBe(NO_CONVERSATION_WORDS)
   })
+})
+
+it('keeps starts disabled when the host answered but the phone could not read its reply', () => {
+  const unreadHost = 'Studio needs a KalaReach update.'
+  const input = { ...NO_AGENT, connected: false, unreadHost }
+  expect(paletteOf(input)).toMatchObject({ kind: 'starts', words: unreadHost, lit: false, act: false })
+  expect(paletteOf({ ...input, reading: null })).toEqual({ kind: 'reason', words: unreadHost, act: false })
 })

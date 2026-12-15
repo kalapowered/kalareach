@@ -15,6 +15,17 @@
   gap: var(--gap-4);
 }
 
+/* The line for a failure that a difference of versions explains. It arrives with the state and
+   nothing about it moves; a computer's name that is one long word breaks where the screen ends. */
+.pl-fit {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.pl-fit .spacer {
+  min-inline-size: 0;
+}
+
 /* ---- Status -------------------------------------------------------------------------------- */
 
 .pl-status {

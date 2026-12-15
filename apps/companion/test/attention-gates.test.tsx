@@ -131,6 +131,23 @@ function choose(label: string): void {
 }
 
 describe('the contact row comes from the connection state', () => {
+  // The desktop inbox draws only a loss of contact. A host that answered and whose answer this build
+  // could not read is not a loss, so it draws no row of contact, whatever the fit.
+  it('a_desktop_contact_row_does_not_show_for_a_host_whose_answer_could_not_be_read', async () => {
+    for (const fit of [undefined, 'older', 'newer'] as const) {
+      start((host) => {
+        host.setHostInUse(STUDIO)
+        host.setUnreadContact(fit)
+      })
+      await settle()
+      readNow()
+      await settle()
+      expect(contactRows(), String(fit)).toHaveLength(0)
+      expect(document.body.textContent, String(fit)).not.toContain('is out of contact')
+      cleanup()
+    }
+  })
+
   it('a_desktop_contact_row_shows_for_an_out_of_contact_host_in_use', async () => {
     const { controls } = start((host) => {
       host.setHostInUse(STUDIO)

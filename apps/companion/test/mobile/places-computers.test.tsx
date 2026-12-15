@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
-import type { HostError, HostPort, HostRow, OtherHost } from '../../src/host/port'
+import type { HostError, HostPort, HostRow, OtherHost, VersionFit } from '../../src/host/port'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileHosts } from './with-reader'
 
@@ -361,6 +361,91 @@ describe('the computers place of a phone', () => {
     const notes = within(cards).getAllByTestId('host-mark-note').map(note => note.textContent)
     expect(notes).toEqual([STUDIO.mark, STUDIO.mark])
     expect(controls.usedHosts).toHaveLength(0)
+  })
+})
+
+// The computer answered and this build could not read the answer: neither lost nor connected. The
+// card says one line that names the computer, the act where the two releases explain it and no act
+// where they do not.
+describe('the computers place and a computer whose answer could not be read', () => {
+  const unread = (versionFit?: VersionFit): OtherHost => ({
+    reference: LAPTOP.reference,
+    name: 'laptop',
+    contact: versionFit === undefined ? { state: 'unread' } : { state: 'unread', version_fit: versionFit },
+    inbox_epoch: 1
+  })
+
+  /**
+   * The card of the laptop, whose pairing row says it is out of contact, with the contact unread. It
+   * returns once the card stands and waits for nothing that a case asserts, so a case that fails fails
+   * on its own assertion, which waits for the line itself.
+   */
+  async function laptopCard(fit: VersionFit | undefined, owner = true): Promise<HTMLElement> {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setPairing({ hosts: [STUDIO, { ...LAPTOP, owner }] })
+    controls.setOtherHosts([unread(fit)])
+    show(port)
+    const cards = await screen.findByTestId('computer-cards')
+    return cardSaying(cards, 'laptop')
+  }
+
+  it('says one line that names the computer where no fit explains it, and never offline', async () => {
+    const card = await laptopCard(undefined)
+    await waitFor(() => {
+      expect(within(card).getByTestId('host-unread-words').textContent).toBe("Could not read laptop's answer.")
+    })
+    // The pairing row says out of contact, and the unread state is not that: no pill, no word of loss.
+    expect(within(card).queryByTestId('status-pill')).toBeNull()
+    expect(card.textContent).not.toContain('Offline')
+    expect(card.getAttribute('data-status')).toBe('unknown')
+    expect(card.textContent).not.toContain('KalaReach')
+  })
+
+  it('says the line of an older release to its owner, naming the computer and the command', async () => {
+    const card = await laptopCard('older')
+    await waitFor(() => {
+      expect(within(card).getByTestId('host-unread-words').textContent).toBe(
+        'laptop needs a KalaReach update. Run kr host update there.'
+      )
+    })
+    expect(card.textContent).not.toContain('Offline')
+  })
+
+  it('tells a device that is not the owner to ask the owner', async () => {
+    const card = await laptopCard('older', false)
+    await waitFor(() => {
+      expect(within(card).getByTestId('host-unread-words').textContent).toBe(
+        'laptop needs a KalaReach update. Ask its owner.'
+      )
+    })
+    expect(card.textContent).not.toContain('kr host update')
+  })
+
+  it('tells of a newer release to update the app, naming the computer', async () => {
+    const card = await laptopCard('newer')
+    await waitFor(() => {
+      expect(within(card).getByTestId('host-unread-words').textContent).toBe(
+        'laptop has a newer KalaReach than this app. Update this app when its update is out.'
+      )
+    })
+  })
+
+  it('says its line on the card of the computer in use, which is not reached again or offline', async () => {
+    const { port, controls } = fakeHost()
+    controls.setHostInUse({ kind: 'paired', reference: STUDIO.reference, name: 'studio' })
+    controls.setOpenUnread({ versionFit: 'newer' })
+    controls.setPairing({ hosts: [{ ...STUDIO, in_contact: false }] })
+    show(port, false)
+    const card = await screen.findByTestId('host-in-use')
+    await waitFor(() => {
+      expect(within(card).getByTestId('host-unread-words').textContent).toBe(
+        'studio has a newer KalaReach than this app. Update this app when its update is out.'
+      )
+    })
+    expect(card.textContent).not.toContain('Offline')
+    expect(card.textContent).not.toContain('Reaching')
+    expect(within(card).queryByTestId('status-pill')).toBeNull()
   })
 })
 

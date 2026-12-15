@@ -732,19 +732,26 @@ export function Banner({
   tone,
   title,
   detail,
-  action
+  action,
+  silent = false
 }: {
   readonly tone: 'warning' | 'accent' | 'danger'
   readonly title: string
-  readonly detail: string
+  /** What follows the title, or nothing where the title says it all. */
+  readonly detail?: string
   readonly action?: ReactNode
+  /** Says nothing aloud, where another speaker says its title. */
+  readonly silent?: boolean
 }): ReactNode {
-  useAnnounced(`${title}${/[.!?]$/.test(title) ? '' : '.'} ${detail}`)
+  useAnnounced(
+    silent ? '' : detail === undefined ? title : `${title}${/[.!?]$/.test(title) ? '' : '.'} ${detail}`
+  )
   return (
     <div className={`banner ${tone}`}>
       <div className="spacer">
         {/* The space is the line's own: where the title stands in a block of its own it is not drawn. */}
-        <strong>{title}</strong> {detail}
+        <strong>{title}</strong>
+        {detail === undefined ? null : ` ${detail}`}
       </div>
       {action}
     </div>

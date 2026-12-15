@@ -10,7 +10,7 @@
 import { useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 
 import type { StillReaching } from '../../host/port'
-import { lostLine } from '../../model/connection-line'
+import { lostLine, unreadLine, type UnreadAnswer } from '../../model/connection-line'
 import { StatusLine } from '../../components/ui'
 import { minimumTarget, showsBackControl, type Surface } from '../platform'
 
@@ -138,6 +138,8 @@ export function TopBar({
     readonly connected: boolean
     readonly reason: string | null
     readonly reaching: StillReaching | null
+    /** The host in use, where it answered and this application could not read the answer. */
+    readonly unread: UnreadAnswer | null
   } | null
   readonly surface: Surface
 }): ReactNode {
@@ -147,8 +149,12 @@ export function TopBar({
   // Android has a system back gesture and a system affordance; a second one in the bar would be a
   // second way to do the same thing in a place the platform does not put it.
   const back = onBack && showsBackControl(surface)
+  // A host that answered and could not be read is there: the bar says the title of its line as plain
+  // words, and never the lost line or 'Offline'.
+  const unread = connection?.unread ?? null
+  const unreadWords = unread === null ? null : unreadLine(unread)
   // The words for a connection that is not live. A slow try's sentence shows whole and has no title.
-  const lost = connection === null || connection.connected ? null : lostLine(connection)
+  const lost = connection === null || connection.connected || unread !== null ? null : lostLine(connection)
   return (
     <header className="m-topbar" ref={bar}>
       <span className="m-topbar-side">
@@ -177,12 +183,14 @@ export function TopBar({
       <span className="m-topbar-side">{action}</span>
       {/* The one place a reader is told that contact is lost. It is always in the page, so its change is spoken once; the line below is met by navigation. */}
       <p className="visually-hidden" aria-live="polite">
-        {connection !== null && !connection.connected ? 'Offline' : ''}
+        {unreadWords ?? (connection !== null && !connection.connected ? 'Offline' : '')}
       </p>
       <p className="m-connection" title={lost === null || lost.marked ? undefined : (connection?.reason ?? undefined)}>
         {connection === null ? (
           // Before the first answer there is no state to show, so there is no dot to colour.
           <span>Checking the connection…</span>
+        ) : unreadWords !== null ? (
+          <span className="status-words">{unreadWords}</span>
         ) : lost === null ? null : (
           <StatusLine connected={connection.connected} wordsClass={lost.marked ? 'm-connection-whole' : undefined}>
             {lost.words}

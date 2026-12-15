@@ -21,7 +21,7 @@ import { useChannelMessages } from '../../app/channel-messages'
 import { useBook } from '../../app/drafts'
 import { useHeldConnection } from '../../app/rights'
 import { keptEntry } from '../../model/draft-book'
-import { failureMessage, keyOfState, type HostContact, type HostRow } from '../../host/port'
+import { failureMessage, keyOfState, type HostContact, type HostRow, type VersionFit } from '../../host/port'
 import { ShownTitle } from '../../components/ShownTitle'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { Banner, Button } from '../../components/ui'
@@ -52,12 +52,13 @@ import {
   refusalLine,
   sessionStatus,
   stillReaching,
+  unreadWords,
   viewsAttached,
   type Status
 } from './model'
 import { NewSessionControl, NewSessionSheet, startFolders, type OpenStarted, type StartList } from './new-session'
 import { SessionGlyph, StatusPill } from './parts'
-import { FRESH_FOR_MS, connectionKey, useFresh, useRead } from './reach'
+import { FRESH_FOR_MS, connectionIdentity, connectionKey, useFresh, useRead } from './reach'
 
 /** How often the words that count time ("read 40 seconds ago", "offline for 3 minutes") move on. */
 const CLOCK_MS = 5_000
@@ -90,6 +91,35 @@ interface Other {
   readonly row: HostRow | null
   readonly contact: HostContact | undefined
   readonly sessions: readonly { readonly id: string; readonly number: string }[]
+}
+
+/**
+ * The one line for a computer whose failure the two releases explain, or whose answer could not be
+ * read: one component for every form, so a reader hears the line with no act as it hears the others.
+ * The title says all there is where no act is known. The line has no motion of its own: it arrives
+ * with the state that it describes, and the rows under it move down by its height.
+ */
+function ComputerLine({
+  words,
+  fit,
+  silent = false
+}: {
+  readonly words: { readonly title: string; readonly detail: string | null }
+  /** Which release is behind, or null where the two do not explain the answer that was not read. */
+  readonly fit: VersionFit | null
+  /** Where the top bar's own region says the same title, so that it is said once. */
+  readonly silent?: boolean
+}): ReactNode {
+  return (
+    <div className="pl-fit" data-testid={fit === null ? 'host-unread-words' : 'version-fit-line'}>
+      <Banner
+        tone="warning"
+        title={words.title}
+        silent={silent}
+        {...(words.detail === null ? {} : { detail: words.detail })}
+      />
+    </div>
+  )
 }
 
 function rowOf(session: SessionListResult['sessions'][number]): Row {
@@ -234,7 +264,7 @@ export function MobileSessions({
     (): Promise<SessionListResult> => port.sessionList({ environment_id: null, include_closed: false }),
     [port]
   )
-  const listed = useRead(key, connected !== false, readList)
+  const listed = useRead(key, connectionIdentity(latest), connected !== false, readList)
   const listedRows = useMemo<readonly Row[] | null>(
     () => (listed.value === null ? null : (listed.value.sessions ?? []).map(rowOf)),
     [listed.value]
@@ -350,6 +380,23 @@ export function MobileSessions({
   const inUseNote = inUseState?.kind === 'connected' ? null : inUseState
   const inUseRefusal = inUseState?.kind === 'refused' ? refusalLine(inUseContact, inUseRow) : null
   const inUseMark = inUseRow === null ? null : markNote(inUseRow, paired)
+  // A difference of versions is said only where it explains a failure of the computer in use: the
+  // failure of its list read, the failure of its last try (the connection's own fit, which a held
+  // connection does not have) or an answer it gave that this phone could not read. The list is read
+  // under the connection it belongs to and the state is the computer in use's own, so another
+  // computer's failure and an earlier attempt's never say it, and a failure that carries no fit
+  // keeps its own words unless a line of this computer stands.
+  const listFit = noneOfItsOwn ? null : (failure?.versionFit ?? null)
+  const inUseUnread = inUseContact?.state === 'unread' ? inUseContact : null
+  const triedFit = connected === true ? null : (latest?.version_fit ?? null)
+  const inUseFit = inUseHost === null ? null : (listFit ?? inUseUnread?.version_fit ?? triedFit)
+  // Whether a line of this computer shows. The act of the older form depends on whether this device is
+  // the owner, which only a row of the paired list says, so the act arrives with the list and the
+  // title does not wait for it. A computer that answered and could not be read, with no fit to explain
+  // it, says one line with no act.
+  const inUseLineStands = inUseName !== null && (inUseFit !== null || inUseUnread !== null)
+  const inUseWords =
+    inUseName === null || !inUseLineStands ? null : unreadWords(inUseName, inUseFit, inUseHost?.reference ?? null, computers)
   const hasRows = rows !== null && rows.length > 0
   // The heading of the computer in use is that computer's name; where no name is known yet there is
   // none, and never a word that reads as the phone.
@@ -357,6 +404,15 @@ export function MobileSessions({
   const settled = rows === null && !error && !noneOfItsOwn
   const showUnreached = settled && inUseHost !== null && connected === false && !several
   const showReading = settled && !noComputer && !showUnreached && !(connected === false && several)
+  // The one line for a failure that the versions explain, or for an answer that could not be read. It
+  // arrives with the state and has no motion of its own; it stands at the banner's place, or under the computer's
+  // heading where there are several.
+  // The bar's own region says the title where the host in use answered and could not be read with no
+  // connection held (`unreadAnswerOf`); the line then says nothing aloud.
+  const inUseLine =
+    inUseWords === null ? null : (
+      <ComputerLine words={inUseWords} fit={inUseFit} silent={connected === false && inUseUnread !== null} />
+    )
   const inUseLines = (
     <>
       {inUseReaching && inUseName !== null ? (
@@ -364,7 +420,7 @@ export function MobileSessions({
           Reaching {inUseName}…
         </p>
       ) : null}
-      {inUseRefusal === null ? null : (
+      {inUseRefusal === null || inUseFit !== null ? null : (
         <p className="pl-fact" data-testid="host-refusal-words">
           {inUseRefusal}
         </p>
@@ -387,7 +443,8 @@ export function MobileSessions({
           Talk to your host
         </button>
       ) : null}
-      {error ? (
+      {several ? null : inUseLine}
+      {error && !inUseLineStands ? (
         <Banner
           tone="warning"
           title="Could not load your sessions. They load again when your computer answers."
@@ -432,7 +489,12 @@ export function MobileSessions({
           {several && inUseNote !== null ? <StatusPill status={inUseNote} /> : null}
         </h2>
       ) : null}
-      {several ? inUseLines : null}
+      {several ? (
+        <>
+          {inUseLine}
+          {inUseLines}
+        </>
+      ) : null}
       {rows && rows.length === 0 ? <NoSessions surface={surface} onStart={mayStart ? openStart : null} /> : null}
       {hasRows && !fresh && readAt !== null ? (
         <p className="pl-read-note" data-testid="list-read-at">
@@ -540,6 +602,11 @@ export function MobileSessions({
         const offline = status?.kind === 'offline'
         const refusal = status?.kind === 'refused' ? refusalLine(other.contact, other.row) : null
         const same = other.row === null ? null : markNote(other.row, paired)
+        // A computer whose visit could not read its answer says its own line, for its own fit and
+        // owner, and nothing of the computer in use is carried to it.
+        const unread = other.contact?.state === 'unread' ? other.contact : null
+        const fit = unread?.version_fit ?? null
+        const words = unread === null ? null : unreadWords(other.name, fit, other.reference, computers)
         return (
           <section key={other.reference} className="pl-group" data-computer={other.reference}>
             <h2 className="pl-heading" id={`sessions-of-${other.reference}`}>
@@ -552,6 +619,7 @@ export function MobileSessions({
                 {refusal}
               </p>
             )}
+            {words === null ? null : <ComputerLine words={words} fit={fit} />}
             {other.sessions.length > 0 ? (
               <ul className="pl-list" aria-labelledby={`sessions-of-${other.reference}`}>
                 {other.sessions.map((session) => {

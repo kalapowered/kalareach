@@ -9,8 +9,9 @@
 
 import type { SessionListResult } from '@kalareach/protocol'
 
-import { failureMessage, type HostContact, type HostRow } from '../../host/port'
+import { failureMessage, type HostContact, type HostRow, type VersionFit } from '../../host/port'
 import { describeElapsed } from '../../model/attention'
+import { unreadTitle } from '../../model/connection-line'
 import { clockTime } from '../../pairing/words'
 
 type Summary = SessionListResult['sessions'][number]
@@ -99,6 +100,9 @@ export function computerState(input: {
     return { kind: 'offline', words: offlineWords(contact, input.nowMs) }
   }
   if (contact?.state === 'refused') return { kind: 'refused', words: 'Refused' }
+  // A computer that answered and whose answer could not be read is neither lost nor connected, and
+  // nothing the pairing list holds of it changes that: it has no state of its own to draw.
+  if (contact?.state === 'unread') return null
   if (input.live) {
     return contact?.state === 'in_contact' || input.connected === true
       ? { kind: 'connected', words: null }
@@ -118,6 +122,36 @@ export function refusalLine(
 ): string | null {
   if (contact?.state === 'refused') return failureMessage(contact.refusal)
   return row?.refusal ?? null
+}
+
+/**
+ * The line for a computer that answered and whose answer this application could not read, which names
+ * the computer. Where the two releases explain it, it names the one act that cures it. Where they do
+ * not, the computer answered and that is all that is known, so the line says that and asks nothing.
+ *
+ * The computer's KalaReach is older than this app needs: its owner updates that computer, and anyone
+ * else asks the owner. Ownership is known only from a row that was read: the title shows at once, and
+ * where the list holds this computer's row the line names that row's act. While the paired list is
+ * still being read, and where it is unavailable or holds no row for this computer, the line is its
+ * title alone. The owner's command says by itself when no release is out, so that act says
+ * nothing of it. The computer's is newer: this app is updated, whoever holds it, so that line never
+ * waits for the list. A store says nothing of an update that is not out yet, so this act says it.
+ */
+export function unreadWords(
+  name: string,
+  fit: VersionFit | null,
+  reference: string | null,
+  computers: readonly HostRow[] | 'unavailable' | null
+): { readonly title: string; readonly detail: string | null } {
+  const title = unreadTitle(name, fit)
+  if (fit === null) return { title, detail: null }
+  if (fit === 'newer') return { title, detail: 'Update this app when its update is out.' }
+  const row =
+    computers === null || computers === 'unavailable' || reference === null
+      ? undefined
+      : computers.find((each) => each.reference === reference)
+  if (row === undefined) return { title, detail: null }
+  return { title, detail: row.owner ? 'Run kr host update there.' : 'Ask its owner.' }
 }
 
 /**

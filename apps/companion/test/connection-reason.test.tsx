@@ -323,7 +323,9 @@ describe("the phone's top bar, given a connection that carries the mark", () => 
   const bar = () => document.querySelector('.m-connection')
 
   function show(connection: { connected: boolean; reason: string | null; reaching: 'paired' | 'local' | null } | null) {
-    return render(<TopBar title="Sessions" connection={connection} surface="ios" />)
+    return render(
+      <TopBar title="Sessions" connection={connection === null ? null : { ...connection, unread: null }} surface="ios" />
+    )
   }
 
   it('shows the words of each host, with no title, and the reason with its title when there is no mark', () => {

@@ -85,6 +85,7 @@ function screen(given: Partial<AgentStartInput> = {}) {
     control: null,
     canControl: true,
     connected: true,
+    unreadHost: null,
     inputsSubmitted: 0,
     paletteReading: reading('free_no_fence'),
     cancelShortcut: calls.cancelShortcut,
@@ -472,6 +473,19 @@ describe('a start that cannot be made', () => {
     // The row goes live later: the press is spent and nothing is launched.
     view.set({ control: CONTROLLING })
     view.row(true)
+    expect(view.calls.start).not.toHaveBeenCalled()
+  })
+
+  it('reports the unread answer when a start cannot proceed', () => {
+    const view = screen()
+    view.press()
+    const unreadHost = 'Studio needs a KalaReach update.'
+    view.set({ pane: 'terminal', control: TAKING, connected: false, unreadHost })
+    act(() => {
+      vi.advanceTimersByTime(ARMED_LIFE_MS)
+    })
+    expect(view.calls.say).toHaveBeenCalledWith(unreadHost, 'danger')
+    expect(view.calls.say).not.toHaveBeenCalledWith(SURFACE_WORDS.notInContact, 'danger')
     expect(view.calls.start).not.toHaveBeenCalled()
   })
 

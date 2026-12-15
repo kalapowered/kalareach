@@ -20,6 +20,7 @@ import { useApp } from '../app/state'
 import { BACK_LAYER, useBackItem } from '../components/back-stack'
 import { Toast } from '../components/ui'
 import { failureMessage, holdsFor, keyOfState, sameKey, type ConnectionState, type StillReaching } from '../host/port'
+import { unreadAnswerOf, unreadLine, type UnreadAnswer } from '../model/connection-line'
 import { rightsOf } from '../model/openings'
 import {
   AttentionGlyph,
@@ -129,6 +130,8 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
     readonly paired: boolean
     /** When this phone first saw the host out of contact, on its own clock; null while it is in contact. */
     readonly lostSince: number | null
+    // The host in use, where it answered and this application could not read the answer.
+    readonly unread: UnreadAnswer | null
   } | null>(null)
   const lifecycle = useLifecycle(storage)
   useRebind(connection?.connected === true, lifecycle)
@@ -219,6 +222,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       port.watchConnection(
         (state) => {
           if (state.connected && state.rights !== null) rememberRights(state.rights)
+          const unread = unreadAnswerOf(state)
           const at = Date.now()
           setConnection((was) => ({
             connected: state.connected,
@@ -228,7 +232,8 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
             reaching: state.still_reaching,
             rights: state.connected ? state.rights : null,
             paired: state.connected && state.paired,
-            lostSince: lostSinceOf(was, state.connected, at)
+            unread,
+            lostSince: unread === null ? lostSinceOf(was, state.connected, at) : null
           }))
         },
         (failure) => {
@@ -241,6 +246,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
             reaching: null,
             rights: null,
             paired: false,
+            unread: null,
             lostSince: lostSinceOf(was, false, at)
           }))
         }
@@ -492,6 +498,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               lifecycle={lifecycle}
               connected={connection?.connected ?? null}
               lostSince={connection?.lostSince ?? null}
+              unreadHost={connection?.unread ? unreadLine(connection.unread) : null}
               onOpenKept={openDrafts}
               onBack={leaveSession}
             />

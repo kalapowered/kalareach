@@ -63,7 +63,7 @@ import { FollowedAnswers } from '../needs-you/follow'
 import { computerKey, THIS_COMPUTER, useLockBook } from '../needs-you/locks'
 import { AnswerSheet } from '../needs-you/sheet'
 import { usePairedComputers } from '../places/data'
-import { markNote } from '../places/model'
+import { markNote, unreadWords } from '../places/model'
 import { minimumTarget, type Surface } from '../platform'
 import { Offers } from './Offers'
 
@@ -103,6 +103,16 @@ interface Refusal {
   readonly request: RefusedRequest | null
   /** What the host refused with. */
   readonly refusal: HostError | null
+}
+
+/**
+ * A host that answered and whose answer this phone could not read, as the inbox draws it: neither
+ * lost nor refused. Its words are one line that names the host, with the act where the two releases
+ * explain it.
+ */
+interface Unread {
+  readonly host: HostTag
+  readonly words: { readonly title: string; readonly detail: string | null }
 }
 
 /** The inbox screen. */
@@ -263,6 +273,28 @@ export function Inbox({
     return refused
   }, [latest, inUseName, inUse, others.contacts])
 
+  // A host that answered and whose answer could not be read is in contact, so it is not among the
+  // hosts out of contact and not among those that refused. Its row shows at once: the older form's act
+  // depends on whether this device owns the host, which only a row of the list of paired computers
+  // says, so the act arrives with the list and the title does not wait for it.
+  const { hosts: computers } = usePairedComputers()
+  const unreads = useMemo<readonly Unread[]>(() => {
+    const found: Unread[] = []
+    if (latest !== null && inUseName !== null && latest.host?.kind === 'paired' && latest.contact.state === 'unread') {
+      const fit = latest.contact.version_fit ?? null
+      found.push({ host: inUse, words: unreadWords(inUseName, fit, latest.host.reference, computers) })
+    }
+    for (const other of others.contacts) {
+      if (other.contact.state !== 'unread') continue
+      const fit = other.contact.version_fit ?? null
+      found.push({
+        host: { reference: other.reference, name: other.name },
+        words: unreadWords(other.name, fit, other.reference, computers)
+      })
+    }
+    return found
+  }, [computers, latest, inUseName, inUse, others.contacts])
+
   // The chip and the bar's badge show the one number that the reader above holds.
   const needsYou = useNeedsYouCount()
 
@@ -297,6 +329,8 @@ export function Inbox({
   // A refusal is no kind of item, and it hides what the host holds from every view, so it is told
   // in every view.
   const showRefusals = refusals.length > 0
+  // A host that could not be read may hold what needs the person, so it is told in every view too.
+  const showUnreads = unreads.length > 0
   // "Nothing needs you" is a claim about every computer this phone is paired with: it waits until the
   // inbox of each is held, and it is not made under the banner of a read that failed.
   const everyInboxHeld = others.contacts.every(
@@ -305,7 +339,6 @@ export function Inbox({
   // It is a claim about the requests that wait to be confirmed here too: it waits for a view of the
   // owner, and the owner's visit that could not read the list of hosts shows none of them.
   const confirmationsRead = useConfirmations()?.hosts_known === true
-  const { hosts: computers } = usePairedComputers()
   const noticeId = useId()
   const noticeComputers = useMemo(() => {
     if (computers === null || computers === 'unavailable') return null
@@ -468,7 +501,8 @@ export function Inbox({
   // The generic words for a host that could not be read give way to the row that says it better.
   const inUseOut =
     contacts.some((each) => each.host.reference === null) ||
-    refusals.some((each) => each.host.reference === null)
+    refusals.some((each) => each.host.reference === null) ||
+    unreads.some((each) => each.host.reference === null)
 
   return (
     <div ref={content}>
@@ -572,6 +606,7 @@ export function Inbox({
         confirmationsRead &&
         !showContacts &&
         !showRefusals &&
+        !showUnreads &&
         rest.length === 0 ? (
         // Beside a computer that cannot be read, that refused or that has not been read yet, and under
         // the banner of a failed read, "nothing needs you" would say more than this phone knows.
@@ -641,10 +676,31 @@ export function Inbox({
         </ul>
       ) : null}
 
+      {showUnreads ? (
+        <ul className="m-list" data-testid="inbox-unreads">
+          {unreads.map((each) => (
+            <li key={each.host.reference ?? 'in-use'}>
+              <div
+                className="m-row"
+                data-tone="muted"
+                data-kind="unread"
+                data-host={each.host.name}
+                data-testid="inbox-unread"
+                style={{ minBlockSize: target }}
+              >
+                <span className="m-row-title">{each.words.title}</span>
+                {each.words.detail === null ? null : <span className="m-row-detail">{each.words.detail}</span>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
       {rest.length === 0 &&
       waiting.length === 0 &&
       !showContacts &&
       !showRefusals &&
+      !showUnreads &&
       (chosen === 'all' || here === null) ? (
         <p className="m-empty">{here !== null ? emptyMessage('all') : 'Reading the inbox…'}</p>
       ) : rest.length > 0 ? (

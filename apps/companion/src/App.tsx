@@ -22,7 +22,7 @@ import type { ActionRight } from '@kalareach/protocol'
 import { AccountPanel, useAccount } from './components/AccountPanel'
 import { Brand, Button, INERT_SUPPORTED, Sheet, StatusLine, Toast, closeWithSheets, useModalSurface } from './components/ui'
 import { isSigningIn, type AccountView } from './model/account'
-import { lostLine } from './model/connection-line'
+import { lostLine, unreadAnswerOf, unreadLine, type UnreadAnswer } from './model/connection-line'
 import { ShellConnection } from './app/rights'
 import { useApp, type Place } from './app/state'
 import { Attention } from './views/Attention'
@@ -272,6 +272,8 @@ export function App(): ReactNode {
     readonly paired: boolean
     // The host in use, which names the host in the bar's words while the connection is live.
     readonly host: HostLabel | null
+    // The host in use, where it answered and this application could not read the answer.
+    readonly unread: UnreadAnswer | null
   } | null>(null)
   // The connection's latest state whole, which the inbox draws its row of contact from.
   const [latest, setLatest] = useState<ConnectionState | null>(null)
@@ -315,7 +317,8 @@ export function App(): ReactNode {
             reaching: state.still_reaching,
             rights: state.connected ? state.rights : null,
             paired: state.connected && state.paired,
-            host: state.host
+            host: state.host,
+            unread: unreadAnswerOf(state)
           })
         },
         // A failure to answer is itself an answer: the window says it is not connected, and why.
@@ -326,7 +329,8 @@ export function App(): ReactNode {
             reaching: null,
             rights: null,
             paired: false,
-            host: null
+            host: null,
+            unread: null
           })
         }
       ),
@@ -368,7 +372,9 @@ export function App(): ReactNode {
       ? 'Checking the connection…'
       : connection.connected
         ? inContactWords(connection.paired, connection.host)
-        : lostLine(connection).words
+        : connection.unread !== null
+          ? unreadLine(connection.unread)
+          : lostLine(connection).words
   const { clipped, more } = useClipped(words, connectionWords)
   const heldAtChange = useRef<HeldAtChange | null>(null)
   const narrow = useNarrow(heldAtChange)
@@ -579,7 +585,8 @@ export function App(): ReactNode {
               {connection === null ? (
                 connectionWords
               ) : (
-                <StatusLine connected={connection.connected}>{connectionWords}</StatusLine>
+                // A host that answered and could not be read is there: its dot is the one of a host in contact.
+                <StatusLine connected={connection.connected || connection.unread !== null}>{connectionWords}</StatusLine>
               )}
             </span>
           </span>
