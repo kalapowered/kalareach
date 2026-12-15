@@ -13,6 +13,7 @@
 import { expect, test, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
+import { keyboard } from './keyboard'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -52,10 +53,8 @@ async function takeControl(page: Page): Promise<void> {
 }
 
 /**
- * Where a finger can press the terminal, and how far a row of its grid is. The room the terminal is given can be one
- * row (at the largest text on the smallest phone it is), so the row's height is the grid's own line height, not the
- * distance between two rows, and the point is one where the surface is what the finger meets: a part of it that lies
- * under another control or off the screen is not reached by any finger. Null where no point of it is reached.
+ * The terminal can show a single row, so measure the pitch from the grid's line height.
+ * Return a point where the finger reaches the terminal, or null if none is visible.
  */
 function terminalPress(page: Page): Promise<{ readonly x: number; readonly y: number; readonly pitch: number } | null> {
   return page.evaluate(() => {
@@ -239,8 +238,7 @@ for (const screen of SCREENS) {
           window.krTestHost?.terminalRowsAbove(false)
         })
       })
-      // The drag goes first, with the tray shut: an open tray takes room from the terminal, and at the largest text on
-      // the smallest phone the room that is left is the terminal's one row.
+      // Drag before the tray covers the bottom of the terminal.
       await dragDown(page, 3)
       expect((await movesTaken(page)).all).toBe(0)
       await expect(live(page)).toHaveCount(0)
@@ -367,8 +365,40 @@ test('the floating control keeps its text on one line and a press of it returns 
   await expect(page.getByTestId('mobile-terminal-line').first()).toContainText(HISTORY_ROW)
   await expect(live(page)).toBeVisible()
   await expect(live(page)).toHaveText('Live')
+
+  // The short status line leaves room for the full label at this size until the keyboard opens.
+  const full = await floatingBox(page)
+  if (full === null) throw new Error('the floating control is not drawn')
+  expect(full.lines).toBe(1)
+  expect(full.fontSize).toBeCloseTo(0.75 * 16 * text.scale, 1)
+  expect(full.paddingBlock).toEqual([8, 8])
+  expect(full.height).toBeGreaterThanOrEqual(TARGET.ios)
+
+  const field = page.getByLabel('Type to the program')
+  await field.focus()
+  await keyboard(page, 260)
+  await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
+  await expect(page.getByTestId('mobile-terminal-line')).toHaveCount(1)
+  await expect(page.getByTestId('mobile-terminal-line').first()).toContainText(HISTORY_ROW)
+  const room = await live(page).evaluate((button) => {
+    const terminal = button.closest('.m-terminal')
+    const area = button.closest('.m-terminal-live-room')
+    const inset = button.parentElement
+    if (!terminal || !area || !inset) throw new Error('the floating control has no terminal')
+    return {
+      terminal: terminal.getBoundingClientRect().height,
+      available: area.getBoundingClientRect().height - 2 * parseFloat(getComputedStyle(inset).bottom)
+    }
+  })
+  expect(room.terminal).toBeLessThan(full.height)
+  expect(room.available).toBeGreaterThan(0)
+  expect(room.available).toBeLessThan(full.line)
   const drawn = await floatingBox(page)
   if (drawn === null) throw new Error('the floating control is not drawn')
+  expect(drawn.width).toBeGreaterThanOrEqual(TARGET.ios)
+  expect(drawn.height).toBeCloseTo(room.available, 1)
+  // Leave only the two 1 px borders outside the label when the full line cannot fit.
+  expect(drawn.fontSize).toBeCloseTo((room.available - 2) / 1.4, 1)
   // One line: the control is not as high as two of its lines, and its text is drawn on one.
   expect(drawn.height, JSON.stringify(drawn)).toBeLessThan(2 * drawn.line)
   expect(drawn.lines, JSON.stringify(drawn)).toBe(1)
@@ -376,10 +406,11 @@ test('the floating control keeps its text on one line and a press of it returns 
   // is under one line of it and the border (a border of 1 px, a line that is 1.4 times the button's own 0.75rem).
   // Where the room is as tall as that, the text is the button's own. Within a tenth of a pixel of that height a read of
   // the room cannot say which it is, and neither is asserted.
-  const full = 0.75 * 16 * text.scale
-  const oneLine = 2 + 1.4 * full
-  if (drawn.room < oneLine - 0.1) expect(drawn.fontSize, JSON.stringify(drawn)).toBeLessThan(full)
-  else if (drawn.room > oneLine + 0.1) expect(drawn.fontSize, JSON.stringify(drawn)).toBeCloseTo(full, 1)
+  const own = 0.75 * 16 * text.scale
+  const oneLine = 2 + 1.4 * own
+  if (drawn.room < oneLine - 0.1) expect(drawn.fontSize, JSON.stringify(drawn)).toBeLessThan(own)
+  else if (drawn.room > oneLine + 0.1) expect(drawn.fontSize, JSON.stringify(drawn)).toBeCloseTo(own, 1)
+  await take(page, 'live-above-keyboard', () => expect(field).toBeFocused())
   // The press returns the window once, and nothing of control.
   const floated = await movesTaken(page)
   await live(page).click()
@@ -387,6 +418,7 @@ test('the floating control keeps its text on one line and a press of it returns 
   await expect(page.getByTestId('mobile-terminal-line').first()).toContainText(LIVE_ROW)
   expect((await movesTaken(page)).live).toBe(floated.live + 1)
   expect(await inputKinds(page)).toEqual(['take'])
+  await expect(field).toBeFocused()
 })
 
 test('the floating control is the size of a button where the terminal leaves it the room, at the ordinary phone and text', async ({
