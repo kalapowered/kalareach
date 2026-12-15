@@ -1841,6 +1841,18 @@ type ChallengeChange = Arc<
         + Sync,
 >;
 
+/// What an answer becomes: the outcome the host gave, and the outcome the caller is handed.
+#[derive(Clone)]
+struct AnswerChange(
+    Arc<dyn Fn(&kr_protocol::envelope::Outcome) -> kr_protocol::envelope::Outcome + Send + Sync>,
+);
+
+impl std::fmt::Debug for AnswerChange {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AnswerChange")
+    }
+}
+
 #[derive(Default)]
 struct LinkState {
     holding: bool,
@@ -1869,6 +1881,10 @@ struct LinkState {
     /// The method of the requests the host refuses, on any connection to it, and its refusal: the
     /// connection is admitted and every other request is answered.
     refusing_request: Option<(String, kr_protocol::error::ProtocolError)>,
+    /// The method of the requests whose answer reaches the caller as a frame that breaks the
+    /// bytes' own rules, on any connection to the host: the host acts on each, and the read of the
+    /// frame fails.
+    breaking_the_bytes_of_the_answer_to: Option<String>,
     /// The method of the requests whose answer is lost: each is sent to the host, which acts on it,
     /// and the connection then fails for the caller as one that ended.
     losing_answer_to: Option<String>,
@@ -1898,9 +1914,12 @@ struct LinkState {
     answering_control_unknown: bool,
     /// The connections made so far, to be ended by [`LinkControl::end_live_connections`].
     live: Vec<std::sync::Weak<Tapped>>,
-    /// The method of the requests whose answer is replaced by a result nothing can read as that
-    /// method's result: the host answers, and the caller is handed something else.
-    garbling_answer_to: Option<String>,
+    /// The method of the requests whose answer is replaced, and what replaces it: the host
+    /// answers, and the caller is handed something else.
+    garbling_answer_to: Option<(String, AnswerChange)>,
+    /// What the result in the answer to each method becomes, by method: the host answers what it
+    /// answers, and the caller is handed the change of it.
+    changing_answers: std::collections::BTreeMap<String, AnswerChange>,
     /// How many requests and mutations of each method were sent to a host, on any connection.
     sent: std::collections::BTreeMap<String, usize>,
     /// Which connections sent a request or a mutation of each method, each by the number it was
@@ -2227,6 +2246,17 @@ impl LinkControl {
             refusal.map(|(method, refusal)| (method.as_str().to_owned(), refusal));
     }
 
+    /// Makes the read of the answer to every request of `method`, on any connection to the host,
+    /// fail with the error that the transport gives for a frame that breaks the bytes' own rules:
+    /// the answer itself decodes, and the error is made here, so the connection ends for the
+    /// caller. Or stops that.
+    pub fn break_the_bytes_of_the_answer_to(&self, method: Option<kr_protocol::method::Method>) {
+        self.state
+            .lock()
+            .expect("the record")
+            .breaking_the_bytes_of_the_answer_to = method.map(|method| method.as_str().to_owned());
+    }
+
     /// Makes the answer to every request of `method`, on any connection to the host, lost: it is
     /// sent and the host acts on it, and the caller is told the connection ended. Or stops that.
     pub fn lose_the_answer_to(&self, method: Option<kr_protocol::method::Method>) {
@@ -2343,8 +2373,46 @@ impl LinkControl {
     /// is no result of that method: the host answers, and what the caller is handed cannot be read
     /// as the method's result. Or stops that.
     pub fn garble_the_answer_to(&self, method: Option<kr_protocol::method::Method>) {
-        self.state.lock().expect("the record").garbling_answer_to =
-            method.map(|method| method.as_str().to_owned());
+        self.state.lock().expect("the record").garbling_answer_to = method.map(|method| {
+            let garbled = AnswerChange(Arc::new(|_| {
+                kr_protocol::envelope::Outcome::Ok(
+                    kr_protocol::envelope::ParamsValue::from_typed(&"not a result of the method")
+                        .expect("a text encodes"),
+                )
+            }));
+            (method.as_str().to_owned(), garbled)
+        });
+    }
+
+    /// Changes the result in the answer to every request of `method`, on any connection to the
+    /// host: the host answers what it answers, and the caller is handed `change` of the result. A
+    /// refusal is handed over as it is. The answers to more than one method can be changed at
+    /// once. Stopped by [`Self::stop_changing_the_answers`].
+    pub fn change_the_answer_to(
+        &self,
+        method: kr_protocol::method::Method,
+        change: impl Fn(&kr_cbor::CanonicalValue) -> kr_cbor::CanonicalValue + Send + Sync + 'static,
+    ) {
+        let changed = AnswerChange(Arc::new(move |outcome| match outcome {
+            kr_protocol::envelope::Outcome::Ok(result) => kr_protocol::envelope::Outcome::Ok(
+                kr_protocol::envelope::ParamsValue::new(change(result.as_value())),
+            ),
+            refusal => refusal.clone(),
+        }));
+        self.state
+            .lock()
+            .expect("the record")
+            .changing_answers
+            .insert(method.as_str().to_owned(), changed);
+    }
+
+    /// Stops every change that [`Self::change_the_answer_to`] made.
+    pub fn stop_changing_the_answers(&self) {
+        self.state
+            .lock()
+            .expect("the record")
+            .changing_answers
+            .clear();
     }
 
     pub fn last_grant(
@@ -2826,19 +2894,26 @@ impl LinkControl {
         Some(response)
     }
 
-    /// The request `frame` is, when its answer is to be garbled.
-    fn garbled_request(&self, frame: &ControlFrame) -> Option<kr_protocol::ids::RequestId> {
+    /// The request `frame` is, with what its answer is to be replaced by, when its answer is to be
+    /// replaced.
+    fn garbled_request(
+        &self,
+        frame: &ControlFrame,
+    ) -> Option<(kr_protocol::ids::RequestId, AnswerChange)> {
         let method = method_of(frame)?;
-        let garbling = self
-            .state
-            .lock()
-            .expect("the record")
-            .garbling_answer_to
-            .as_deref()
-            == Some(method);
+        let change = {
+            let state = self.state.lock().expect("the record");
+            state.changing_answers.get(method).cloned().or_else(|| {
+                state
+                    .garbling_answer_to
+                    .as_ref()
+                    .filter(|(garbled, _)| garbled == method)
+                    .map(|(_, change)| change.clone())
+            })?
+        };
         match frame {
-            ControlFrame::Request(request) if garbling => Some(request.request_id),
-            ControlFrame::Mutation(request) if garbling => Some(request.request_id),
+            ControlFrame::Request(request) => Some((request.request_id, change)),
+            ControlFrame::Mutation(request) => Some((request.request_id, change)),
             _ => None,
         }
     }
@@ -3225,9 +3300,9 @@ fn method_of(frame: &ControlFrame) -> Option<&str> {
 struct Tapped {
     inner: Arc<dyn kr_client::transport::ControlTransport>,
     control: Arc<LinkControl>,
-    /// The requests on this connection whose answers are garbled: request identifiers are counted
-    /// for the lifetime of one connection.
-    garbled: Mutex<Vec<kr_protocol::ids::RequestId>>,
+    /// The requests on this connection whose answers are replaced, with what replaces each:
+    /// request identifiers are counted for the lifetime of one connection.
+    garbled: Mutex<Vec<(kr_protocol::ids::RequestId, AnswerChange)>>,
     /// The requests on this connection whose answers are to be a receipt, with the action each
     /// carried.
     receipted: Mutex<Vec<(kr_protocol::ids::RequestId, kr_protocol::ids::ActionId)>>,
@@ -3326,6 +3401,27 @@ impl Tapped {
             .lock()
             .expect("the record")
             .insert(request_id, method.to_owned());
+    }
+
+    /// Whether a test asked that the answer `response` is reach the caller as a frame that breaks
+    /// the bytes' own rules, at the method of the request it answers.
+    fn its_bytes_are_broken(&self, response: &kr_protocol::envelope::Response) -> bool {
+        let Some(method) = self
+            .asked
+            .lock()
+            .expect("the record")
+            .get(&response.request_id)
+            .cloned()
+        else {
+            return false;
+        };
+        self.control
+            .state
+            .lock()
+            .expect("the record")
+            .breaking_the_bytes_of_the_answer_to
+            .as_deref()
+            == Some(method.as_str())
     }
 
     /// The host's refusal of this connection, in place of `response`, when a test asked for it at the
@@ -3445,6 +3541,20 @@ impl Tapped {
             return Err(kr_client::ClientError::ConnectionEnded);
         }
         Ok(())
+    }
+
+    /// The outcome the caller is handed for `response`, when a test asked to change the answer to
+    /// the request it answers.
+    fn garbled_outcome(
+        &self,
+        response: &kr_protocol::envelope::Response,
+    ) -> Option<kr_protocol::envelope::Outcome> {
+        self.garbled
+            .lock()
+            .expect("the record")
+            .iter()
+            .find(|(garbled, _)| *garbled == response.request_id)
+            .map(|(_, change)| (change.0)(&response.outcome))
     }
 
     /// `response` as an admission of the action it performed, when it answers a request a test
@@ -3685,6 +3795,15 @@ impl kr_client::transport::ControlTransport for Tapped {
                 }
             }
             if let Some(ControlFrame::Response(response)) = &frame
+                && self.its_bytes_are_broken(response)
+            {
+                return Err(kr_client::ClientError::from(
+                    kr_transport::TransportError::from(kr_cbor::CborError::NonShortestInteger {
+                        offset: 0,
+                    }),
+                ));
+            }
+            if let Some(ControlFrame::Response(response)) = &frame
                 && let Some(refusal) = self.the_connection_refused_at(response)
             {
                 return Ok(Some(refusal));
@@ -3701,22 +3820,11 @@ impl kr_client::transport::ControlTransport for Tapped {
                 return Ok(Some(changed));
             }
             Ok(frame.map(|frame| match frame {
-                ControlFrame::Response(mut response)
-                    if self
-                        .garbled
-                        .lock()
-                        .expect("the record")
-                        .contains(&response.request_id) =>
-                {
-                    response.outcome = kr_protocol::envelope::Outcome::Ok(
-                        kr_protocol::envelope::ParamsValue::from_typed(
-                            &"not a result of the method",
-                        )
-                        .expect("a text encodes"),
-                    );
-                    ControlFrame::Response(response)
-                }
-                ControlFrame::Response(response) => {
+                ControlFrame::Response(mut response) => {
+                    if let Some(outcome) = self.garbled_outcome(&response) {
+                        response.outcome = outcome;
+                        return ControlFrame::Response(response);
+                    }
                     let receipted = {
                         let mut receipted = self.receipted.lock().expect("the record");
                         receipted
@@ -4709,6 +4817,75 @@ pub fn contact_of(companion: &Companion, reference: &str) -> serde_json::Value {
         .map_or(serde_json::Value::Null, |other| other["contact"].clone())
 }
 
+/// `answer`, a map, with the member `key` set to `value`.
+pub fn with_member(
+    answer: &kr_cbor::CanonicalValue,
+    key: &str,
+    value: kr_cbor::CanonicalValue,
+) -> kr_cbor::CanonicalValue {
+    let kr_cbor::CanonicalValue::Map(map) = answer else {
+        panic!("an answer that is a map");
+    };
+    let others = map
+        .entries()
+        .iter()
+        .filter(|(held, _)| held != key)
+        .cloned();
+    kr_cbor::CanonicalValue::Map(
+        kr_cbor::CanonicalMap::from_entries(others.chain([(key.to_owned(), value)]))
+            .expect("members that differ"),
+    )
+}
+
+/// `answer`, a map, without the member `key`.
+pub fn without_member(answer: &kr_cbor::CanonicalValue, key: &str) -> kr_cbor::CanonicalValue {
+    let kr_cbor::CanonicalValue::Map(map) = answer else {
+        panic!("an answer that is a map");
+    };
+    let others = map
+        .entries()
+        .iter()
+        .filter(|(held, _)| held != key)
+        .cloned();
+    kr_cbor::CanonicalValue::Map(
+        kr_cbor::CanonicalMap::from_entries(others).expect("members that differ"),
+    )
+}
+
+/// The member `key` of `answer`, a map.
+pub fn member<'a>(answer: &'a kr_cbor::CanonicalValue, key: &str) -> &'a kr_cbor::CanonicalValue {
+    let kr_cbor::CanonicalValue::Map(map) = answer else {
+        panic!("an answer that is a map");
+    };
+    map.get(key).expect("an answer that has the member")
+}
+
+/// A release of a level other than this build's: the later one or the earlier one.
+pub fn release_of_another_level(later: bool) -> kr_protocol::hello::PackageVersion {
+    use kr_protocol::hello::{PACKAGE_VERSION, PackageVersion};
+
+    if PACKAGE_VERSION.major == 0 {
+        PackageVersion {
+            minor: if later {
+                PACKAGE_VERSION.minor + 1
+            } else {
+                PACKAGE_VERSION.minor - 1
+            },
+            ..PACKAGE_VERSION
+        }
+    } else {
+        PackageVersion {
+            major: if later {
+                PACKAGE_VERSION.major + 1
+            } else {
+                PACKAGE_VERSION.major - 1
+            },
+            minor: 0,
+            patch: 0,
+        }
+    }
+}
+
 impl Companion {
     /// The attention desk the application visits the other hosts with.
     pub fn inbox(&self) -> Arc<companion_tauri::inbox::InboxDesk> {
@@ -5076,6 +5253,7 @@ pub mod scripted {
                 privacy: None,
                 default_shell_mode: None,
                 worker_program: None,
+                package_version: None,
             }
         }
 

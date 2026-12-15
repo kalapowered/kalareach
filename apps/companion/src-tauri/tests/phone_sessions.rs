@@ -38,8 +38,9 @@ use net_support::{Host, proposal};
 use serde_json::{Value, json};
 use support::{
     Companion, ConnectionRead, LinkControl, Phone, RECONNECT_ROUND, WATCHDOG, connected,
-    connection_reason, hostless_phone, pair_under, reconnected, through_rounds, unpaired_phone,
-    unpaired_phone_controlled, wait_ended,
+    connection_reason, hostless_phone, member, pair_under, reconnected, release_of_another_level,
+    through_rounds, unpaired_phone, unpaired_phone_controlled, wait_ended, with_member,
+    without_member,
 };
 
 /// A pairing grant over every session whose history reaches back to the start, holding `rights`.
@@ -5199,6 +5200,711 @@ async fn kr_req_19_08_a_connection_that_was_not_opened_says_why() {
         "a host that did not answer is not full: {cause:?}"
     );
     control.unreachable(false);
+    adopted.stop().await;
+}
+
+/// A host says which release it is in its answer to `host.info`, and a connection that opens knows
+/// how that fits this application's. A refusal for the host's own reason carries no fit, whatever
+/// the host said of its release before it: a refusal of the opening after the host's answer, a
+/// refusal of the question who the host is, and a refusal of the connection itself. A difference of
+/// releases explains none of them (and a host at this build's level differs in none), and the fit
+/// of one attempt is not read into the failure of the next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refusal_for_the_hosts_own_reason_carries_no_fit_whatever_the_host_said_of_its_release() {
+    use companion_tauri::connection::Asked;
+    use companion_tauri::fit::Fit;
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::method::Method;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let device = phone.companion.device();
+    let host = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
+
+    let opened = Connection::paired(&device, &host)
+        .await
+        .expect("the host opens a connection");
+    assert_eq!(
+        opened.fit(),
+        Fit::Same,
+        "a host of this build says its release, and it is at this build's level"
+    );
+
+    // The host answers who it is and then refuses to open the connection.
+    control.refuse_request(Some((
+        Method::SessionOpen,
+        ProtocolError::new(ErrorCode::PermissionDenied, "not for you"),
+    )));
+    let cause = Connection::paired(&device, &host)
+        .await
+        .expect_err("the host refused the opening");
+    assert!(
+        matches!(&cause, Unopened::Refused(Asked::SessionOpen, _)),
+        "{cause:?}"
+    );
+    assert_eq!(
+        cause.fit(),
+        Fit::Unknown,
+        "a refusal for the host's own reason carries no fit, though the host had said its release"
+    );
+    control.refuse_request(None);
+
+    // The host refuses to say who it is: it said nothing of its release.
+    control.refuse_request(Some((
+        Method::HostInfo,
+        ProtocolError::new(ErrorCode::PermissionDenied, "not for you"),
+    )));
+    let cause = Connection::paired(&device, &host)
+        .await
+        .expect_err("the host refused to say who it is");
+    assert!(
+        matches!(&cause, Unopened::Refused(Asked::HostInfo, _)),
+        "{cause:?}"
+    );
+    assert_eq!(
+        cause.fit(),
+        Fit::Unknown,
+        "a refusal before the host says its release carries none, whatever the attempt before"
+    );
+    control.refuse_request(None);
+
+    // The host refuses the connection itself.
+    control.refuse_the_connection(Some(ErrorCode::ResourceUnavailable));
+    let cause = Connection::paired(&device, &host)
+        .await
+        .expect_err("the host refused the connection");
+    assert_eq!(cause.fit(), Fit::Unknown, "{cause:?}");
+    control.refuse_the_connection(None);
+    adopted.stop().await;
+}
+
+/// The answer of a host that says it is of `version` and whose `boot_identity`, a closed object,
+/// carries a member that this build does not know, so that the whole answer cannot be read for its
+/// shape.
+fn host_info_of_a_release_with_a_member_unknown(
+    answer: &kr_cbor::CanonicalValue,
+    version: kr_protocol::hello::PackageVersion,
+) -> kr_cbor::CanonicalValue {
+    let boot = with_member(
+        member(answer, "boot_identity"),
+        "a_member_of_a_later_release",
+        kr_cbor::CanonicalValue::text("unknown"),
+    );
+    with_member(
+        &with_member(answer, "boot_identity", boot),
+        "package_version",
+        kr_cbor::to_canonical_value(&version).expect("a version encodes"),
+    )
+}
+
+/// A host of another release answers `host.info` with an answer that this application cannot read:
+/// a closed object in it carries a member that this build does not know. The host answered and its
+/// answer was not read, so the open fails as unread, and it says as data how the releases fit,
+/// whichever is the later. A host of this build's own level, answering the same, says nothing of
+/// the releases. No other host and no later attempt reads that fit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_host_of_another_level_whose_answer_cannot_be_read_fails_the_open_as_unread_with_the_fit()
+{
+    use companion_tauri::contact::{Cause, Outcome};
+    use companion_tauri::fit::Fit;
+    use kr_protocol::hello::PACKAGE_VERSION;
+    use kr_protocol::method::Method;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let device = phone.companion.device();
+    let host = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
+
+    for (version, fit) in [
+        (release_of_another_level(true), Fit::Newer),
+        (release_of_another_level(false), Fit::Older),
+    ] {
+        control.change_the_answer_to(Method::HostInfo, move |answer| {
+            host_info_of_a_release_with_a_member_unknown(answer, version)
+        });
+        let cause = Connection::paired(&device, &host)
+            .await
+            .expect_err("the answer cannot be read");
+        assert!(matches!(cause, Unopened::Unread(_)), "{fit:?}: {cause:?}");
+        assert_eq!(cause.fit(), fit, "the failure says how the releases fit");
+        assert!(!cause.for_now(), "no wait mends a difference of levels");
+        assert_eq!(
+            Outcome::of(&cause),
+            Outcome::Unread { version_fit: fit },
+            "the host answered and its answer was not read: contact is not lost"
+        );
+        assert_eq!(Cause::of(&cause), Cause::Answered);
+        let failure = cause.into_error();
+        assert_eq!(
+            failure.version_fit, fit,
+            "the failure a command is answered with carries the fit as data"
+        );
+        assert_eq!(
+            failure.user_action, "update",
+            "{fit:?}: the advice to update rides with the fit"
+        );
+    }
+
+    // The same answer from a host that says it is at this build's level, and from one that says
+    // nothing of its release: the host answered and its answer was not read, and nothing says that
+    // the releases are why the answer cannot be read, so the failure gives no advice.
+    for said in [Some(PACKAGE_VERSION), None] {
+        control.change_the_answer_to(Method::HostInfo, move |answer| {
+            let unreadable = host_info_of_a_release_with_a_member_unknown(
+                answer,
+                said.unwrap_or(PACKAGE_VERSION),
+            );
+            if said.is_some() {
+                unreadable
+            } else {
+                without_member(&unreadable, "package_version")
+            }
+        });
+        let same = Connection::paired(&device, &host)
+            .await
+            .expect_err("the answer cannot be read");
+        assert!(matches!(same, Unopened::Unread(_)), "{said:?}: {same:?}");
+        assert_eq!(same.fit(), Fit::Unknown, "{said:?}: {same:?}");
+        assert_eq!(
+            Outcome::of(&same),
+            Outcome::Unread {
+                version_fit: Fit::Unknown
+            },
+            "{said:?}: {same:?}"
+        );
+        assert_eq!(Cause::of(&same), Cause::Answered, "{said:?}");
+        assert_eq!(
+            same.into_error().user_action,
+            "nothing",
+            "{said:?}: no fit rides, so no advice to update does"
+        );
+    }
+
+    // The next attempt at the same host reads what the host says then.
+    control.stop_changing_the_answers();
+    let opened = Connection::paired(&device, &host)
+        .await
+        .expect("the host opens a connection once it answers what this build reads");
+    assert_eq!(
+        opened.fit(),
+        Fit::Same,
+        "a later attempt starts from what it reads"
+    );
+    adopted.stop().await;
+}
+
+/// What a host's answer is changed to, as the rig takes it.
+type ChangeOfAnAnswer =
+    Box<dyn Fn(&kr_cbor::CanonicalValue) -> kr_cbor::CanonicalValue + Send + Sync>;
+
+/// A host of a later release answers `host.info` with something that this build cannot read, in
+/// each of three forms: a text that a closed enumeration of this build does not have, a member of an
+/// extension that was not negotiated beside its version, and a version of a form that this build
+/// does not know. The host answered, so every one is an unread computer and never a lost one. The
+/// first two say that the host is of a later release, because the version is taken from the answer
+/// by itself and the failure is of the shape's class; the third says nothing of the releases, for
+/// the version cannot be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_answer_of_a_later_release_that_this_build_cannot_read_leaves_the_computer_unread() {
+    use companion_tauri::contact::{Cause, Outcome};
+    use companion_tauri::fit::Fit;
+    use kr_protocol::method::Method;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let device = phone.companion.device();
+    let host = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
+    let later = kr_cbor::to_canonical_value(&release_of_another_level(true)).expect("a version");
+
+    let forms: [(&str, Fit, ChangeOfAnAnswer); 3] = [
+        (
+            "a text that an enumeration does not have",
+            Fit::Newer,
+            Box::new({
+                let later = later.clone();
+                move |answer| {
+                    let shell = kr_cbor::to_canonical_value(&json!({
+                        "mode": "a_mode_of_a_later_release",
+                        "source": "default",
+                    }))
+                    .expect("a mode");
+                    with_member(
+                        &with_member(answer, "package_version", later.clone()),
+                        "default_shell_mode",
+                        shell,
+                    )
+                }
+            }),
+        ),
+        (
+            "a member of an extension that was not negotiated",
+            Fit::Newer,
+            Box::new({
+                let later = later.clone();
+                move |answer| {
+                    let extension =
+                        kr_cbor::to_canonical_value(&json!({ "level": 1 })).expect("a member");
+                    with_member(
+                        &with_member(answer, "package_version", later.clone()),
+                        "org.example.thermal",
+                        extension,
+                    )
+                }
+            }),
+        ),
+        (
+            "a version of a form that this build does not know",
+            Fit::Unknown,
+            Box::new(|answer| {
+                with_member(
+                    answer,
+                    "package_version",
+                    kr_cbor::CanonicalValue::text("9.9.9"),
+                )
+            }),
+        ),
+    ];
+    for (what, fit, change) in forms {
+        control.change_the_answer_to(Method::HostInfo, change);
+        let cause = Connection::paired(&device, &host)
+            .await
+            .expect_err("the answer cannot be read");
+        assert!(matches!(cause, Unopened::Unread(_)), "{what}: {cause:?}");
+        assert_eq!(cause.fit(), fit, "{what}");
+        assert_eq!(
+            Outcome::of(&cause),
+            Outcome::Unread { version_fit: fit },
+            "{what}"
+        );
+        assert_eq!(Cause::of(&cause), Cause::Answered, "{what}");
+        let failure = cause.into_error();
+        assert_eq!(failure.version_fit, fit, "{what}");
+        assert_eq!(
+            failure.user_action,
+            if fit == Fit::Unknown {
+                "nothing"
+            } else {
+                "update"
+            },
+            "{what}: the advice to update rides only with a fit"
+        );
+    }
+    control.stop_changing_the_answers();
+    adopted.stop().await;
+}
+
+/// The host in use is answered, not read, after an open whose answer arrived and could not be read:
+/// its state says unread, neither in contact nor lost, with how the releases fit only where the
+/// difference explains it (a host at this build's level carries none; a later and an earlier
+/// release do). A later open that reads the answer puts in contact back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn the_host_in_use_is_unread_after_an_open_whose_answer_cannot_be_read() {
+    use kr_protocol::hello::PACKAGE_VERSION;
+    use kr_protocol::method::Method;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let companion = &phone.companion;
+    let state = companion
+        .call("connection_state", json!({}))
+        .expect("the connection's state");
+    assert_eq!(state["contact"]["state"], "in_contact", "{state}");
+
+    // The host answers who it is with a member that this build does not know: as a host at this
+    // build's own level, as a later one and as an earlier one.
+    for (other_level, fit) in [
+        (None, None),
+        (Some(true), Some("newer")),
+        (Some(false), Some("older")),
+    ] {
+        control.change_the_answer_to(Method::HostInfo, move |answer| {
+            let version = other_level.map_or(PACKAGE_VERSION, release_of_another_level);
+            host_info_of_a_release_with_a_member_unknown(answer, version)
+        });
+        control.end_live_connections();
+        let state = tokio::time::timeout(through_rounds(2), async {
+            loop {
+                let state = companion
+                    .call("connection_state", json!({}))
+                    .expect("the connection's state");
+                if state["connected"] == false
+                    && state["reason"]
+                        .as_str()
+                        .is_some_and(|words| words.contains("does not know"))
+                    && state.get("version_fit").and_then(Value::as_str) == fit
+                {
+                    return state;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the open fails with the words of an answer that was not read");
+        assert_eq!(state["contact"]["state"], "unread", "{fit:?}: {state}");
+        assert_eq!(
+            state["contact"].get("version_fit").and_then(Value::as_str),
+            fit,
+            "{fit:?}: {state}"
+        );
+    }
+
+    // The host answers in a form that is read: in contact again.
+    control.stop_changing_the_answers();
+    reconnected(companion).await;
+    let state = companion
+        .call("connection_state", json!({}))
+        .expect("the connection's state");
+    assert_eq!(
+        state["contact"]["state"], "in_contact",
+        "an answer that was read says in contact: {state}"
+    );
+    adopted.stop().await;
+}
+
+/// An open asks the host who it is once, whether or not it can read the answer: the host's release
+/// and the rest of the answer are read from the one answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_open_asks_the_host_who_it_is_once() {
+    use kr_protocol::method::Method;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let device = phone.companion.device();
+    let host = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
+
+    let before = control.sent(Method::HostInfo);
+    let opened = Connection::paired(&device, &host)
+        .await
+        .expect("the host opens a connection");
+    assert_eq!(
+        control.sent(Method::HostInfo) - before,
+        1,
+        "an open that succeeds asks once"
+    );
+    drop(opened);
+
+    control.change_the_answer_to(Method::HostInfo, |answer| {
+        host_info_of_a_release_with_a_member_unknown(answer, release_of_another_level(true))
+    });
+    let before = control.sent(Method::HostInfo);
+    Connection::paired(&device, &host)
+        .await
+        .expect_err("the answer cannot be read");
+    assert_eq!(
+        control.sent(Method::HostInfo) - before,
+        1,
+        "an open whose answer cannot be read asks once"
+    );
+    adopted.stop().await;
+}
+
+/// Where the host says it is of another level than this build's, the open's failure says how the
+/// releases fit only where data proves that the difference explains it: an answer that this build
+/// cannot read for its shape, and the refusal of the opening as a method that an earlier host does
+/// not offer. Every other end of the open says nothing of the releases: a refusal of the host's
+/// own reason, an end the host made of the grant, a host that refused the connection or its
+/// information, a stop of the lease, an answer whose bytes break a rule of the encoding, a transport
+/// lost after the release was read, a result of the wrong kind, a time-out, and a host that was not
+/// reached.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_ends_of_an_open_that_a_difference_of_levels_explains_carry_the_fit() {
+    use companion_tauri::fit::Fit;
+    use kr_client::organisation::LeaseStop;
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::method::Method;
+    use kr_protocol::session::{SessionOpenResult, ShareEnd};
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_governed(&adopted, pairing(&[ActionRight::SessionView])).await;
+    let device = phone.companion.device();
+    let host = device
+        .host_in_use()
+        .expect("the records read")
+        .expect("a host in use");
+    let ended = kr_cbor::to_canonical_value(&SessionOpenResult::Ended {
+        reason: ShareEnd::Revoked,
+    })
+    .expect("an answer that encodes");
+
+    for (version, level) in [
+        (release_of_another_level(false), Fit::Older),
+        (release_of_another_level(true), Fit::Newer),
+    ] {
+        // Each row starts from a host that says its release, answers in full, and is not refused.
+        let reset = |control: &LinkControl| {
+            control.stop_changing_the_answers();
+            control.refuse_request(None);
+            control.refuse_the_connection(None);
+            control.unreachable(false);
+            control.change_the_answer_to(Method::HostInfo, move |answer| {
+                with_member(
+                    answer,
+                    "package_version",
+                    kr_cbor::to_canonical_value(&version).expect("a version encodes"),
+                )
+            });
+        };
+        let mut rows: Vec<(&str, Fit)> = Vec::new();
+        let open = |what: &'static str| {
+            let (device, host) = (Arc::clone(&device), host.clone());
+            async move {
+                let cause = Connection::paired(&device, &host)
+                    .await
+                    .expect_err("the open fails");
+                (what, cause.fit())
+            }
+        };
+
+        // The host does not offer the opening as a method: the one refusal that an earlier host's
+        // lack explains.
+        reset(&control);
+        control.refuse_request(Some((
+            Method::SessionOpen,
+            ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                kr_transport::actor::METHOD_NOT_AVAILABLE,
+            ),
+        )));
+        let (what, fit) = open("the opening refused as a missing method").await;
+        assert_eq!(
+            fit,
+            if level == Fit::Older {
+                Fit::Older
+            } else {
+                Fit::Unknown
+            },
+            "{level:?}: {what}"
+        );
+
+        // A refusal of the host's own reason: an update does not mend it.
+        reset(&control);
+        control.refuse_request(Some((
+            Method::SessionOpen,
+            ProtocolError::new(ErrorCode::PermissionDenied, "this grant has been withdrawn"),
+        )));
+        rows.push(open("the opening refused for the host's reason").await);
+
+        // The host answers that the grant has ended.
+        reset(&control);
+        control.change_the_answer_to(Method::SessionOpen, {
+            let ended = ended.clone();
+            move |_| ended.clone()
+        });
+        rows.push(open("the opening answered as ended").await);
+
+        // The host refuses to say who it is: no release was said.
+        reset(&control);
+        control.refuse_request(Some((
+            Method::HostInfo,
+            ProtocolError::new(ErrorCode::PermissionDenied, "not for you"),
+        )));
+        rows.push(open("the information refused").await);
+
+        // The host refuses the connection at its admission, with its bound and with another code.
+        for code in [ErrorCode::ResourceUnavailable, ErrorCode::PermissionDenied] {
+            reset(&control);
+            control.refuse_the_connection(Some(code));
+            rows.push(open("the connection refused at its admission").await);
+        }
+
+        // The transport is lost after the host said its release: the answer to the opening never
+        // arrives.
+        reset(&control);
+        control.lose_the_answer_to(Some(Method::SessionOpen));
+        rows.push(open("the transport lost after the release was read").await);
+        control.lose_the_answer_to(None);
+
+        // The host answers the opening with a result of the wrong kind: this build reads it as
+        // unread, which says nothing of the releases when its shape is no shape of a later release.
+        reset(&control);
+        control.garble_the_answer_to(Some(Method::SessionOpen));
+        rows.push(open("the opening answered with a result of the wrong kind").await);
+        control.garble_the_answer_to(None);
+
+        // The connection stops at the lease that the host needs of this device: a stop of the lease
+        // is the organisation's or this device's account's, and no difference of releases explains
+        // it.
+        reset(&control);
+        control.fail_presentation(Some(LeaseStop::SignIn));
+        rows.push(open("a stop of the lease").await);
+        control.fail_presentation(None);
+
+        // The answer to the opening is made to fail with a decoder's error after an answer was
+        // decoded, by the support's hook for the bytes' own rules. The row shows how the
+        // application handles that failure: it says nothing of the releases, as the failure of
+        // an encoding is no shape of a later release. It does not show the decoding of bad bytes:
+        // a frame that breaks a byte rule ends the transport, and the host then reads as lost.
+        reset(&control);
+        control.break_the_bytes_of_the_answer_to(Some(Method::SessionOpen));
+        rows.push(open("the opening answered with bytes that break a rule").await);
+        control.break_the_bytes_of_the_answer_to(None);
+
+        // The host does not answer the opening within the bound.
+        if level == Fit::Newer {
+            reset(&control);
+            control.hold_next_request(Method::SessionOpen);
+            rows.push(open("the opening not answered in time").await);
+            control.release_request();
+        }
+
+        // The host is not reached.
+        reset(&control);
+        control.unreachable(true);
+        rows.push(open("the host not reached").await);
+
+        for (what, fit) in rows {
+            assert_eq!(fit, Fit::Unknown, "{level:?}: {what}");
+        }
+
+        // The host answers the opening with a state that this build does not know: the answer
+        // cannot be read for its shape, and the releases are why.
+        reset(&control);
+        control.change_the_answer_to(Method::SessionOpen, |answer| {
+            with_member(
+                answer,
+                "state",
+                kr_cbor::CanonicalValue::text("a_state_of_a_later_release"),
+            )
+        });
+        let cause = Connection::paired(&device, &host)
+            .await
+            .expect_err("the answer cannot be read");
+        assert!(matches!(cause, Unopened::Unread(_)), "{level:?}: {cause:?}");
+        assert_eq!(cause.fit(), level);
+    }
+    control.stop_changing_the_answers();
+    control.refuse_request(None);
+    control.refuse_the_connection(None);
+    control.unreachable(false);
+    adopted.stop().await;
+}
+
+/// The list of sessions is the first read that a person meets after the connection opened. An
+/// answer that this build cannot read for its shape, from a host of another level, fails with how
+/// the releases fit, and the host in use says unread until a list is read; a list that reads says
+/// nothing of them, and neither does a refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_list_that_cannot_be_read_for_its_shape_says_how_the_releases_fit() {
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::method::Method;
+
+    let adopted = Adopted::start(1).await;
+    let control = LinkControl::new();
+    // The host says it is of a later release from its first answer on, so the connection that the
+    // phone opens at its pairing holds the fit.
+    let version = release_of_another_level(true);
+    control.change_the_answer_to(Method::HostInfo, move |answer| {
+        with_member(
+            answer,
+            "package_version",
+            kr_cbor::to_canonical_value(&version).expect("a version encodes"),
+        )
+    });
+    let phone = unpaired_phone_controlled(&adopted.host, &control);
+    pair_under(
+        &phone,
+        &adopted.host,
+        &adopted.owner,
+        pairing(&[ActionRight::SessionView]),
+    )
+    .await;
+    connected(&phone.companion).await;
+    let list = || {
+        phone.companion.call(
+            "session_list",
+            json!({ "params": { "environment_id": null, "include_closed": false } }),
+        )
+    };
+
+    // A difference of releases alone says nothing: the list reads.
+    list().expect("a list that this build reads");
+
+    // The host answers with a list that carries a member that this build does not know.
+    control.change_the_answer_to(Method::SessionList, |answer| {
+        with_member(
+            answer,
+            "a_member_of_a_later_release",
+            kr_cbor::CanonicalValue::text("unknown"),
+        )
+    });
+    let refused = list().expect_err("the list cannot be read");
+    assert_eq!(refused["version_fit"], json!("newer"), "{refused}");
+    assert_eq!(
+        refused["user_action"],
+        json!("update"),
+        "the advice to update rides with the fit: {refused}"
+    );
+    assert_eq!(
+        refused["message"],
+        json!("the host's answer holds something that this application does not know"),
+        "the words say what is true of the answer: {refused}"
+    );
+    // The host answered, so it is neither lost nor in contact: it is unread, with the fit.
+    let state = phone
+        .companion
+        .call("connection_state", json!({}))
+        .expect("the connection's state");
+    assert_eq!(state["contact"]["state"], "unread", "{state}");
+    assert_eq!(state["contact"]["version_fit"], "newer", "{state}");
+
+    // The host answers with a session in a state that this build does not have: a text of a closed
+    // enumeration, which is a shape of a later release as much as a member is.
+    control.change_the_answer_to(Method::SessionList, |answer| {
+        let kr_cbor::CanonicalValue::Array(sessions) = member(answer, "sessions") else {
+            panic!("a list of sessions");
+        };
+        assert!(!sessions.is_empty(), "the host runs the session it lists");
+        let later = sessions
+            .iter()
+            .map(|session| {
+                with_member(
+                    session,
+                    "state",
+                    kr_cbor::CanonicalValue::text("a_state_of_a_later_release"),
+                )
+            })
+            .collect();
+        with_member(answer, "sessions", kr_cbor::CanonicalValue::Array(later))
+    });
+    let refused = list().expect_err("the list cannot be read");
+    assert_eq!(refused["version_fit"], json!("newer"), "{refused}");
+    let state = phone
+        .companion
+        .call("connection_state", json!({}))
+        .expect("the connection's state");
+    assert_eq!(state["contact"]["state"], "unread", "{state}");
+    assert_eq!(state["contact"]["version_fit"], "newer", "{state}");
+
+    // A list that is read puts in contact back.
+    control.stop_changing_the_answers();
+    list().expect("a list that this build reads");
+    let state = phone
+        .companion
+        .call("connection_state", json!({}))
+        .expect("the connection's state");
+    assert_eq!(state["contact"]["state"], "in_contact", "{state}");
+
+    // A refusal of the list says nothing of the releases, though they differ.
+    control.stop_changing_the_answers();
+    control.refuse_request(Some((
+        Method::SessionList,
+        ProtocolError::new(ErrorCode::PermissionDenied, "not for you"),
+    )));
+    let refused = list().expect_err("the list is refused");
+    assert!(refused.get("version_fit").is_none(), "{refused}");
+    control.refuse_request(None);
     adopted.stop().await;
 }
 

@@ -46,6 +46,7 @@ use crate::contact::{
 };
 use crate::device::Device;
 use crate::error::CommandError;
+use crate::fit::Fit;
 
 /// How long one visit to a host may take, from connecting to the end of its answer. A host that has
 /// not answered by then is out of contact until the next pass.
@@ -198,6 +199,8 @@ enum Visited {
     Answered(VisitConnection),
     /// The host answered and refused the request named.
     Refused(Asked, CommandError),
+    /// The host answered, and this application could not read the answer.
+    Unread(Fit),
     /// The host could not be reached or did not answer.
     Unreached,
 }
@@ -206,6 +209,9 @@ enum Visited {
 enum Missed {
     /// The host answered the request named with an error.
     Refused(Asked, CommandError),
+    /// The host answered, and this application could not read the answer: how the releases fit,
+    /// where the difference explains it.
+    Unread(Fit),
     /// The host did not answer, or the answer was no reply to the question.
     Unreached,
 }
@@ -214,6 +220,8 @@ impl From<Unopened> for Missed {
     fn from(unopened: Unopened) -> Self {
         match Outcome::of(&unopened) {
             Outcome::Refused { refusal, request } => Self::Refused(request, refusal),
+            // An answer that arrived and could not be read is not a host that was not reached.
+            Outcome::Unread { version_fit } => Self::Unread(version_fit),
             Outcome::InContact | Outcome::Lost => Self::Unreached,
         }
     }
@@ -223,6 +231,7 @@ impl From<Missed> for Visited {
     fn from(missed: Missed) -> Self {
         match missed {
             Missed::Refused(asked, refusal) => Self::Refused(asked, refusal),
+            Missed::Unread(fit) => Self::Unread(fit),
             Missed::Unreached => Self::Unreached,
         }
     }
@@ -411,6 +420,7 @@ impl InboxDesk {
                 Some(connection),
             ),
             Visited::Refused(request, refusal) => (Found::Refused { refusal, request }, None),
+            Visited::Unread(version_fit) => (Found::Unread { version_fit }, None),
             Visited::Unreached => (Found::Lost, None),
         };
         let committed = self.owner.commit_visit(ticket, found);
@@ -459,6 +469,7 @@ async fn read_host(
                 Ok(None) => return Visited::Answered(held),
                 // The connection held closes with its guard.
                 Err(Missed::Refused(asked, refusal)) => return Visited::Refused(asked, refusal),
+                Err(Missed::Unread(fit)) => return Visited::Unread(fit),
                 Err(Missed::Unreached) => {}
             }
         }
@@ -532,23 +543,25 @@ async fn present(
 
 /// Reads the whole inbox and the session numbers over `connection`. `Ok(None)` when the host
 /// answered and an item went between two pages twice: there is no complete inbox, and the host is in
-/// contact.
+/// contact. An answer of the host's, to a page or to the list of sessions, that this application
+/// cannot read is [`Missed::Unread`], with how the releases fit where the difference explains it.
 async fn read_over(
     connection: &Connection,
 ) -> Result<Option<(AttentionReadResult, Vec<NumberedSession>)>, Missed> {
     let session = connection.session();
-    let result = match pages(&session).await? {
+    let fit = connection.fit();
+    let result = match pages(&session, fit).await? {
         Some(result) => result,
         // An item went between two pages: the inbox is read again from its start, once.
-        None => match pages(&session).await? {
+        None => match pages(&session, fit).await? {
             Some(result) => result,
             None => return Ok(None),
         },
     };
     // A host that answers its inbox and refuses its session list (a guest's grant may) still gave
     // its inbox: the rows then say "a session" for want of its number.
-    let listed: Result<SessionListResult, ClientError> = session
-        .read(
+    let listed = session
+        .read_value(
             Method::SessionList,
             &SessionListParams {
                 environment_id: Nullable::null(),
@@ -557,7 +570,9 @@ async fn read_over(
         )
         .await;
     let sessions = match listed {
-        Ok(listed) => listed
+        Ok(answer) => answer
+            .to_typed::<SessionListResult>()
+            .map_err(|error| Unopened::of_unreadable_answer(fit, error))?
             .sessions
             .iter()
             .map(|each| NumberedSession {
@@ -578,14 +593,18 @@ async fn read_over(
 
 /// One walk over the inbox's pages, each continuing after the last item of the one before, until
 /// the host says there is no more or the bound is reached. `Ok(None)` when a page continued after
-/// an item the host no longer holds.
-async fn pages(session: &kr_client::Session) -> Result<Option<AttentionReadResult>, Missed> {
+/// an item the host no longer holds. A page that this application cannot read is
+/// [`Missed::Unread`], and `fit` says how the releases fit where the difference explains it.
+async fn pages(
+    session: &kr_client::Session,
+    fit: Fit,
+) -> Result<Option<AttentionReadResult>, Missed> {
     let mut after = Nullable::null();
     let mut items = Vec::new();
     let mut last: Option<AttentionReadResult> = None;
     for _ in 0..MAX_PAGES {
-        let read: Result<AttentionReadResult, ClientError> = session
-            .read(
+        let read = session
+            .read_value(
                 Method::AttentionRead,
                 &AttentionReadParams {
                     session_id: Nullable::null(),
@@ -595,8 +614,10 @@ async fn pages(session: &kr_client::Session) -> Result<Option<AttentionReadResul
                 },
             )
             .await;
-        let page = match read {
-            Ok(page) => page,
+        let page: AttentionReadResult = match read {
+            Ok(answer) => answer
+                .to_typed()
+                .map_err(|error| Unopened::of_unreadable_answer(fit, error))?,
             Err(ClientError::Host(refusal)) if refusal.code == ErrorCode::DraftConflict => {
                 return Ok(None);
             }
@@ -633,14 +654,16 @@ pub mod testing {
     use std::sync::Arc;
 
     /// Where a host stood when it was last visited, by the one mapping every case reads: an inbox
-    /// that was read is `Read` (in contact, with a result), a refusal is `Refused`, and a loss is
-    /// `OutOfContact`.
+    /// that was read is `Read` (in contact, with a result), a refusal is `Refused`, an answer that
+    /// could not be read is `Unread`, and a loss is `OutOfContact`.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum HostInboxState {
         /// The host answered, and the result is its inbox.
         Read,
         /// The host answered and refused. It is in contact: the refusal is what it said.
         Refused,
+        /// The host answered, and this application could not read the answer.
+        Unread,
         /// The host could not be reached or did not answer in time.
         OutOfContact,
     }
@@ -866,6 +889,12 @@ pub mod testing {
                     state: HostInboxState::Refused,
                     refusal: Some(refusal),
                     refused_request: Some(request),
+                    since_ms: None,
+                },
+                Some(HostContact::Unread { .. }) => Seen {
+                    state: HostInboxState::Unread,
+                    refusal: None,
+                    refused_request: None,
                     since_ms: None,
                 },
                 Some(HostContact::OutOfContact { since_ms, .. }) => Seen {
@@ -1124,5 +1153,39 @@ mod tests {
             others[0].contact
         );
         assert!(!owner.holds_resources_of(host(5)));
+    }
+
+    /// The helper that a suite reads the contact of a host with says unread, and nothing of a
+    /// refusal or a loss, for a host whose visit found an answer that could not be read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_helper_that_reads_the_contact_says_unread_for_a_host_found_unread() {
+        let owner = Arc::new(ContactOwner::new());
+        let fence = owner.fence();
+        let Admit::Admitted { ticket, .. } = owner.admit(&a(), fence).value else {
+            panic!("the visit is admitted");
+        };
+        let Begin::Go(_) = owner.begin_visit(&ticket).value else {
+            panic!("the visit begins");
+        };
+        let committed = owner.commit_visit(
+            &ticket,
+            Found::Unread {
+                version_fit: Fit::Newer,
+            },
+        );
+        assert!(matches!(committed.value, Committed::Accepted));
+
+        let desk = InboxDesk::with_owner(Arc::clone(&owner));
+        let row = HostInbox {
+            reference: "reference-5".to_owned(),
+            name: "host 5".to_owned(),
+            inbox_epoch: 0,
+            read: None,
+        };
+        let seen = desk.seen(&row);
+        assert_eq!(seen.state, testing::HostInboxState::Unread);
+        assert!(seen.refusal.is_none(), "{seen:?}");
+        assert!(seen.refused_request.is_none(), "{seen:?}");
+        assert!(seen.since_ms.is_none(), "{seen:?}");
     }
 }

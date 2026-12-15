@@ -20235,7 +20235,7 @@ export interface HostInfoResult {
   /**
    * The shell mode this host creates a session in when the request names none, and the rung of
    * section 26's order it came from: the per-user host configuration, or the product default.
-   * Absent from a host of an earlier release, whose commands named a mode themselves.
+   * Absent from a host built before this member, whose commands named a mode themselves.
    */
   default_shell_mode?: DefaultShellMode | null
   /**
@@ -20263,9 +20263,14 @@ export interface HostInfoResult {
    * report: an older host, or one whose record could not be read.
    */
   machine?: MachineGroup | null
+  /**
+   * The version of the protocol package this build was built from. Its compatibility level
+   * says which builds read each other's frames. Absent from a host built before this member.
+   */
+  package_version?: PackageVersion1 | null
   power: SleepInhibitionState1
   /**
-   * Where this host's privacy mode stands. Absent from a host of an earlier release, which
+   * Where this host's privacy mode stands. Absent from a host built before this member, which
    * tells it only to a device that manages it, in the answer to `privacy.status`.
    */
   privacy?: HostPrivacyState | null
@@ -20281,8 +20286,8 @@ export interface HostInfoResult {
   /**
    * The program this host starts as a worker: an absolute path in the owner's answer, and a
    * path's class and length in an exported one. It names a file and says nothing of what the
-   * file is, so a reader that wants to know checks the file itself. Absent from a host of an
-   * earlier release, and from a host whose path to it is not valid Unicode, which cannot be
+   * file is, so a reader that wants to know checks the file itself. Absent from a host built
+   * before this member, and from a host whose path to it is not valid Unicode, which cannot be
    * written as text without naming another file.
    */
   worker_program?: string | null
@@ -20315,6 +20320,30 @@ export interface DefaultShellMode {
    * The rung it came from.
    */
   source: 'request' | 'profile' | 'host_configuration' | 'default'
+}
+/**
+ * A version of the protocol package: the number both generated packages are published under.
+ *
+ * It moves with the wire types, which the public [`ProtocolVersion`] does not. Below 1.0.0 every
+ * change to a type or to a member of one, an optional member included, takes the next minor
+ * number, and from 1.0.0 the next major (`docs/releases/packages.md`); a change that takes only
+ * the next patch number changes no type. So it says which frames a build reads and writes, and two
+ * builds read each other's when their versions share a compatibility level
+ * ([`PackageVersion::shares_frames_with`]).
+ */
+export interface PackageVersion1 {
+  /**
+   * The major number.
+   */
+  major: number
+  /**
+   * The minor number, which is the compatibility level below 1.0.0.
+   */
+  minor: number
+  /**
+   * The patch number, which never changes a type.
+   */
+  patch: number
 }
 /**
  * What this host's sleep inhibition is doing, whether it is active or not.

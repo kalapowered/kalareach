@@ -2800,7 +2800,8 @@ export interface HostPort {
   attentionRead(params: AttentionReadParams): Promise<Keyed<AttentionReadResult>>
   /**
    * The numbers of the host's sessions, under the key of the owner that read them. It takes no
-   * parameters and writes nothing of contact. It fails with `READ_SUPERSEDED` as `attentionRead` does.
+   * parameters and writes of contact only what `session_list` does: that an answer arrived and could
+   * not be read, and that one was read. It fails with `READ_SUPERSEDED` as `attentionRead` does.
    */
   sessionNumbers(): Promise<Keyed<SessionListResult>>
   /** Records that items were seen, each at the revision shown. An environment's, not a session's. */

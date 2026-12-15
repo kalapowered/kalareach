@@ -20304,7 +20304,7 @@
               "type": "null"
             }
           ],
-          "description": "The shell mode this host creates a session in when the request names none, and the rung of\nsection 26's order it came from: the per-user host configuration, or the product default.\nAbsent from a host of an earlier release, whose commands named a mode themselves."
+          "description": "The shell mode this host creates a session in when the request names none, and the rung of\nsection 26's order it came from: the per-user host configuration, or the product default.\nAbsent from a host built before this member, whose commands named a mode themselves."
         },
         "default_worker_profile": {
           "$ref": "#/$defs/WorkerProfile",
@@ -20333,6 +20333,17 @@
           ],
           "description": "The machine group this environment records for itself. Absent when the host has none to\nreport: an older host, or one whose record could not be read."
         },
+        "package_version": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PackageVersion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The version of the protocol package this build was built from. Its compatibility level\nsays which builds read each other's frames. Absent from a host built before this member."
+        },
         "power": {
           "$ref": "#/$defs/SleepInhibitionState",
           "description": "What this host's sleep inhibition is doing, whether it is active or not."
@@ -20346,7 +20357,7 @@
               "type": "null"
             }
           ],
-          "description": "Where this host's privacy mode stands. Absent from a host of an earlier release, which\ntells it only to a device that manages it, in the answer to `privacy.status`."
+          "description": "Where this host's privacy mode stands. Absent from a host built before this member, which\ntells it only to a device that manages it, in the answer to `privacy.status`."
         },
         "protocol_version": {
           "$ref": "#/$defs/ProtocolVersion",
@@ -20361,7 +20372,7 @@
           "description": "When this controller process started serving."
         },
         "worker_program": {
-          "description": "The program this host starts as a worker: an absolute path in the owner's answer, and a\npath's class and length in an exported one. It names a file and says nothing of what the\nfile is, so a reader that wants to know checks the file itself. Absent from a host of an\nearlier release, and from a host whose path to it is not valid Unicode, which cannot be\nwritten as text without naming another file.",
+          "description": "The program this host starts as a worker: an absolute path in the owner's answer, and a\npath's class and length in an exported one. It names a file and says nothing of what the\nfile is, so a reader that wants to know checks the file itself. Absent from a host built\nbefore this member, and from a host whose path to it is not valid Unicode, which cannot be\nwritten as text without naming another file.",
           "type": [
             "string",
             "null"
@@ -24518,7 +24529,7 @@
       "oneOf": [
         {
           "const": "host.info",
-          "description": "Host build and boot identity, protocol version, session count and admission limit, the defaults for a new session, sleep inhibition, the machine group and where privacy mode stands.",
+          "description": "Host build and boot identity, protocol version, session count and admission limit, the defaults for a new session, sleep inhibition, the machine group, where privacy mode stands and the version of the protocol package the host was built from.",
           "type": "string"
         },
         {

@@ -152,14 +152,18 @@ const SAME: &[Same] = &[
     },
     Same {
         root: "Sentence",
-        digest: "69c3941fb10879468587c1912048e4f0008bb6f253443d012429316941c82c99",
+        digest: "28ef57ce494ae1e75ce4a2ef15fed7cad5168ebca6c73dfac60e627b7b0a2dba",
         reason: "The rules of a sentence reach the export table through `Sentence::field`, which \
-                 looks up a field's class, and the table gained one row: the optional \
-                 `worker_program` member of `host.info`. A sentence is read and written as \
-                 before, since its decoder and encoder do not read the table; no call composes a \
-                 sentence from the new row, and every earlier row gives the class it gave. \
-                 `HostInfoResult` is on no surface of the retained level, so no frame a worker of \
-                 that level reads or writes carries the member.",
+                 looks up a field's class, and the table gained rows: the optional \
+                 `worker_program` and `package_version` members of `host.info`, and the three \
+                 numbers of a package version. A sentence is read and written as before, since \
+                 its decoder and encoder do not read the table; no call composes a sentence from \
+                 the new rows, and every earlier row gives the class it gave. `HostInfoResult` \
+                 is on no surface of the retained level, so no frame a worker of that level \
+                 reads or writes carries either member. A host of the retained level is not \
+                 touched by `package_version`: it answers `host.info` without the member, as \
+                 every host did before the member existed, and this build reads an answer \
+                 without it as one from a host whose release is not known.",
     },
     Same {
         root: "WorkerReady",

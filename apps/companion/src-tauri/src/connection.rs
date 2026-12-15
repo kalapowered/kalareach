@@ -26,6 +26,7 @@ use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
 use crate::contact::{Adopt, Cause, ContactOwner, Outcome, Reach, Target, Wrote};
 use crate::device::Device;
 use crate::error::{CommandError, Result};
+use crate::fit::Fit;
 use crate::state::{AppState, Started};
 
 /// How long each of the three steps of opening a connection to a paired host may take: the dial, the
@@ -99,6 +100,11 @@ pub struct Connection {
     /// actor its actions are claimed under from it.
     local_user: Option<u64>,
     reopen: Option<Reopen>,
+    /// How the host's release compared with this application's when the connection was opened:
+    /// unknown for a host that did not say which release it is, and for the host on this machine,
+    /// whose release the open of that connection does not read. The desktop application does not
+    /// hold that host's program, so the two releases can differ.
+    fit: Fit,
 }
 
 impl std::fmt::Debug for Connection {
@@ -128,6 +134,7 @@ impl Connection {
             standing: Standing::Owner,
             local_user: Some(local_user),
             reopen: None,
+            fit: Fit::Unknown,
         })
     }
 
@@ -149,6 +156,7 @@ impl Connection {
             standing,
             local_user,
             reopen,
+            fit: Fit::Unknown,
         }
     }
 
@@ -249,9 +257,13 @@ impl Connection {
         // that account left while the host was asked who it is, or at any time before this
         // returns, nothing is opened, and the words say why.
         let asked = async {
-            let info: kr_protocol::hostinfo::HostInfoResult = tokio::time::timeout(
+            // The host is asked once who it is. Its release is read from that answer by itself,
+            // before the whole answer, so that an answer that this application cannot read, and a
+            // refusal of the opening for a method that a release does not have, say how the
+            // releases fit. No other end of the open does.
+            let answer = tokio::time::timeout(
                 CONNECT_WITHIN,
-                session.read(
+                session.read_value(
                     kr_protocol::method::Method::HostInfo,
                     &crate::commands::NoParams {},
                 ),
@@ -259,12 +271,16 @@ impl Connection {
             .await
             .map_err(|_| Unopened::unreached(NotReached::EnvironmentNotSaid))?
             .map_err(|error| Unopened::of_call(&session, Asked::HostInfo, error))?;
-            let rights = open_for_the_host(&session).await?;
-            Ok::<_, Unopened>((info, rights))
+            let fit = crate::fit::of_answer(&answer);
+            let info: kr_protocol::hostinfo::HostInfoResult = answer
+                .to_typed()
+                .map_err(|error| Unopened::of_unreadable_answer(fit, error))?;
+            let rights = open_for_the_host(&session, fit).await?;
+            Ok::<_, Unopened>((info, rights, fit))
         }
         .await;
         let left = session.transport().ended_by_this_device();
-        let (info, rights) = match (asked, left) {
+        let (info, rights, fit) = match (asked, left) {
             (Ok(asked), None) => asked,
             (_, Some(end)) => {
                 session.close();
@@ -285,7 +301,17 @@ impl Connection {
             },
             local_user: None,
             reopen: None,
+            fit,
         })
+    }
+
+    /// How the host's release compared with this application's when this connection was opened:
+    /// unknown for a host that did not say which release it is, and for the host on this machine,
+    /// whose release the open of that connection does not read. The desktop application and that
+    /// host program are two programs, so their releases can differ.
+    #[must_use]
+    pub const fn fit(&self) -> Fit {
+        self.fit
     }
 
     /// Who this application is on the host, and what that lets it do.
@@ -310,43 +336,39 @@ impl Connection {
     }
 }
 
-/// What a host's refusal to open a paired connection becomes. A host of level 0.71 or earlier does
-/// not list the method and refuses it as any unlisted method is refused (`PERMISSION_DENIED` with
-/// [`kr_transport::actor::METHOD_NOT_AVAILABLE`]), and only that refusal is told to be updated: a
-/// host that refuses for a reason of its own, such as a feed it has not caught up with, says that
-/// reason alone.
-fn opening_refused(refusal: kr_protocol::error::ProtocolError) -> Unopened {
-    use kr_protocol::error::ErrorCode;
-
-    if refusal.code == ErrorCode::PermissionDenied
-        && refusal.message == kr_transport::actor::METHOD_NOT_AVAILABLE
-    {
-        return Unopened::Refused(
-            Asked::SessionOpen,
-            CommandError::stated(
-                refusal.code,
-                format!(
-                    "{} If the host is of an earlier build than this application, update it.",
-                    refusal.message
-                ),
-            ),
-        );
-    }
-    Unopened::of_read(Asked::SessionOpen, kr_client::ClientError::Host(refusal))
+/// Whether `error` is the host's refusal of a method that it does not offer this caller: the host
+/// gives that refusal, and no other, in these words ([`kr_transport::actor::METHOD_NOT_AVAILABLE`]),
+/// which are a fixed constant of the protocol and its datum here. The refusal has more than one
+/// cause, so it proves a host of an earlier release only where the host's release is known to be
+/// earlier.
+fn refused_as_a_missing_method(error: &kr_client::ClientError) -> bool {
+    matches!(
+        error,
+        kr_client::ClientError::Host(refusal)
+            if refusal.code == kr_protocol::error::ErrorCode::PermissionDenied
+                && refusal.message == kr_transport::actor::METHOD_NOT_AVAILABLE
+    )
 }
 
 /// Opens a paired connection for the host alone, and returns the rights the host decided the open
 /// with.
 ///
-/// A host of level 0.71 or earlier does not list the method and refuses it as any unlisted method
-/// is refused, so that refusal says to update the host.
-async fn open_for_the_host(session: &Session) -> std::result::Result<Vec<ActionRight>, Unopened> {
+/// A refusal is the host's own, said in its words alone: no advice is read from the words of a
+/// refusal, which several causes share.
+///
+/// How the host's release fits this application's (`fit`) is said of two failures only: an answer
+/// that this application cannot read for its shape, and a refusal of the method itself from a host
+/// of an earlier release.
+async fn open_for_the_host(
+    session: &Session,
+    fit: Fit,
+) -> std::result::Result<Vec<ActionRight>, Unopened> {
     use kr_protocol::scalars::Nullable;
     use kr_protocol::session::{SessionOpenParams, SessionOpenResult};
 
-    let opened = tokio::time::timeout(
+    let answer = tokio::time::timeout(
         CONNECT_WITHIN,
-        session.read::<_, SessionOpenResult>(
+        session.read_value(
             kr_protocol::method::Method::SessionOpen,
             &SessionOpenParams {
                 session_id: Nullable::null(),
@@ -357,11 +379,11 @@ async fn open_for_the_host(session: &Session) -> std::result::Result<Vec<ActionR
     .await
     .map_err(|_| Unopened::unreached(NotReached::ConnectionNotOpenedInTime))?
     .map_err(|error| {
-        Unopened::of_connection(session, &error).unwrap_or_else(|| match error {
-            kr_client::ClientError::Host(refusal) => opening_refused(refusal),
-            other => Unopened::of_read(Asked::SessionOpen, other),
-        })
+        Unopened::of_connection(session, &error).unwrap_or_else(|| Unopened::of_opening(fit, error))
     })?;
+    let opened: SessionOpenResult = answer
+        .to_typed()
+        .map_err(|error| Unopened::of_unreadable_answer(fit, error))?;
     match opened {
         SessionOpenResult::InForce { actions, .. } => Ok(actions.iter().copied().collect()),
         SessionOpenResult::Ended { .. } => Err(Unopened::Refused(
@@ -409,23 +431,29 @@ impl Asked {
 /// request that needs a connection, so it is not kept: only [`Unopened::of_refused_connection`]
 /// makes these words, and no one reads a code from them.
 #[derive(Debug)]
-pub struct HostWords(String);
+pub struct HostWords {
+    words: String,
+}
 
 impl HostWords {
     fn of(refusal: kr_protocol::error::ProtocolError) -> Self {
-        Self(refusal.message)
+        Self {
+            words: refusal.message,
+        }
     }
 
     /// The words of a host's refusal, for a case that needs a cause that was not made by a dial.
     #[cfg(test)]
     pub(crate) fn said(words: impl Into<String>) -> Self {
-        Self(words.into())
+        Self {
+            words: words.into(),
+        }
     }
 }
 
 impl std::fmt::Display for HostWords {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.words)
     }
 }
 
@@ -529,6 +557,14 @@ pub enum Unopened {
     /// The host could not be reached, did not answer in time, or failed in a way that is no
     /// refusal of the host's.
     Unreached(CommandError),
+    /// The host answered, and this application could not read the answer: a member or a value that
+    /// this application's types do not know, or any other failure to read what arrived. The host is
+    /// unread and not lost: no time or other connection mends it, and it is no refusal of the
+    /// host's. It carries how the releases fit only where the difference of releases explains the
+    /// failure (an answer unread for its shape, from a host that said it is of another level);
+    /// unknown and the same level give no advice. It is made in `Unopened::of_unreadable_answer` and
+    /// nowhere else.
+    Unread(CommandError),
 }
 
 impl Unopened {
@@ -561,6 +597,63 @@ impl Unopened {
         match held {
             HeldAs::Refused => Self::Refused(Asked::Connection, failure),
             HeldAs::Waited => Self::Unreached(failure),
+        }
+    }
+
+    /// What a failed read of an answer that the host gave in the open says, once the host has said
+    /// which release it is (`fit`): the host answered and this application could not read the
+    /// answer, so it is [`Self::Unread`] whatever the failure was, and never a host that was not
+    /// reached. How the releases fit rides with it only where the release is why: an answer that
+    /// cannot be read for its shape from a host of another level ([`crate::fit::unread`]). The
+    /// class of the decode failure is read from the decoder's own error, never from words.
+    #[must_use]
+    pub(crate) fn of_unreadable_answer(fit: Fit, error: kr_cbor::CborError) -> Self {
+        Self::Unread(crate::fit::unread(fit, error))
+    }
+
+    /// What a failed read of the opening of the connection says, when it is no refusal of the
+    /// connection itself ([`Self::of_connection`]): what [`Self::of_read`] says, and, where the
+    /// host is of an earlier release (`fit`) and refuses the opening as a method that it does not
+    /// offer ([`refused_as_a_missing_method`]), the fit too. No other refusal and no other failure
+    /// carries it.
+    #[must_use]
+    pub(crate) fn of_opening(fit: Fit, error: kr_client::ClientError) -> Self {
+        let method_missing = fit == Fit::Older && refused_as_a_missing_method(&error);
+        match Self::of_read(Asked::SessionOpen, error) {
+            Self::Refused(asked, refusal) if method_missing => {
+                Self::Refused(asked, refusal.with_version_fit(fit))
+            }
+            other => other,
+        }
+    }
+
+    /// How the host's release compared with this application's, when the data proves that the
+    /// difference explains this failure: an answer that this application could not read for its
+    /// shape ([`Self::Unread`]), or the host's refusal of the opening as a method that a host of an
+    /// earlier release does not have. Every other failure says unknown, because a difference of
+    /// releases does not explain it: a time-out, a lost transport, a refusal of the connection
+    /// at its admission (the host's bound, the host's words, this application's own budget), a stop
+    /// of the lease, an answer that the host ended, and any other refusal.
+    #[must_use]
+    pub fn fit(&self) -> Fit {
+        match self {
+            Self::Refused(_, error) | Self::Unreached(error) | Self::Unread(error) => {
+                error.version_fit
+            }
+            Self::NotAdmitted(_) | Self::HostFull | Self::BudgetFull => Fit::Unknown,
+        }
+    }
+
+    /// This failure, as one that carries `fit`, for a case that needs a failure that says how the
+    /// releases fit without the open that makes one. A failure that no difference of releases
+    /// explains carries none, so the refusals at admission are left as they are.
+    #[cfg(test)]
+    pub(crate) fn with_fit(self, fit: Fit) -> Self {
+        match self {
+            Self::Refused(asked, error) => Self::Refused(asked, error.with_version_fit(fit)),
+            Self::Unreached(error) => Self::Unreached(error.with_version_fit(fit)),
+            Self::Unread(error) => Self::Unread(error.with_version_fit(fit)),
+            kept @ (Self::NotAdmitted(_) | Self::HostFull | Self::BudgetFull) => kept,
         }
     }
 
@@ -676,6 +769,8 @@ impl Unopened {
         match self {
             Self::Unreached(_) | Self::NotAdmitted(_) | Self::HostFull | Self::BudgetFull => true,
             Self::Refused(_, refusal) => crate::standing::transient(refusal.code),
+            // A host of a later level answers the same again: nothing but an update mends it.
+            Self::Unread(_) => false,
         }
     }
 
@@ -691,8 +786,8 @@ impl Unopened {
     #[must_use]
     pub fn into_error(self) -> CommandError {
         match self {
-            Self::Refused(_, error) | Self::Unreached(error) => error,
-            Self::NotAdmitted(words) => CommandError::unavailable(words.0),
+            Self::Refused(_, error) | Self::Unreached(error) | Self::Unread(error) => error,
+            Self::NotAdmitted(words) => CommandError::unavailable(words.words),
             Self::HostFull => crate::places::host_full_error(),
             Self::BudgetFull => crate::places::full_error(),
         }
@@ -758,6 +853,14 @@ pub struct ConnectionState {
     /// information and the open of the connection); that is no promise that the try ends within
     /// 60 seconds by the wall clock.
     pub still_reaching: Option<Reaching>,
+    /// How the release of the host that this state describes compares with this application's,
+    /// while no connection is held and only where the last try failed in a way that the difference
+    /// explains ([`Unopened::fit`]). A connection that is held says none: a difference of releases
+    /// alone says nothing. It belongs to that host and that try alone: another choice, a forget
+    /// and a try that follows start from unknown. It is left out when it is the same or unknown,
+    /// because then it says nothing.
+    #[serde(skip_serializing_if = "Fit::says_nothing")]
+    pub version_fit: Fit,
 }
 
 /// Which kind of host a try that is still running is for.
@@ -783,6 +886,7 @@ impl ConnectionState {
             organisation: false,
             replaced: 0,
             still_reaching: None,
+            version_fit: Fit::Unknown,
         }
     }
 
@@ -798,6 +902,7 @@ impl ConnectionState {
             organisation: false,
             replaced: 0,
             still_reaching: None,
+            version_fit: Fit::Unknown,
         }
     }
 
@@ -818,6 +923,7 @@ impl ConnectionState {
             organisation,
             replaced: 0,
             still_reaching: None,
+            version_fit: Fit::Unknown,
         }
     }
 
@@ -1054,8 +1160,11 @@ pub(crate) fn failed_try(
 ) -> Wrote {
     let outcome = Outcome::of(&unopened);
     let cause = Cause::of(&unopened);
+    let fit = unopened.fit();
     let reason = unopened.into_error().message;
-    owner.failed(choice, last, outcome, cause, &reason).value
+    owner
+        .failed(choice, last, outcome, cause, fit, &reason)
+        .value
 }
 
 /// Runs `attempt` for `choice`, and tells the owner when it has run past [`SLOW_TRY`] without an
@@ -1512,20 +1621,21 @@ mod tests {
         ));
     }
 
-    /// A host that opens a paired connection with a refusal of its own says that reason alone. Only
-    /// the refusal a host of level 0.71 or earlier gives (it does not list the method, and refuses
-    /// it as it refuses any unlisted method) is told to be updated; the refusals the host's
-    /// authority feed produces, which are `PERMISSION_DENIED` too, are not.
+    /// A host that refuses the opening of a paired connection is read in the words it gave and
+    /// no others, through the function that the open calls, for each way the releases fit: the
+    /// refusal of an unlisted method carries no advice that was read from its words.
     #[test]
-    fn only_the_refusal_of_an_unlisted_method_tells_the_person_to_update_the_host() {
-        use kr_controller::grants::Refusal;
+    fn a_refusal_of_the_opening_says_the_hosts_words_alone() {
         use kr_protocol::error::{ErrorCode, ProtocolError};
 
-        let hint = "If the host is of an earlier build than this application, update it.";
-        let said = |refusal: ProtocolError| match opening_refused(refusal) {
+        let said = |fit: Fit, refusal: ProtocolError| match Unopened::of_opening(
+            fit,
+            kr_client::ClientError::Host(refusal),
+        ) {
             Unopened::Refused(Asked::SessionOpen, error) => error.message,
             Unopened::Refused(asked, _) => panic!("the opening was refused, not {asked:?}"),
             Unopened::Unreached(_)
+            | Unopened::Unread(_)
             | Unopened::NotAdmitted(_)
             | Unopened::HostFull
             | Unopened::BudgetFull => {
@@ -1533,24 +1643,228 @@ mod tests {
             }
         };
 
-        let earlier_host = ProtocolError::new(
-            ErrorCode::PermissionDenied,
-            kr_transport::actor::METHOD_NOT_AVAILABLE,
-        );
-        let told = said(earlier_host);
-        assert!(told.contains(hint), "{told}");
-        assert!(told.starts_with(kr_transport::actor::METHOD_NOT_AVAILABLE));
-
-        for refusal in [Refusal::BehindItsFeed, Refusal::WithdrawalUnverified] {
-            let error = refusal.to_protocol_error();
-            assert_eq!(error.code, ErrorCode::PermissionDenied);
-            let words = error.message.clone();
-            let told = said(error);
-            assert!(told.ends_with(&words), "the host's own words: {told}");
-            assert!(!told.contains(hint));
+        for fit in [Fit::Older, Fit::Newer, Fit::Same, Fit::Unknown] {
+            let unlisted = ProtocolError::new(
+                ErrorCode::PermissionDenied,
+                kr_transport::actor::METHOD_NOT_AVAILABLE,
+            );
+            let told = said(fit, unlisted);
+            assert!(
+                told.ends_with(kr_transport::actor::METHOD_NOT_AVAILABLE),
+                "{fit:?}: {told}"
+            );
+            assert!(!told.to_lowercase().contains("update"), "{fit:?}: {told}");
         }
-        let other = ProtocolError::new(ErrorCode::InvalidArgument, "the grant is malformed");
-        assert!(said(other).ends_with("the grant is malformed"));
+    }
+
+    /// An answer that this application cannot read is the host's answer and never a loss, whatever
+    /// the fit says and whatever the failure is: a shape that its types do not know (a member, a
+    /// variant, a text that an enumeration does not have, an extension), the bytes' own rules, a
+    /// value of the wrong kind. The failure carries how the releases fit only for a shape that it
+    /// does not know, from a host of another level; the same level and an unknown one give no
+    /// advice, and neither does any failure that is not of the shape's class. The host answered, so
+    /// it is answered and not read, for the host in use as for another host: neither lost nor in
+    /// contact.
+    #[test]
+    fn an_answer_that_cannot_be_read_is_answered_not_read_and_says_the_fit_only_where_it_explains()
+    {
+        use crate::contact::{Cause, Outcome};
+        use kr_cbor::CborError;
+
+        let shapes = || {
+            [
+                CborError::UnknownField {
+                    at: "an object".to_owned(),
+                    field: "a_member_of_a_later_release".to_owned(),
+                },
+                CborError::UnknownVariant {
+                    at: "an object".to_owned(),
+                    tag: "kind".to_owned(),
+                    variant: "a_variant_of_a_later_release".to_owned(),
+                },
+                CborError::UnnegotiatedExtension {
+                    at: "an object".to_owned(),
+                    extension: "an_extension_of_a_later_release".to_owned(),
+                },
+                CborError::UnknownValue,
+            ]
+        };
+        let not_shapes = || {
+            [
+                CborError::EmptyInput,
+                CborError::NonCanonical,
+                CborError::Deserialize {
+                    message: "a value of the wrong kind".to_owned(),
+                },
+            ]
+        };
+
+        for fit in [Fit::Older, Fit::Newer, Fit::Same, Fit::Unknown] {
+            for (failure, of_a_shape) in shapes()
+                .into_iter()
+                .map(|failure| (failure, true))
+                .chain(not_shapes().into_iter().map(|failure| (failure, false)))
+            {
+                let unread = Unopened::of_unreadable_answer(fit, failure.clone());
+                assert!(
+                    matches!(unread, Unopened::Unread(_)),
+                    "{fit:?}: {failure:?}: {unread:?}"
+                );
+                assert_eq!(Cause::of(&unread), Cause::Answered);
+                assert!(!unread.for_now(), "waiting does not mend it");
+                let explained = if of_a_shape && fit.differs() {
+                    fit
+                } else {
+                    Fit::Unknown
+                };
+                assert_eq!(
+                    Outcome::of(&unread),
+                    Outcome::Unread {
+                        version_fit: explained
+                    },
+                    "answered, not read, whichever the host in use or another: {fit:?}: {failure:?}"
+                );
+                assert_eq!(unread.fit(), explained, "{fit:?}: {failure:?}");
+                assert_eq!(
+                    unread.into_error().version_fit,
+                    explained,
+                    "{fit:?}: {failure:?}"
+                );
+            }
+        }
+    }
+
+    /// The refusal of the opening carries how the releases fit only where it is the refusal of a
+    /// method, in the words that the host gives for a method it does not offer, and the host is
+    /// known to be of an earlier release. A host of a later release, or of no known one, refuses
+    /// the same, and says nothing of the releases. No other refusal does, and no other end of the
+    /// opening does: a refusal for the host's own reason, a refusal that the code makes another
+    /// cause, a connection that ended.
+    #[test]
+    fn the_opening_carries_the_fit_only_for_a_method_that_an_earlier_host_lacks() {
+        use kr_protocol::error::{ErrorCode, ProtocolError};
+
+        let refused =
+            |code, words: &str| kr_client::ClientError::Host(ProtocolError::new(code, words));
+        let missing = || {
+            refused(
+                ErrorCode::PermissionDenied,
+                kr_transport::actor::METHOD_NOT_AVAILABLE,
+            )
+        };
+
+        let older = Unopened::of_opening(Fit::Older, missing());
+        assert!(
+            matches!(older, Unopened::Refused(Asked::SessionOpen, _)),
+            "{older:?}"
+        );
+        assert_eq!(older.fit(), Fit::Older);
+        assert_eq!(older.into_error().version_fit, Fit::Older);
+
+        for fit in [Fit::Newer, Fit::Same, Fit::Unknown] {
+            let other = Unopened::of_opening(fit, missing());
+            assert!(
+                matches!(other, Unopened::Refused(Asked::SessionOpen, _)),
+                "{fit:?}: {other:?}"
+            );
+            assert_eq!(other.fit(), Fit::Unknown, "{fit:?}");
+        }
+        for fit in [Fit::Older, Fit::Newer] {
+            let others = [
+                // The host's own reason: a grant that ended is not mended by an update.
+                refused(ErrorCode::PermissionDenied, "this grant has ended"),
+                refused(
+                    ErrorCode::ResourceUnavailable,
+                    kr_transport::actor::METHOD_NOT_AVAILABLE,
+                ),
+                refused(ErrorCode::InvalidArgument, "the request is not valid"),
+                kr_client::ClientError::ConnectionEnded,
+            ];
+            for error in others {
+                let other = Unopened::of_opening(fit, error);
+                assert_eq!(other.fit(), Fit::Unknown, "{fit:?}: {other:?}");
+            }
+        }
+    }
+
+    /// A refusal of the connection at its admission, a stop of the lease, this application's own
+    /// budget and a host that was not reached say nothing of how the releases fit, whatever the
+    /// releases are: an update does not mend them.
+    #[test]
+    fn an_end_that_a_difference_of_releases_does_not_explain_carries_no_fit() {
+        use kr_protocol::error::{ErrorCode, ProtocolError};
+
+        let refusal = |code| ProtocolError::new(code, "the host's words");
+        let ends = [
+            Unopened::of_refused_connection(refusal(ErrorCode::ResourceUnavailable)),
+            Unopened::of_refused_connection(refusal(ErrorCode::PermissionDenied)),
+            Unopened::of_stop(
+                refusal(ErrorCode::PermissionDenied),
+                kr_client::retry::UserAction::Nothing,
+                HeldAs::Refused,
+            ),
+            Unopened::of_stop(
+                refusal(ErrorCode::PermissionDenied),
+                kr_client::retry::UserAction::Nothing,
+                HeldAs::Waited,
+            ),
+            Unopened::of_read(Asked::HostInfo, kr_client::ClientError::ConnectionEnded),
+            Unopened::of_read(
+                Asked::HostInfo,
+                kr_client::ClientError::Host(refusal(ErrorCode::PermissionDenied)),
+            ),
+            Unopened::unreached(NotReached::NoAnswerInTime),
+            Unopened::BudgetFull,
+        ];
+        for end in ends {
+            let said = format!("{end:?}");
+            assert_eq!(end.fit(), Fit::Unknown, "{said}");
+            assert_eq!(end.into_error().version_fit, Fit::Unknown, "{said}");
+        }
+
+        // The same ends of the opening, once the host has said that its release differs: what was
+        // learned is not attached to a failure that the difference does not explain.
+        for fit in [Fit::Older, Fit::Newer] {
+            for error in [
+                kr_client::ClientError::ConnectionEnded,
+                kr_client::ClientError::Host(refusal(ErrorCode::PermissionDenied)),
+                kr_client::ClientError::Host(refusal(ErrorCode::ResourceUnavailable)),
+                kr_client::ClientError::Host(refusal(ErrorCode::InvalidArgument)),
+            ] {
+                let end = Unopened::of_opening(fit, error);
+                let said = format!("{fit:?}: {end:?}");
+                assert_eq!(end.fit(), Fit::Unknown, "{said}");
+                assert_eq!(end.into_error().version_fit, Fit::Unknown, "{said}");
+            }
+        }
+    }
+
+    /// The fit is on the state of a live connection and left out of what the interface is told
+    /// when it says nothing.
+    #[test]
+    fn the_state_says_the_fit_only_when_it_differs() {
+        let environment: EnvironmentId = "3f1a2c40-11aa-4b2c-9d3e-000000000001"
+            .parse()
+            .expect("an environment identity");
+        let says = |state: ConnectionState| {
+            serde_json::to_value(state).expect("encodes")["version_fit"].clone()
+        };
+        let state = ConnectionState::paired(environment, Vec::new(), false);
+        assert_eq!(says(state.clone()), serde_json::Value::Null);
+        for (fit, said) in [(Fit::Older, "older"), (Fit::Newer, "newer")] {
+            let told = ConnectionState {
+                version_fit: fit,
+                ..state.clone()
+            };
+            assert_eq!(says(told), serde_json::json!(said));
+        }
+        for fit in [Fit::Same, Fit::Unknown] {
+            let told = ConnectionState {
+                version_fit: fit,
+                ..state.clone()
+            };
+            assert_eq!(says(told), serde_json::Value::Null);
+        }
     }
 
     /// A connection says whether its host is one this device is paired with, because an

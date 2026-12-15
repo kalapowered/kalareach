@@ -15,6 +15,7 @@ use crate::decode::decode;
 use crate::encode::{encode, encode_within};
 use crate::error::{CborError, Result};
 use crate::limits::Limits;
+use crate::shape::Checked;
 use crate::value::{CanonicalMap, CanonicalValue, Integer};
 
 /// Converts a `ciborium` value into a validated canonical value.
@@ -136,6 +137,54 @@ where
     encode_within(&value, limits.max_message_len)
 }
 
+/// How serde's own refusal of a text that a closed enumeration does not have begins, as
+/// `serde::de::Error::unknown_variant` words it (serde 1.0.229: "unknown variant `{value}`,
+/// expected {names}", or "..., there are no variants").
+const UNKNOWN_VARIANT: &str = "unknown variant `";
+
+/// The failure of a typed read that the CBOR library reported, as the bridge's error.
+///
+/// The library reads a value through its own deserializer, whose error is a custom text, so the
+/// bridge's own `unknown_variant` constructor is never called, and a refusal of an unknown text
+/// value of a closed enumeration reaches this function as serde's words. That one refusal is
+/// [`CborError::UnknownValue`]: its message stands at the START of the text serde composes, so a
+/// text that a message holds inside another refusal (`invalid type: string "unknown variant ..."`)
+/// is not taken for it. The class keeps nothing of the message. Every other refusal is
+/// [`CborError::Deserialize`] with its message, as before.
+///
+/// The words alone do not prove that a text was the cause: serde words a one-entry map, a byte
+/// string and an array of a union's content the same way. So the class is given only to a read that
+/// follows the schema check and whose check found every place of the value to have the kind that
+/// its shape gives (`every_place_fits`). It is the classifier's law that nothing else of the value
+/// can be what serde refused. Where no check stands behind the read, the class is never given.
+///
+/// Two named limits: a union that compiles to another shape than the tagged one (a union of one
+/// variant, whose tag is a scalar's place, where a byte string fits), and a place that compiles to
+/// `any`, which the walk does not look inside. For either the check cannot tell that a place does
+/// not fit, so the class can be given for a value that holds no unknown text.
+fn typed_failure(error: &ciborium::value::Error, every_place_fits: bool) -> CborError {
+    let ciborium::value::Error::Custom(message) = error;
+    if every_place_fits && message.starts_with(UNKNOWN_VARIANT) {
+        CborError::UnknownValue
+    } else {
+        CborError::Deserialize {
+            message: error.to_string(),
+        }
+    }
+}
+
+/// Reads a canonical value as a `T`, and tells `typed_failure` whether the class may be given.
+fn read_typed<T>(value: &CanonicalValue, every_place_fits: bool) -> Result<T>
+where
+    T: DeserializeOwned + Serialize,
+{
+    let typed: T = to_ciborium(value)
+        .deserialized()
+        .map_err(|error| typed_failure(&error, every_place_fits))?;
+    check_representation(value, to_canonical_value(&typed))?;
+    Ok(typed)
+}
+
 /// Deserialises a validated canonical value.
 ///
 /// The value is canonical, but that is not enough on its own: serde accepts more than one
@@ -148,6 +197,10 @@ where
 /// one representation of each type reachable, which is what lets a later stage re-encode a decoded
 /// object and still get the bytes the signature was taken over.
 ///
+/// There is no schema check behind this read, so it never gives [`CborError::UnknownValue`]: with
+/// no shape it cannot prove that a text was what the target refused. [`from_checked`] reads a value
+/// that passed the check.
+///
 /// # Errors
 ///
 /// Returns [`CborError::Deserialize`] when the value does not match the target schema, or
@@ -156,17 +209,24 @@ pub fn from_canonical_value<T>(value: &CanonicalValue) -> Result<T>
 where
     T: DeserializeOwned + Serialize,
 {
-    let typed: T = to_ciborium(value)
-        .deserialized()
-        .map_err(deserialize_error)?;
-    check_representation(value, to_canonical_value(&typed))?;
-    Ok(typed)
+    read_typed(value, false)
 }
 
-fn deserialize_error(error: ciborium::value::Error) -> CborError {
-    CborError::Deserialize {
-        message: error.to_string(),
-    }
+/// Deserialises the value that the schema check passed, as [`from_canonical_value`] does, and
+/// gives the failure its class where the check can vouch for it.
+///
+/// # Errors
+///
+/// Returns [`CborError::Deserialize`] when the value does not match the target schema,
+/// [`CborError::UnknownValue`] when a text is no member of a closed enumeration that the target
+/// holds and the check found every place of the value to have the kind that its shape gives
+/// ([`Checked::every_place_fits()`]), or [`CborError::NonCanonical`] when the typed value does not
+/// serialise back to the value it came from.
+pub fn from_checked<T>(checked: &Checked<'_>) -> Result<T>
+where
+    T: DeserializeOwned + Serialize,
+{
+    read_typed(&checked.value, checked.every_place_fits())
 }
 
 fn check_representation(original: &CanonicalValue, encoded: Result<CanonicalValue>) -> Result<()> {
@@ -176,7 +236,8 @@ fn check_representation(original: &CanonicalValue, encoded: Result<CanonicalValu
     Ok(())
 }
 
-/// Strictly decodes canonical bytes and deserialises them.
+/// Strictly decodes canonical bytes and deserialises them. As [`from_canonical_value`] does, it
+/// never gives [`CborError::UnknownValue`].
 ///
 /// # Errors
 ///

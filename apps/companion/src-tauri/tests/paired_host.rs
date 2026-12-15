@@ -27,7 +27,8 @@ use net_support::{Host, proposal};
 use serde_json::json;
 use support::{
     Companion, LinkControl, NoOwner, Phone, StubIntake, WATCHDOG, contact_of, hosts_of, inbox_read,
-    next_read_hold, pair, phone_paired_with, reference_for, unpaired_phone_controlled,
+    next_read_hold, pair, phone_paired_with, reference_for, release_of_another_level,
+    through_rounds, unpaired_phone_controlled, with_member,
 };
 use tauri::Manager as _;
 
@@ -56,6 +57,11 @@ fn the_host(companion: &Companion) -> String {
 /// The parameters of a list of every session, as the page sends them.
 fn every_session() -> serde_json::Value {
     json!({ "params": { "environment_id": null, "include_closed": false } })
+}
+
+/// The parameters of a list that includes the sessions that have closed.
+fn every_session_closed_too() -> serde_json::Value {
+    json!({ "params": { "environment_id": null, "include_closed": true } })
 }
 
 /// Waits until `connection_state` says `connected`, and returns it.
@@ -789,6 +795,104 @@ async fn a_visit_says_which_request_the_host_refused() {
     control.refuse(None);
     let read = visit("read again");
     assert_eq!(read["state"], "in_contact", "{read}");
+
+    first.stop().await;
+    second.stop().await;
+}
+
+/// KR-REQ-13.01: a host that answers a visit with something this build cannot read has answered, and
+/// is listed as answered and not read: neither lost nor read, whichever of the visit's own reads it
+/// was (a page of the inbox or the list of the host's sessions) and over a connection kept from an
+/// earlier visit or a fresh one. How the releases fit rides with it only where the difference
+/// explains it: a host of a later release whose answer holds something this build does not know. An
+/// answer of the wrong kind says nothing of the releases, whatever the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_visit_whose_answer_cannot_be_read_lists_the_host_as_answered_and_not_read() {
+    use kr_cbor::CanonicalValue;
+
+    let owner = DeviceKeys::generate().expect("keys");
+    let first = Host::start(&owner).await;
+    let second = Host::start(&owner).await;
+    let control = LinkControl::new();
+    let phone = unpaired_phone_controlled(&first, &control);
+    pair(&phone, &first, &owner, &[ActionRight::SessionView]).await;
+    let companion = &phone.companion;
+    connection(companion, true).await;
+    pair(&phone, &second, &owner, &[ActionRight::SessionView]).await;
+    connection(companion, true).await;
+    let other = reference_for(companion, &second);
+
+    let visit = |what: &str| {
+        let reply = companion.call("inbox_hosts", json!({})).expect("a visit");
+        assert_eq!(hosts_of(&reply).len(), 1, "{what}: {reply}");
+        (contact_of(companion, &other), reply)
+    };
+    // A host that says it is of a later release from its first answer on: the visit that opens a
+    // connection learns it.
+    let a_later_host = || {
+        let later = kr_cbor::to_canonical_value(&release_of_another_level(true))
+            .expect("a version encodes");
+        control.change_the_answer_to(Method::HostInfo, move |answer| {
+            with_member(answer, "package_version", later.clone())
+        });
+    };
+    let something_unknown = |answer: &CanonicalValue| {
+        with_member(
+            answer,
+            "a_member_of_a_later_release",
+            CanonicalValue::text("unknown"),
+        )
+    };
+
+    // The host answers: its inbox is read, and the connection of the visit is kept.
+    let (contact, read) = visit("read");
+    assert_eq!(contact["state"], "in_contact", "{contact}");
+    assert!(hosts_of(&read)[0]["result"].is_object(), "{read}");
+
+    // The kept connection reads a page, and the answer is no result of the method.
+    control.garble_the_answer_to(Some(Method::AttentionRead));
+    let (contact, unread) = visit("a page over the kept connection");
+    assert_eq!(contact["state"], "unread", "{contact}");
+    assert!(contact.get("version_fit").is_none(), "{contact}");
+    assert!(hosts_of(&unread)[0]["result"].is_null(), "{unread}");
+
+    // A fresh connection reads the pages, and the list of sessions is no result of its method.
+    control.garble_the_answer_to(Some(Method::SessionList));
+    let (contact, unread) = visit("the list of sessions");
+    assert_eq!(contact["state"], "unread", "{contact}");
+    assert!(contact.get("version_fit").is_none(), "{contact}");
+    assert!(hosts_of(&unread)[0]["result"].is_null(), "{unread}");
+
+    // A host of a later release answers a page, and then its list, with a member that this build
+    // does not know: the fit rides with the unread host.
+    control.garble_the_answer_to(None);
+    a_later_host();
+    control.change_the_answer_to(Method::AttentionRead, something_unknown);
+    let (contact, _) = visit("a page with a member of a later release");
+    assert_eq!(contact["state"], "unread", "{contact}");
+    assert_eq!(contact["version_fit"], "newer", "{contact}");
+    control.stop_changing_the_answers();
+    a_later_host();
+    control.change_the_answer_to(Method::SessionList, something_unknown);
+    let (contact, _) = visit("a list with a member of a later release");
+    assert_eq!(contact["state"], "unread", "{contact}");
+    assert_eq!(contact["version_fit"], "newer", "{contact}");
+
+    // The same host answers with a result of the wrong kind: nothing of that is explained by the
+    // releases, so the fit does not ride with it.
+    control.stop_changing_the_answers();
+    a_later_host();
+    control.garble_the_answer_to(Some(Method::AttentionRead));
+    let (contact, _) = visit("a page of the wrong kind from a later host");
+    assert_eq!(contact["state"], "unread", "{contact}");
+    assert!(contact.get("version_fit").is_none(), "{contact}");
+
+    // The host answers what it can be read in: it is read again.
+    control.garble_the_answer_to(None);
+    control.stop_changing_the_answers();
+    let (contact, read) = visit("read again");
+    assert_eq!(contact["state"], "in_contact", "{contact}");
+    assert!(hosts_of(&read)[0]["result"].is_object(), "{read}");
 
     first.stop().await;
     second.stop().await;
@@ -2541,6 +2645,351 @@ async fn a_valid_read_clears_it_and_is_told() {
     host.stop().await;
 }
 
+/// KR-REQ-13.01: a read of the host in use whose answer arrived and could not be read says unread:
+/// neither in contact nor lost. How the releases fit is said only where the difference explains the
+/// failure, so an answer of the wrong kind carries none, and a page with a member that a later
+/// release added carries the fit. A read that is then read puts in contact back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_of_the_host_in_use_that_cannot_be_read_says_unread_until_one_is_read() {
+    let (host, phone, control) = a_paired_host_and_its_control().await;
+    let companion = &phone.companion;
+    assert_eq!(last_told(companion)["contact"]["state"], "in_contact");
+
+    // The answer is no result of the method: nothing of the releases explains it.
+    control.garble_the_answer_to(Some(Method::AttentionRead));
+    let failure = companion
+        .call("attention_read", inbox_read())
+        .expect_err("the answer cannot be read");
+    assert!(failure.get("version_fit").is_none(), "{failure}");
+    assert_eq!(
+        failure["user_action"], "nothing",
+        "no fit, so no advice to update: {failure}"
+    );
+    companion.told_everything().await;
+    let unread = last_told(companion);
+    assert_eq!(unread["contact"]["state"], "unread", "{unread}");
+    assert!(unread["contact"].get("version_fit").is_none(), "{unread}");
+
+    // A read that is read puts in contact back.
+    control.garble_the_answer_to(None);
+    companion
+        .call("attention_read", inbox_read())
+        .expect("the host answers its inbox");
+    companion.told_everything().await;
+    assert_eq!(
+        last_told(companion)["contact"]["state"],
+        "in_contact",
+        "an answer that was read says in contact"
+    );
+
+    // The host says it is of a later release, from a connection that learns it, and answers a page
+    // with a member that this build does not know: the release is why it cannot be read.
+    let later =
+        kr_cbor::to_canonical_value(&release_of_another_level(true)).expect("a version encodes");
+    let asked = control.sent(Method::HostInfo);
+    control.change_the_answer_to(Method::HostInfo, move |answer| {
+        with_member(answer, "package_version", later.clone())
+    });
+    control.end_live_connections();
+    // The state of a connection that is held says no fit: a difference of releases alone says
+    // nothing. So the wait is for the connection itself: the host is asked who it is again, which
+    // only a try that follows the end of the old connection does, and then a connection is held.
+    // The count is read before the state, so that a connection held when the count has grown is
+    // the new one. The fit that this connection learned shows in the failure of the read below.
+    tokio::time::timeout(through_rounds(2), async {
+        loop {
+            let asked_again = control.sent(Method::HostInfo) > asked;
+            let state = companion
+                .call("connection_state", json!({}))
+                .expect("the connection's state");
+            if asked_again && state["connected"] == true {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the phone connects again to the host that says it is of a later release");
+    control.change_the_answer_to(Method::AttentionRead, |answer| {
+        with_member(
+            answer,
+            "a_member_of_a_later_release",
+            kr_cbor::CanonicalValue::text("unknown"),
+        )
+    });
+    let failure = companion
+        .call("attention_read", inbox_read())
+        .expect_err("the answer cannot be read");
+    assert_eq!(failure["version_fit"], "newer", "{failure}");
+    assert_eq!(
+        failure["user_action"], "update",
+        "the advice to update rides with the fit: {failure}"
+    );
+    companion.told_everything().await;
+    let unread = last_told(companion);
+    assert_eq!(unread["contact"]["state"], "unread", "{unread}");
+    assert_eq!(unread["contact"]["version_fit"], "newer", "{unread}");
+
+    control.stop_changing_the_answers();
+    companion
+        .call("attention_read", inbox_read())
+        .expect("the host answers its inbox");
+    companion.told_everything().await;
+    assert_eq!(last_told(companion)["contact"]["state"], "in_contact");
+    host.stop().await;
+}
+
+/// KR-REQ-13.01: the reads of the host's sessions that the page makes on its own, the list and the
+/// numbers, say what a read of the inbox says of an answer that arrived and could not be read:
+/// unread, neither in contact nor lost, with no fit where nothing of the releases explains it. A
+/// read of them that is read puts in contact back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_or_numbers_read_that_cannot_be_read_says_unread_until_one_is_read() {
+    let (host, phone, control) = a_paired_host_and_its_control().await;
+    let companion = &phone.companion;
+    assert_eq!(last_told(companion)["contact"]["state"], "in_contact");
+
+    for (command, body) in [
+        ("session_list", every_session()),
+        ("session_numbers", json!({})),
+    ] {
+        // The answer is no result of the method: nothing of the releases explains it.
+        control.garble_the_answer_to(Some(Method::SessionList));
+        let failure = companion
+            .call(command, body.clone())
+            .expect_err("the answer cannot be read");
+        assert!(failure.get("version_fit").is_none(), "{command}: {failure}");
+        assert_eq!(
+            failure["user_action"], "nothing",
+            "{command}: no fit, so no advice to update: {failure}"
+        );
+        companion.told_everything().await;
+        let unread = last_told(companion);
+        assert_eq!(unread["contact"]["state"], "unread", "{command}: {unread}");
+        assert!(
+            unread["contact"].get("version_fit").is_none(),
+            "{command}: {unread}"
+        );
+
+        // A read that is read puts in contact back.
+        control.garble_the_answer_to(None);
+        companion
+            .call(command, body)
+            .expect("the host lists its sessions");
+        companion.told_everything().await;
+        assert_eq!(
+            last_told(companion)["contact"]["state"],
+            "in_contact",
+            "{command}: an answer that was read says in contact"
+        );
+    }
+    host.stop().await;
+}
+
+/// KR-REQ-13.01: a host of a later release that changes only the shape of its list of sessions is
+/// unread for as long as that list cannot be read, whatever the inbox says in between: one read's
+/// good answer does not end another read's failure. The state keeps the fit through every turn, and
+/// says in contact only once the list is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_good_answer_of_the_inbox_does_not_end_the_unread_of_the_list() {
+    let (host, phone, control) = a_paired_host_and_its_control().await;
+    let companion = &phone.companion;
+    assert_eq!(last_told(companion)["contact"]["state"], "in_contact");
+
+    // The host says it is of a later release, to a connection that learns it. The wait is for the
+    // connection itself, as in the read case above: the host is asked who it is again, and then a
+    // connection is held.
+    let later =
+        kr_cbor::to_canonical_value(&release_of_another_level(true)).expect("a version encodes");
+    let asked = control.sent(Method::HostInfo);
+    control.change_the_answer_to(Method::HostInfo, move |answer| {
+        with_member(answer, "package_version", later.clone())
+    });
+    control.end_live_connections();
+    tokio::time::timeout(through_rounds(2), async {
+        loop {
+            let asked_again = control.sent(Method::HostInfo) > asked;
+            let state = companion
+                .call("connection_state", json!({}))
+                .expect("the connection's state");
+            if asked_again && state["connected"] == true {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the phone connects again to the host that says it is of a later release");
+
+    // Only the list changes its shape: the inbox answers as it did.
+    control.change_the_answer_to(Method::SessionList, |answer| {
+        with_member(
+            answer,
+            "a_member_of_a_later_release",
+            kr_cbor::CanonicalValue::text("unknown"),
+        )
+    });
+    for turn in 0..3 {
+        companion
+            .call("session_list", every_session())
+            .expect_err("the list cannot be read");
+        companion.told_everything().await;
+        let unread = last_told(companion);
+        assert_eq!(
+            unread["contact"]["state"], "unread",
+            "turn {turn}: {unread}"
+        );
+        assert_eq!(
+            unread["contact"]["version_fit"], "newer",
+            "turn {turn}: {unread}"
+        );
+
+        companion
+            .call("attention_read", inbox_read())
+            .expect("the host answers its inbox");
+        companion.told_everything().await;
+        let unread = last_told(companion);
+        assert_eq!(
+            unread["contact"]["state"], "unread",
+            "turn {turn}: the inbox that was read does not end the list's unread: {unread}"
+        );
+        assert_eq!(
+            unread["contact"]["version_fit"], "newer",
+            "turn {turn}: {unread}"
+        );
+    }
+
+    // The list is read: in contact.
+    control.stop_changing_the_answers();
+    companion
+        .call("session_list", every_session())
+        .expect("a list that is read");
+    companion.told_everything().await;
+    assert_eq!(
+        last_told(companion)["contact"]["state"],
+        "in_contact",
+        "every latest answer was read"
+    );
+    host.stop().await;
+}
+
+/// KR-REQ-13.01: the host's refusal of a read of its sessions is an answer that was read, so it ends
+/// that read's own unread and writes no refusal, and the command still fails with the host's words.
+/// An unread inbox beside it keeps the state unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refusal_of_the_list_or_the_numbers_ends_that_reads_own_unread() {
+    use kr_controller::grants::Refusal;
+
+    let (host, phone, control) = a_paired_host_and_its_control().await;
+    let companion = &phone.companion;
+    let lapsed = Refusal::BehindItsFeed.to_protocol_error();
+
+    for (command, body) in [
+        ("session_list", every_session()),
+        ("session_numbers", json!({})),
+    ] {
+        control.garble_the_answer_to(Some(Method::SessionList));
+        companion
+            .call(command, body.clone())
+            .expect_err("the answer cannot be read");
+        companion.told_everything().await;
+        assert_eq!(
+            last_told(companion)["contact"]["state"],
+            "unread",
+            "{command}"
+        );
+
+        control.garble_the_answer_to(None);
+        control.refuse_request(Some((Method::SessionList, lapsed.clone())));
+        let refusal = companion
+            .call(command, body.clone())
+            .expect_err("the host refuses the request");
+        control.refuse_request(None);
+        assert!(
+            refusal["message"]
+                .as_str()
+                .is_some_and(|said| said.ends_with(lapsed.message.as_str())),
+            "{command}: the host's own words: {refusal}"
+        );
+        companion.told_everything().await;
+        let told = last_told(companion);
+        assert_eq!(
+            told["contact"]["state"], "in_contact",
+            "{command}: the refusal that was read ends the unread of its own read: {told}"
+        );
+    }
+
+    // The inbox cannot be read either: its unread stands whatever the list's refusal says.
+    control.garble_the_answer_to(Some(Method::AttentionRead));
+    companion
+        .call("attention_read", inbox_read())
+        .expect_err("the inbox cannot be read");
+    control.garble_the_answer_to(Some(Method::SessionList));
+    companion
+        .call("session_list", every_session())
+        .expect_err("the answer cannot be read");
+    control.garble_the_answer_to(None);
+    control.refuse_request(Some((Method::SessionList, lapsed)));
+    companion
+        .call("session_list", every_session())
+        .expect_err("the host refuses the request");
+    control.refuse_request(None);
+    companion.told_everything().await;
+    let told = last_told(companion);
+    assert_eq!(
+        told["contact"]["state"], "unread",
+        "the inbox's own unread stands: {told}"
+    );
+    host.stop().await;
+}
+
+/// KR-REQ-13.01: a list that includes closed sessions says its failure at its own place and writes
+/// nothing of contact: the state stays as it was, and such a list that is read ends no flag. Only a
+/// list that leaves closed sessions out sets or ends the list's own unread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_list_that_includes_closed_sessions_writes_nothing_of_contact() {
+    let (host, phone, control) = a_paired_host_and_its_control().await;
+    let companion = &phone.companion;
+    assert_eq!(last_told(companion)["contact"]["state"], "in_contact");
+    let told_before = told_states(companion).len();
+
+    control.garble_the_answer_to(Some(Method::SessionList));
+    companion
+        .call("session_list", every_session_closed_too())
+        .expect_err("the answer cannot be read");
+    companion.told_everything().await;
+    assert_eq!(
+        told_states(companion).len(),
+        told_before,
+        "a list that includes closed sessions and cannot be read tells nothing"
+    );
+    assert_eq!(last_told(companion)["contact"]["state"], "in_contact");
+
+    companion
+        .call("session_list", every_session())
+        .expect_err("the answer cannot be read");
+    companion.told_everything().await;
+    assert_eq!(last_told(companion)["contact"]["state"], "unread");
+
+    control.garble_the_answer_to(None);
+    companion
+        .call("session_list", every_session_closed_too())
+        .expect("a list that is read");
+    companion.told_everything().await;
+    assert_eq!(
+        last_told(companion)["contact"]["state"],
+        "unread",
+        "a list that includes closed sessions and is read ends no flag"
+    );
+
+    companion
+        .call("session_list", every_session())
+        .expect("a list that is read");
+    companion.told_everything().await;
+    assert_eq!(last_told(companion)["contact"]["state"], "in_contact");
+    host.stop().await;
+}
+
 /// KR-REQ-13.01: a read that began before another and is answered after it does not clear what the
 /// later one found: it writes no contact, and is still answered with its data under the key it began
 /// under.
@@ -2919,10 +3368,10 @@ async fn a_read_whose_choice_moved_to_b_answers_b_not_a() {
     two.stop().await;
 }
 
-/// KR-REQ-13.01: the numbers of the sessions are read under the same key as the inbox, and what
-/// the host says of them writes nothing of contact: a refusal of them reads as no refusal of the host.
+/// KR-REQ-13.01: the numbers of the sessions are read under the same key as the inbox, and the
+/// host's refusal of them writes no refusal to the contact: it reads as no refusal of the host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn session_numbers_carries_the_key_takes_no_serial_and_writes_no_contact() {
+async fn session_numbers_carries_the_key_and_a_refusal_writes_no_refusal() {
     use kr_controller::grants::Refusal;
 
     let (host, phone, control) = a_paired_host_and_its_control().await;
@@ -2950,7 +3399,7 @@ async fn session_numbers_carries_the_key_takes_no_serial_and_writes_no_contact()
     assert_eq!(
         told_states(companion).len(),
         told_before,
-        "a refusal of the numbers tells nothing"
+        "a refusal of the numbers writes no refusal to the contact"
     );
     assert_eq!(last_told(companion)["contact"]["state"], "in_contact");
     host.stop().await;

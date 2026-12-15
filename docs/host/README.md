@@ -992,6 +992,12 @@ assistant (the signature of the file, on macOS). A host of an earlier release ha
 and neither has a host whose worker program has a path that is not valid Unicode, since that path
 cannot be written as text without naming another file.
 
+`host.info` also names the version of the protocol package the host was built from, in an optional
+`package_version` member, to every paired device as it is: it is this build's own number and names
+nothing of the host. Its compatibility level says which builds read each other's frames. The member
+arrives inside a level, so a host built before this member has none, and a reader takes an absent
+member as unknown.
+
 The allowlist walk above has all four answers as roots, so a field added to one fails the build's
 own tests until it is classed.
 

@@ -1880,11 +1880,74 @@ fn nominated_file_name(path: &std::path::Path) -> Result<String> {
         .ok_or_else(|| CommandError::invalid("that is not a file"))
 }
 
-read_command!(
-    /// Lists the sessions a row is drawn for.
-    session_list, Method::SessionList,
-    kr_protocol::session::SessionListParams => kr_protocol::session::SessionListResult
-);
+/// Lists the sessions a row is drawn for.
+///
+/// An answer that this application cannot read for its shape, from a host of another level, fails
+/// with how the releases fit ([`CommandError::version_fit`]): the list is the first read that a
+/// person meets after the connection opened. An answer that arrived and could not be read also says
+/// that the host in use is unread, and a list that is read ends the list's own unread. A list that
+/// includes closed sessions writes nothing of contact.
+#[tauri::command]
+pub async fn session_list(state: State<'_, AppState>, params: Value) -> Result<Value> {
+    use crate::contact::{ReadKind, ReadOutcome};
+
+    let typed: kr_protocol::session::SessionListParams = decode(params)?;
+    let owner = state.contact_owner();
+    let ticket = owner.read_started(ReadKind::List)?;
+    let (outcome, answer) = read_sessions(&ticket, &typed).await;
+    let outcome = if typed.include_closed {
+        ReadOutcome::Nothing
+    } else {
+        outcome
+    };
+    // The list answers as it is: it is not read under a key.
+    drop(owner.read_finished(&ticket, outcome));
+    encode(&answer?)
+}
+
+/// Reads the host's sessions over the read's own connection, and says what the read came to for
+/// contact: an answer that arrived and could not be read is unread, with how the releases fit where
+/// the difference explains it; an answer that was read is an answer, and so is the host's refusal of
+/// the request; the connection's own refusal and a connection that did not answer say nothing of
+/// contact.
+async fn read_sessions(
+    ticket: &crate::contact::Ticket,
+    params: &kr_protocol::session::SessionListParams,
+) -> (
+    crate::contact::ReadOutcome,
+    Result<kr_protocol::session::SessionListResult>,
+) {
+    use crate::contact::ReadOutcome;
+
+    match ticket
+        .session()
+        .read_value(Method::SessionList, params)
+        .await
+    {
+        Ok(value) => match value.to_typed::<kr_protocol::session::SessionListResult>() {
+            Ok(list) => (ReadOutcome::Answered, Ok(list)),
+            Err(error) => {
+                let failure = crate::fit::unread(ticket.fit(), error);
+                (
+                    ReadOutcome::Unread {
+                        version_fit: failure.version_fit,
+                    },
+                    Err(failure),
+                )
+            }
+        },
+        Err(error) => {
+            let refused_request = matches!(error, kr_client::ClientError::Host(_))
+                && crate::connection::Unopened::of_connection(ticket.session(), &error).is_none();
+            let outcome = if refused_request {
+                ReadOutcome::Answered
+            } else {
+                ReadOutcome::Nothing
+            };
+            (outcome, Err(CommandError::from(error)))
+        }
+    }
+}
 read_command!(
     /// Reads one session.
     session_read, Method::SessionRead,
@@ -2757,12 +2820,26 @@ pub async fn attention_read(state: State<'_, AppState>, params: Value) -> Result
     let typed: kr_protocol::attention::AttentionReadParams = decode(params)?;
     let owner = state.contact_owner();
     let ticket = owner.read_started(ReadKind::Contact)?;
-    let asked: std::result::Result<kr_protocol::attention::AttentionReadResult, _> =
-        ticket.session().read(Method::AttentionRead, &typed).await;
+    let asked = ticket
+        .session()
+        .read_value(Method::AttentionRead, &typed)
+        .await;
     // A conflict of the host's is its answer to a page that is not the first, and the page reads
-    // again from the start: it is not a refusal.
+    // again from the start: it is not a refusal. An answer that arrived and cannot be read is the
+    // host's answer too: answered, not read, with how the releases fit where that explains it.
     let (outcome, answer) = match asked {
-        Ok(read) => (ReadOutcome::Answered, Ok(read)),
+        Ok(value) => match value.to_typed::<kr_protocol::attention::AttentionReadResult>() {
+            Ok(read) => (ReadOutcome::Answered, Ok(read)),
+            Err(error) => {
+                let failure = crate::fit::unread(ticket.fit(), error);
+                (
+                    ReadOutcome::Unread {
+                        version_fit: failure.version_fit,
+                    },
+                    Err(failure),
+                )
+            }
+        },
         Err(error @ kr_client::ClientError::Host(_)) if is_a_conflict(&error) => {
             (ReadOutcome::Answered, Err(CommandError::from(error)))
         }
@@ -2793,25 +2870,21 @@ fn is_a_conflict(error: &kr_client::ClientError) -> bool {
 }
 
 /// Reads the numbers of the host's sessions, which the page names them by, under the key of the
-/// owner it answers under, as [`attention_read`] does. It takes no parameters and writes nothing of
-/// contact.
+/// owner it answers under, as [`attention_read`] does. It takes no parameters. It takes no serial
+/// of the inbox, so it supersedes no read of it, and it writes of contact only what [`session_list`]
+/// does: that an answer arrived and could not be read, and that one was read.
 #[tauri::command]
 pub async fn session_numbers(state: State<'_, AppState>) -> Result<Value> {
-    use crate::contact::{ReadKind, ReadOutcome};
+    use crate::contact::ReadKind;
 
     let params: kr_protocol::session::SessionListParams =
         decode(serde_json::json!({ "environment_id": null, "include_closed": false }))?;
     let owner = state.contact_owner();
-    let ticket = owner.read_started(ReadKind::Neutral)?;
-    let answer: std::result::Result<kr_protocol::session::SessionListResult, _> =
-        ticket.session().read(Method::SessionList, &params).await;
+    let ticket = owner.read_started(ReadKind::Numbers)?;
+    let (outcome, answer) = read_sessions(&ticket, &params).await;
     #[cfg(feature = "testing")]
     owner.at_the_read("session_numbers").await;
-    keyed(
-        owner.read_finished(&ticket, ReadOutcome::Nothing),
-        &ticket,
-        answer.map_err(CommandError::from),
-    )
+    keyed(owner.read_finished(&ticket, outcome), &ticket, answer)
 }
 
 /// What a read that was finished is answered with: its answer under its key, its error as it is, or
@@ -6716,6 +6789,78 @@ mod tests {
             Some("INVALID_ARGUMENT"),
             "one field the method does not declare is refused"
         );
+    }
+
+    /// A session whose connection holds a kept refusal: a read of the list and a read of the
+    /// numbers each leave their own unread flag as it was (the read says nothing).
+    #[tokio::test]
+    async fn a_read_of_the_list_or_the_numbers_over_a_kept_refusal_leaves_its_own_unread() {
+        use crate::connection::{Connection, Standing};
+        use crate::contact::{ContactOwner, HostContact, Reach, ReadKind, ReadOutcome, Target};
+        use crate::fit::Fit;
+        use kr_protocol::error::ErrorCode;
+        use kr_protocol::ids::{DeviceId, EnvironmentId};
+        use kr_protocol::scalars::Uuid;
+
+        let params: kr_protocol::session::SessionListParams =
+            decode(serde_json::json!({ "environment_id": null, "include_closed": false }))
+                .expect("the parameters of a read of the numbers");
+        for kind in [ReadKind::List, ReadKind::Numbers] {
+            let refused = crate::contact::tests::refused_session(ErrorCode::PermissionDenied).await;
+            let Ok(session) = std::sync::Arc::try_unwrap(refused) else {
+                panic!("the session is held by no one else");
+            };
+            let connection = Connection::assembled(
+                session,
+                EnvironmentId::new(Uuid::from_bytes([9; 16])),
+                Standing::Owner,
+                None,
+                None,
+            );
+            let owner = ContactOwner::new();
+            let target = Target::Paired {
+                id: kr_client::pairing::checkpoint::PairingId {
+                    host_device_id: DeviceId::new(Uuid::from_bytes([1; 16])),
+                    host_endpoint_id: kr_protocol::scalars::EndpointKey::from_bytes([1; 32]),
+                    device_id: DeviceId::new(Uuid::from_bytes([2; 16])),
+                },
+                reference: "reference-1".to_owned(),
+                name: "host 1".to_owned(),
+            };
+            let choice = owner.choose(&target, "reaching").value;
+            assert!(matches!(
+                owner.reached(choice, None, connection).value,
+                Reach::Reached(_)
+            ));
+
+            let version_fit = Fit::Newer;
+            let unread = owner.read_started(kind).expect("held");
+            drop(owner.read_finished(&unread, ReadOutcome::Unread { version_fit }));
+            let standing = HostContact::Unread { version_fit };
+            assert_eq!(owner.snapshot().contact, standing, "{kind:?}");
+
+            let ticket = owner.read_started(kind).expect("held");
+            let (outcome, answer) = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                read_sessions(&ticket, &params),
+            )
+            .await
+            .expect("the read ended");
+            assert!(
+                answer.is_err(),
+                "{kind:?}: the host's refusal of the connection is the read's error"
+            );
+            assert!(
+                matches!(outcome, ReadOutcome::Nothing),
+                "{kind:?}: the read says nothing"
+            );
+            drop(owner.read_finished(&ticket, outcome));
+            assert_eq!(
+                owner.snapshot().contact,
+                standing,
+                "{kind:?}: its own unread stands"
+            );
+        }
     }
 }
 

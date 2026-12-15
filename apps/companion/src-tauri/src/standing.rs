@@ -142,7 +142,7 @@ impl SessionStanding {
     /// says so; any other cause is contact lost.
     fn reconnecting(failure: &Unopened) -> Self {
         let (reason, capacity) = match failure {
-            Unopened::Unreached(error) | Unopened::Refused(_, error) => {
+            Unopened::Unreached(error) | Unopened::Refused(_, error) | Unopened::Unread(error) => {
                 (error.message.clone(), false)
             }
             Unopened::NotAdmitted(words) => (words.to_string(), false),

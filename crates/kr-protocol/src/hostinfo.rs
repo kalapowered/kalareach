@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::SleepInhibitionState;
-use crate::hello::ProtocolVersion;
+use crate::hello::{PackageVersion, ProtocolVersion};
 use crate::identity::{BootIdentity, WorkerProfile};
 use crate::ids::{BuildId, ControllerGeneration, EnvironmentId};
 use crate::machine::MachineGroup;
@@ -53,23 +53,27 @@ pub struct HostInfoResult {
     /// report: an older host, or one whose record could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<MachineGroup>,
-    /// Where this host's privacy mode stands. Absent from a host of an earlier release, which
+    /// Where this host's privacy mode stands. Absent from a host built before this member, which
     /// tells it only to a device that manages it, in the answer to `privacy.status`.
     // A reader built before `d7f4d2ff1` refuses a member it does not know; none is in use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub privacy: Option<HostPrivacyState>,
     /// The shell mode this host creates a session in when the request names none, and the rung of
     /// section 26's order it came from: the per-user host configuration, or the product default.
-    /// Absent from a host of an earlier release, whose commands named a mode themselves.
+    /// Absent from a host built before this member, whose commands named a mode themselves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_shell_mode: Option<DefaultShellMode>,
     /// The program this host starts as a worker: an absolute path in the owner's answer, and a
     /// path's class and length in an exported one. It names a file and says nothing of what the
-    /// file is, so a reader that wants to know checks the file itself. Absent from a host of an
-    /// earlier release, and from a host whose path to it is not valid Unicode, which cannot be
+    /// file is, so a reader that wants to know checks the file itself. Absent from a host built
+    /// before this member, and from a host whose path to it is not valid Unicode, which cannot be
     /// written as text without naming another file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker_program: Option<String>,
+    /// The version of the protocol package this build was built from. Its compatibility level
+    /// says which builds read each other's frames. Absent from a host built before this member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_version: Option<PackageVersion>,
 }
 
 /// The shell mode a host creates a session in when the request names none.
@@ -7915,6 +7919,10 @@ pub mod export {
             ContentClass::Structure,
         ),
         field("HostInfoResult", "worker_program", ContentClass::Path),
+        field("HostInfoResult", "package_version", ContentClass::Structure),
+        field("PackageVersion", "major", ContentClass::Number),
+        field("PackageVersion", "minor", ContentClass::Number),
+        field("PackageVersion", "patch", ContentClass::Number),
         field("DefaultShellMode", "mode", ContentClass::Term),
         field("DefaultShellMode", "source", ContentClass::Term),
         field("HostPrivacyState", "enabled", ContentClass::Term),
@@ -9988,6 +9996,7 @@ mod tests {
                 source: configuration::ValueSource::HostConfiguration,
             }),
             worker_program: Some(A_WORKER_PROGRAM.to_owned()),
+            package_version: Some(crate::hello::PACKAGE_VERSION),
         }
     }
 
@@ -10085,6 +10094,15 @@ mod tests {
             sent.worker_program.as_deref(),
             Some(format!("[path withheld, {} bytes]", A_WORKER_PROGRAM.len()).as_str())
         );
+        // The package version is this build's own number, so a device is told it as it is, and a
+        // host of an earlier release leaves the member out of the wire.
+        assert_eq!(sent.package_version, Some(crate::hello::PACKAGE_VERSION));
+        let older = HostInfoResult {
+            package_version: None,
+            ..info.clone()
+        };
+        let older_wire = serde_json::to_string(&older).expect("the answer serialises");
+        assert!(!older_wire.contains("package_version"), "{older_wire}");
         let written = serde_json::to_string(&exported).expect("the export serialises");
         assert!(!written.contains("someone"), "{written}");
         assert!(!written.contains("kr-worker"), "{written}");

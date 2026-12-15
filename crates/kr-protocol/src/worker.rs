@@ -1251,9 +1251,9 @@ mod tests {
         assert!(
             matches!(
                 stated.to_typed::<WorkerReady>(),
-                Err(kr_cbor::CborError::Deserialize { .. })
+                Err(kr_cbor::CborError::UnknownValue)
             ),
-            "a class that is not one of the six is refused as a value the type does not take: {:?}",
+            "a class that is not one of the six is refused as a value the type does not have: {:?}",
             stated.to_typed::<WorkerReady>().err()
         );
     }

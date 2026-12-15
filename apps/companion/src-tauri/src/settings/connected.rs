@@ -212,9 +212,10 @@ impl Listing {
         match unopened {
             Unopened::HostFull => Self::HostFull,
             Unopened::BudgetFull => Self::BudgetFull,
-            Unopened::NotAdmitted(_) | Unopened::Unreached(_) | Unopened::Refused(..) => {
-                Self::Silent
-            }
+            Unopened::NotAdmitted(_)
+            | Unopened::Unreached(_)
+            | Unopened::Unread(_)
+            | Unopened::Refused(..) => Self::Silent,
         }
     }
 }
@@ -491,6 +492,7 @@ mod tests {
             privacy,
             default_shell_mode: None,
             worker_program: None,
+            package_version: None,
         }
     }
 

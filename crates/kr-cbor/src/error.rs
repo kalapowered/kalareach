@@ -254,6 +254,18 @@ pub enum CborError {
         /// it.
         message: String,
     },
+
+    /// A text value names no member of a closed enumeration that the type is read as.
+    ///
+    /// Raised by the typed decoder, for a value of a closed text enumeration that the schema check
+    /// admits as a scalar, and only in a read that follows the check and whose check found every
+    /// place of the value to have the kind that its shape gives (`crate::from_checked`): a read with
+    /// no check never gives it. It is the typed failure that a reader of an older release gives a value
+    /// that a later release added, so a reader tells it from a value of the wrong kind. It keeps
+    /// nothing of the message and nothing of the value. Everywhere a failure is turned into a
+    /// refusal or a shown line it is [`Self::Deserialize`]: the same rule, the same words.
+    #[error("deserialization failed: the value does not match the type it is read as")]
+    UnknownValue,
 }
 
 /// The rule's identifier, then what `Display` says, and nothing a failure read from a message.
@@ -301,7 +313,7 @@ impl CborError {
             Self::UnnegotiatedExtension { .. } => "unnegotiated_extension",
             Self::Unrepresentable { .. } => "unrepresentable",
             Self::Serialize { .. } => "serialize_failed",
-            Self::Deserialize { .. } => "deserialize_failed",
+            Self::Deserialize { .. } | Self::UnknownValue => "deserialize_failed",
         }
     }
 }

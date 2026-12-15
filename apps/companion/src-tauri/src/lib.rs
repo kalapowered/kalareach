@@ -41,6 +41,7 @@ pub mod device_probe;
 pub mod drafts;
 pub mod error;
 pub mod export;
+pub mod fit;
 pub mod hosts;
 pub mod inbox;
 pub mod launch;

@@ -857,6 +857,10 @@ impl Cause {
                 Self::Refused(format!("the connection was not opened: {words}"))
             }
             Unopened::Unreached(_) => Self::Silent,
+            Unopened::Unread(error) => Self::Refused(format!(
+                "the host's answer could not be read: {}",
+                error.message
+            )),
         }
     }
 

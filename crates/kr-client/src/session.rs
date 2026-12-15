@@ -1085,6 +1085,23 @@ impl Session {
         P: Serialize + ?Sized,
         R: kr_protocol::wire::WireMessage,
     {
+        Ok(self
+            .read_signalling(method, params, true)
+            .await?
+            .to_typed()?)
+    }
+
+    /// Reads as [`Self::read`] does and returns the host's answer as it came, before it is read
+    /// into a type, for a caller that reads the one answer into more than one type.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read`], except that an answer that cannot be read into a type is no error here:
+    /// the caller reads it with [`ParamsValue::to_typed`].
+    pub async fn read_value<P>(&self, method: Method, params: &P) -> Result<ParamsValue>
+    where
+        P: Serialize + ?Sized,
+    {
         self.read_signalling(method, params, true).await
     }
 
@@ -1103,7 +1120,10 @@ impl Session {
         P: Serialize + ?Sized,
         R: kr_protocol::wire::WireMessage,
     {
-        self.read_signalling(method, params, false).await
+        Ok(self
+            .read_signalling(method, params, false)
+            .await?
+            .to_typed()?)
     }
 
     /// Reads a session's launch surface from a host that may be of a release that does not serve
@@ -1238,10 +1258,14 @@ impl Session {
         }
     }
 
-    async fn read_signalling<P, R>(&self, method: Method, params: &P, signalling: bool) -> Result<R>
+    async fn read_signalling<P>(
+        &self,
+        method: Method,
+        params: &P,
+        signalling: bool,
+    ) -> Result<ParamsValue>
     where
         P: Serialize + ?Sized,
-        R: kr_protocol::wire::WireMessage,
     {
         let entry = method.entry();
         if entry.effect != EffectClass::Read {
@@ -1268,7 +1292,7 @@ impl Session {
                 .send_read(method, entry.version, &params, signalling)
                 .await?
             {
-                Ok(value) => return Ok(value.to_typed()?),
+                Ok(value) => return Ok(value),
                 Err(error) => {
                     let decision = attempts.decide(Failure::new(error.code), class);
                     let Recovery::Retry { delay } = decision.recovery else {

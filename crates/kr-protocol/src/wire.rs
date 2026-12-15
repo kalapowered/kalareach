@@ -7,7 +7,7 @@
 //!    before it builds a value;
 //! 2. [`kr_cbor::check`] reads the value against the structure the message's type publishes and
 //!    refuses a key the schema does not declare;
-//! 3. serde builds the typed value, and the round trip in [`kr_cbor::from_canonical_value`] holds
+//! 3. serde builds the typed value, and the round trip in [`kr_cbor::from_checked`] holds
 //!    it to the one encoding the type writes.
 //!
 //! A message refused at the first or second step never reaches the third.
@@ -105,7 +105,7 @@ pub fn from_value_extended<T: WireMessage>(
 ) -> Result<Extended<T>, CborError> {
     let checked = check_message(value, shape_of::<T>(), extensions)?;
     Ok(Extended {
-        message: kr_cbor::from_canonical_value(&checked.value)?,
+        message: kr_cbor::from_checked(&checked)?,
         members: checked.members,
     })
 }

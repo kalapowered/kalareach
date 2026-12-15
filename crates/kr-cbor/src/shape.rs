@@ -11,7 +11,8 @@
 //! declare, which are arrays, maps keyed by data, one of several variants, or opaque. Scalar types,
 //! ranges and required fields stay with the typed layer, which checks them anyway. Where a value's
 //! kind does not match its shape (a map where the schema has text, say) the check does not look
-//! inside it and the typed layer refuses it.
+//! inside it and the typed layer refuses it; the result says that some place did not fit
+//! ([`Checked::every_place_fits()`]), which refuses nothing and changes no answer of the check.
 //!
 //! Two kinds of undeclared key are not refused outright. An object whose schema says so may carry
 //! fields a receiver does not know, and the receiver ignores them: [`Undeclared::Ignore`]. And a key
@@ -164,6 +165,22 @@ pub struct Checked<'a> {
     pub value: Cow<'a, CanonicalValue>,
     /// The admitted extension members, in the order the check met them.
     pub members: Vec<AdmittedMember>,
+    /// What [`Self::every_place_fits()`] says; only the walk sets it.
+    every_place_fits: bool,
+}
+
+impl Checked<'_> {
+    /// Whether every place of the value has the kind that its shape gives: an object, a keyed map
+    /// or a tagged union where a map stands, an array where one stands, a scalar where neither
+    /// does, a text for the tag of a tagged union, and a value that some alternative of a one-of
+    /// takes. The check refuses nothing for a place that does not fit, and the typed layer refuses
+    /// it; this says whether it is the only kind of fault the typed layer can meet. A place that the
+    /// shape leaves open ([`Shape::Any`]) is not looked into, and a misfit inside an admitted
+    /// extension member does not count.
+    #[must_use]
+    pub const fn every_place_fits(&self) -> bool {
+        self.every_place_fits
+    }
 }
 
 /// One admitted extension member.
@@ -198,11 +215,13 @@ pub fn check<'a>(
         extensions,
         members: Vec::new(),
         path: Vec::new(),
+        fits: true,
     };
     let rewritten = walk.value(value, shape).map_err(|failure| failure.error)?;
     Ok(Checked {
         value: rewritten.map_or(Cow::Borrowed(value), Cow::Owned),
         members: walk.members,
+        every_place_fits: walk.fits,
     })
 }
 
@@ -231,6 +250,10 @@ struct Walk<'e, 'v> {
     extensions: &'e dyn Extensions,
     members: Vec<AdmittedMember>,
     path: Vec<Step<'v>>,
+    /// Whether every place walked so far has the kind that its shape gives. It only goes from true
+    /// to false, except that a one-of puts it back after an alternative that refused, and an
+    /// admitted extension member's own places are not counted.
+    fits: bool,
 }
 
 /// `None` when the value is kept as it is; `Some` with the value to use instead.
@@ -245,8 +268,14 @@ impl<'v> Walk<'_, 'v> {
             (Shape::Tagged(tagged), CanonicalValue::Map(map)) => self.tagged(map, tagged),
             (Shape::OneOf(shapes), _) => self.one_of(value, shapes),
             // Opaque, scalar, or a value whose kind is not the one the shape describes: there is
-            // nothing here the check can read, and the typed layer refuses a wrong kind.
-            _ => Ok(None),
+            // nothing here the check can read, and the typed layer refuses a wrong kind. The check
+            // refuses nothing for it, and notes that the place does not fit.
+            _ => {
+                if !kind_fits(value, shape) {
+                    self.fits = false;
+                }
+                Ok(None)
+            }
         }
     }
 
@@ -296,7 +325,11 @@ impl<'v> Walk<'_, 'v> {
                 match self.extensions.classify(object, key) {
                     Member::Admitted(member) => {
                         self.path.push(Step::Member(key));
+                        // The typed read of the message does not see this member: its places do
+                        // not count.
+                        let fitting = self.fits;
                         let outcome = self.value(entry, &member);
+                        self.fits = fitting;
                         self.path.pop();
                         let value = outcome?.unwrap_or_else(|| entry.clone());
                         self.members.push(AdmittedMember {
@@ -340,23 +373,35 @@ impl<'v> Walk<'_, 'v> {
                 })),
             },
             // No variant is named, so no one variant's fields apply: a key that no variant declares
-            // is refused here, and the typed layer refuses the missing or malformed tag.
-            _ => self.object(map, &tagged.any_variant),
+            // is refused here, and the typed layer refuses the missing or malformed tag. A tag that
+            // is there and is no text is a place that does not fit; a missing tag is not.
+            other => {
+                if other.is_some() {
+                    self.fits = false;
+                }
+                self.object(map, &tagged.any_variant)
+            }
         }
     }
 
     fn one_of(&mut self, value: &'v CanonicalValue, shapes: &[Shape]) -> Rewrite {
         let admitted = self.members.len();
+        let fitting = self.fits;
+        let mut tried = false;
         let mut deepest: Option<Failure> = None;
         for shape in shapes {
             if !kind_fits(value, shape) {
                 continue;
             }
+            tried = true;
             match self.value(value, shape) {
                 Ok(rewritten) => return Ok(rewritten),
                 Err(failure) => {
-                    // A variant that refused may have admitted members before it did.
+                    // A variant that refused may have admitted members before it did, and may have
+                    // met a place that does not fit: neither is a fact of the variant the value
+                    // is written as.
                     self.members.truncate(admitted);
+                    self.fits = fitting;
                     if deepest
                         .as_ref()
                         .is_none_or(|current| failure.depth > current.depth)
@@ -366,7 +411,11 @@ impl<'v> Walk<'_, 'v> {
                 }
             }
         }
-        // No variant takes this kind of value: the typed layer refuses it.
+        // No variant takes this kind of value: the typed layer refuses it, and the place does not
+        // fit.
+        if !tried {
+            self.fits = false;
+        }
         deepest.map_or(Ok(None), Err)
     }
 

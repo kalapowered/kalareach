@@ -833,6 +833,7 @@ fn host_info(build: &str) -> kr_protocol::hostinfo::HostInfoResult {
         // A host of an earlier release names none, so the reply is one such a host would give.
         default_shell_mode: None,
         worker_program: None,
+        package_version: None,
     }
 }
 

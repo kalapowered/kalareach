@@ -268,6 +268,8 @@ impl Controller {
             // The path the daemon resolved at start and gives every launch, named only when it is
             // text: a lossy spelling of any other path could name another file, so none is named.
             worker_program: self.worker_program.to_str().map(str::to_owned),
+            // The package this build was made from, which a device compares with its own.
+            package_version: Some(kr_protocol::hello::PACKAGE_VERSION),
         })
     }
 

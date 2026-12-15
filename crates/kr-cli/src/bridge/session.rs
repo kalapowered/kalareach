@@ -571,6 +571,7 @@ mod tests {
                 privacy: None,
                 default_shell_mode,
                 worker_program: None,
+                package_version: None,
             })
             .expect("a payload"),
         )

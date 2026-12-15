@@ -44,6 +44,7 @@ fn host_info() -> HostInfoResult {
         }),
         default_shell_mode: None,
         worker_program: None,
+        package_version: None,
     }
 }
 

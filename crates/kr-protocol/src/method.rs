@@ -355,7 +355,7 @@ methods! {
     effect: Read, ingress: [LocalIpc, PairedDevice], rights: [], selectors: [Host],
     history: NotApplicable, capability: NO_CAPABILITY, freshness: CurrentAuthority,
     confirmation: None, idempotency: READ,
-    doc: "Host build and boot identity, protocol version, session count and admission limit, the defaults for a new session, sleep inhibition, the machine group and where privacy mode stands.";
+    doc: "Host build and boot identity, protocol version, session count and admission limit, the defaults for a new session, sleep inhibition, the machine group, where privacy mode stands and the version of the protocol package the host was built from.";
 
     EnvironmentList = "environment.list", HostAndEnvironment,
     effect: Read, ingress: [LocalIpc, PairedDevice], rights: [], selectors: [Host],

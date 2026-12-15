@@ -414,6 +414,11 @@ fn not_opened(unopened: Unopened) -> OpenFailure {
             reason: format!("No connection was made for this view: {words}"),
             lost: true,
         },
+        // The host answered and its answer cannot be read: another try reads the same.
+        Unopened::Unread(error) => OpenFailure::refused(format!(
+            "The host's answer could not be read for this view: {}",
+            error.message
+        )),
         Unopened::BudgetFull | Unopened::HostFull => OpenFailure {
             reason: format!(
                 "No connection was made for this view: {}",

@@ -62,13 +62,15 @@ kr-keys.workspace = true
 kr-pairing.workspace = true
 kr-protocol.workspace = true
 # The identity a connection to a paired host is made as, which the link hands the account binding,
-# and the text a host gives an unlisted method, which tells a host of an earlier build from one that
-# refuses for a reason of its own.
+# and the text a host gives a method it does not offer, which names that refusal and not its cause:
+# the cause is an earlier build only where the host's release is known to be earlier.
 kr-transport.workspace = true
 # The connection type the budget of dials to a paired host passes through to the link it wraps.
 iroh.workspace = true
 # A file an Android phone hands over travels as base64 text.
 base64.workspace = true
+# The schema of the one member of a host's answer to `host.info` that is read by itself.
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

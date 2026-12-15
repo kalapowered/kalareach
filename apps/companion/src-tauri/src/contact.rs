@@ -29,6 +29,7 @@ use tokio::sync::{Notify, broadcast, watch};
 use crate::connection::{Asked, CONNECTION_EVENT, Connection, ConnectionState, Reaching, Unopened};
 use crate::device::Holding;
 use crate::error::CommandError;
+use crate::fit::Fit;
 use crate::inbox::NumberedSession;
 use crate::state::AppState;
 
@@ -307,6 +308,16 @@ pub enum HostContact {
         /// What it refused.
         request: Asked,
     },
+    /// The host answered, and this application could not read the answer: neither lost nor in
+    /// contact. The host in use says it after an open or a read that could not be read, and another
+    /// host after a visit that could not; it says in contact again when the latest answer of every
+    /// read was read.
+    Unread {
+        /// How the host's release compares with this application's, where the difference explains
+        /// why the answer could not be read. Left out when it says nothing.
+        #[serde(skip_serializing_if = "Fit::says_nothing")]
+        version_fit: Fit,
+    },
     /// The host was not reached.
     OutOfContact {
         /// Since when, as this device's clock says.
@@ -321,6 +332,12 @@ pub enum HostContact {
 pub enum Outcome {
     /// The host answered.
     InContact,
+    /// The host answered, and this application could not read the answer: as an open or a read of
+    /// the host in use, or a visit of another host, found it.
+    Unread {
+        /// How the releases fit, where the difference explains why the answer was not read.
+        version_fit: Fit,
+    },
     /// The host refused.
     Refused {
         /// What the host said.
@@ -339,8 +356,17 @@ impl Outcome {
     #[must_use]
     pub fn of(unopened: &Unopened) -> Self {
         match unopened {
+            // The host answered, and this application could not read the answer: answered, not read,
+            // with how the releases fit where the failure carries it. In contact only an answer
+            // that was read says.
+            Unopened::Unread(error) => Self::Unread {
+                version_fit: error.version_fit,
+            },
+            // The record of a host keeps what it refused and says nothing of how the releases fit:
+            // the fit belongs to the try that learned it, which writes it with its words
+            // ([`State::set_reason`]) and returns it with the failure, never to every record.
             Unopened::Refused(asked, refusal) => Self::Refused {
-                refusal: refusal.clone(),
+                refusal: refusal.clone().with_version_fit(Fit::Unknown),
                 request: *asked,
             },
             Unopened::HostFull => Self::Refused {
@@ -377,7 +403,10 @@ impl Cause {
     pub fn of(unopened: &Unopened) -> Self {
         match unopened {
             Unopened::Unreached(_) => Self::Unreached,
-            Unopened::NotAdmitted(_) | Unopened::Refused(..) | Unopened::HostFull => Self::Answered,
+            Unopened::NotAdmitted(_)
+            | Unopened::Refused(..)
+            | Unopened::Unread(_)
+            | Unopened::HostFull => Self::Answered,
             Unopened::BudgetFull => Self::Own,
         }
     }
@@ -511,10 +540,89 @@ struct Record {
     read: Option<Arc<StoredRead>>,
     /// What the visits to the host share.
     visit: VisitSlot,
-    /// The order the reads that write contact began in.
-    active_serial: u64,
-    /// The serial of the newest of those reads whose outcome was applied.
-    active_applied: u64,
+    /// The order each kind of read began in, and the newest of each whose outcome was applied.
+    orders: Orders,
+    /// Which of the reads of the host in use had a latest answer that could not be read.
+    unreads: Unreads,
+}
+
+/// The serial of the last read of one kind that began, and of the newest whose outcome was applied.
+#[derive(Clone, Copy, Debug, Default)]
+struct Order {
+    began: u64,
+    applied: u64,
+}
+
+/// One order for each kind of read: a read is newer or older only than the reads of its own kind.
+#[derive(Clone, Copy, Debug, Default)]
+struct Orders {
+    inbox: Order,
+    list: Order,
+    numbers: Order,
+}
+
+impl Orders {
+    /// The order of the reads of `kind`.
+    fn of(&mut self, kind: ReadKind) -> &mut Order {
+        match kind {
+            ReadKind::Contact => &mut self.inbox,
+            ReadKind::List => &mut self.list,
+            ReadKind::Numbers => &mut self.numbers,
+        }
+    }
+
+    /// The next serial of the reads of `kind`.
+    fn begin(&mut self, kind: ReadKind) -> u64 {
+        let order = self.of(kind);
+        order.began += 1;
+        order.began
+    }
+
+    /// Whether `serial` is above every serial of `kind` applied, and so is applied now.
+    fn apply(&mut self, kind: ReadKind, serial: u64) -> bool {
+        let order = self.of(kind);
+        let newer = serial > order.applied;
+        if newer {
+            order.applied = serial;
+        }
+        newer
+    }
+}
+
+/// For each read that writes the contact of the host in use, whether its latest answer arrived and
+/// could not be read, and with what fit. The contact says unread while any of them holds, so one
+/// read's good answer ends only its own failure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Unreads {
+    inbox: Option<Fit>,
+    list: Option<Fit>,
+    numbers: Option<Fit>,
+}
+
+impl Unreads {
+    /// The place of the latest answer of `kind`.
+    fn of(&mut self, kind: ReadKind) -> &mut Option<Fit> {
+        match kind {
+            ReadKind::Contact => &mut self.inbox,
+            ReadKind::List => &mut self.list,
+            ReadKind::Numbers => &mut self.numbers,
+        }
+    }
+
+    /// What the contact says while a latest answer could not be read: none when every one was
+    /// read, otherwise the fit of the first that carries one, and unknown where none does.
+    fn contact(&self) -> Option<HostContact> {
+        let held = [self.inbox, self.list, self.numbers];
+        if held.iter().all(Option::is_none) {
+            return None;
+        }
+        let version_fit = held
+            .into_iter()
+            .flatten()
+            .find(|fit| fit.differs())
+            .unwrap_or(Fit::Unknown);
+        Some(HostContact::Unread { version_fit })
+    }
 }
 
 struct State {
@@ -535,6 +643,10 @@ struct State {
     /// They are shown in place of `reason` only where no choice stands over them: see
     /// [`State::shown_reason`]. A choice, and a decision that can be made, take them away.
     takeup: Option<String>,
+    /// How the release of the host the words describe compared with this application's in the try
+    /// that wrote them, when that try came after the host said which release it is. Written with
+    /// the words and nowhere else, so it is never the fit of another host or of an earlier try.
+    fit: Fit,
     /// Whether the try that runs for the choice has run past the slow mark, and nothing has ended it
     /// or moved the words since.
     slow: bool,
@@ -568,6 +680,7 @@ impl State {
             reason: None,
             cause: Cause::Own,
             takeup: None,
+            fit: Fit::Unknown,
             slow: false,
             replaced: 0,
             hosts: BTreeMap::new(),
@@ -591,6 +704,7 @@ impl State {
         state.set_reason(
             Some("this application has not reached a host yet".to_owned()),
             Cause::Own,
+            Fit::Unknown,
         );
         state.last = state.visible();
         state
@@ -601,12 +715,15 @@ impl State {
         self.counter
     }
 
-    /// The ONE write of the words a person reads while no connection is held, and of what they are
-    /// the words of: no other place assigns either. The words say what the last try came to, so a
-    /// mark of the try before them is taken off in the same step.
-    fn set_reason(&mut self, reason: Option<String>, cause: Cause) {
+    /// The ONE write of the words a person reads while no connection is held, of what they are
+    /// the words of, and of how the host's release fitted this application's in the try that made
+    /// them: no other place assigns any of the three. The words say what the last try came to, so
+    /// a mark of the try before them is taken off in the same step, and so is the fit of the try
+    /// before them.
+    fn set_reason(&mut self, reason: Option<String>, cause: Cause, fit: Fit) {
         self.reason = reason;
         self.cause = cause;
+        self.fit = fit;
         self.unmark();
     }
 
@@ -675,8 +792,8 @@ impl State {
             inbox_epoch: epoch,
             read: None,
             visit: VisitSlot::default(),
-            active_serial: 0,
-            active_applied: 0,
+            orders: Orders::default(),
+            unreads: Unreads::default(),
         }
     }
 
@@ -696,6 +813,11 @@ impl State {
                 organisation: false,
                 replaced: self.replaced,
                 still_reaching: self.reaching(),
+                version_fit: if self.in_use.is_some() && self.cause == Cause::Answered {
+                    self.fit
+                } else {
+                    Fit::Unknown
+                },
             },
         };
         let in_use = self.in_use.and_then(|key| self.hosts.get(&key));
@@ -784,10 +906,69 @@ impl State {
             .is_some_and(|held| Arc::ptr_eq(&held.get().session(), session))
     }
 
-    /// Applies what an attempt to reach the host in use came to.
+    /// Applies what an attempt to reach the host in use came to. An attempt, or an end of the
+    /// connection, starts the reads over: what their latest answers were belongs to a connection
+    /// that is no more.
     fn apply(&mut self, outcome: Outcome) {
         if let Some(key) = self.in_use {
+            if let Some(record) = self.hosts.get_mut(&key) {
+                record.unreads = Unreads::default();
+            }
             self.apply_to(key, outcome);
+        }
+    }
+
+    /// Whether a read of `kind` with `serial` is newer than the reads of its kind applied for
+    /// `key`, and so is applied now.
+    fn applies(&mut self, key: HostKey, kind: ReadKind, serial: u64) -> bool {
+        self.hosts
+            .get_mut(&key)
+            .is_some_and(|record| record.orders.apply(kind, serial))
+    }
+
+    /// Ends the refusal of the inbox that the host `key` stands in, when it stands in one: the
+    /// inbox's own latest answer is another.
+    fn end_an_inbox_refusal(&mut self, key: HostKey) {
+        if let Some(record) = self.hosts.get_mut(&key)
+            && matches!(
+                record.contact,
+                HostContact::Refused {
+                    request: Asked::AttentionRead,
+                    ..
+                }
+            )
+        {
+            record.contact = HostContact::InContact;
+        }
+    }
+
+    /// Notes what the latest answer of a read of the host `key` was: `unread` is the fit where it
+    /// arrived and could not be read, and none where it was read. The contact says unread while
+    /// the latest answer of any read could not be read, and in contact when none did. A refusal
+    /// or a loss stands until its own end; it is not the reads' to write over.
+    fn note_read(&mut self, key: HostKey, kind: ReadKind, unread: Option<Fit>) {
+        let local = key == HostKey::Local;
+        let new_epoch = self.counter + 1;
+        let Some(record) = self.hosts.get_mut(&key) else {
+            return;
+        };
+        *record.unreads.of(kind) = unread;
+        if matches!(
+            record.contact,
+            HostContact::InContact | HostContact::Unread { .. }
+        ) {
+            let settled = record.unreads.contact().unwrap_or(HostContact::InContact);
+            if record.contact != settled {
+                if matches!(settled, HostContact::Unread { .. }) {
+                    record.inbox_epoch = new_epoch;
+                    self.counter = new_epoch;
+                }
+                record.contact = settled;
+            }
+        }
+        if unread.is_some() {
+            // The host answered: it was reached.
+            self.ever_reached |= local;
         }
     }
 
@@ -812,6 +993,16 @@ impl State {
                     self.counter = new_epoch;
                     record.contact = refused;
                 }
+            }
+            Outcome::Unread { version_fit } => {
+                let unread = HostContact::Unread { version_fit };
+                if record.contact != unread {
+                    record.inbox_epoch = new_epoch;
+                    self.counter = new_epoch;
+                    record.contact = unread;
+                }
+                // The host answered: it was reached.
+                self.ever_reached |= local;
             }
             Outcome::Lost => match record.contact {
                 HostContact::OutOfContact { .. } => {}
@@ -842,14 +1033,24 @@ impl State {
 // The owner.
 // ---------------------------------------------------------------------------------------------
 
-/// What an active read is, to the owner: one that writes what it learns of contact, or one that
-/// writes none.
+/// What an active read is, to the owner: the read of the inbox, which writes all it learns of
+/// contact, or a read of the host's sessions (the list or the numbers), which writes only that its
+/// answer was not read and that one was. Each of the three keeps its own latest answer: the
+/// contact says unread while any of them could not be read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadKind {
     /// The host's attention inbox: what it answers says how contact with the host stands.
     Contact,
-    /// A read whose answer says nothing of contact.
-    Neutral,
+    /// The host's list of sessions. The read has an order of its own, so it supersedes no read of
+    /// the inbox, and an older answer does not write over a newer one. An answer that arrived and
+    /// could not be read says unread, and an answer that was read ends the list's own unread and no
+    /// other read's, and so does the host's refusal of the request, which is no refusal of its
+    /// inbox. The connection's own refusal, and any other end, say nothing of contact. A list that
+    /// includes closed sessions writes nothing of contact.
+    List,
+    /// The numbers of the host's sessions, read as the list is: as the list is, it has an order of
+    /// its own and keeps its own latest answer.
+    Numbers,
 }
 
 /// The host in use when a read began, as the key names it.
@@ -883,6 +1084,7 @@ pub struct ReadKey {
 pub struct Ticket {
     choice: u64,
     session: Held<Arc<Session>>,
+    fit: Fit,
     generation: u64,
     serial: u64,
     kind: ReadKind,
@@ -896,6 +1098,13 @@ impl Ticket {
         self.session.get()
     }
 
+    /// How the release of the host the read goes to compared with this application's when the
+    /// connection it goes over was opened.
+    #[must_use]
+    pub const fn fit(&self) -> Fit {
+        self.fit
+    }
+
     /// What the read's answer is valid under.
     #[must_use]
     pub const fn key(&self) -> &ReadKey {
@@ -905,7 +1114,10 @@ impl Ticket {
 
 /// What an active read came to, as the owner is told it.
 pub enum ReadOutcome {
-    /// The host answered the read, or answered it with a conflict that is itself an answer.
+    /// The host answered the read, or answered it with a conflict that is itself an answer, or, for
+    /// a read of the sessions, with a refusal of the request. A read of the inbox that is answered
+    /// ends a refusal of the inbox and the inbox's own unread; a read of the sessions ends its own
+    /// unread only.
     Answered,
     /// The host refused the read, or the connection it went over.
     Refused {
@@ -914,8 +1126,15 @@ pub enum ReadOutcome {
         /// What it refused.
         request: Asked,
     },
-    /// The read says nothing of contact: a read that does not write it, or one that did not reach
-    /// the host, which a real end of the connection tells in its own way.
+    /// The host answered the read, and this application could not read the answer.
+    Unread {
+        /// How the host's release compares with this application's, where the difference explains
+        /// why the answer could not be read.
+        version_fit: Fit,
+    },
+    /// The read says nothing of contact: a read of the sessions that the connection's own refusal
+    /// ended, a list that includes closed sessions, or a read that did not reach the host, which a
+    /// real end of the connection tells in its own way.
     Nothing,
 }
 
@@ -1042,6 +1261,12 @@ pub enum Found {
         /// What it refused.
         request: Asked,
     },
+    /// The host answered, and this application could not read the answer.
+    Unread {
+        /// How the host's release compares with this application's, where the difference explains
+        /// why the answer could not be read.
+        version_fit: Fit,
+    },
     /// The host was not reached, or did not answer in time.
     Lost,
 }
@@ -1050,7 +1275,7 @@ impl Found {
     fn into_connection(self) -> Option<Arc<Connection>> {
         match self {
             Self::Inbox { connection, .. } | Self::Answered { connection } => Some(connection),
-            Self::Refused { .. } | Self::Lost => None,
+            Self::Refused { .. } | Self::Unread { .. } | Self::Lost => None,
         }
     }
 }
@@ -1228,7 +1453,7 @@ impl ContactOwner {
     pub fn choose(&self, target: &Target, reason: &str) -> Applied<u64> {
         self.commit(|state, disposal| {
             state.end_choice(disposal);
-            state.set_reason(Some(reason.to_owned()), Cause::Own);
+            state.set_reason(Some(reason.to_owned()), Cause::Own, Fit::Unknown);
             let left = state.in_use.replace(target.key());
             let key = target.key();
             // A record of another pairing is a new record: what the old one held goes with it.
@@ -1252,6 +1477,7 @@ impl ContactOwner {
                     record.inbox_epoch = epoch;
                     disposal.reads.extend(record.read.take());
                     disposal.visits.extend(record.visit.connection.take());
+                    record.unreads = Unreads::default();
                     // Only a loss is kept of a host.
                     if !matches!(record.contact, HostContact::OutOfContact { .. }) {
                         record.contact = HostContact::Unknown;
@@ -1345,7 +1571,7 @@ impl ContactOwner {
             if was_in_use {
                 state.end_choice(disposal);
                 state.in_use = None;
-                state.set_reason(reason.map(str::to_owned), Cause::Own);
+                state.set_reason(reason.map(str::to_owned), Cause::Own, Fit::Unknown);
             }
             was_in_use
         })
@@ -1375,12 +1601,13 @@ impl ContactOwner {
             state.in_use = None;
             // The words of the choice that ended are no longer true, and the step writes no
             // sentence of its own: the standing words are none.
-            state.set_reason(None, Cause::Own);
+            state.set_reason(None, Cause::Own, Fit::Unknown);
             let epoch = state.next();
             if let Some(record) = state.hosts.get_mut(&key) {
                 record.inbox_epoch = epoch;
                 disposal.reads.extend(record.read.take());
                 disposal.visits.extend(record.visit.connection.take());
+                record.unreads = Unreads::default();
                 if !matches!(record.contact, HostContact::OutOfContact { .. }) {
                     record.contact = HostContact::Unknown;
                 }
@@ -1427,19 +1654,22 @@ impl ContactOwner {
                 return Reach::SlotBusy(connection);
             }
             let link = state.install(connection, disposal);
-            state.set_reason(None, Cause::Own);
+            state.set_reason(None, Cause::Own, Fit::Unknown);
             state.apply(Outcome::InContact);
             Reach::Reached(link)
         })
     }
 
-    /// An attempt for `choice` that did not reach the host.
+    /// An attempt for `choice` that did not reach the host. `fit` is how the host's release
+    /// compared with this application's in that attempt, unknown when the attempt ended before the
+    /// host said which release it is.
     pub fn failed(
         &self,
         choice: u64,
         last: Option<&Arc<Session>>,
         outcome: Outcome,
         cause: Cause,
+        fit: Fit,
         reason: &str,
     ) -> Applied<Wrote> {
         self.commit(|state, disposal| {
@@ -1450,7 +1680,7 @@ impl ContactOwner {
                 return Wrote::SlotBusy;
             }
             disposal.connection(state.slot.take());
-            state.set_reason(Some(reason.to_owned()), cause);
+            state.set_reason(Some(reason.to_owned()), cause, fit);
             state.apply(outcome);
             Wrote::Applied
         })
@@ -1472,7 +1702,7 @@ impl ContactOwner {
                 return false;
             }
             disposal.connection(state.slot.take());
-            state.set_reason(Some(reason.to_owned()), cause);
+            state.set_reason(Some(reason.to_owned()), cause, Fit::Unknown);
             state.apply(outcome);
             true
         })
@@ -1492,7 +1722,7 @@ impl ContactOwner {
                 return false;
             }
             disposal.connection(state.slot.take());
-            state.set_reason(Some(reason.to_owned()), cause);
+            state.set_reason(Some(reason.to_owned()), cause, Fit::Unknown);
             state.apply(outcome);
             true
         })
@@ -1522,13 +1752,16 @@ impl ContactOwner {
                 if let Some(record) = state.hosts.get_mut(&key) {
                     record.inbox_epoch = epoch;
                     disposal.reads.extend(record.read.take());
-                    // A refusal of a read on the withdrawn connection is not one of the new.
+                    // A refusal of a read on the withdrawn connection is not one of the new, and
+                    // neither is an answer of it that was not read, of any of the reads: the
+                    // replacement follows an answer that was read.
+                    record.unreads = Unreads::default();
                     if matches!(
                         record.contact,
                         HostContact::Refused {
                             request: Asked::AttentionRead,
                             ..
-                        }
+                        } | HostContact::Unread { .. }
                     ) {
                         record.contact = HostContact::InContact;
                     }
@@ -1569,7 +1802,7 @@ impl ContactOwner {
         }
     }
 
-    /// An active read begins. A contact read takes the next serial of the host in use.
+    /// An active read begins. It takes the next serial of its kind for the host in use.
     ///
     /// # Errors
     ///
@@ -1577,21 +1810,16 @@ impl ContactOwner {
     pub fn read_started(&self, kind: ReadKind) -> Result<Ticket, CommandError> {
         let mut guard = self.lock();
         let state = &mut *guard;
-        let session = state
+        let (session, fit) = state
             .slot
             .as_ref()
-            .map(|held| held.get().session())
+            .map(|held| (held.get().session(), held.get().fit()))
             .ok_or_else(CommandError::not_connected)?;
         let in_use = state.in_use;
         let (host, epoch, generation, serial) =
             match in_use.and_then(|key| state.hosts.get_mut(&key).map(|record| (key, record))) {
                 Some((key, record)) => {
-                    let serial = if kind == ReadKind::Contact {
-                        record.active_serial += 1;
-                        record.active_serial
-                    } else {
-                        0
-                    };
+                    let serial = record.orders.begin(kind);
                     let host = match key {
                         HostKey::Local => KeyHost::Local,
                         HostKey::Paired(_) => KeyHost::Paired {
@@ -1605,6 +1833,7 @@ impl ContactOwner {
         Ok(Ticket {
             choice: state.choice,
             session: Held::new(session),
+            fit,
             generation,
             serial,
             kind,
@@ -1617,9 +1846,11 @@ impl ContactOwner {
     }
 
     /// An active read has its answer. When the choice, the connection or the record it began under
-    /// has changed the read is superseded and writes nothing. Otherwise a contact read whose serial
-    /// is above every serial applied writes what it learned of contact, and an older one writes none
-    /// and is still answered; a neutral read writes none.
+    /// has changed the read is superseded and writes nothing. Otherwise a read of the inbox whose
+    /// serial is above every serial of the inbox applied writes what it learned of contact, and an
+    /// older one writes none and is still answered; a read of the sessions writes only that its
+    /// answer was not read, and that one was, when its serial is above every serial of its own kind
+    /// applied.
     pub fn read_finished(&self, ticket: &Ticket, outcome: ReadOutcome) -> Applied<Finish> {
         self.commit(|state, disposal| {
             let key = state.in_use;
@@ -1635,34 +1866,45 @@ impl ContactOwner {
             let Some(key) = key else {
                 return Finish::Finished;
             };
-            let newest = ticket.kind == ReadKind::Contact
-                && state
-                    .hosts
-                    .get(&key)
-                    .is_some_and(|record| ticket.serial > record.active_applied);
-            if newest {
-                if let Some(record) = state.hosts.get_mut(&key) {
-                    record.active_applied = ticket.serial;
+            if ticket.kind != ReadKind::Contact {
+                // The sessions are no part of the inbox: a read of them has an order of its own
+                // kind, ends no refusal of the inbox and drops no inbox that was read. It notes
+                // only whether its own latest answer could not be read, and only where it is newer
+                // than the reads of its kind that were applied; any other end says nothing.
+                match outcome {
+                    ReadOutcome::Unread { version_fit } => {
+                        if state.applies(key, ticket.kind, ticket.serial) {
+                            state.note_read(key, ticket.kind, Some(version_fit));
+                        }
+                    }
+                    ReadOutcome::Answered | ReadOutcome::Refused { .. } => {
+                        if state.applies(key, ticket.kind, ticket.serial) {
+                            state.note_read(key, ticket.kind, None);
+                        }
+                    }
+                    ReadOutcome::Nothing => {}
                 }
+                return Finish::Finished;
+            }
+            if state.applies(key, ticket.kind, ticket.serial) {
                 match outcome {
                     ReadOutcome::Refused { refusal, request } => {
-                        state.apply(Outcome::Refused { refusal, request });
+                        state.apply_to(key, Outcome::Refused { refusal, request });
+                        state.note_read(key, ticket.kind, None);
+                        if let Some(record) = state.hosts.get_mut(&key) {
+                            disposal.reads.extend(record.read.take());
+                        }
+                    }
+                    ReadOutcome::Unread { version_fit } => {
+                        state.end_an_inbox_refusal(key);
+                        state.note_read(key, ticket.kind, Some(version_fit));
                         if let Some(record) = state.hosts.get_mut(&key) {
                             disposal.reads.extend(record.read.take());
                         }
                     }
                     ReadOutcome::Answered => {
-                        if let Some(record) = state.hosts.get_mut(&key)
-                            && matches!(
-                                record.contact,
-                                HostContact::Refused {
-                                    request: Asked::AttentionRead,
-                                    ..
-                                }
-                            )
-                        {
-                            record.contact = HostContact::InContact;
-                        }
+                        state.end_an_inbox_refusal(key);
+                        state.note_read(key, ticket.kind, None);
                     }
                     ReadOutcome::Nothing => {}
                 }
@@ -1816,6 +2058,13 @@ impl ContactOwner {
                 }
                 Found::Refused { refusal, request } => {
                     state.apply_to(key, Outcome::Refused { refusal, request });
+                    if let Some(record) = state.hosts.get_mut(&key) {
+                        disposal.reads.extend(record.read.take());
+                        disposal.visits.extend(record.visit.connection.take());
+                    }
+                }
+                Found::Unread { version_fit } => {
+                    state.apply_to(key, Outcome::Unread { version_fit });
                     if let Some(record) = state.hosts.get_mut(&key) {
                         disposal.reads.extend(record.read.take());
                         disposal.visits.extend(record.visit.connection.take());
@@ -2423,7 +2672,7 @@ pub mod testing {
         pub fn install(&self, connection: Connection) -> super::Disposal {
             self.commit(|state, disposal| {
                 state.install(connection, disposal);
-                state.set_reason(None, super::Cause::Own);
+                state.set_reason(None, super::Cause::Own, super::Fit::Unknown);
             })
             .disposal
         }
@@ -2904,7 +3153,14 @@ pub mod tests {
             Some(SAID),
             "over the words of a choice whose keeper has ended, the decision's words are read"
         );
-        drop(owner.failed(choice, None, Outcome::Lost, Cause::Unreached, "no answer"));
+        drop(owner.failed(
+            choice,
+            None,
+            Outcome::Lost,
+            Cause::Unreached,
+            Fit::Unknown,
+            "no answer",
+        ));
         assert_eq!(
             owner.snapshot().reason.as_deref(),
             Some("no answer"),
@@ -3034,13 +3290,27 @@ pub mod tests {
         assert!(matches!(reached.value, Reach::SlotBusy(_)));
         assert_eq!(
             owner
-                .failed(choice + 1, None, Outcome::Lost, Cause::Unreached, "no")
+                .failed(
+                    choice + 1,
+                    None,
+                    Outcome::Lost,
+                    Cause::Unreached,
+                    Fit::Unknown,
+                    "no",
+                )
                 .value,
             Wrote::StaleChoice
         );
         assert_eq!(
             owner
-                .failed(choice, None, Outcome::Lost, Cause::Unreached, "no")
+                .failed(
+                    choice,
+                    None,
+                    Outcome::Lost,
+                    Cause::Unreached,
+                    Fit::Unknown,
+                    "no",
+                )
                 .value,
             Wrote::SlotBusy
         );
@@ -3084,9 +3354,23 @@ pub mod tests {
     async fn an_unchanged_outcome_makes_no_event() {
         let owner = ContactOwner::new();
         let choice = owner.choose(&paired(1, 2), "reaching").value;
-        let first = owner.failed(choice, None, Outcome::Lost, Cause::Unreached, "no answer");
+        let first = owner.failed(
+            choice,
+            None,
+            Outcome::Lost,
+            Cause::Unreached,
+            Fit::Unknown,
+            "no answer",
+        );
         assert_eq!(first.value, Wrote::Applied);
-        let again = owner.failed(choice, None, Outcome::Lost, Cause::Unreached, "no answer");
+        let again = owner.failed(
+            choice,
+            None,
+            Outcome::Lost,
+            Cause::Unreached,
+            Fit::Unknown,
+            "no answer",
+        );
         assert_eq!(again.value, Wrote::Applied, "the write is accepted");
         assert_eq!(again.revision, first.revision, "and tells nothing new");
     }
@@ -3095,9 +3379,23 @@ pub mod tests {
     async fn an_identical_refusal_keeps_the_epoch_and_makes_no_event() {
         let owner = ContactOwner::new();
         let choice = owner.choose(&paired(1, 2), "reaching").value;
-        drop(owner.failed(choice, None, refusal("not now"), Cause::Answered, "not now"));
+        drop(owner.failed(
+            choice,
+            None,
+            refusal("not now"),
+            Cause::Answered,
+            Fit::Unknown,
+            "not now",
+        ));
         let told = owner.snapshot();
-        drop(owner.failed(choice, None, refusal("not now"), Cause::Answered, "not now"));
+        drop(owner.failed(
+            choice,
+            None,
+            refusal("not now"),
+            Cause::Answered,
+            Fit::Unknown,
+            "not now",
+        ));
         assert_eq!(owner.snapshot(), told, "the epoch and the revision stand");
     }
 
@@ -3105,13 +3403,21 @@ pub mod tests {
     async fn a_different_refusal_moves_it() {
         let owner = ContactOwner::new();
         let choice = owner.choose(&paired(1, 2), "reaching").value;
-        drop(owner.failed(choice, None, refusal("not now"), Cause::Answered, "not now"));
+        drop(owner.failed(
+            choice,
+            None,
+            refusal("not now"),
+            Cause::Answered,
+            Fit::Unknown,
+            "not now",
+        ));
         let told = owner.snapshot();
         drop(owner.failed(
             choice,
             None,
             refusal("not ever"),
             Cause::Answered,
+            Fit::Unknown,
             "not ever",
         ));
         let now = owner.snapshot();
@@ -3123,6 +3429,7 @@ pub mod tests {
             None,
             Outcome::InContact,
             Cause::Answered,
+            Fit::Unknown,
             "answered",
         ));
         assert_eq!(owner.snapshot().inbox_epoch, now.inbox_epoch);
@@ -3148,6 +3455,40 @@ pub mod tests {
         assert!(after.inbox_epoch > before.inbox_epoch);
         assert_eq!(after.link, before.link + 1);
         assert_eq!(after.connection.replaced, before.connection.replaced + 1);
+    }
+
+    /// A replacement starts clean: a refusal of the inbox and an answer that was not read were met
+    /// on the withdrawn connection, and the replacement follows an answer that was read.
+    #[tokio::test]
+    async fn a_replacement_ends_an_unread_and_an_inbox_refusal_of_the_withdrawn_connection() {
+        let owner = ContactOwner::new();
+        let (_choice, mut withdrawn) = reaching_paired(&owner, 1);
+        for (byte, read) in [
+            (
+                2,
+                ReadOutcome::Unread {
+                    version_fit: Fit::Newer,
+                },
+            ),
+            (3, refused_read()),
+        ] {
+            let ticket = owner.read_started(ReadKind::Contact).expect("held");
+            drop(owner.read_finished(&ticket, read));
+            assert!(
+                !matches!(owner.snapshot().contact, HostContact::InContact),
+                "the withdrawn connection's read wrote what the replacement must end"
+            );
+            let (fresh, _) = connection(byte);
+            let next = fresh.session();
+            let events = next.events();
+            assert!(owner.replaced(&withdrawn, fresh, events).value);
+            assert_eq!(
+                owner.snapshot().contact,
+                HostContact::InContact,
+                "the replacement starts in contact"
+            );
+            withdrawn = next;
+        }
     }
 
     #[tokio::test]
@@ -3193,6 +3534,7 @@ pub mod tests {
                             None,
                             Outcome::Lost,
                             Cause::Unreached,
+                            Fit::Unknown,
                             &format!("writer {writer} turn {turn}"),
                         ));
                     }
@@ -3240,6 +3582,7 @@ pub mod tests {
                 None,
                 Outcome::Lost,
                 Cause::Unreached,
+                Fit::Unknown,
                 &format!("turn {turn}"),
             ));
         }
@@ -3265,6 +3608,7 @@ pub mod tests {
                 None,
                 Outcome::Lost,
                 Cause::Unreached,
+                Fit::Unknown,
                 &format!("turn {turn}"),
             ));
         }
@@ -3292,6 +3636,7 @@ pub mod tests {
                 None,
                 Outcome::Lost,
                 Cause::Unreached,
+                Fit::Unknown,
                 &format!("turn {turn}"),
             ));
         }
@@ -3326,7 +3671,14 @@ pub mod tests {
         let now = Arc::new(AtomicU64::new(1_000));
         let owner = owner_at(&now);
         let first = owner.choose(&paired(1, 2), "reaching").value;
-        drop(owner.failed(first, None, Outcome::Lost, Cause::Unreached, "no answer"));
+        drop(owner.failed(
+            first,
+            None,
+            Outcome::Lost,
+            Cause::Unreached,
+            Fit::Unknown,
+            "no answer",
+        ));
         let (read, _) = connection(10);
         let (visit, _) = connection(11);
         owner.plant(host(1), read, visit);
@@ -3443,6 +3795,91 @@ pub mod tests {
         ] {
             assert_eq!(Outcome::of(&unopened), Outcome::Lost, "{unopened:?}");
         }
+        // The host answered and this application could not read the answer: it is answered, not
+        // read, with how the releases fit only where the failure carries it.
+        for fit in [Fit::Unknown, Fit::Older, Fit::Newer] {
+            let unread =
+                Unopened::Unread(CommandError::unavailable("the answer could not be read"))
+                    .with_fit(fit);
+            assert_eq!(
+                Outcome::of(&unread),
+                Outcome::Unread { version_fit: fit },
+                "{unread:?}"
+            );
+        }
+    }
+
+    /// The host in use says what each way a try can end came to, and an answer that arrived and
+    /// could not be read is its own state: neither in contact nor lost. A try that reads the answer
+    /// puts in contact back.
+    #[tokio::test]
+    async fn the_host_in_use_says_what_every_failed_try_came_to() {
+        let kind = |owner: &ContactOwner| {
+            serde_json::to_value(&owner.snapshot().contact).expect("a contact")["state"]
+                .as_str()
+                .map(str::to_owned)
+                .expect("a state")
+        };
+        let all = || {
+            [
+                (
+                    Unopened::unreached(NotReached::NoAnswerInTime),
+                    "out_of_contact",
+                ),
+                (
+                    Unopened::NotAdmitted(HostWords::said("not admitted")),
+                    "out_of_contact",
+                ),
+                (
+                    Unopened::Refused(Asked::HostInfo, CommandError::refused("no")),
+                    "refused",
+                ),
+                (Unopened::HostFull, "refused"),
+                (Unopened::BudgetFull, "refused"),
+                (
+                    Unopened::Unread(CommandError::unavailable("the answer could not be read")),
+                    "unread",
+                ),
+            ]
+        };
+        for (unopened, state) in all() {
+            let owner = ContactOwner::new();
+            let choice = owner.choose(&paired(1, 9), "reaching").value;
+            let described = format!("{unopened:?}");
+            assert_eq!(
+                crate::connection::failed_try(&owner, choice, None, unopened),
+                Wrote::Applied
+            );
+            assert_eq!(kind(&owner), state, "{described}");
+        }
+
+        // Where the failure carries how the releases fit, the state carries it, and no more.
+        for (fit, shown) in [
+            (Fit::Older, Some("older")),
+            (Fit::Newer, Some("newer")),
+            (Fit::Unknown, None),
+        ] {
+            let owner = ContactOwner::new();
+            let choice = owner.choose(&paired(1, 9), "reaching").value;
+            let unread =
+                Unopened::Unread(CommandError::unavailable("the answer could not be read"))
+                    .with_fit(fit);
+            assert_eq!(
+                crate::connection::failed_try(&owner, choice, None, unread),
+                Wrote::Applied
+            );
+            let told = serde_json::to_value(&owner.snapshot().contact).expect("a contact");
+            assert_eq!(told["state"], "unread", "{fit:?}: {told}");
+            assert_eq!(told["version_fit"].as_str(), shown, "{fit:?}: {told}");
+
+            // A try that opens the connection reads the host's answer: in contact again.
+            let (held, _) = connection(1);
+            assert!(matches!(
+                owner.reached(choice, None, held).value,
+                Reach::Reached(_)
+            ));
+            assert_eq!(owner.snapshot().contact, HostContact::InContact, "{fit:?}");
+        }
     }
 
     /// Which cause each way of not reaching a host is known by, and that every writer keeps the
@@ -3468,6 +3905,10 @@ pub mod tests {
             ),
             (Unopened::HostFull, Cause::Answered),
             (Unopened::BudgetFull, Cause::Own),
+            (
+                Unopened::Unread(CommandError::unavailable("the answer could not be read")),
+                Cause::Answered,
+            ),
         ] {
             assert_eq!(Cause::of(&unopened), cause, "{unopened:?}");
         }
@@ -3565,12 +4006,26 @@ pub mod tests {
         let now = Arc::new(AtomicU64::new(2_000));
         let owner = owner_at(&now);
         let choice = owner.choose(&Target::Local, "reaching").value;
-        drop(owner.failed(choice, None, refusal("refused"), Cause::Answered, "refused"));
+        drop(owner.failed(
+            choice,
+            None,
+            refusal("refused"),
+            Cause::Answered,
+            Fit::Unknown,
+            "refused",
+        ));
         assert!(matches!(
             owner.snapshot().contact,
             HostContact::Refused { .. }
         ));
-        drop(owner.failed(choice, None, Outcome::Lost, Cause::Unreached, "absent"));
+        drop(owner.failed(
+            choice,
+            None,
+            Outcome::Lost,
+            Cause::Unreached,
+            Fit::Unknown,
+            "absent",
+        ));
         assert_eq!(
             owner.snapshot().contact,
             HostContact::Unknown,
@@ -3814,6 +4269,87 @@ pub mod tests {
             Wrote::Applied
         );
         choice
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // How the host's release fits this application's, kept with the try that learned it.
+    // -----------------------------------------------------------------------------------------
+
+    /// The fit is written with the words of the try that learned it, and with nothing else: a
+    /// later try, another choice and another host each start from unknown.
+    #[test]
+    fn the_fit_belongs_to_the_host_and_the_try_that_learned_it() {
+        let owner = ContactOwner::new();
+        let first = owner.choose(&paired(1, 9), "reaching").value;
+        let refused = Unopened::Refused(Asked::SessionOpen, CommandError::refused("no"));
+        assert_eq!(
+            crate::connection::failed_try(&owner, first, None, refused.with_fit(Fit::Older)),
+            Wrote::Applied
+        );
+        assert_eq!(
+            owner.snapshot().version_fit,
+            Fit::Older,
+            "a refusal that the fit explains keeps the fit"
+        );
+        let HostContact::Refused { refusal, .. } = owner.snapshot().contact.clone() else {
+            panic!("the host refused");
+        };
+        assert_eq!(
+            refusal.version_fit,
+            Fit::Unknown,
+            "the host's record keeps what it refused and not how the releases fit"
+        );
+
+        // The same host tried again, and the try ended before the host said anything.
+        assert_eq!(
+            crate::connection::failed_try(&owner, first, None, lost()),
+            Wrote::Applied
+        );
+        assert_eq!(
+            owner.snapshot().version_fit,
+            Fit::Unknown,
+            "a later try does not inherit the fit of an earlier one"
+        );
+
+        // The fit of a try for one host is not told for another.
+        let unread = Unopened::Unread(CommandError::unavailable("the answer could not be read"));
+        assert_eq!(
+            crate::connection::failed_try(&owner, first, None, unread.with_fit(Fit::Older)),
+            Wrote::Applied
+        );
+        assert_eq!(owner.snapshot().version_fit, Fit::Older);
+        let second = owner.choose(&paired(2, 9), "reaching").value;
+        assert_ne!(first, second);
+        assert_eq!(
+            owner.snapshot().version_fit,
+            Fit::Unknown,
+            "another host starts from unknown"
+        );
+    }
+
+    /// A host that answered, and whose answer this application could not read, is answered and not
+    /// read, neither in contact nor lost, and the fit that says why stands with the words of the
+    /// try.
+    #[test]
+    fn an_answer_that_could_not_be_read_is_unread_with_the_fit() {
+        let owner = ContactOwner::new();
+        let choice = owner.choose(&paired(1, 9), "reaching").value;
+        let unread = Unopened::Unread(CommandError::unavailable("the answer could not be read"))
+            .with_fit(Fit::Newer);
+        assert_eq!(
+            crate::connection::failed_try(&owner, choice, None, unread),
+            Wrote::Applied
+        );
+        let told = owner.snapshot();
+        assert_eq!(told.version_fit, Fit::Newer);
+        assert_eq!(
+            told.contact,
+            HostContact::Unread {
+                version_fit: Fit::Newer
+            },
+            "the host answered and its answer was not read"
+        );
+        assert_eq!(told.reason.as_deref(), Some("the answer could not be read"));
     }
 
     /// An attempt that ends with `result` after `after`.
@@ -4565,6 +5101,7 @@ pub mod tests {
                 owner.held().map(|each| each.session()).as_ref(),
                 Outcome::Lost,
                 Cause::Unreached,
+                Fit::Unknown,
                 "no",
             ));
         });
@@ -4658,7 +5195,39 @@ pub mod tests {
             Ok(_) => panic!("a read began with no connection held"),
         }
         let (_choice, _session, _) = reaching(&owner, 1);
-        assert!(owner.read_started(ReadKind::Neutral).is_ok());
+        assert!(owner.read_started(ReadKind::List).is_ok());
+    }
+
+    /// A read of the host in use whose answer arrived and could not be read says unread, with how
+    /// the releases fit where the difference explains it, and drops what was read before. A read that
+    /// is read puts in contact back.
+    #[tokio::test]
+    async fn a_read_of_the_host_in_use_that_could_not_be_read_says_unread_until_one_is_read() {
+        let owner = ContactOwner::new();
+        let (_choice, _session) = reaching_paired(&owner, 1);
+        assert_eq!(owner.snapshot().contact, HostContact::InContact);
+
+        for version_fit in [Fit::Unknown, Fit::Newer, Fit::Older] {
+            let ticket = owner.read_started(ReadKind::Contact).expect("held");
+            assert_eq!(
+                owner
+                    .read_finished(&ticket, ReadOutcome::Unread { version_fit })
+                    .value,
+                Finish::Finished
+            );
+            assert_eq!(
+                owner.snapshot().contact,
+                HostContact::Unread { version_fit },
+                "{version_fit:?}"
+            );
+        }
+        let ticket = owner.read_started(ReadKind::Contact).expect("held");
+        drop(owner.read_finished(&ticket, ReadOutcome::Answered));
+        assert_eq!(
+            owner.snapshot().contact,
+            HostContact::InContact,
+            "an answer that was read says in contact"
+        );
     }
 
     #[tokio::test]
@@ -4768,25 +5337,221 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_neutral_read_takes_no_serial() {
+    async fn a_read_of_the_sessions_supersedes_no_read_of_the_inbox() {
         let owner = ContactOwner::new();
         let (_choice, _session) = reaching_paired(&owner, 1);
         let contact = owner.read_started(ReadKind::Contact).expect("held");
-        let neutral = owner.read_started(ReadKind::Neutral).expect("held");
-        // The neutral read answers first, as a list of the sessions does while the inbox is read.
+        let sessions = owner.read_started(ReadKind::List).expect("held");
+        // The read of the sessions answers first, as a list of them does while the inbox is read.
         let before = owner.revision();
         assert_eq!(
-            owner.read_finished(&neutral, ReadOutcome::Nothing).value,
+            owner.read_finished(&sessions, ReadOutcome::Answered).value,
             Finish::Finished
         );
-        assert_eq!(owner.revision(), before, "a neutral read makes no event");
+        assert_eq!(
+            owner.revision(),
+            before,
+            "an answer of the sessions that was read makes no event"
+        );
         assert_eq!(
             owner.read_finished(&contact, refused_read()).value,
             Finish::Finished
         );
         assert!(
             matches!(owner.snapshot().contact, HostContact::Refused { .. }),
-            "the contact read that began first still writes its refusal"
+            "the read of the inbox that began first still writes its refusal"
+        );
+    }
+
+    /// An older answer of a read of the sessions that arrives after a newer answer of its kind
+    /// writes nothing over it: a list or numbers that was read does not end the unread of a newer
+    /// read of its own kind.
+    #[tokio::test]
+    async fn an_older_answer_that_was_read_does_not_end_the_unread_of_a_newer_read_of_its_kind() {
+        let owner = ContactOwner::new();
+        let (_choice, _session) = reaching_paired(&owner, 1);
+        let unread = HostContact::Unread {
+            version_fit: Fit::Newer,
+        };
+        for kind in [ReadKind::List, ReadKind::Numbers] {
+            let older = owner.read_started(kind).expect("held");
+            let newer = owner.read_started(kind).expect("held");
+            let version_fit = Fit::Newer;
+            drop(owner.read_finished(&newer, ReadOutcome::Unread { version_fit }));
+            assert_eq!(owner.snapshot().contact, unread, "{kind:?}");
+            drop(owner.read_finished(&older, ReadOutcome::Answered));
+            assert_eq!(
+                owner.snapshot().contact,
+                unread,
+                "{kind:?}: the older answer does not end the newer read's unread"
+            );
+            let next = owner.read_started(kind).expect("held");
+            drop(owner.read_finished(&next, ReadOutcome::Answered));
+            assert_eq!(
+                owner.snapshot().contact,
+                HostContact::InContact,
+                "{kind:?}: a newer read that was read ends it"
+            );
+        }
+    }
+
+    /// An older answer of a read of the sessions that could not be read, arriving after a newer
+    /// answer of its kind that was read, does not set the unread.
+    #[tokio::test]
+    async fn an_older_answer_that_could_not_be_read_does_not_set_the_unread_over_a_newer_read_of_its_kind()
+     {
+        let owner = ContactOwner::new();
+        let (_choice, _session) = reaching_paired(&owner, 1);
+        for kind in [ReadKind::List, ReadKind::Numbers] {
+            let older = owner.read_started(kind).expect("held");
+            let newer = owner.read_started(kind).expect("held");
+            drop(owner.read_finished(&newer, ReadOutcome::Answered));
+            assert_eq!(owner.snapshot().contact, HostContact::InContact, "{kind:?}");
+            let version_fit = Fit::Newer;
+            drop(owner.read_finished(&older, ReadOutcome::Unread { version_fit }));
+            assert_eq!(
+                owner.snapshot().contact,
+                HostContact::InContact,
+                "{kind:?}: the older answer does not set the unread over the newer read"
+            );
+        }
+    }
+
+    /// The list, the numbers and the inbox each have an order of their own: a read of another kind
+    /// that began later and was applied first makes a read of this kind neither older nor stale.
+    #[tokio::test]
+    async fn the_reads_of_each_kind_keep_an_order_of_their_own() {
+        let owner = ContactOwner::new();
+        let (_choice, _session) = reaching_paired(&owner, 1);
+        let list = owner.read_started(ReadKind::List).expect("held");
+        let numbers = owner.read_started(ReadKind::Numbers).expect("held");
+        let inbox = owner.read_started(ReadKind::Contact).expect("held");
+        drop(owner.read_finished(&numbers, ReadOutcome::Answered));
+        drop(owner.read_finished(&inbox, ReadOutcome::Answered));
+        let version_fit = Fit::Newer;
+        drop(owner.read_finished(&list, ReadOutcome::Unread { version_fit }));
+        assert_eq!(
+            owner.snapshot().contact,
+            HostContact::Unread { version_fit },
+            "the list's first read is newer than every list read that was applied"
+        );
+    }
+
+    /// A read of the host's sessions whose answer arrived and could not be read says unread, with
+    /// how the releases fit where the difference explains it, and a read of them that is read ends
+    /// its own unread. It ends no refusal of the inbox, and a refusal of it ends its own unread.
+    #[tokio::test]
+    async fn a_read_of_the_sessions_that_could_not_be_read_says_unread_until_one_is_read() {
+        let owner = ContactOwner::new();
+        let (_choice, _session) = reaching_paired(&owner, 1);
+        assert_eq!(owner.snapshot().contact, HostContact::InContact);
+
+        for version_fit in [Fit::Unknown, Fit::Newer, Fit::Older] {
+            let ticket = owner.read_started(ReadKind::List).expect("held");
+            assert_eq!(
+                owner
+                    .read_finished(&ticket, ReadOutcome::Unread { version_fit })
+                    .value,
+                Finish::Finished
+            );
+            assert_eq!(
+                owner.snapshot().contact,
+                HostContact::Unread { version_fit },
+                "{version_fit:?}"
+            );
+        }
+        let ticket = owner.read_started(ReadKind::List).expect("held");
+        drop(owner.read_finished(&ticket, refused_read()));
+        assert_eq!(
+            owner.snapshot().contact,
+            HostContact::InContact,
+            "a refusal of the sessions ends its own unread"
+        );
+        let ticket = owner.read_started(ReadKind::List).expect("held");
+        drop(owner.read_finished(&ticket, ReadOutcome::Answered));
+        assert_eq!(
+            owner.snapshot().contact,
+            HostContact::InContact,
+            "an answer of the sessions that was read says in contact"
+        );
+
+        // It ends an unread and nothing else: the inbox's refusal stands.
+        let ticket = owner.read_started(ReadKind::Contact).expect("held");
+        drop(owner.read_finished(&ticket, refused_read()));
+        let refused = owner.snapshot().contact.clone();
+        assert!(matches!(refused, HostContact::Refused { .. }));
+        let ticket = owner.read_started(ReadKind::List).expect("held");
+        drop(owner.read_finished(&ticket, ReadOutcome::Answered));
+        assert_eq!(
+            owner.snapshot().contact,
+            refused,
+            "the sessions that were read do not end a refusal of the inbox"
+        );
+    }
+
+    /// One read's good answer does not end another read's failure: the contact of the host in use
+    /// says unread while the latest answer of any of the inbox, the list and the numbers could not
+    /// be read (with the fit where one of them carries it), and in contact only when none could
+    /// not. A replaced connection starts over.
+    #[tokio::test]
+    async fn one_reads_good_answer_does_not_end_another_reads_unread() {
+        let owner = ContactOwner::new();
+        let (_choice, first) = reaching_paired(&owner, 1);
+        let finish = |kind: ReadKind, outcome: ReadOutcome| {
+            let ticket = owner.read_started(kind).expect("held");
+            drop(owner.read_finished(&ticket, outcome));
+        };
+        let unread = |version_fit: Fit| ReadOutcome::Unread { version_fit };
+        let says = |version_fit: Fit| HostContact::Unread { version_fit };
+
+        // The list cannot be read and the inbox is read, in turns: unread through every turn.
+        for turn in 0..3 {
+            finish(ReadKind::List, unread(Fit::Newer));
+            assert_eq!(owner.snapshot().contact, says(Fit::Newer), "turn {turn}");
+            finish(ReadKind::Contact, ReadOutcome::Answered);
+            assert_eq!(
+                owner.snapshot().contact,
+                says(Fit::Newer),
+                "turn {turn}: the inbox that was read does not end the list's unread"
+            );
+            finish(ReadKind::Numbers, ReadOutcome::Answered);
+            assert_eq!(
+                owner.snapshot().contact,
+                says(Fit::Newer),
+                "turn {turn}: nor do the numbers that were read"
+            );
+        }
+
+        // The fit is the one that a failure carries, whichever read carries it.
+        finish(ReadKind::Contact, unread(Fit::Unknown));
+        assert_eq!(owner.snapshot().contact, says(Fit::Newer));
+        finish(ReadKind::List, ReadOutcome::Answered);
+        assert_eq!(
+            owner.snapshot().contact,
+            says(Fit::Unknown),
+            "the inbox's failure stands alone once the list is read"
+        );
+        finish(ReadKind::Numbers, unread(Fit::Older));
+        assert_eq!(owner.snapshot().contact, says(Fit::Older));
+
+        // In contact only when every latest answer was read.
+        finish(ReadKind::Numbers, ReadOutcome::Answered);
+        assert_eq!(owner.snapshot().contact, says(Fit::Unknown));
+        finish(ReadKind::Contact, ReadOutcome::Answered);
+        assert_eq!(owner.snapshot().contact, HostContact::InContact);
+
+        // A replaced connection clears them all: no failure of the withdrawn one comes back.
+        finish(ReadKind::List, unread(Fit::Newer));
+        finish(ReadKind::Contact, unread(Fit::Unknown));
+        let (second, _) = connection(2);
+        let events = second.session().events();
+        assert!(owner.replaced(&first, second, events).value);
+        assert_eq!(owner.snapshot().contact, HostContact::InContact);
+        finish(ReadKind::Contact, ReadOutcome::Answered);
+        assert_eq!(
+            owner.snapshot().contact,
+            HostContact::InContact,
+            "a failure of the withdrawn connection is not one of the new"
         );
     }
 
@@ -4890,6 +5655,40 @@ pub mod tests {
         // A new visit that stores a read is the only way back to one.
         read_of(&owner, &a, 11);
         assert!(rows(&owner, 5)[0].read.is_some());
+    }
+
+    /// A visit that reached a host and could not read its answer records it as answered and not
+    /// read: neither lost nor connected. The fit stands with it where the difference of releases
+    /// explains the failure and is left out where it says nothing, and the read that the record held
+    /// is gone, since the host no longer answers what that read was of.
+    #[tokio::test]
+    async fn a_visit_that_could_not_read_the_answer_records_it_as_answered_and_not_read() {
+        let owner = ContactOwner::new();
+        let a = paired(5, 6);
+        read_of(&owner, &a, 10);
+        assert!(rows(&owner, 5)[0].read.is_some(), "the visit stored a read");
+
+        for version_fit in [Fit::Newer, Fit::Unknown] {
+            let ticket = begun(&owner, &a);
+            let committed = owner.commit_visit(&ticket, Found::Unread { version_fit });
+            assert!(matches!(committed.value, Committed::Accepted));
+            drop(committed);
+            let others = owner.snapshot().others.clone();
+            assert_eq!(others.len(), 1);
+            let unread = HostContact::Unread { version_fit };
+            assert_eq!(others[0].contact, unread, "{version_fit:?}");
+            assert!(rows(&owner, 5)[0].read.is_none(), "{version_fit:?}");
+            let told = serde_json::to_value(&others[0].contact).expect("a contact serialises");
+            assert_eq!(
+                told,
+                if version_fit.differs() {
+                    serde_json::json!({ "state": "unread", "version_fit": "newer" })
+                } else {
+                    serde_json::json!({ "state": "unread" })
+                },
+                "{version_fit:?}"
+            );
+        }
     }
 
     #[tokio::test]

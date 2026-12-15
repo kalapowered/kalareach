@@ -498,6 +498,9 @@ fn told_by_cause(unopened: &Unopened) -> String {
         Unopened::NotAdmitted(words) => {
             format!("The connection to the host was not opened: {words}")
         }
+        Unopened::Unread(error) => {
+            format!("The host's answer could not be read: {}", error.message)
+        }
     }
 }
 

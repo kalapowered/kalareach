@@ -160,6 +160,45 @@ async fn a_create_that_names_a_session_is_refused() {
     );
 }
 
+/// A request that holds a text which a closed enumeration does not have is refused with the code
+/// it has always been refused with, the one for a request that is malformed: the class that tells
+/// that value from a value of the wrong kind is for a reader of an answer, and no host answers
+/// anything else for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_with_a_text_that_an_enumeration_does_not_have_is_refused_as_malformed() {
+    use kr_cbor::{CanonicalMap, CanonicalValue};
+
+    let host = host().await;
+    let mut client = client(&host).await;
+    let valid = ParamsValue::from_typed(&create_params(host.environment_id)).expect("parameters");
+    let CanonicalValue::Map(members) = valid.into_value() else {
+        panic!("the parameters of a create are an object");
+    };
+    let later = CanonicalMap::from_entries(members.entries().iter().map(|(key, value)| {
+        let value = if key == "shell_mode" {
+            CanonicalValue::text("a_mode_of_a_later_release")
+        } else {
+            value.clone()
+        };
+        (key.clone(), value)
+    }))
+    .expect("the same members");
+    let outcome = client
+        .mutate(
+            Method::SessionCreate,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host.environment_id),
+            &ParamsValue::new(CanonicalValue::Map(later)),
+        )
+        .await
+        .expect("the call reaches the daemon");
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(ErrorCode::InvalidArgument),
+        "a shell mode that this build does not have is a malformed request"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_close_whose_target_and_parameters_disagree_is_refused() {
     let host = host().await;

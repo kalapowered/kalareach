@@ -86,7 +86,7 @@ pub use crate::encode::{encode, encode_into, encode_within, encoded_len};
 pub use crate::error::{CborError, Result};
 pub use crate::limits::Limits;
 pub use crate::serde_bridge::{
-    from_canonical_slice, from_canonical_value, from_ciborium, to_canonical_value,
+    from_canonical_slice, from_canonical_value, from_checked, from_ciborium, to_canonical_value,
     to_canonical_vec, to_canonical_vec_within, to_ciborium,
 };
 pub use crate::shape::{

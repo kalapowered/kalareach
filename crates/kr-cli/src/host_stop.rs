@@ -6751,6 +6751,7 @@ pub(crate) mod tests {
             privacy: None,
             default_shell_mode: None,
             worker_program: None,
+            package_version: None,
         }
     }
 

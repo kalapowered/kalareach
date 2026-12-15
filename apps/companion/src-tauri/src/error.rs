@@ -7,6 +7,8 @@
 use kr_protocol::error::{ErrorCode, RetryCategory};
 use serde::Serialize;
 
+use crate::fit::Fit;
+
 /// A failure the WebView receives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CommandError {
@@ -31,9 +33,24 @@ pub struct CommandError {
     /// lacks a revision that the host must confirm. The refusal is final; the check is what waits.
     #[serde(rename = "heldRefusal", skip_serializing_if = "Option::is_none")]
     pub(crate) held_refusal: Option<bool>,
+    /// How the host's release compares with this application's, for a failure that the difference
+    /// of releases explains: a failure to open a connection to the host that was made after the
+    /// host said which release it is, and a read of the list of sessions, of their numbers or of
+    /// the attention inbox whose answer this application cannot read for its shape. It is the fit
+    /// of that one attempt or read, to that one host. It is left out when it is the same or
+    /// unknown, because then it says nothing about the failure.
+    #[serde(skip_serializing_if = "Fit::says_nothing")]
+    pub version_fit: Fit,
 }
 
 impl CommandError {
+    /// This failure, marked with how the host's release compares with this application's.
+    #[must_use]
+    pub fn with_version_fit(mut self, fit: Fit) -> Self {
+        self.version_fit = fit;
+        self
+    }
+
     /// Builds a failure with an explicit code, and the action the code maps to.
     ///
     /// The code says what a host, or this application, refused. What the person can do about it is
@@ -50,6 +67,7 @@ impl CommandError {
             start_again_for: None,
             no_paired_proof: None,
             held_refusal: None,
+            version_fit: Fit::Unknown,
         }
     }
 
@@ -70,6 +88,7 @@ impl CommandError {
             start_again_for: None,
             no_paired_proof: None,
             held_refusal: None,
+            version_fit: Fit::Unknown,
         }
     }
 
@@ -167,6 +186,7 @@ impl From<kr_client::ClientError> for CommandError {
             start_again_for: None,
             no_paired_proof: None,
             held_refusal: None,
+            version_fit: Fit::Unknown,
         }
     }
 }

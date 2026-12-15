@@ -18,7 +18,7 @@ document.
 
 | Method | Effect | Ingress | Summary | Described in |
 | --- | --- | --- | --- | --- |
-| `host.info` | read | `local_ipc`, `paired_device` | Host build and boot identity, protocol version, session count and admission limit, the defaults for a new session, sleep inhibition, the machine group and where privacy mode stands. | [Method reference: Host and environment reads](method-reference.md) |
+| `host.info` | read | `local_ipc`, `paired_device` | Host build and boot identity, protocol version, session count and admission limit, the defaults for a new session, sleep inhibition, the machine group, where privacy mode stands and the version of the protocol package the host was built from. | [Method reference: Host and environment reads](method-reference.md) |
 | `environment.list` | read | `local_ipc`, `paired_device` | The environments this actor's grant admits. | [Method reference: Host and environment reads](method-reference.md) |
 | `environment.capabilities` | read | `local_ipc`, `paired_device` | What one environment can currently do. Capability evidence, never authority. | [Platforms: What may be done on a desktop](../host/platforms.md) |
 | `environment.capabilities.check` | write | `local_ipc` | Perform the disclosed desktop checks in a session's own worker, at the host itself: read a file the person authorised, take a screen image, find an accessible element and start an application. They run once, after the person has been shown what each one does, and the answer says that they are running. Their findings reach `environment.capabilities`, which never performs them. | [Platforms: What may be done on a desktop](../host/platforms.md) |

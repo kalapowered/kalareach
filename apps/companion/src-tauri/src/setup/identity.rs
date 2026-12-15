@@ -116,8 +116,8 @@ pub enum Contact {
         build: String,
         /// The environment the host owns.
         environment: String,
-        /// The program the host says it starts as a worker. Absent from a host of an earlier
-        /// release, and when the path of its worker is not valid Unicode text.
+        /// The program the host says it starts as a worker. Absent from a host built before this
+        /// member, and when the path of its worker is not valid Unicode text.
         worker_program: Option<String>,
     },
     /// A host this device is paired with. It is somewhere else, and what it says of its files is

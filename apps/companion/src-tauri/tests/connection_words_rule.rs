@@ -162,7 +162,7 @@ struct Exception {
 
 /// Every place outside `HOME` that reads a code or words or handles a refused connection, and why it
 /// does not decide what a connection that was not opened means.
-const EXCEPTIONS: [Exception; 86] = [
+const EXCEPTIONS: [Exception; 87] = [
     Exception {
         file: "account/mod.rs",
         function: "usage",
@@ -228,17 +228,24 @@ const EXCEPTIONS: [Exception; 86] = [
     },
     Exception {
         file: "connection.rs",
-        function: "opening_refused",
+        function: "refused_as_a_missing_method",
         needle: COMPARED,
         lines: 1,
-        reason: "a refusal of the request that opens the connection for the host alone: a host of an earlier build refuses an unlisted method with the transport's own constant, and only that refusal is told to be updated",
+        reason: "the refusal of the request that opens the connection for the host alone, answered on a connection that is open: only where the host is known to be of an earlier release, the refusal that means a method it does not offer is told from the others, and the release fit is attached to it as data; it chooses no words and decides nothing about a connection that was not opened",
     },
     Exception {
         file: "connection.rs",
-        function: "opening_refused",
+        function: "refused_as_a_missing_method",
         needle: WORDS,
         lines: 1,
-        reason: "a refusal of the request that opens the connection for the host alone: a host of an earlier build refuses an unlisted method with the transport's own constant, and only that refusal is told to be updated",
+        reason: "the refusal of the request that opens the connection for the host alone, answered on a connection that is open: the host refuses a method it does not offer with the transport's own constant words, which is how that refusal is told from the others where the host is known to be of an earlier release; it chooses no words and decides nothing about a connection that was not opened",
+    },
+    Exception {
+        file: "fit.rs",
+        function: "of_shape",
+        needle: COMPARED,
+        lines: 1,
+        reason: "the class of this application's own failure to read an answer that the host gave (a member or a variant its types do not know), taken from its decoder's error and not from a refusal; the host refused nothing, and the class says only whether a difference of releases can explain the failure",
     },
     Exception {
         file: "device/mod.rs",
