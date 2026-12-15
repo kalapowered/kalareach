@@ -1188,5 +1188,43 @@ test.describe('the session opened from an application notice', () => {
         await expect(terminal).toHaveAccessibleDescription('')
       }
     })
+
+    test(`keeps both notices distinct until the connection drops the removed Studio on ${surface}`, async ({ page }) => {
+      const { key, studio } = await noticePair(page, surface, 'Studio')
+      const rows = page.locator(`button[data-kind="notice"][data-attention="${key}"]`)
+      const places = rows.locator('.m-row-where')
+      await page.getByRole('group', { name: 'Filter the inbox' }).getByRole('button', { name: 'All', exact: true }).tap()
+      await expect(places).toHaveText(['Studio 3fa9 · Session 1', 'Studio 41b2 · Session 1'])
+      const held = await page.evaluateHandle(remaining => {
+        const host = window.krTestHost!
+        const release = host.holdPublications()
+        host.setPairing({ hosts: [remaining] })
+        return { release }
+      }, studio)
+      const terminal = (row: Locator) => row.locator('..').getByRole('button', { name: 'Open terminal', exact: true })
+      try {
+        await expect(places).toHaveText(['Studio · Session 1', 'A computer · Session 1'])
+        await expect(rows.locator('.pl-mark')).toHaveCount(0)
+        await expect(rows.first()).toHaveAccessibleName(/ Studio · Session 1\.$/)
+        await expect(terminal(rows.first())).toHaveAccessibleDescription('')
+        await expect(rows.last()).toHaveAccessibleName(/ A computer · Session 1\.$/)
+        await expect(terminal(rows.last())).toHaveAccessibleDescription('A computer · Session 1')
+        await expect(terminal(rows.last())).toHaveAttribute('aria-describedby', (await places.last().getAttribute('id'))!)
+        await rows.last().scrollIntoViewIfNeeded()
+        await page.screenshot({ path: screenshotPath(`removed-notice-${surface}-${test.info().project.name}`) })
+      } finally {
+        await held.evaluate(gate => gate.release())
+        await held.dispose()
+      }
+      await expect(places).toHaveText(['Session 1'])
+      await expect(rows).not.toHaveAccessibleName(/Studio|3fa9|41b2|A computer/)
+      await expect(rows.locator('.pl-mark')).toHaveCount(0)
+      await expect(terminal(rows)).not.toHaveAttribute('aria-describedby')
+      await expect(terminal(rows)).toHaveAccessibleDescription('')
+      expect(await page.evaluate(() => {
+        const h = window.krTestHost!
+        return [h.usedHosts.length, h.forgottenHosts.length, h.standings.opens.length, h.terminalViews.length, h.submissions]
+      })).toEqual([0, 0, 0, 0, 0])
+    })
   }
 })

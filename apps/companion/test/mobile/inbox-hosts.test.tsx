@@ -679,4 +679,89 @@ describe('the inbox of a phone paired with two hosts', () => {
     })
     expect(await screen.findByRole('button', { name: /^Back to Needs you/ })).toBeInTheDocument()
   })
+
+  for (const count of [1, 2]) {
+    it(`keeps notices from ${count} new same-name computers until their pairing details arrive`, async () => {
+      const { port, controls } = fakeHost()
+      const studio = { ...STUDIO, name: 'Studio' }
+      const peers = [
+        { ...LAPTOP, name: 'STUDIO', mark: '41b2-9c0d-77e1-02aa' },
+        { ...LAPTOP, name: 'Studio', reference: 'build-reference', mark: '5abc-9c0d-77e1-02aa' }
+      ].slice(0, count)
+      const office = { ...LAPTOP, name: 'Office', reference: 'office-reference', mark: '6def-9c0d-77e1-02aa' }
+      controls.setPairing({ hosts: [studio] })
+      controls.setHostInUse({ kind: 'paired', reference: studio.reference, name: studio.name })
+      controls.records.raiseNotices(SESSION_MAIN, 1)
+      const notice = controls.records.attentionRead({
+        session_id: null, include_acknowledged: false, max_items: '200', after: null
+      }).items.find(row => row.rule === 'attention.application_notice' && row.summary === 'Notice 1')!
+      const noSession = { ...notice, key: 'attention.application_notice|~no-session', session_id: null }
+      const pending: (() => void)[] = []
+      const delayed: HostPort = {
+        ...port,
+        onPairing: listener => port.onPairing(view => { pending.push(() => listener(view)) })
+      }
+      render(
+        <AppProvider port={delayed}>
+          <MobileApp surface="ios" storage={null} />
+        </AppProvider>
+      )
+      await userEvent.click(screen.getByRole('button', { name: 'All' }))
+      const rows = () => [...document.querySelectorAll<HTMLButtonElement>(`button[data-attention="${notice.key}"]`)]
+      const locations = () => rows().map(row => row.querySelector('.m-row-where')?.textContent)
+      await waitFor(() => expect(locations()).toEqual(['Session 1']))
+
+      const arriving = [...peers, office]
+      act(() => {
+        controls.setPairing({ hosts: [studio, ...arriving] })
+        find(controls, arriving.map(({ name, reference }) => {
+          const host = { name, reference, inbox_epoch: 3 }
+          return {
+            other: { ...host, contact: { state: 'in_contact' } },
+            row: {
+              ...laptopRows(), ...host,
+              result: inboxOf(reference === peers[0].reference ? [notice, noSession] : [notice]),
+              sessions: [{ session_id: SESSION_MAIN, display_number: '1' }]
+            }
+          }
+        }))
+      })
+      readNow()
+      await waitFor(() => expect(rows()).toHaveLength(arriving.length + 1))
+      expect(pending).toHaveLength(1)
+      const terminal = (row: HTMLElement) =>
+        within(row.parentElement!).getByRole('button', { name: 'Open terminal' })
+      const check = (row: HTMLElement, location: string, linked: boolean) => {
+        const where = row.querySelector('.m-row-where')!
+        expect(where.textContent).toBe(location)
+        expect(row.getAttribute('aria-label')).toMatch(new RegExp(` ${location}\\.$`))
+        const button = terminal(row)
+        expect(button).toHaveAccessibleDescription(linked ? location : '')
+        if (linked) expect(document.getElementById(button.getAttribute('aria-describedby')!)).toBe(where)
+        else expect(button).not.toHaveAttribute('aria-describedby')
+      }
+      const withoutSession = () => {
+        const row = document.querySelector(`button[data-attention="${noSession.key}"]`)!
+        expect(row.parentElement!.querySelectorAll('button')).toHaveLength(1)
+      }
+      withoutSession()
+      const [here, ...others] = rows()
+      check(here, 'Studio · Session 1', false)
+      const unique = others.pop()!
+      check(unique, 'Office · Session 1', false)
+      for (const row of others) check(row, 'A computer · Session 1', true)
+      expect(new Set(others.map(row => terminal(row).getAttribute('aria-describedby'))).size).toBe(count)
+      act(() => { pending[0]() })
+      withoutSession()
+      check(here, 'Studio 3fa9 · Session 1', true)
+      for (const [index, peer] of peers.entries()) {
+        check(others[index], `${peer.name} ${peer.mark.slice(0, 4)} · Session 1`, true)
+      }
+      check(unique, 'Office · Session 1', false)
+      expect(controls.usedHosts).toEqual([])
+      expect(controls.forgottenHosts).toEqual([])
+      expect(controls.standings.opens).toHaveLength(0)
+      expect(controls.terminalViews).toHaveLength(0)
+    })
+  }
 })

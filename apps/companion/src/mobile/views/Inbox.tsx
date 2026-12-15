@@ -307,14 +307,12 @@ export function Inbox({
   const confirmationsRead = useConfirmations()?.hosts_known === true
   const { hosts: computers } = usePairedComputers()
   const noticeId = useId()
-  const noticeMarks = useMemo(() => {
-    const marks = new Map<string, string>()
-    if (computers === null || computers === 'unavailable') return marks
-    for (const computer of computers) {
-      const mark = markNote(computer, computers)
-      if (mark) marks.set(computer.reference, mark)
-    }
-    return marks
+  const noticeComputers = useMemo(() => {
+    if (computers === null || computers === 'unavailable') return null
+    return new Map(computers.map((computer) => [
+      computer.reference,
+      { name: computer.name.trim().toLowerCase(), mark: markNote(computer, computers) }
+    ]))
   }, [computers])
   const whereOf = (entry: HostedRow) => {
     const sessionId = entry.row.item.session_id
@@ -324,7 +322,18 @@ export function Inbox({
     const suffix = sessionId === null ? '' : ` · ${session}`
     const name = entry.host.name
     const reference = entry.host.reference ?? (latest?.host?.kind === 'paired' ? latest.host.reference : null)
-    const mark = entry.row.kind === 'notice' && reference ? noticeMarks.get(reference) : null
+    if (entry.row.kind !== 'notice' || !reference || !noticeComputers) return { text: name + suffix }
+    const computer = noticeComputers.get(reference)
+    const normalised = name.trim().toLowerCase()
+    // Either list can arrive first. The connection owns the row while its name is in doubt.
+    if (computer?.name !== normalised) {
+      const repeated = hosted.some((other) => other.row.kind === 'notice' &&
+        other.host.reference !== entry.host.reference && other.host.name.trim().toLowerCase() === normalised)
+      if (!repeated) return { text: name + suffix }
+      const text = 'A computer' + suffix
+      return { text, label: text }
+    }
+    const mark = computer.mark
     if (!mark) return { text: name + suffix }
     return {
       text: `${name} ${mark}${suffix}`,
