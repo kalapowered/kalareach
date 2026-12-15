@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react'
 
 import { useApp } from '../../app/state'
-import type { HostRow, PairingView } from '../../host/port'
+import type { HostPort, HostRow, PairingView } from '../../host/port'
 
 /** How often the "offline for" words are worked out again, in milliseconds. */
 const CLOCK_MS = 30_000
@@ -56,39 +56,42 @@ export function usePairedComputers(): PairedComputers {
   const { port } = useApp()
   const [computers, setComputers] = useState<PairedComputers>(WAITING)
 
-  useEffect(() => {
-    let watching = true
-    let stop: (() => void) | null = null
-    // The state is read once the listener is registered, so no change can fall between the two. The
-    // events heard are counted, and the count is taken when the read begins: an event heard after
-    // that is newer than the read's answer, so the answer is let go then. An event heard before the
-    // read began is older, and the answer stands over it.
-    let events = 0
-    let began = 0
-    port
-      .onPairing((next) => {
-        events += 1
-        if (!watching) return
-        setComputers('unavailable' in next ? UNAVAILABLE : computersOf(next))
-      })
-      .then(async (unlisten) => {
-        if (!watching) {
-          unlisten()
-          return
-        }
-        stop = unlisten
-        began = events
-        const current = await port.pairingView()
-        if (watching && events === began) setComputers(computersOf(current))
-      })
-      .catch(() => {
-        if (watching && events === began) setComputers(UNAVAILABLE)
-      })
-    return () => {
-      watching = false
-      stop?.()
-    }
-  }, [port])
+  useEffect(() => watchPairedComputers(port, setComputers), [port])
 
   return computers
+}
+
+/** Read the pairing list and follow newer views until the caller leaves. */
+export function watchPairedComputers(port: HostPort, receive: (view: PairedComputers) => void): () => void {
+  let watching = true
+  let stop: (() => void) | null = null
+  // The state is read once the listener is registered, so no change can fall between the two. The
+  // events heard are counted, and the count is taken when the read begins: an event heard after
+  // that is newer than the read's answer, so the answer is let go then. An event heard before the
+  // read began is older, and the answer stands over it.
+  let events = 0
+  let began = 0
+  port
+    .onPairing((next) => {
+      events += 1
+      if (!watching) return
+      receive('unavailable' in next ? UNAVAILABLE : computersOf(next))
+    })
+    .then(async (unlisten) => {
+      if (!watching) {
+        unlisten()
+        return
+      }
+      stop = unlisten
+      began = events
+      const current = await port.pairingView()
+      if (watching && events === began) receive(computersOf(current))
+    })
+    .catch(() => {
+      if (watching && events === began) receive(UNAVAILABLE)
+    })
+  return () => {
+    watching = false
+    stop?.()
+  }
 }

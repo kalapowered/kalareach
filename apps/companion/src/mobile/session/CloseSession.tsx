@@ -29,6 +29,7 @@ import { answeredState, leavesOutcomeUnknown, outcomeMessage, type Answer } from
 import { ask } from '../model/call'
 import type { SessionVisit } from '../model/back'
 import { THIS_COMPUTER } from '../needs-you/locks'
+import { watchPairedComputers } from '../places/data'
 import { markNote } from '../places/model'
 import './close-session.css'
 
@@ -143,19 +144,15 @@ function SessionActions({ sessionId, visitComputerKey, agent, holdsClose, target
   useEffect(() => {
     // A delayed pairing list can still mark a different computer as in use.
     if (!open || reference === null) return
-    let current = true
-    port.pairingView().then(
-      (view) => {
-        if (!current) return
-        const row = view.hosts.find((host) => host.reference === reference)
-        const name = row?.name.trim()
-        setComputer(row && name ? { name, mark: markNote(row, view.hosts) } : null)
-      },
-      () => undefined
-    )
-    return () => {
-      current = false
-    }
+    return watchPairedComputers(port, ({ hosts }) => {
+      if (hosts === null || hosts === 'unavailable') {
+        setComputer(null)
+        return
+      }
+      const row = hosts.find((host) => host.reference === reference)
+      const name = row?.name.trim()
+      setComputer(row && name ? { name, mark: markNote(row, hosts) } : null)
+    })
   }, [port, open, reference])
 
   // The question takes the place of the control that was pressed, which leaves the focus on the page:
@@ -345,6 +342,8 @@ function SessionActions({ sessionId, visitComputerKey, agent, holdsClose, target
         onClick={() => {
           // A sheet opened again while a close is out shows the form that sent it, held as that one is:
           // the question, with its controls dead and its busy word, until the host answers.
+          // Keep the name through dismissal, then wait for this visit's pairing list.
+          setComputer(null)
           setAsking(closing)
           setRefusal(null)
           setOpen(true)
