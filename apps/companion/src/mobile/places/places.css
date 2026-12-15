@@ -115,6 +115,22 @@
   overflow-wrap: anywhere;
 }
 
+/* The notice repeats the full name. On a narrow screen at large text sizes,
+   keep its first line in view without clipping the computer mark or status. */
+.pl-place > .pl-heading:has(+ .pl-fit) {
+  container: fit-heading / inline-size;
+}
+
+@container fit-heading (max-width: 8rem) {
+  .pl-heading-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+  }
+}
+
 .pl-tile {
   display: grid;
   flex: none;
