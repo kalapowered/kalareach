@@ -1870,7 +1870,11 @@ export function MobileSession({
       <Button
         data-testid="composer-retarget"
         style={{ minBlockSize: target }}
-        onClick={() => {
+        onClick={(event) => {
+          // The button disappears on activation. Keep keyboard focus beside the draft without opening the keyboard.
+          if (event.detail === 0 && document.activeElement === event.currentTarget) {
+            lineRef.current?.focus({ preventScroll: true })
+          }
           book.retarget(sessionId, currentTarget)
         }}
       >
