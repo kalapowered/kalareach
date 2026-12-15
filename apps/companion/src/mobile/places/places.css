@@ -447,6 +447,8 @@
 
 .pl-pair .btn {
   inline-size: 100%;
+  /* “computer” needs just under 5em in Lexend. Keep the usual padding where it fits. */
+  padding-inline: clamp(0px, (100% - 5em - 2px) / 2, 12px);
   border-radius: var(--radius-control, 12px);
   font-size: var(--text-body, 1.0625rem);
   font-weight: 600;

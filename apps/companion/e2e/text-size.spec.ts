@@ -11,7 +11,7 @@
  */
 
 import { Buffer } from 'node:buffer'
-
+import { platform } from 'node:os'
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { PHONE_SHOWS } from '../src/mobile/hidden-features'
@@ -19,8 +19,8 @@ import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { keyboard } from './keyboard'
 import { expectNoticeRoom, installNoticeCheck } from './notice-room'
-import { overrunning, stopWrapping } from './layout'
-import { TARGET } from './phone-sizes'
+import { brokenWords, overrunning, stopWrapping } from './layout'
+import { TARGET, TEXTS } from './phone-sizes'
 
 /**
  * A case that presses a control of a feature this build of the phone leaves out is skipped by the
@@ -2185,3 +2185,41 @@ test.describe('a passing message and reduced motion', () => {
     })
   }
 })
+
+for (const surface of ['ios', 'android'] as const) {
+  for (const text of TEXTS) {
+    test(`keeps each word of Pair another computer whole at 320 points on ${surface} with ${text.name}`, async ({
+      page,
+      browserName
+    }) => {
+      await withSystemTextScale(page, text.scale)
+      await page.setViewportSize({ width: 320, height: 568 })
+      await page.goto(`/harness.html?surface=${surface}&tab=hosts&paired=studio`)
+      const details = page.getByTestId('computer-details-toggle')
+      const pair = page.getByTestId('pair-another')
+      await expect(pair).toBeVisible()
+      await expect(pair).toHaveText('Pair another computer')
+      await expect(pair).toHaveAccessibleName('Pair another computer')
+      await page.evaluate(() => document.fonts.ready)
+      await details.press(browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab')
+      await expect(pair).toBeFocused()
+      await expect(pair).toHaveCSS('outline-style', 'solid')
+      await expect(pair).toHaveCSS('outline-width', '2px')
+      for (const action of [details, pair]) {
+        const box = await action.boundingBox()
+        expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(TARGET[surface])
+      }
+      await pair.scrollIntoViewIfNeeded()
+      await expect(pair).toBeInViewport({ ratio: 0.99 })
+      await pair.click({ trial: true, timeout: PRESENTATION_DEADLINE })
+      const size = await pair.evaluate((button) => parseFloat(getComputedStyle(button).fontSize))
+      expect(size).toBeCloseTo(17 * text.scale, 1)
+      expect(await overrunning(page, '.pl-pair')).toEqual([])
+      const scale = text.scale === 1 ? 'default' : 'largest'
+      await page.screenshot({ path: screenshotPath(`kr-pair-another-${surface}-${scale}-${browserName}`) })
+      // Measure against the full row. The button's own padding can cause the split.
+      expect(await brokenWords(page, '.pl-pair'), 'split words in Pair another computer').toEqual([])
+      expect(await lineCount(page, '[data-testid="pair-another"]')).toBe(text.scale === 1 ? 1 : 3)
+    })
+  }
+}
