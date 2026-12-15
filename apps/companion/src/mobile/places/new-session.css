@@ -150,8 +150,25 @@
   padding-inline: clamp(6px, 25vw - 1.55rem, 24px);
 }
 
-.ns-footer > .btn-large {
+.ns-footer > .btn {
   padding-inline: clamp(4px, 25vw - 1.55rem, 20px);
+  font-size: var(--text-body);
+  font-weight: 700;
+}
+
+/* CommitButton tracks held keys and drags outside the target. :active can miss either change. */
+.ns-footer > .btn:active:not([data-pressed='true']) {
+  transform: none;
+}
+
+.ns-footer > .btn:enabled[data-pressed='true'] {
+  transform: scale(0.97);
+}
+
+/* WebKit can omit :focus-visible when the sheet wraps Shift+Tab from Close to Start. */
+.ns-footer > .btn:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
 }
 
 .ns-footer {
@@ -167,5 +184,16 @@
 
   .pl-new:active {
     transform: none;
+  }
+
+  /* Override the shared :active tint when a captured pointer leaves Start. */
+  .ns-footer > .btn:active:not([data-pressed='true']) {
+    background-image: none !important;
+  }
+
+  .ns-footer > .btn:enabled[data-pressed='true'] {
+    --ns-press: color-mix(in srgb, currentColor var(--press-tint), transparent);
+    transform: none;
+    background-image: linear-gradient(var(--ns-press), var(--ns-press)) !important;
   }
 }

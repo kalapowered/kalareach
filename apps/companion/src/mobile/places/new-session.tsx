@@ -21,7 +21,7 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObjec
 import type { SessionCreateParams } from '@kalareach/protocol'
 
 import { useApp } from '../../app/state'
-import { Banner, Button, Sheet, Switch } from '../../components/ui'
+import { Banner, CommitButton, Sheet, Switch, type PressGuard } from '../../components/ui'
 import { FAILED_WORDS, cameThroughBoundary, failureMessage } from '../../host/port'
 import { directoryName } from '../../model/describe'
 import { answeredState, leavesOutcomeUnknown, outcomeMessage } from '../../model/receipts'
@@ -344,6 +344,23 @@ export function NewSessionSheet({
   // the default stands in its place.
   const selected = chosen !== null && folders.includes(chosen) ? chosen : null
 
+  // Count changes to the effective choice, including a change away and back during one press.
+  // A list refresh that leaves the same path selected does not cancel the press.
+  const choiceRevision = useRef(0)
+  useLayoutEffect(() => {
+    choiceRevision.current += 1
+  }, [selected, windowOpen, reference, environmentId])
+  const startGuard: PressGuard = {
+    begin: (button) => {
+      if (!open || !mayStart || !connected || button.closest('[inert]')) return null
+      return { visit: sitting.current, revision: choiceRevision.current }
+    },
+    end: (button, kept) => {
+      const press = kept as { visit: number; revision: number }
+      return press.visit === sitting.current && press.revision === choiceRevision.current && !button.closest('[inert]')
+    }
+  }
+
   const start = (): void => {
     // A sheet that was told to close stands while it leaves, and a press on it is not a request.
     if (!open || pressed.current) return
@@ -542,16 +559,16 @@ export function NewSessionSheet({
       onClose={shut}
       footer={
         <div className="ns-footer">
-          <Button
+          <CommitButton
             tone="primary"
-            size="large"
             style={{ minBlockSize: minimumTarget(surface) }}
             disabled={starting}
             aria-busy={starting}
-            onClick={start}
+            guard={startGuard}
+            onCommit={start}
           >
             {starting ? 'Starting…' : 'Start'}
-          </Button>
+          </CommitButton>
         </div>
       }
     >
