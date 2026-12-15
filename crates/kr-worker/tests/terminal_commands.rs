@@ -424,6 +424,28 @@ fn the_read_checks_session_instance_revision_and_image_hold() {
 }
 
 #[test]
+fn ending_one_instance_refuses_its_command_read_and_preserves_the_other_list() {
+    use kr_worker::broker::BrokerError;
+
+    let worker = Worker::open();
+    let source = worker.package(Some(declared()));
+    worker.bind(&source, vec![qualified_program(), qualified_program()]);
+    assert_eq!(worker.terminal_commands(2).commands, entries());
+    let second = worker.terminal_commands(3);
+    assert_eq!(second.commands, entries());
+
+    assert!(worker.broker.end(instance(2)));
+    let ended = AgentTerminalCommandsParams {
+        subject: subject(2),
+    };
+    assert!(matches!(
+        worker.broker.agent_terminal_commands(&ended),
+        Err(BrokerError::UnknownSubject { .. })
+    ));
+    assert_eq!(worker.terminal_commands(3), second);
+}
+
+#[test]
 fn a_displaced_release_keeps_its_own_commands_until_replaced() {
     let worker = Worker::open();
     let source = worker.package(Some(declared()));
