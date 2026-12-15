@@ -111,8 +111,9 @@ export function Palette({
     [state, lit]
   )
   const guard = useStartPress({ stands, live: lit, controlNumber: null, drawing, offers })
+  const commands = state.kind === 'commands' ? state.commands : null
   const entries = useEntryPress({
-    names: useMemo(() => (state.kind === 'commands' ? state.commands.map((each) => each.name) : []), [state]),
+    names: useMemo(() => commands?.map((each) => each.name) ?? [], [commands]),
     live: state.kind === 'commands' && state.act
   })
   const reasonId = useId()

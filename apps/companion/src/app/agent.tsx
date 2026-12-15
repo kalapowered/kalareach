@@ -139,10 +139,17 @@ export function useSessionAgent(
   const again = useRef<() => void>(() => undefined)
 
   useEffect(() => {
+    // Output can replace Chat while the session stays open. Withdraw the stored commands
+    // and invalidate any pending list before the cadence starts the next read.
     let visibilityChanges = 0
     const visibilityChanged = () => {
       visibilityChanges += 1
       setTurnVisit(null)
+      update((state) =>
+        state.agent.terminalCommands === null
+          ? state
+          : { ...state, agent: { ...state.agent, terminalCommands: null } }
+      )
     }
     document.addEventListener('visibilitychange', visibilityChanged)
     const stopVisibility = () => document.removeEventListener('visibilitychange', visibilityChanged)
@@ -252,9 +259,10 @@ export function useSessionAgent(
       return ask(once)
         .then((found) => {
           if (!current()) return
-          // A snapshot from before the return can supply history, but cannot confirm a turn.
+          // A snapshot from before the return can supply history, but cannot confirm a turn
+          // or the commands.
           const fresh = changesAtStart === visibilityChanges
-          fold(found)
+          fold(fresh ? found : { ...found, terminal: null })
           setTurnVisit(fresh ? visit : null)
           setUnread(null)
           setAnsweredVisit(visit)
