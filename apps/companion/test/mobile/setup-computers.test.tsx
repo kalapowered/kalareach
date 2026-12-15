@@ -1,0 +1,82 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, expect, it } from 'vitest'
+
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import { MobileApp } from '../../src/mobile/MobileApp'
+
+const dismissed = JSON.stringify(['agent-setup', 'laptop', 'local', 'kalareach/codex'])
+afterEach(() => localStorage.removeItem(dismissed))
+
+it('offers newly installed Codex on the first return to Studio and keeps it hidden on Laptop', async () => {
+  const { port, controls } = fakeHost()
+  const studio = {
+    reference: 'studio-reference', name: 'Studio', mark: '3fa9-1c07-b2e4-77ab', in_use: true,
+    owner: true, authority: 'owner', grant_expires_at_ms: null, in_contact: true
+  }
+  const laptop = { ...studio, reference: 'laptop-reference', name: 'Laptop', mark: '41b2-9c0d-77e1-02aa', in_use: false }
+  const computers = { studio, laptop }
+  controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+  controls.setHostInUse({ kind: 'paired', reference: studio.reference, name: studio.name })
+  controls.setPairing({ hosts: [studio, laptop] })
+  controls.offerAgents(0)
+  const shell = controls.addShellSession()
+  const installed = new Set(['laptop'])
+  localStorage.setItem(dismissed, '1')
+  render(<AppProvider port={port}><MobileApp surface="ios" storage={null} /></AppProvider>)
+  await waitFor(() => expect(port.connectionLatest()?.connected).toBe(true))
+
+  function tab(name: string) {
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name }))
+  }
+
+  async function open(device: keyof typeof computers, visit: string, buttons: string[]) {
+    const computer = computers[device]
+    tab('Sessions')
+    const list = await screen.findByRole('list', { name: computer.name })
+    const row = await within(list).findByRole('button', { name: /Session 4/ })
+    expect(row).toHaveAttribute('data-session', shell)
+    expect(port.connectionLatest()?.host).toMatchObject({ reference: computer.reference })
+    // The scripted host shares one shell and one setup list across computers.
+    controls.setSetup({
+      visit, host_device_id: device, environment_id: 'local',
+      rows: installed.has(device) ? [{
+        plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
+        reference: `offer-${visit}`, attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
+      }] : []
+    }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+    fireEvent.click(row)
+    const setup = within(await screen.findByRole('group', { name: 'Agent setup' }))
+    expect(screen.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    expect(setup.getAllByRole('button').map((button) => button.textContent)).toEqual(buttons)
+    return setup
+  }
+
+  async function switchTo(computer: typeof studio) {
+    fireEvent.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+    tab('Computers')
+    fireEvent.click(await screen.findByTestId('use-host'))
+    await waitFor(() => expect(screen.getByTestId('host-in-use')).toHaveTextContent(computer.name))
+  }
+
+  await open('studio', 'empty', ['Refresh setup'])
+  await switchTo(laptop)
+  await open('laptop', 'hidden', ['Show hidden agents'])
+  installed.add('studio')
+  await switchTo(studio)
+  const setup = await open('studio', 'fresh', ['Set up Codex CLI', 'Not now'])
+  const offer = setup.getByRole('button', { name: 'Set up Codex CLI' })
+  expect(offer).toBeVisible()
+  expect(offer).toBeEnabled()
+  await switchTo(laptop)
+  await open('laptop', 'still-hidden', ['Show hidden agents'])
+
+  const reads = controls.standings.opens.map(({ opening }) => `list:${shell}:${opening}`)
+  expect(reads).toHaveLength(4)
+  expect(new Set(reads).size).toBe(4)
+  expect(controls.setupCalls).toEqual([
+    reads[0], 'cancel:empty', reads[1], 'cancel:hidden', reads[2], 'cancel:fresh', reads[3]
+  ])
+  expect(controls.reviewed).toEqual([])
+  expect(controls.launches).toEqual([])
+})
