@@ -655,6 +655,53 @@ describe('what the host in use shows is stored and shown under the owner’s key
 })
 
 describe('what another host shows is cached by epoch and serial', () => {
+  it('announces a new turn but stays silent when the same turn returns after an unread reply', async () => {
+    const { controls } = await startOnFakeClock(null)
+    const turn = item('attention.review_ready|~shared', 'Codex finished a turn')
+    // The usual text queries omit the live region to avoid counting visible words twice.
+    const announcement = () => {
+      const paragraphs = document.querySelectorAll('[data-announcements][aria-live="polite"] > p')
+      const matches = [...paragraphs].filter((node) => node.textContent === 'Something new needs you.')
+      expect(matches).toHaveLength(1)
+      return matches[0]
+    }
+    const visit = async (row: HostInbox, contact: HostContact) => {
+      act(() => {
+        controls.setOtherHosts([laptopOther(row.inbox_epoch, contact)])
+        controls.setInboxHosts([row])
+      })
+      readNow()
+      await settle()
+    }
+
+    const laptop = { ...laptopRow(3, 7, 'turn'), result: inboxOf([turn]) }
+    await visit(laptop, { state: 'in_contact' })
+    const first = announcement()
+    await visit({
+      ...laptop, inbox_epoch: 4, read_serial: null, read_at_ms: null, result: null, sessions: []
+    }, { state: 'unread' })
+    expect(rowsOf('laptop')).toHaveLength(0)
+    expect(announcement()).toBe(first)
+
+    // The studio reuses the laptop's key and session while the laptop is unread.
+    controls.records.raiseFinishedTurn(SESSION, 'shared', 'Codex finished a turn')
+    readNow()
+    await settle()
+    const studio = announcement()
+    expect(studio).not.toBe(first)
+
+    const recovered = { ...laptop, inbox_epoch: 4, read_serial: 8 }
+    await visit(recovered, { state: 'in_contact' })
+    expect(rowsOf('laptop')).toHaveLength(1)
+    // Each announcement replaces its live paragraph, even when the words are the same.
+    expect(announcement(), 'the recovered turn was already announced').toBe(studio)
+
+    const next = { ...turn, key: 'attention.review_ready|~next' }
+    await visit({ ...recovered, read_serial: 9, result: inboxOf([next]) }, { state: 'in_contact' })
+    expect(rowsOf('laptop')[0]).toHaveAttribute('data-attention', next.key)
+    expect(announcement()).not.toBe(studio)
+  })
+
   it('keeps one turn per computer when a late wait returns after a switch', async () => {
     const { controls } = await startOnFakeClock(null)
     const badge = () => Number(document.querySelector('.m-tab-badge')?.textContent)

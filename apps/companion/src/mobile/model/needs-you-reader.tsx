@@ -96,9 +96,8 @@ export interface NeedsYouRead {
   /** Every item that a person can act on, across the host in use and the other computers. */
   readonly actionable: number
   /**
-   * The identity of each of those items, under the host it came from, in the order they were read,
-   * or null while the host in use has no read that holds: a first read, a failed read and a read
-   * after the connection changed are not a state that a change can be told from.
+   * Identities for the speaker only. An unread reply can interrupt a comparison without
+   * resolving the items. These identities never supply a card, a control or a count.
    */
   readonly waitingKeys: readonly string[] | null
 }
@@ -132,6 +131,52 @@ function stillCurrent(read: ReadScope, state: ConnectionState): boolean {
     if (!state.connected || read.key.link !== state.link) return false
   }
   return !state.connected || read.access === accessOf(state)
+}
+
+// Keep only the last identities of a temporarily unread computer for speech. A successful
+// empty answer clears them. A refusal or a forgotten computer ends the comparison.
+function useAlertKeys(here: HeldInbox | null, others: OtherHosts): readonly string[] | null {
+  const snapshot = useMemo(() => {
+    const { latest, hosts, contacts } = others
+    if (latest === null) return null
+    const active = latest.host?.kind === 'paired' ? latest.host.reference : null
+    const byHost = new Map<string | null, string[]>()
+    // A new wait can reuse the same key. Its revision changes, even between two polls.
+    const record = (host: string | null, inbox: AttentionReadResult) => {
+      byHost.set(host, actionableItems(inbox).map((item) =>
+        JSON.stringify([host, item.key, item.rule === 'attention.agent_waiting' ? item.revision : null])
+      ))
+    }
+    if (here !== null) record(active, here.result)
+    else if (!latest.connected || latest.contact.state !== 'unread') return null
+    for (const visit of hosts ?? []) {
+      if (visit.result !== null) record(visit.reference, visit.result)
+    }
+    // Contact can recover before the visit returns its rows.
+    const missing = contacts
+      .filter(({ contact }) => contact.state === 'unread' || contact.state === 'in_contact')
+      .map(({ reference }) => reference)
+    return { scope: triggerKey(latest), active, byHost, missing }
+  }, [here, others])
+
+  const [last, setLast] = useState<{
+    snapshot: typeof snapshot
+    keys: ReadonlyMap<string | null, string[]>
+  }>({ snapshot: null, keys: new Map() })
+  if (last.snapshot !== snapshot) {
+    const keys = new Map(snapshot?.byHost)
+    if (snapshot !== null && last.snapshot?.scope === snapshot.scope) {
+      for (const host of [snapshot.active, ...snapshot.missing]) {
+        const previous = last.keys.get(host)
+        if (!keys.has(host) && previous !== undefined) keys.set(host, previous)
+      }
+    }
+    setLast({ snapshot, keys })
+  }
+  return useMemo(() => {
+    if (last.snapshot === null || !last.keys.has(last.snapshot.active)) return null
+    return [...last.keys.values()].flat()
+  }, [last])
 }
 
 /** Reads what waits, on one cadence, for as long as it is mounted. */
@@ -322,17 +367,7 @@ function useRead(): NeedsYouRead {
     return total
   }, [here, hosts])
 
-  const waitingKeys = useMemo(() => {
-    if (here === null) return null
-    const keys = actionableItems(here.result).map(
-      (item) => `${here.key.host?.kind === 'paired' ? `host:${here.key.host.reference}` : 'host:local'}|${item.key}`
-    )
-    for (const visit of hosts ?? []) {
-      if (visit.result === null) continue
-      for (const item of actionableItems(visit.result)) keys.push(`host:${visit.reference}|${item.key}`)
-    }
-    return keys
-  }, [here, hosts])
+  const waitingKeys = useAlertKeys(here, others)
 
   return useMemo(
     () => ({ here, numbered, working, error, nowMs, tick, others, again, actionable, waitingKeys }),
