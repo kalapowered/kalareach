@@ -7,7 +7,7 @@
  * has no name, and the page says `Commands` without one.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import type { HostPort } from '../../host/port'
 import { ask } from '../model/call'
@@ -20,24 +20,32 @@ export function useAgentLabel(
   pluginId: string | null,
   wanted: boolean
 ): string | null {
-  const key = JSON.stringify([sessionId, opening, pluginId])
-  const [found, setFound] = useState<{ readonly key: string; readonly label: string | null } | null>(null)
+  // Returning to the same plugin starts a new read, even if the intervening one never answered.
+  const request = useMemo(
+    () => wanted && opening !== undefined && pluginId !== null ? { port, sessionId, opening, pluginId } : null,
+    [port, sessionId, opening, pluginId, wanted]
+  )
+  const [found, setFound] = useState<{
+    readonly request: NonNullable<typeof request>
+    readonly label: string | null
+  } | null>(null)
   useEffect(() => {
-    if (!wanted || opening === undefined || pluginId === null) return undefined
+    if (request === null) return
+    const { port, sessionId, opening, pluginId } = request
     let current = true
     ask(() => port.launchSurface({ session_id: sessionId }, opening)).then(
       (reading) => {
         if (!current) return
         const offer = reading.state === 'served' ? reading.surface.offers.find((each) => each.plugin_id === pluginId) : undefined
-        setFound({ key, label: offer?.label ?? null })
+        setFound({ request, label: offer?.label ?? null })
       },
       () => {
-        if (current) setFound({ key, label: null })
+        if (current) setFound({ request, label: null })
       }
     )
     return () => {
       current = false
     }
-  }, [port, sessionId, opening, pluginId, wanted, key])
-  return pluginId === null || found?.key !== key ? null : found.label
+  }, [request])
+  return found?.request === request ? found.label : null
 }

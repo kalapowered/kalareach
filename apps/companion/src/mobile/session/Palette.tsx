@@ -35,6 +35,14 @@ import './palette.css'
 /** The room a control has, in points, at the least. */
 const LEAST_TARGET = 44
 
+/** Keep keyboard focus in Chat when the host withdraws a focused command. */
+function keepCommandFocus(row: HTMLLIElement | null) {
+  if (!row) return
+  return () => {
+    if (row.contains(document.activeElement)) row.closest<HTMLElement>('.m-pane')?.focus({ preventScroll: true })
+  }
+}
+
 /** The palette, or the line that stands for it, or nothing. */
 export function Palette({
   state,
@@ -128,11 +136,15 @@ export function Palette({
           {state.act ? <span className="visually-hidden" id={showsId}>{SHOWS_TERMINAL_WORDS}</span> : null}
           <ul className="m-palette-commands" aria-labelledby={headingId} data-testid="palette-commands">
             {state.commands.map((command) => (
-              <li key={command.name}>
+              <li key={command.name} ref={keepCommandFocus}>
                 {state.act ? (
                   <CommitButton
                     data-command={command.name}
                     guard={entries}
+                    // A tap switches panes on release. Keep the later mouse event off the terminal.
+                    onPointerDownCapture={(event) => {
+                      if (event.isPrimary && event.pointerType === 'touch') event.preventDefault()
+                    }}
                     aria-describedby={showsId}
                     style={{ minBlockSize: size }}
                     onCommit={() => {

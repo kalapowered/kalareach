@@ -688,3 +688,50 @@ for (const answer of ['listed', 'build_not_qualified', 'none_declared'] as const
     })
   }
 }
+
+test.describe('agent change in Chat', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce' })
+
+  test('releases a held /help key in Chat when the agent changes', async ({ page, browserName }) => {
+    const phone = browserName === 'webkit' ? PHONES[0] : PHONES[1]
+    await openSession(page, { phone, size: SIZES[1], height: phone.height, answer: 'listed', share: false })
+    const list = page.getByTestId('palette-commands')
+    const help = list.locator('button[data-command="help"]')
+    const readyAt = () => page.evaluate((delay) => performance.now() + delay, SETTLE_MS)
+    await expect(list).toHaveAccessibleName(HEADING, { timeout: READ_MS })
+    const first = await readyAt()
+    await help.focus()
+    await page.waitForFunction((time) => performance.now() >= time, first)
+    await page.keyboard.down('Enter')
+    await expect(help).toHaveAttribute('data-pressed', 'true')
+
+    await page.evaluate((session) => {
+      const { records } = window.krTestHost!
+      records.restartAgent(session)
+      records.bindPlugin(session, 'kalareach/codex')
+      records.setTerminalCommands(session, 'listed')
+    }, SESSION)
+    await expect(list).toHaveAccessibleName('Codex CLI commands', { timeout: READ_MS })
+    const next = await readyAt()
+    await page.keyboard.up('Enter')
+    await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('.m-pane')).toBeFocused()
+    await expect(help).not.toHaveAttribute('data-pressed')
+    expect(await page.evaluate(() => window.krTestHost!.terminalViews.length)).toBe(0)
+
+    await bring(help, 'center')
+    expect(await standsStill(help)).toBe(true)
+    await expect(help).toHaveAccessibleDescription(SHOWS_TERMINAL)
+    await page.screenshot({ path: screenshotPath(`command-key-release-${browserName}`) })
+    await page.waitForFunction((time) => performance.now() >= time, next)
+    const hit = await stood(help)
+    expect(hit.met).toBe(NOTHING_ELSE)
+    await page.touchscreen.tap(hit.x, hit.y)
+    await expectTerminalShownAndNothingWritten(page)
+    await expect(page.getByRole('tab', { name: 'Terminal' })).toBeFocused()
+    await page.keyboard.press('ArrowLeft')
+    await expect(page.getByRole('tab', { name: 'Chat' })).toBeFocused()
+    await expect(list).toHaveAccessibleName('Codex CLI commands')
+    await expect(help).not.toHaveAttribute('data-pressed')
+  })
+})

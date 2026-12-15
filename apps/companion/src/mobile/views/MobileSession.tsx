@@ -1269,7 +1269,8 @@ export function MobileSession({
     sessionId,
     token,
     session.agent.instances?.find((each) => each.application_instance_id === liveInstance)?.plugin_id ?? null,
-    terminalCommands?.state === 'listed'
+    // A cached list can precede the new session link. Name it only after this visit confirms the agent.
+    turnConfirmed && terminalCommands?.state === 'listed'
   )
   const stale = paletteReading?.state === 'served' && paletteReading.foreground < start.foreground
   const staleTerminal = chips.reading?.state === 'served' && chips.reading.foreground < start.foreground
@@ -1282,7 +1283,9 @@ export function MobileSession({
     if (stale) refreshPalette()
   }, [stale, start.foreground, refreshPalette])
   const offeredPalette = paletteOf({
-    settled,
+    // A failed snapshot settles the conversation without confirming a cached list.
+    // Keep the palette pending so it offers no Terminal shortcut in place of that list.
+    settled: settled && (turnConfirmed || terminalCommands?.state !== 'listed'),
     over,
     liveScreen,
     bound,
@@ -2551,6 +2554,8 @@ export function MobileSession({
               <>
                 {palette.kind === 'no-offer' ? setupChoices : null}
                 <Palette
+                  // A different agent can advertise the same command while the person holds a press.
+                  key={palette.kind === 'commands' ? JSON.stringify([token, liveInstance, liveBinding?.binding_revision]) : undefined}
                   state={palette}
                   armed={start.armed}
                   flying={chips.flying}
