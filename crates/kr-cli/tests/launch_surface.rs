@@ -219,7 +219,10 @@ impl Hosted {
 
     /// The worker has bound the first question when it reaches the lease. Only then may
     /// the reader send the reports that decide this wait.
-    async fn bound_wait(&self, arguments: &[&str]) -> tokio::process::Child {
+    async fn paused_wait(
+        &self,
+        arguments: &[&str],
+    ) -> (tokio::process::Child, std::sync::mpsc::Sender<()>) {
         let (bound, resume) = self.service.pause_a_command_result_before_its_lease();
         let child = self
             .command(arguments)
@@ -231,6 +234,11 @@ impl Hosted {
             .await
             .expect("the wait reaches the worker")
             .expect("the worker binds the wait");
+        (child, resume)
+    }
+
+    async fn bound_wait(&self, arguments: &[&str]) -> tokio::process::Child {
+        let (child, resume) = self.paused_wait(arguments).await;
         resume.send(()).expect("resumes the worker");
         child
     }
@@ -560,6 +568,53 @@ async fn wait_reports_the_first_matching_end_and_exits_successfully_for_a_nonzer
             "ended_at_ms": START + 4_200
         })
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wait_selects_at_the_first_worker_read_even_when_both_commands_end_before_the_reply() {
+    const NEXT: u64 = START + 5_000;
+    for ended_before_read in [false, true] {
+        let mut host = hosted().await;
+        host.report(PROMPT, START, None).await;
+        if ended_before_read {
+            host.report(PROMPT, START, Some(7)).await;
+        }
+
+        let (mut wait, resume) = host
+            .paused_wait(&["wait", "1", "--timeout", "15s", "--json"])
+            .await;
+        // The worker has chosen a serial, but the CLI has not seen its first answer.
+        tokio::time::timeout(SOON, async {
+            if !ended_before_read {
+                host.report(PROMPT, START, Some(7)).await;
+            }
+            host.report(PROMPT + 1, NEXT, None).await;
+            host.report(PROMPT + 1, NEXT, Some(23)).await;
+        })
+        .await
+        .expect("both ends reach the worker before it replies");
+        assert!(wait.try_wait().expect("wait status").is_none());
+        resume.send(()).expect("release the first answer");
+
+        let output = host.wait_output(wait, 0).await;
+        let document: Value = serde_json::from_slice(&output).expect("one command result");
+        let (start, status) = if ended_before_read {
+            (NEXT, 23)
+        } else {
+            (START, 7)
+        };
+        assert_eq!(
+            document,
+            serde_json::json!({
+                "outcome": "ended",
+                "exit_status": status,
+                "duration_ms": 4_200,
+                "started_at_ms": start,
+                "ended_at_ms": start + 4_200
+            }),
+            "ended before the first worker read: {ended_before_read}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
