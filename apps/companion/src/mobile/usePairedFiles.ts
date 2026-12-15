@@ -85,7 +85,7 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
 /** What the composer needs of the files it sends over a paired connection. */
 export interface PairedFiles {
   /** A confirmed edit can leave the files on the composer with a newer revision. */
-  remember(draftId: string, revision: string): void
+  readonly remember: (draftId: string, revision: string) => void
   /** The row of each file by its key, including the ones a restart found. */
   readonly rows: ReadonlyMap<string, UploadRow>
   /** The rows of this session that are not files on the composer. */
