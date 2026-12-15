@@ -869,11 +869,15 @@ export function RetainedOutput({
 
   const canReadOlder = mobile && olderBytes(output, pageBytes) > 0 && !reachedStart(output)
   const browse = (direction: 'older' | 'newer' | 'latest') => {
-    if (waiting || !current() || reading.current !== null) return
+    if (waiting || !current()) return
+    const resume = direction === 'latest' && atEnd(now())
+    // A live poll already reads from the loaded end. Latest can follow it without a second read.
+    const pending = reading.current
+    if (pending && !(resume && pending.live && pending.under === token)) return
     filling.current.over = true
     if (direction === 'older') void readOlder('button')
     else if (direction === 'newer') void readNewer(true)
-    else if (atEnd(now())) change((held) => placed(held, true, null))
+    else if (resume) change((held) => placed(held, true, null))
     else void openAtEnd(true)
   }
 

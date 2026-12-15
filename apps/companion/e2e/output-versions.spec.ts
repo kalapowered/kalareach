@@ -6,6 +6,7 @@ import { screenshotPath } from './evidence'
 const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const erase = '\r\u001b[K'
 const colour = '\u001b[0m'.repeat(32)
+const reset = '\r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J'
 
 function clocks(count: number): string[] {
   return Array.from({ length: count }, (_, tick) => {
@@ -64,7 +65,6 @@ for (const [surface, side] of [['ios', 'left'], ['android', 'right']] as const) 
   test(surface + ' reveals all five Zsh redraws with the clock on the ' + side, async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 740 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    const reset = '\r\r\u001b[0m\u001b[27m\u001b[24m\u001b[J'
     const mark = '\u001b[1m\u001b[7m%\u001b[27m\u001b[1m\u001b[0m' + ' '.repeat(79) + '\r '
     const prefix = '%' + ' '.repeat(79) + '\n \n'
     const stamps = ['09:00:00', '09:00:30', '09:01:00', '09:01:30', '09:02:00']
@@ -108,6 +108,72 @@ for (const [surface, side] of [['ios', 'left'], ['android', 'right']] as const) 
     expect(await output.textContent()).toBe(prefix + versions.join('\n') + result)
   })
 }
+
+test.describe('live phone output', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce', viewport: { width: 360, height: 740 } })
+
+  for (const surface of ['ios', 'android']) {
+    test(surface + ' follows Zsh output after one tap on Latest during a live read', async ({ page }) => {
+      const files = Array.from({ length: 80 }, (_, i) => 'file ' + (i + 1) + ' OK')
+      const progress = ['Indexing 10%', 'Indexing 50%', 'Indexing 100%']
+      const log = (updates: string[]) => [...files.slice(0, 40), ...updates, ...files.slice(40)]
+      const prompts = ['09:00:00', '09:00:30', '09:01:00', '09:01:30'].map((time) => 'work ' + time + ' % ')
+      const frame = (prompt: string) => reset + prompt + '\u001b[K'
+      const redraws = prompts.map((prompt, i) => frame(prompt) + (i === 0 ? '\u001b[?2004h' : '')).join('')
+      const partial = 'work 09:02:'
+      await open(page, surface, log([progress.join(erase)]).join('\r\n') + redraws + reset + partial)
+      const scroll = page.getByTestId('output-scroll')
+      const output = page.locator('.output-text')
+      const progressButton = page.getByRole('button', { name: 'Show 2 earlier versions' })
+      const shown = async () => (await output.locator('[data-after]').allTextContents()).join('')
+      const compact = [...log(progress.slice(-1)), prompts[3], partial].join('\n')
+      await expect.poll(shown).toBe(compact)
+      await expect(page.getByRole('button', { name: 'Show 3 earlier versions' })).toBeInViewport()
+      await atLiveEnd(page)
+
+      // Hold the next live reply until the reader has scrolled back to the progress line.
+      const scrollBack = async (chunk: string) => {
+        const held = await page.evaluateHandle(({ id, chunk }) => {
+          const host = window.krTestHost
+          if (!host) throw new Error('Missing output records')
+          host.records.appendOutput(id, chunk)
+          return host.hold('historyPage')
+        }, { id: session, chunk })
+        await expect.poll(() => held.evaluate((read) => read.count)).toBe(1)
+        await progressButton.scrollIntoViewIfNeeded()
+        await expect(scroll).toHaveAttribute('data-following', 'false')
+        await expect(progressButton).toBeInViewport()
+        return held
+      }
+      const prompt = 'work 09:02:30 % '
+      const first = await scrollBack(frame(prompt))
+      const top = () => progressButton.evaluate((button) => button.getBoundingClientRect().top)
+      const before = await top()
+      await first.evaluate((read) => read.release())
+      await expect.poll(shown).toBe(compact + '\n' + prompt)
+      await expect(scroll).toHaveAttribute('data-following', 'false')
+      expect(Math.abs((await top()) - before)).toBeLessThanOrEqual(1)
+      await scroll.evaluate((node) => { node.scrollTop = node.scrollHeight })
+      await atLiveEnd(page)
+
+      // The command is in flight. Its result arrives while the reader is away and needs another read.
+      const second = await scrollBack('print done\u001b[?2004l\r\r\n')
+      await page.evaluate((id) => window.krTestHost?.records.appendOutput(id, 'done\r\n'), session)
+      await page.getByRole('button', { name: 'Latest', exact: true }).tap()
+      await second.evaluate((read) => read.release())
+      const command = '\n' + prompt + 'print done\n'
+      await expect.poll(shown).toContain(compact + command)
+      await expect(scroll, 'One tap on Latest resumes following after the live reply')
+        .toHaveAttribute('data-following', 'true')
+      const result = command + 'done\n'
+      await expect.poll(shown).toBe(compact + result)
+      await atLiveEnd(page)
+      await page.screenshot({ path: screenshotPath('output-latest-' + surface + '-' + test.info().project.name) })
+      await page.getByRole('button', { name: 'All versions' }).tap()
+      expect(await output.textContent()).toBe([...log(progress), ...prompts, partial].join('\n') + result)
+    })
+  }
+})
 
 for (const [surface, width, height, target] of [['ios', 390, 844, 44], ['android', 360, 740, 48]] as const) {
   test(`${surface} keeps a printed clock across three pages and reveals each version`, async ({ page, browserName }) => {
