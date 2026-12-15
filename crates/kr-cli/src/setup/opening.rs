@@ -17,13 +17,42 @@ const HEADING: &str = "Where it can, KalaReach setup will:";
 /// The line under the list: what the steps do about work that is done already.
 const SKIPS: &str = "It skips what is done already, and what was turned off.";
 
-/// The question: the one that a run in a terminal asks, and the way out.
+/// The question when the person can use the short command.
 pub const PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop and run kr setup later.";
 
 /// What setup says when the person stops at the opening, or when the opening cannot be answered. It
 /// speaks of setup's own changes: what every command of this program does at its start is not
 /// setup's.
 pub const STOPPED: &str = "Setup changed nothing. Run kr setup when you are ready.";
+
+/// The installer calls kr by its full path. Before Enter the profile cannot help,
+/// and Ctrl-C ends the process before it can print a closing line.
+fn question(host: &Host) -> (Shown, &'static str) {
+    if !host.in_store || host.search_path.contains(&host.kr_directory) {
+        return (Shown::said(PROMPT), STOPPED);
+    }
+    let relative = host.kr_directory.strip_prefix(&host.home).ok();
+    let directory = relative.unwrap_or(&host.kr_directory);
+    // Only show a command when the path is literal inside double quotes.
+    let safe = directory.to_str().is_some_and(|path| {
+        path.chars()
+            .all(|c| c.is_alphanumeric() || " /._-+".contains(c))
+    });
+    let prompt = if safe {
+        let program = Shown::within(directory, "kr");
+        let prefix = if relative.is_some() { "$HOME/" } else { "" };
+        shown!(
+            "Press Enter to go on, or Ctrl-C to stop. To resume, run \"{}{}\" setup",
+            prefix,
+            program
+        )
+    } else {
+        Shown::said(
+            "Press Enter to go on, or Ctrl-C to stop. To resume, use the full path to kr followed by setup.",
+        )
+    };
+    (prompt, "Setup changed nothing.")
+}
 
 /// The start line: what starts KalaReach, and when. Each of the three that the run does is in it.
 fn start_line(now: bool, at_sign_in: bool, at_boot: bool) -> Option<&'static str> {
@@ -106,7 +135,7 @@ fn lines(host: &Host, course: &Course) -> Vec<&'static str> {
 /// How the opening ended.
 pub(super) enum Opened {
     /// The person stopped, or the opening could not be answered: setup has changed nothing.
-    Stopped,
+    Stopped(&'static str),
     /// The run goes on. `told` is whether the notice of the daily read was shown above the prompt.
     Go { told: bool },
 }
@@ -127,11 +156,12 @@ pub(super) fn opening(host: &Host, surface: &dyn Surface, course: &Course) -> Op
     }
     surface.say(&Shown::said(SKIPS));
     let told = tell_of_the_daily_read(host, surface);
+    let (prompt, stopped) = question(host);
     loop {
-        match surface.ask(&Shown::said(PROMPT)) {
+        match surface.ask(&prompt) {
             Some(typed) if typed.is_empty() => return Opened::Go { told },
             Some(_) => {}
-            None => return Opened::Stopped,
+            None => return Opened::Stopped(stopped),
         }
     }
 }

@@ -5124,14 +5124,21 @@ fn a_record_that_equals_the_one_read_is_not_written_again() {
     assert_eq!(fs::read(&file).expect("the record"), before);
 }
 
-/// The line that heads the opening's list and the line under it; the prompt that it ends with is
-/// the product's own constant.
+/// The line that heads the opening's list and the line under it.
 const OPENING_HEADING: &str = "Where it can, KalaReach setup will:";
 const OPENING_SKIPS: &str = "It skips what is done already, and what was turned off.";
 const AGENTS_LINE: &str = "  - connect Claude Code and Codex where they are installed (adds KalaReach's hooks to their settings)";
 
 /// The line of the opening for the step that joins the network.
 const NETWORK_LINE: &str = "  - join the network, so that your phone can reach this computer";
+
+/// The fixture keeps the store outside the home folder and off PATH.
+fn installed_prompt(host: &Host) -> String {
+    format!(
+        "Press Enter to go on, or Ctrl-C to stop. To resume, run \"{}\" setup",
+        host.kr_directory.join("kr").display()
+    )
+}
 
 /// Runs the whole of `plan` on `host` against `stand`, and gives the lines that the run said before
 /// its first prompt, where the first prompt is the opening's.
@@ -5144,7 +5151,7 @@ fn said_before_the_first_prompt(host: &Host, plan: &Plan, stand: &Stand) -> Vec<
         .expect("the opening asks");
     assert_eq!(
         events[prompt],
-        Event::Asked(OPENING_PROMPT.to_owned()),
+        Event::Asked(installed_prompt(host)),
         "the first prompt is the opening's"
     );
     events[..prompt]
@@ -5576,8 +5583,9 @@ fn in_a_terminal_the_four_steps_that_start_by_themselves_or_change_power_are_tak
 #[test]
 fn after_the_opening_only_the_pairing_waits_for_the_person() {
     let world = World::new();
+    let host = world.with_everything();
     let stand = Stand::new();
-    let _completion = run_steps(&world.with_everything(), &asking(), &stand, false);
+    let _completion = run_steps(&host, &asking(), &stand, false);
     let prompts: Vec<String> = stand
         .events
         .borrow()
@@ -5589,7 +5597,7 @@ fn after_the_opening_only_the_pairing_waits_for_the_person() {
         .collect();
     assert_eq!(
         prompts,
-        [OPENING_PROMPT],
+        [installed_prompt(&host)],
         "the opening is the only prompt of the run"
     );
 }
@@ -5722,11 +5730,77 @@ fn a_sign_in_that_does_not_finish_does_not_fail_the_run_and_the_pairing_still_st
 }
 
 #[test]
+fn cancelling_before_the_path_step_shows_how_to_resume_in_the_same_shell() {
+    let world = World::new();
+    let mut host = world.host();
+    host.kr_directory = world
+        .home()
+        .join("Library/Application Support/KalaReach/host/current/bin");
+    host.macos = true;
+    host.telling = Some(telling());
+    let plan = only(&[Step::Path], false);
+    let stopped = Stand::new().at_the_end_of_input();
+    let run = run_course(&host, &plan, &stopped, false);
+    assert!(matches!(run.completion, Completion::Done) && !run.took_a_step);
+    assert_eq!(stopped.asks(), 1);
+    assert!(stopped.calls().is_empty());
+    assert_nothing_was_changed(&world, &stopped);
+    assert!(fs::read_dir(world.state()).expect("state").next().is_none());
+
+    // Ctrl-C ends the process, so the command must be visible before the answer.
+    let prompt = Event::Asked(
+        "Press Enter to go on, or Ctrl-C to stop. To resume, run \
+         \"$HOME/Library/Application Support/KalaReach/host/current/bin/kr\" setup"
+            .to_owned(),
+    );
+    let events = stopped.events.borrow();
+    let (last, opening) = events.split_last().expect("setup stopped");
+    assert_eq!(
+        opening.last(),
+        Some(&prompt),
+        "the installer has not put kr on PATH yet"
+    );
+    assert_eq!(last, &Event::Said("Setup changed nothing.".to_owned()));
+
+    let resumed = Stand::new().typing(&[""]);
+    let run = run_course(&host, &plan, &resumed, false);
+    assert!(matches!(run.completion, Completion::Done) && run.took_a_step);
+    assert!(resumed.events.borrow().starts_with(opening));
+    assert_eq!(resumed.asks(), 1);
+    assert!(!resumed.events.borrow().contains(last));
+    assert!(resumed.calls().is_empty() && resumed.attached().is_empty());
+    assert!(found(&world).holds(Step::Path));
+    let profile = fs::read_to_string(world.zshrc()).expect("profile after Enter");
+    assert_eq!(count(&profile, path::BEGIN), 1);
+    assert!(profile.contains(host.kr_directory.to_str().expect("the install directory")));
+}
+
+#[test]
+fn the_resume_prompt_keeps_shell_and_terminal_controls_out_of_the_command() {
+    let world = World::new();
+    let mut host = world.host();
+    for name in ["$tools", "a\"b", "line\nbreak", "a\u{1b}b"] {
+        host.kr_directory = world.outside().join(name).join("current/bin");
+        let stand = Stand::new().at_the_end_of_input();
+        let run = run_course(&host, &only(&[Step::Path], false), &stand, false);
+        assert!(!run.took_a_step);
+        let prompt = Event::Asked(
+            "Press Enter to go on, or Ctrl-C to stop. To resume, use the full path to kr followed by setup."
+                .to_owned(),
+        );
+        let events = stand.events.borrow();
+        assert!(events.ends_with(&[prompt, Event::Said("Setup changed nothing.".to_owned())]));
+    }
+}
+
+#[test]
 fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
     let world = World::new();
     fs::remove_dir(world.state()).expect("the case's own empty folder");
-    let host = world.with_everything();
-    // The end of the input, a read error and Ctrl-C give no Enter.
+    let mut host = world.with_everything();
+    world.program("kr");
+    host.kr_directory = world.dir.path().join("bin");
+    // EOF returns no answer. Ctrl-C ends the process in the terminal tests.
     let stand = Stand::new()
         .with_identity(Environment::Absent)
         .at_the_end_of_input();
@@ -5736,6 +5810,8 @@ fn a_stop_at_the_opening_changes_nothing_and_writes_no_record() {
         "a stop that the person chose is no failure"
     );
     assert_eq!(stand.asks(), 1, "the opening asks once");
+    let prompt = Event::Asked(OPENING_PROMPT.to_owned());
+    assert!(stand.events.borrow().contains(&prompt));
     assert!(stand.actions().is_empty(), "{:?}", stand.actions());
     assert!(stand.attached().is_empty());
     // The opening reads no state: no command of kr ran before the stop.
@@ -5816,16 +5892,17 @@ fn a_line_that_was_queued_before_the_prompt_is_thrown_away_and_starts_nothing() 
     assert_nothing_was_changed(&world, &stand);
     assert_eq!(
         stand.said().last().map(String::as_str),
-        Some("Setup changed nothing. Run kr setup when you are ready.")
+        Some("Setup changed nothing.")
     );
 }
 
 #[test]
 fn a_line_with_text_does_not_start_the_run_and_the_prompt_shows_again() {
     let world = World::new();
+    let host = world.with_everything();
     // Text, then a line of spaces, then the end of the input: no empty line came.
     let stand = Stand::new().typing(&["go", "  "]);
-    let completion = run_steps(&world.with_everything(), &asking(), &stand, false);
+    let completion = run_steps(&host, &asking(), &stand, false);
     assert!(matches!(completion, Completion::Done));
     assert_eq!(stand.asks(), 3, "the prompt shows again after each line");
     assert_nothing_was_changed(&world, &stand);
@@ -5846,7 +5923,7 @@ fn a_line_with_text_does_not_start_the_run_and_the_prompt_shows_again() {
             _ => None,
         })
         .collect();
-    assert!(prompts.iter().all(|prompt| prompt == OPENING_PROMPT));
+    assert_eq!(prompts, vec![installed_prompt(&host); 3]);
 }
 
 #[test]

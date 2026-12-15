@@ -40,11 +40,10 @@ use self::opening::Opened;
 use self::plan::{Loaded, Outcome, Plan, Record, Step, Wrote};
 use self::steps::{Call, Environment, Host, Ran, Surface};
 
-/// What the opening asks of the person, which the test programs read as the product says it.
+/// The prompt when setup gives the short command.
 pub const OPENING_PROMPT: &str = opening::PROMPT;
 
-/// What the opening says where the person stops, which the test programs read as the product says
-/// it.
+/// The stop message that goes with the short command.
 pub const OPENING_STOPPED: &str = opening::STOPPED;
 
 /// How long one command of this program may run before setup ends it.
@@ -192,8 +191,8 @@ pub fn run_course(host: &Host, plan: &Plan, surface: &dyn Surface, json: bool) -
     let mut told = false;
     if !json && !plan.yes() && host.refusal().is_none() {
         match opening::opening(host, surface, &course) {
-            Opened::Stopped => {
-                surface.say(&Shown::said(opening::STOPPED));
+            Opened::Stopped(message) => {
+                surface.say(&Shown::said(message));
                 return Run {
                     completion: Completion::Done,
                     took_a_step: false,
