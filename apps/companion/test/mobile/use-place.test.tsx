@@ -23,6 +23,7 @@ const AWAY = 100
 
 interface Props {
   readonly keepTop?: boolean
+  readonly commandScope?: string
   readonly ids: readonly string[]
   readonly rowsKey: string
   readonly scope: string
@@ -60,6 +61,7 @@ function mounted(props: Props) {
         messages: new Set<string>(),
         sendCount: 0,
         keepTop: now.keepTop ?? false,
+        commandScope: now.commandScope ?? null,
         rowsKey: now.rowsKey,
         scope: now.scope
       })
@@ -267,6 +269,43 @@ describe('a touch on a control that leaves the conversation', () => {
 })
 
 describe('a scroll event before the pane reports its new height', () => {
+  for (const source of ['clamp', 'wheel', 'focused pane', 'different distance'] as const) {
+    it(`keeps the right place as the command list shrinks and the heading wraps, ${source}`, () => {
+      const log = { ids: ['reply'], rowsKey: 'reply', scope: 'opening-a', commandScope: 'agent-a' }
+      const stage = mounted(log)
+      const list = document.createElement('ul')
+      list.className = 'm-palette-commands'
+      stage.stream.append(list)
+      let height = 181.484375
+      list.getBoundingClientRect = () => new DOMRect(0, 0, 272, height)
+      const pane = stage.pane
+      Object.defineProperty(pane, 'scrollTop', {
+        get: () => stage.top(),
+        set: (value: number) => stage.moveTo(Math.min(value, pane.scrollHeight - pane.clientHeight))
+      })
+      Object.defineProperty(pane, 'clientHeight', { get: () => 442 })
+      Object.defineProperty(pane, 'scrollHeight', { get: () => 1898 })
+      stage.hook.rerender({ ...log, rowsKey: 'commands' })
+      expect(stage.top()).toBe(1456)
+
+      // WebKit reports the shorter end only after the name has taken a second line.
+      if (source === 'wheel') pane.dispatchEvent(new WheelEvent('wheel', { deltaY: -52 }))
+      if (source === 'focused pane') {
+        pane.tabIndex = -1
+        pane.focus()
+      }
+      height = 129.125
+      const top = source === 'different distance' ? 1390 : 1404
+      stage.moveTo(top)
+      Object.defineProperty(pane, 'clientHeight', { get: () => 448 })
+      Object.defineProperty(pane, 'scrollHeight', { get: () => 1902 })
+      act(() => { pane.dispatchEvent(new Event('scroll')) })
+      expect(stage.hook.result.current.keeper.view.pinned).toBe(source === 'clamp' ? null : 'reply')
+      stage.hook.rerender({ ...log, rowsKey: 'named' })
+      expect(stage.top()).toBe(source === 'clamp' ? 1454 : top)
+    })
+  }
+
   for (const distance of [8, 9]) {
     it(`keeps the reader’s choice ${String(distance)} px from the previous end`, () => {
       const log = { ids: ['first'], rowsKey: 'first', scope: 'opening-a' }

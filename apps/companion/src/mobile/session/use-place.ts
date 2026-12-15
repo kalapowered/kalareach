@@ -1,8 +1,8 @@
 /**
  * Where the reader is in the conversation, and keeping them there.
  *
- * The stream opens at its end and follows it while the reader is there. A finger on the pane, or the
- * first scroll away from the end, stops it following; the window of rows then keeps its start, so no
+ * The stream opens at its end or at the last reply above a long command list. A touch or a scroll
+ * away from the end stops it following. The window of rows then keeps its start, so no
  * row above the reader leaves and none that arrives moves them. Before anything changes the place is
  * held as the first row that reaches into the pane and how far its top lies from the pane's top, and
  * after layout it is put back, wherever the change came from: rows above that grew, rows added above,
@@ -44,6 +44,11 @@ function atTheEnd(pane: HTMLElement, ids: readonly string[], view: View): boolea
 /** Whether a change of the rows or of the size takes the reader to the end: not while they have left an empty log. */
 function takesToEnd(now: { readonly ids: readonly string[]; readonly following: boolean; readonly keepTop: boolean }, away: boolean): boolean {
   return now.following && !now.keepTop && !(now.ids.length === 0 && away)
+}
+
+interface Placement {
+  readonly top: number
+  readonly commands?: { readonly scope: string; readonly height: number }
 }
 
 export function useReaderPlace({
@@ -99,7 +104,7 @@ export function useReaderPlace({
   // Where the page itself last put the pane. The scroll event that follows is the page's own: it tells nothing of the
   // reader, and the place that was held must not be taken again from it, since a row above may still grow (a long row
   // that is found cut only after the first layout) and the place would then be taken from a layout that has moved it.
-  const put = useRef<number | null>(null)
+  const put = useRef<Placement | null>(null)
   const settledHeight = useRef(0)
   // The last position the page wrote to the pane and where the pane stood before it. WebKit can take back a write that is made
   // while it delivers a resize: the pane then stands where it did before the write, and the scroll event that follows is not
@@ -114,7 +119,7 @@ export function useReaderPlace({
     const pane = paneOf(root.current)
     if (pane === null || root.current?.contains(document.activeElement)) return
     pane.scrollTop = 0
-    put.current = pane.scrollTop
+    put.current = { top: pane.scrollTop }
     written.current = null
   }, [keepTop, root, scope])
 
@@ -145,6 +150,7 @@ export function useReaderPlace({
           setKnown(ids.length)
           // A burst of replies can put the newest one past the pinned window.
           if (row === undefined) setView((current) => pin(ids.slice(0, index + 1), unpin(current)))
+          else if (following) setView((current) => pin(ids, current))
           return
         }
       }
@@ -161,6 +167,21 @@ export function useReaderPlace({
     },
     []
   )
+
+  // Commands can arrive after the history. Check their height once, before the
+  // reader has held a place. A later resize or a new list must not move them.
+  const firstList = useRef(true)
+  useLayoutEffect(() => {
+    if (!firstList.current || commandScope === null) return
+    const element = root.current
+    const pane = paneOf(element)
+    const list = element?.querySelector('.m-palette-commands')
+    if (!element || !pane || !list) return
+    firstList.current = false
+    if (!following || known !== 0 || awayFromEmpty.current || element.contains(document.activeElement)) return
+    if (messages.size === 0) return
+    if (list.getBoundingClientRect().height > pane.clientHeight) toEnd()
+  })
 
   // After a change of the rows or of the window: the end for a reader who follows it, the held row where it was for one
   // who does not. This is also the first placing, as the stream opens.
@@ -214,20 +235,37 @@ export function useReaderPlace({
     // while the finger stays down, so the touches themselves are counted too.
     const down = new Set<number>()
     const touches = new Map<number, AbortController>()
+    let touching = 0
     const fingerDown = () => down.size > 0 || touches.size > 0
+    const forgetCommandEnd = () => {
+      if (put.current?.commands) put.current = { top: put.current.top }
+    }
     const onScroll = () => {
-      const ours = put.current !== null && Math.abs(pane.scrollTop - put.current) < 1
-      put.current = null
-      if (ours) {
+      const previous = put.current
+      if (previous && Math.abs(pane.scrollTop - previous.top) < 1) {
         written.current = null
         return
       }
+      put.current = null
       // The engine took the page's last write back: the pane stands where it did before it, and the reader has not moved it.
       const now = latest.current
       const follows = takesToEnd(now, awayFromEmpty.current)
       if (!fingerDown() && retake(element, pane, follows, now.keeper, put, written, now.commandScope)) return
       written.current = null
       const end = atTheEnd(pane, latest.current.ids, latest.current.view)
+      // On opening, the commands can shrink before their heading wraps. WebKit
+      // clamps to that shorter end, then reports the scroll in the taller layout.
+      // Leave that exact clamp to the resize observer. A reader can still scroll.
+      if (
+        !end && previous?.commands && latest.current.following && !fingerDown() &&
+        previous.commands.scope === latest.current.commandScope && !pane.contains(document.activeElement)
+      ) {
+        const list = element.querySelector('.m-palette-commands')
+        if (list) {
+          const shrink = previous.commands.height - list.getBoundingClientRect().height
+          if (shrink > 0 && Math.abs(previous.top - pane.scrollTop - shrink) <= 1) return
+        }
+      }
       // A multiline paste can replace Stop with Send and then grow the field in one turn.
       // The browser reports the scroll before the resize. If the reader was still at the
       // previous end, let the resize place them at the new one.
@@ -253,6 +291,7 @@ export function useReaderPlace({
       }
     }
     const onDown = (event: PointerEvent) => {
+      forgetCommandEnd()
       if (event.pointerType === 'mouse') return
       // The first finger of a touch has no other finger down: a pointer whose end was never heard is forgotten here.
       if (event.isPrimary) down.clear()
@@ -304,6 +343,7 @@ export function useReaderPlace({
       }
     }
     pane.addEventListener('scroll', onScroll, { passive: true })
+    pane.addEventListener('wheel', forgetCommandEnd, { passive: true })
     pane.addEventListener('pointerdown', onDown, { passive: true })
     pane.addEventListener('pointerup', onUp, { passive: true })
     pane.addEventListener('pointercancel', onUp, { passive: true })
@@ -318,6 +358,7 @@ export function useReaderPlace({
       }
       releaseAfterToggle.current = null
       pane.removeEventListener('scroll', onScroll)
+      pane.removeEventListener('wheel', forgetCommandEnd)
       pane.removeEventListener('pointerdown', onDown)
       pane.removeEventListener('pointerup', onUp)
       pane.removeEventListener('pointercancel', onUp)
@@ -352,7 +393,7 @@ function retake(
   pane: HTMLElement,
   following: boolean,
   keeper: Keeper,
-  put: { current: number | null },
+  put: { current: Placement | null },
   written: { current: Written | null },
   commandScope: string | null
 ): boolean {
@@ -392,7 +433,7 @@ function settle(
   pane: HTMLElement,
   following: boolean,
   keeper: Keeper,
-  put: { current: number | null },
+  put: { current: Placement | null },
   written: { current: Written | null },
   commandScope: string | null
 ): void {
@@ -406,9 +447,14 @@ function settle(
     if (delta === null || Math.abs(delta) < 0.5) return
     pane.scrollTop += delta
   }
-  put.current = pane.scrollTop
-  written.current = put.current === before ? null : { before, after: put.current, tries: 0 }
+  const top = pane.scrollTop
+  put.current = { top }
+  written.current = top === before ? null : { before, after: top, tries: 0 }
+  if (following && keeper.known === 0 && commandScope !== null) {
+    const height = root.querySelector('.m-palette-commands')?.getBoundingClientRect().height
+    if (height && height <= pane.clientHeight) put.current = { top, commands: { scope: commandScope, height } }
+  }
   // A resize can restore the reader after the shell has measured its controls.
   // The browser may deliver the scroll event only after the next paint.
-  if (put.current !== before) pane.dispatchEvent(new Event('readerplacechange', { bubbles: true }))
+  if (top !== before) pane.dispatchEvent(new Event('readerplacechange', { bubbles: true }))
 }
