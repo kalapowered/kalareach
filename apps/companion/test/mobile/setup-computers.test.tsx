@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
+import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
 
 const dismissed = JSON.stringify(['agent-setup', 'laptop', 'local', 'kalareach/codex'])
@@ -80,3 +81,102 @@ it('offers newly installed Codex on the first return to Studio and keeps it hidd
   expect(controls.reviewed).toEqual([])
   expect(controls.launches).toEqual([])
 })
+
+const codex = { plugin_id: 'kalareach/codex', label: 'Codex CLI' }
+const claude = { plugin_id: 'kalareach/claude-code', label: 'Claude Code' }
+
+for (const [agent, previous] of [[codex, claude], [claude, codex]] as const) {
+  const { label } = agent
+  const early = previous === claude
+  it(`reads setup for ${label} again after another shell on the same computer`, async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    controls.offerAgents(0)
+    const first = controls.addShellSession()
+    const other = controls.addShellSession()
+    const pending = new Map<string, () => void>()
+    const delayed: HostPort = {
+      ...port,
+      async setupList(id, opening) {
+        const result = await port.setupList(id, opening)
+        if (result.visit !== 'empty') await new Promise<void>(resolve => pending.set(result.visit, resolve))
+        return result
+      }
+    }
+    const answer = (visit: string, row?: typeof codex) => {
+      controls.setSetup({
+        visit, host_device_id: 'studio', environment_id: 'local',
+        rows: row ? [{
+          ...row, status: 'available',
+          reference: `offer-${visit}`, attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
+        }] : []
+      }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+    }
+    const release = (visit: string) => act(async () => { pending.get(visit)!() })
+    const back = () => fireEvent.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+    const open = async (id: string) => {
+      const button = await waitFor(() => {
+        const row = document.querySelector<HTMLButtonElement>(`.pl-row[data-session="${id}"]`)
+        expect(row).toBeVisible()
+        return row!
+      })
+      fireEvent.click(button)
+      expect(await screen.findByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    }
+    const noOffer = () => expect(screen.queryByRole('group', { name: 'Agent setup' })).toBeNull()
+    const offered = () => {
+      const group = within(screen.getByRole('group', { name: 'Agent setup' }))
+      expect(group.getAllByRole('button').map(b => b.textContent)).toEqual([`Set up ${label}`, 'Not now'])
+      expect(group.getByRole('button', { name: `Set up ${label}` })).toBeEnabled()
+    }
+    const page = render(<AppProvider port={delayed}><MobileApp surface="ios" storage={null} /></AppProvider>)
+    await waitFor(() => expect(port.connectionLatest()?.connected).toBe(true))
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
+    answer('empty')
+    await open(first)
+    expect(await screen.findByRole('button', { name: 'Refresh setup' })).toBeVisible()
+    back()
+    answer('previous', previous)
+    await open(other)
+    await waitFor(() => expect(pending.has('previous')).toBe(true))
+    back()
+    answer('fresh', agent)
+    await open(first)
+    await waitFor(() => expect(pending.has('fresh')).toBe(true))
+    noOffer()
+    if (early) {
+      await release('previous')
+      noOffer()
+    }
+    await release('fresh')
+    offered()
+    if (!early) {
+      await release('previous')
+      offered()
+    }
+    fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => expect(controls.setupCalls).toContain('cancel:fresh'))
+    answer('gone')
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => expect(pending.has('gone')).toBe(true), { timeout: 5000 })
+    noOffer()
+    await release('gone')
+    expect(screen.getByRole('button', { name: 'Refresh setup' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Set up / })).toBeNull()
+    page.unmount()
+
+    const opens = controls.standings.opens
+    expect(opens.map(row => row.sessionId)).toEqual([first, other, first])
+    expect(new Set(opens.map(row => row.opening)).size).toBe(3)
+    const reads = opens.map(row => `list:${row.sessionId}:${row.opening}`)
+    expect(controls.setupCalls).toEqual([
+      reads[0], 'cancel:empty', reads[1], reads[2], 'cancel:previous', 'cancel:fresh', reads[2], 'cancel:gone'
+    ])
+    expect(controls.usedHosts).toEqual([])
+    expect(controls.reviewed).toEqual([])
+    expect(controls.shortcutPresses).toEqual([])
+    expect(controls.terminalViews.flatMap(view => view.inputs)).toEqual([])
+    expect(controls.launches).toEqual([])
+    expect(controls.submissions).toBe(0)
+  })
+}
