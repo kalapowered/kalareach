@@ -125,10 +125,17 @@ export function fitField(area: HTMLTextAreaElement, most: number | null): Fit | 
     area.style.alignSelf = alignment
   }
   const shown = area.clientHeight
-  const top = caretTop(area, style) + (parseFloat(style.paddingTop) || 0)
-  const bottom = top + line + (parseFloat(style.paddingBottom) || 0)
-  if (bottom > area.scrollTop + shown) area.scrollTop = bottom - shown
-  else if (top < area.scrollTop) area.scrollTop = Math.max(0, top - (parseFloat(style.paddingTop) || 0))
+  if (area.value !== '' && area.selectionStart === area.value.length && area.ownerDocument.activeElement === area) {
+    // At the end the field already knows where the caret is. A copy can wrap
+    // differently and leave several lines below the visible part of the draft.
+    const end = area.scrollHeight - shown
+    if (area.scrollTop < end) area.scrollTop = end
+  } else {
+    const top = caretTop(area, style) + (parseFloat(style.paddingTop) || 0)
+    const bottom = top + line + (parseFloat(style.paddingBottom) || 0)
+    if (bottom > area.scrollTop + shown) area.scrollTop = bottom - shown
+    else if (top < area.scrollTop) area.scrollTop = Math.max(0, top - (parseFloat(style.paddingTop) || 0))
+  }
   const lines = area.value === '' ? 1 : Math.max(1, Math.round((taken - inner) / rowHeight(area, style, line)))
   return { lines, whole: taken <= shown + 1 }
 }
