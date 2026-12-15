@@ -151,6 +151,8 @@ def cask(release, url_prefix, archives):
   # release into the host's own store, so nothing runs after the unpack, and removing the cask
   # never touches the store.
   binary "kalareach-#{{arch}}-apple-darwin-#{{version}}/bin/kr"
+
+  caveats "To finish, run kr setup in a terminal."
 end
 """
 
@@ -314,6 +316,11 @@ def self_test():
         report(
             "the cask asks Homebrew for the macOS the release's Mach-O files are built to",
             f'depends_on macos: ">= :{macos_floor()}"' in cask_text,
+        )
+        report(
+            "only the macOS cask tells the user to run kr setup",
+            '  caveats "To finish, run kr setup in a terminal."' in cask_text.splitlines()
+            and sum(text(name).count("kr setup") for name in names) == 1,
         )
         formula_text = text("Formula/kalareach.rb")
         report(
