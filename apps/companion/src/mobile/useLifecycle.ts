@@ -11,7 +11,7 @@
  * a resume by a marker written at the first render of a run.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 
 import { useBook } from '../app/drafts'
 import { useApp } from '../app/state'
@@ -189,21 +189,11 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
 }
 
 /**
- * How much of the height a software keyboard takes, and how far the platform has panned the page,
- * both as CSS lengths on the document.
- *
- * The visual viewport shrinks when the keyboard comes up, and the layout viewport keeps its height:
- * the difference is what the keyboard takes, measured, since a guessed height is wrong on every
- * device it was not measured on. Where the platform then pans the page to keep a focused field in
- * sight, the visual viewport is scrolled down inside the layout viewport by its `offsetTop`, and
- * whatever of the shell is above that is above the screen; a platform may also shrink the layout
- * viewport to what is visible while it pans, so the height the page has without a keyboard is the
- * larger of the layout viewport's and the visible height and the pan together. The shell goes with
- * the visual viewport (`--pan`), so what it holds stays where the person sees it, and the keyboard
- * is at its foot whether or not the page was panned. While the page is zoomed in by a pinch, neither
- * is measured.
+ * Publish the keyboard inset and the visual viewport's pan. Only the iOS phone shell
+ * attaches this ref. Its 100dvh height is independent of both measurements.
  */
-export function useKeyboardInset(): void {
+export function useKeyboardInset(): RefObject<HTMLDivElement | null> {
+  const shell = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const viewport = window.visualViewport
     if (!viewport) return
@@ -218,11 +208,11 @@ export function useKeyboardInset(): void {
         root.style.setProperty('--pan', '0px')
         return
       }
-      // The height the page has when no keyboard is up: the layout viewport's, which the platform
-      // may shrink to what is visible while it pans to a field, and then the visible height and the
-      // pan add up to it.
       const panned = Math.max(0, viewport.offsetTop)
-      const whole = Math.max(window.innerHeight, viewport.height + panned)
+      // At a partial pan WebKit can shrink innerHeight by the distance panned.
+      // Neither it nor the visible height plus the pan then spans the full shell.
+      const shellHeight = panned > 0 ? (shell.current?.clientHeight ?? 0) : 0
+      const whole = Math.max(window.innerHeight, viewport.height + panned, shellHeight)
       const taken = Math.max(0, whole - viewport.height)
       // A webview can shrink the layout viewport as it pans. Subtracting the keyboard
       // from that smaller height would take the same space twice.
@@ -241,4 +231,5 @@ export function useKeyboardInset(): void {
       root.style.removeProperty('--pan')
     }
   }, [])
+  return shell
 }

@@ -125,7 +125,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   } | null>(null)
   const lifecycle = useLifecycle(storage)
   useRebind(connection?.connected === true, lifecycle)
-  useKeyboardInset()
+  const iosShell = useKeyboardInset()
 
   useLayoutEffect(() => {
     if (place.tab !== 'attention') confirmations.cancelFocus()
@@ -363,7 +363,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   )
 
   const shell = (
-    <div className="m-shell" data-surface={resolved}>
+    <div ref={resolved === 'ios' ? iosShell : null} className="m-shell" data-surface={resolved}>
       {inSession && place.sessionId !== undefined ? (
         // A session has a bar of its own and no tab bar. It stands here, outside the screen's
         // boundary, so that Back and Settings stay when the screen throws.
