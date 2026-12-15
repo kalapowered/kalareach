@@ -455,6 +455,33 @@ async function expectTerminalShownAndNothingWritten(page: Page): Promise<void> {
   expect(await page.evaluate(() => window.krTestHost?.submissions ?? 0), 'messages sent').toBe(0)
 }
 
+for (const phone of PHONES) {
+  test(`keeps the draft choice whole when the live agent changes, ${phone.surface}`, async ({ page }) => {
+    await openSession(page, { phone, size: SIZES[2], height: 568, answer: 'listed', share: false })
+    const field = page.getByLabel('Message this session')
+    await expect(page.getByTestId('palette-commands')).toBeVisible({ timeout: READ_MS })
+    await field.fill('check the draft')
+    await page.evaluate((session) => {
+      window.krTestHost?.records.restartAgent(session)
+      window.krTestHost?.setConnected(true)
+    }, SESSION)
+    const move = page.getByRole('button', { name: 'Move draft here', exact: true })
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await expect(move).toBeVisible({ timeout: READ_MS })
+    await expect(send).toBeDisabled()
+    await expect(send).toHaveAccessibleDescription(/The conversation changed since this was written/)
+    await bring(move, 'center')
+    await expect.poll(() => standsStill(move)).toBe(true)
+    const seen = await stood(move)
+    expect(Math.max(...Object.values(seen.past), seen.wordsOut)).toBeLessThanOrEqual(EDGE)
+    expect(seen.met).toBe(NOTHING_ELSE)
+    await press(page, move)
+    await expect(send).toBeEnabled()
+    await expect(field).toHaveValue('check the draft')
+    expect(await page.evaluate(() => window.krTestHost?.submissions)).toBe(0)
+  })
+}
+
 // A bound agent with a listed build: every entry stands whole, each a touch target, on the narrowest phone of each
 // platform and on a short window, at the three text sizes.
 for (const phone of PHONES) {

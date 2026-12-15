@@ -1867,7 +1867,7 @@ export function MobileSession({
           book.retarget(sessionId, currentTarget)
         }}
       >
-        Keep it for the new conversation
+        Move draft here
       </Button>
     ) : null
   const terminalWarnings = frame === null ? [] : warningsOf(frame, leftBlankOnPhone(frame))
