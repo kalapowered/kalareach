@@ -186,6 +186,7 @@ export function NewSessionControl({
           onPress(event.currentTarget)
         }}
       >
+        <span className="pl-new-label">New session</span>
         <PlusGlyph />
       </button>
     </div>

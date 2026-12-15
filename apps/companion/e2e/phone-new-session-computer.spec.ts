@@ -80,6 +80,12 @@ async function checkStart(sheet: Locator, surface: Surface) {
   return start
 }
 
+async function checkNewSessionLabel(page: Page, opener: Locator) {
+  await expect(opener).toHaveAccessibleName('New session')
+  await expect(opener).toHaveText('New session', { useInnerText: true })
+  await expect(page.getByText('New session', { exact: true }).filter({ visible: true })).toHaveCount(1)
+}
+
 async function closed(page: Page, opener: Locator) {
   await expect(page.getByTestId('sheet')).toHaveCount(0, { timeout: PRESENTATION_DEADLINE })
   await expect(opener).toBeFocused()
@@ -271,7 +277,10 @@ for (const surface of ['ios', 'android'] as const) {
     await page.setViewportSize({ width: 390, height: 844 })
     await sessions(page, surface, 'Studio', 'Studio')
     await expect(page.getByTestId('computer-heading')).toContainText('3fa9')
-    await page.getByTestId('new-session-control').tap()
+    const control = page.getByTestId('new-session-control')
+    await checkNewSessionLabel(page, control)
+    await expect(control).toHaveCSS('height', `${String(TARGET[surface])}px`)
+    await control.locator('svg').tap()
     const sheet = await sheetAtRest(page)
     const computer = sheet.getByTestId('new-session-computer')
     const before = await computer.innerText()
@@ -283,6 +292,8 @@ for (const surface of ['ios', 'android'] as const) {
     // The second computer has no sessions. Its own New session button must get focus back.
     await page.evaluate(() => window.krTestHost?.switchHost('another-environment'))
     const opener = page.locator('.m-empty').getByRole('button', { name: 'New session' })
+    await checkNewSessionLabel(page, opener)
+    await expect(control).toHaveAccessibleName('New session')
     await opener.tap()
     await sheetAtRest(page)
     await expect(sheet.getByRole('radio')).toHaveCount(1)
@@ -314,7 +325,34 @@ for (const surface of ['ios', 'android'] as const) {
     await withSystemTextScale(page, LARGEST)
     await sessions(page, surface, 'Workshop East', 'Workshop West')
     const opener = page.getByTestId('new-session-control')
-    await opener.tap()
+    await checkNewSessionLabel(page, opener)
+    await page.evaluate(async () => {
+      await document.fonts.ready
+    })
+    await expect(opener).toBeInViewport({ ratio: 1 })
+    const label = opener.getByText('New session', { exact: true })
+    const { font, lines } = await label.evaluate((node) => {
+      const style = getComputedStyle(node)
+      return {
+        font: parseFloat(style.fontSize),
+        lines: node.getBoundingClientRect().height / parseFloat(style.lineHeight)
+      }
+    })
+    expect(font).toBeCloseTo(17 * LARGEST, 1)
+    expect(lines).toBeCloseTo(2, 1)
+    expect(await brokenWords(page, '.pl-bar')).toEqual([])
+
+    // The two-line action must scroll away so both ends of the list remain reachable.
+    const rows = page.locator('.pl-row[data-session]')
+    await expect(rows).toHaveCount(3)
+    for (const row of [rows.first(), rows.last()]) {
+      const number = row.getByTestId('session-number')
+      await number.scrollIntoViewIfNeeded()
+      await expect(number).toBeInViewport({ ratio: 1 })
+      await row.tap({ trial: true })
+    }
+    await expect(opener).not.toBeInViewport()
+    await label.tap()
     const sheet = await sheetAtRest(page)
     const computer = sheet.getByTestId('new-session-computer')
     await expect(computer).toHaveText('On Workshop East')
@@ -384,6 +422,7 @@ for (const surface of ['ios', 'android'] as const) {
     if (surface === 'android') await page.evaluate(() => window.krTestHost?.pressBack())
     else await page.keyboard.press('Escape')
     await closed(page, opener)
+    await expect(opener).toBeInViewport({ ratio: 1 })
     await page.keyboard.press('Enter')
     await sheetAtRest(page)
     await expect(sheet.getByRole('radio', { name: 'notes' })).toBeChecked()
