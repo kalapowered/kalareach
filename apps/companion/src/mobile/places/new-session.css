@@ -114,6 +114,8 @@
   cursor: inherit;
 }
 
+/* WebKit can leave the row without an outline after an arrow key selects a folder. */
+html[data-input='keyboard'] .ns-choice:focus-within,
 .ns-choice:has(input:focus-visible) {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
@@ -132,6 +134,11 @@
    lines, and at the page's leading the row was too tall to be brought whole into the screen. */
 .ns-body .ms-row {
   line-height: 1.25;
+}
+
+/* Leave the focus outline below the sticky grip when tabbing back from Start. */
+.ns-body .switch-control {
+  scroll-margin-block: var(--focus-ring);
 }
 
 .ns-check {

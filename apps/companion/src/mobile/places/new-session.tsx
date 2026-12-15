@@ -240,6 +240,45 @@ type Outcome =
   /** The person had left before anything was sent. */
   | { readonly kind: 'left' }
 
+// A turn can rewrap the choices while the whole sheet still scrolls. Reveal focus
+// when the width or the scrolling area changes. Leave manual scrolling alone.
+function keepFocusInView(content: HTMLDivElement | null) {
+  const body = content?.closest<HTMLElement>('.dialog-body')
+  const sheet = body?.closest<HTMLElement>('.sheet')
+  if (!body || !sheet || typeof ResizeObserver === 'undefined') return
+  const scroller = () => getComputedStyle(body).overflowY === 'visible' ? sheet : body
+  let current = scroller()
+  let width = body.clientWidth
+  const observer = new ResizeObserver(() => {
+    const next = scroller()
+    const nextWidth = body.clientWidth
+    if (next === current && nextWidth === width) return
+    current = next
+    width = nextWidth
+    const active = document.activeElement
+    if (!active || !next.contains(active) || active.closest('[inert]')) return
+
+    const frame = next.getBoundingClientRect()
+    const grip = next.querySelector(':scope > .sheet-grip')
+    const top = grip?.getBoundingClientRect().bottom ?? frame.top
+    const bottom = next === sheet ? frame.bottom - parseFloat(getComputedStyle(sheet).paddingBottom) : frame.bottom
+    const control = active.closest('.ns-choice') ?? active
+    const box = control.getBoundingClientRect()
+    const style = getComputedStyle(control)
+    const ring = Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset))
+    // The switch has a centred press area taller than its track.
+    const target = parseFloat(style.getPropertyValue('--target'))
+    const reach = Number.isFinite(target) ? Math.max(ring, (target - box.height) / 2) : ring
+    // Round each edge into view. If the row is taller than the space, keep its top visible.
+    const alignTop = Math.floor(box.top - reach - top)
+    const alignBottom = Math.ceil(box.bottom + reach - bottom)
+    const by = Math.min(alignTop, Math.max(0, alignBottom))
+    if (by !== 0) next.scrollTop += by
+  })
+  observer.observe(body)
+  return () => observer.disconnect()
+}
+
 /** The sheet that starts a session on the computer in use. */
 export function NewSessionSheet({
   open,
@@ -572,7 +611,12 @@ export function NewSessionSheet({
         </div>
       }
     >
-      <div className="ns-body" data-testid="new-session-sheet" data-busy={starting ? 'true' : undefined}>
+      <div
+        ref={keepFocusInView}
+        className="ns-body"
+        data-testid="new-session-sheet"
+        data-busy={starting ? 'true' : undefined}
+      >
         {failure === null ? null : <Banner tone="danger" title={NOT_STARTED} detail={failure.detail} />}
 
         <div className="ns-on">

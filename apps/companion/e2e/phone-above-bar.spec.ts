@@ -633,3 +633,78 @@ test.describe('reading session sheets', () => {
     }
   }
 })
+
+test.describe('New session focus', () => {
+  test.use({ hasTouch: true })
+
+  for (const surface of SURFACES) {
+    test(`keeps the focused choice in view when the sheet changes height on ${surface}`, async ({ page, browserName }) => {
+      const combo: Combo = { screen: SCREENS[1], text: TEXTS[1], inset: 34 }
+      const option = browserName === 'webkit' && platform() === 'darwin'
+      await begin(page, surface, combo, 'tab=sessions')
+      const opener = page.getByTestId('new-session-control')
+      await expect(page.locator('.pl-row[data-session]').first()).toBeVisible()
+      await opener.click()
+      await atRest(page)
+      const sheet = page.locator(OPEN)
+      await expect(sheet.getByRole('button', { name: 'Close new session' })).toBeFocused()
+      await page.evaluate(async () => { await document.fonts.ready })
+      const folder = sheet.getByRole('radio', { name: 'kalareach-web' })
+      const toggle = sheet.getByRole('switch', { name: 'Window on the computer' })
+      const choice = surface === 'ios' ? folder : toggle
+      if (surface === 'ios') {
+        await page.keyboard.press(option ? 'Alt+Tab' : 'Tab')
+        await page.keyboard.press('ArrowDown')
+        await expect(folder).toBeChecked()
+        await page.setViewportSize({ width: 568, height: 320 })
+      } else {
+        await page.evaluate(() => {
+          document.documentElement.style.setProperty('--safe-left', '44px')
+          document.documentElement.style.setProperty('--safe-right', '4px')
+        })
+        await androidWindow(page, 300, true)
+        await page.keyboard.press('Shift+Tab')
+        await page.keyboard.press(option ? 'Alt+Shift+Tab' : 'Shift+Tab')
+      }
+
+      // Read both layouts before another key or a locator action can scroll the choice into view.
+      const visible = () => choice.evaluate((node, { inset, target }) => {
+        const row = node.closest('label') ?? node
+        const box = row.getBoundingClientRect()
+        const clip = row.closest('.dialog-body')!.getBoundingClientRect()
+        const top = Math.max(clip.top, row.closest('.sheet')!.querySelector('.sheet-grip')!.getBoundingClientRect().bottom)
+        const bottom = Math.min(clip.bottom, innerHeight - inset)
+        const style = getComputedStyle(row)
+        const ring = Math.max(0, parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset))
+        const x = box.left + box.width / 2
+        const y = box.top + Math.min(box.height, bottom - top) / 2
+        // The switch's press target extends beyond its track.
+        const edge = target / 2 - 0.5
+        const points = [[x, y], [x, y - edge], [x, y + edge], [x - edge, y], [x + edge, y]]
+        return node === document.activeElement && style.outlineStyle === 'solid' &&
+          y - edge >= top && y + edge <= bottom &&
+          points.every(([px, py]) => node.contains(document.elementFromPoint(px, py))) &&
+          box.top - ring >= top - 0.5 && (box.height > bottom - top || box.bottom + ring <= bottom + 0.5)
+      }, { inset: combo.inset, target: TARGET[surface] })
+      await expect(sheet.locator('.dialog-body')).toHaveCSS('overflow-y', 'visible')
+      await expect.poll(visible, { message: 'the focused choice clears the grip in the short sheet' }).toBe(true)
+      if (surface === 'ios') await page.setViewportSize({ width: 320, height: 568 })
+      else {
+        // With the keyboard up, the whole sheet still scrolls after each turn.
+        for (const [width, height] of [[568, 320], [320, 300]] as const) {
+          await page.setViewportSize({ width, height })
+          await expect.poll(visible, {
+            message: `the switch target stays clear after turning to ${width} by ${height}`
+          }).toBe(true)
+        }
+        await androidWindow(page, 568, false)
+      }
+      await expect(sheet.locator('.dialog-body')).toHaveCSS('overflow-y', 'auto')
+      await expect.poll(visible, { message: 'the focused choice starts inside the restored body' }).toBe(true)
+      if (surface === 'ios') await expect(folder).toBeChecked()
+      await page.keyboard.press('Escape')
+      await expect(opener).toBeFocused()
+      expect(await page.evaluate(() => window.krTestHost!.sessionCreates)).toEqual([])
+    })
+  }
+})
