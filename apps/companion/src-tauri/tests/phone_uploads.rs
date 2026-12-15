@@ -10070,3 +10070,133 @@ async fn a_forget_removes_the_transfer_from_both_the_upload_and_the_draft() {
     assert!(!drafts.holds(&who, id));
     adopted.stop().await;
 }
+
+// What the person saw before pressing Remove. An unknown revision is distinct from no draft.
+fn remove_shown(session: kr_protocol::ids::SessionId, shown: &Value) -> Value {
+    let ids: Vec<_> = shown["attachments"]
+        .as_array()
+        .expect("attachments")
+        .iter()
+        .map(|row| &row["handle"]["transfer_id"])
+        .collect();
+    json!({"subject":on_session(session),"sessionId":session.to_string(),
+        "expected":{"draftId":shown["draftId"],"revision":shown["revision"],"transferIds":ids}})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn remove_shown_cannot_discard_the_replacement_draft() {
+    use kr_protocol::method::Method;
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let c = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    let handle = handed(c);
+    bind(c, session, &handle).expect("first draft");
+    let first = kept(c, session).await;
+    let old = remove_shown(session, &first);
+    c.call("draft_end", old.clone()).expect("deliberate clear");
+    bind(c, session, &handle).expect("same file on new draft");
+    let current = kept(c, session).await;
+    assert_ne!(first["draftId"], current["draftId"]);
+    assert_eq!(first["revision"], current["revision"]);
+    let stale = c.call("draft_end", old);
+    let after = kept(c, session).await;
+    adopted.stop().await;
+    assert!(stale.is_err(), "stale Remove reached a replacement");
+    assert_eq!(after, current);
+    assert_eq!(control.sent(Method::DraftDiscard), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn remove_shown_checks_revision_and_ordered_membership_independently() {
+    use kr_protocol::method::Method;
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let c = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    bind(c, session, &handed(c)).expect("first");
+    let old = remove_shown(session, &kept(c, session).await);
+    bind(c, session, &handed(c)).expect("second");
+    let before = kept(c, session).await;
+    let mut reversed = remove_shown(session, &before);
+    reversed["expected"]["transferIds"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let earlier = remove_shown(session, &before);
+    set_text(c, session, "other text").expect("edit");
+    let current = kept(c, session).await;
+    reversed["expected"]["revision"] = current["revision"].clone();
+    let mut missing = old;
+    missing["expected"]["revision"] = current["revision"].clone();
+    for request in [earlier, missing, reversed] {
+        assert!(
+            c.call("draft_end", request).is_err(),
+            "stale Remove reached a changed draft"
+        );
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        assert_eq!(kept(c, session).await, current);
+    }
+    c.call("draft_end", remove_shown(session, &current))
+        .expect("current Remove");
+    assert_eq!(control.sent(Method::DraftDiscard), 1);
+    adopted.stop().await;
+}
+
+async fn stopped_bind_with_files(confirmed: bool) {
+    use kr_protocol::method::Method;
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let c = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    if confirmed {
+        bind(c, session, &handed(c)).expect("known binding");
+    }
+    let pending = handed(c);
+    let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+    let paired = paired_of(c).await;
+    let target = net_support::on_the_session(&adopted.host, session);
+    let params = serde_json::from_value(page_bind(session, &pending)).unwrap();
+    control.hold_next_request(Method::AgentDraftAddAttachment);
+    let task = tokio::spawn(async move { drafts.bind(paired, target, params).await });
+    control.until_request_held().await;
+    task.abort();
+    assert!(task.await.is_err());
+    control.release_request();
+    let shown = kept(c, session).await;
+    assert!(shown["revision"].is_null());
+    assert_eq!(
+        shown["attachments"].as_array().unwrap().len(),
+        usize::from(confirmed)
+    );
+    if confirmed {
+        let before = draft_file(&phone).1;
+        let sent = control.sent(Method::AgentDraftAddAttachment);
+        let refused = bind(c, session, &pending);
+        assert!(refused.is_err(), "a new bind discarded confirmed files");
+        assert_eq!(draft_file(&phone).1, before);
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        assert_eq!(control.sent(Method::AgentDraftAddAttachment), sent);
+        assert_eq!(open(c)[0]["handle"], pending);
+        c.call("draft_end", remove_shown(session, &shown))
+            .expect("explicit Remove");
+    }
+    let next = bind(c, session, &pending).expect("deliberate new bind");
+    assert_ne!(next["value"]["draftId"], shown["draftId"]);
+    assert_eq!(control.sent(Method::DraftDiscard), 1);
+    assert_eq!(
+        control.sent(Method::UploadBegin),
+        1 + usize::from(confirmed)
+    );
+    adopted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn remove_shown_is_required_after_a_stopped_bind_with_confirmed_files() {
+    stopped_bind_with_files(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn remove_shown_is_not_required_when_no_file_was_confirmed() {
+    stopped_bind_with_files(false).await;
+}

@@ -619,6 +619,101 @@ describe('the draft the application keeps across a restart', () => {
     submitted: false
   })
 
+  const shownDraft = async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: RIGHTS })
+    const host = controls.pairedUploads
+    const first = handleOf('shown')
+    const other = handleOf('second')
+    host.keep(SESSION, first)
+    host.keep(SESSION, other)
+    const view = await mountPhone(port, 'ios')
+    await waitFor(() => {
+      expect(screen.getAllByText('Added to this draft')).toHaveLength(2)
+    })
+    return { ...view, host, first, other, port }
+  }
+
+  for (const changed of ['draft', 'revision', 'membership', 'order'] as const) {
+    it('refuses a stale Remove after a change of ' + changed, async () => {
+      const { person, host, first, other, port } = await shownDraft()
+      const remove = screen.getByRole('button', { name: /^Remove shown[.]pdf/ })
+      const call = vi.spyOn(port, 'draftEnd')
+      if (changed === 'draft') {
+        host.sent(SESSION)
+        host.keep(SESSION, first)
+        host.keep(SESSION, other)
+      } else if (changed === 'revision') host.setText(SESSION, 'another text')
+      else if (changed === 'membership') host.keep(SESSION, handleOf('later'))
+      else host.kept(SESSION).attachments.reverse()
+      const current = structuredClone(host.kept(SESSION))
+      await person.click(remove)
+      await waitFor(() => { expect(call).toHaveBeenCalledTimes(1) })
+      await waitFor(() => {
+        expect(host.ended).toEqual([])
+        expect(host.kept(SESSION)).toEqual(current)
+        expect(screen.getAllByText('Added to this draft')).toHaveLength(current.attachments.length)
+      })
+      await person.click(await screen.findByRole('button', { name: /^Remove shown[.]pdf/ }))
+      await waitFor(() => { expect(host.ended).toEqual([SESSION]) })
+    })
+  }
+
+  it('recovers an interrupted draft without a bound Remove button when no file was confirmed', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: RIGHTS })
+    const host = controls.pairedUploads
+    host.keep(SESSION, handleOf('unfinished'))
+    const prior = host.kept(SESSION).draftId
+    host.kept(SESSION).attachments.length = 0
+    const read = host.kept.bind(host)
+    vi.spyOn(host, 'kept').mockImplementation((session) => {
+      const current = read(session)
+      return current.draftId === prior ? { ...current, revision: null } : current
+    })
+    const { person } = await mountPhone(port, 'ios')
+    expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull()
+    await pick(person, 'next.pdf')
+    const key = await started(controls)
+    act(() => { host.finish(key) })
+    await screen.findByText('Added to this draft')
+    expect(host.kept(SESSION).attachments).toHaveLength(1)
+    expect(host.started).toHaveLength(1)
+  })
+
+  it('keeps a new file until Remove explicitly clears the interrupted draft', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: RIGHTS })
+    const host = controls.pairedUploads
+    host.keep(SESSION, handleOf('shown'))
+    const prior = host.kept(SESSION).draftId
+    const kept = host.kept.bind(host)
+    vi.spyOn(host, 'kept').mockImplementation((session) => {
+      const current = kept(session)
+      return current.draftId === prior ? { ...current, revision: null } : current
+    })
+    const { person } = await mountPhone(port, 'ios')
+    await screen.findByText('Added to this draft')
+    await pick(person, 'next.pdf')
+    const key = await started(controls)
+    act(() => { host.finish(key) })
+    await waitFor(() => {
+      expect(lineOfFile('next.pdf').getByTestId('upload-line')).toHaveTextContent(/Remove/)
+    })
+    expect(host.ended).toEqual([])
+    expect(host.kept(SESSION).draftId).toBe(prior)
+    expect(host.kept(SESSION).attachments).toHaveLength(1)
+    await person.click(screen.getByRole('button', { name: /^Remove shown[.]pdf/ }))
+    await waitFor(() => { expect(host.ended).toEqual([SESSION]) })
+    expect(host.kept(SESSION).made).toBe(false)
+    await person.click(await screen.findByRole('button', { name: 'Add again' }))
+    await screen.findByText('Added to this draft')
+    expect(host.kept(SESSION).draftId).not.toBe(prior)
+    expect(host.started).toHaveLength(1)
+    expect(controls.promptParams).toHaveLength(0)
+    expect(controls.queuedParams).toHaveLength(0)
+  })
+
   it('has its files shown on the composer as added to it, once each', async () => {
     const { port, controls } = fakeHost()
     controls.reachAsPhone({ rights: RIGHTS })
