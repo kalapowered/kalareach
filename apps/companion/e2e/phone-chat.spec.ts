@@ -9,6 +9,7 @@
 
 import { expect, test, type Page } from './page-errors'
 
+import { screenshotPath } from './evidence'
 import { expectKeyboardDown, keyboard } from './keyboard'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -1155,6 +1156,106 @@ test('keeps the reader’s place while the terminal is shown and tells them of w
   expect(held, `the row that was first is drawn (${JSON.stringify([before, after])})`).not.toBeNull()
   expect(Math.abs((held ?? Number.POSITIVE_INFINITY) - before.offset), `and lies where it did, within one pixel (${JSON.stringify([before, after])})`).toBeLessThanOrEqual(1)
 })
+
+for (const text of TEXTS) {
+  for (const place of ['at the end', 'above the end'] as const) {
+    test(`returns to Chat ${place} after an interrupted touch and a reconnect, ${text.name}`, async ({ page, browserName }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await withSystemTextScale(page, text.scale)
+      await watchLiveRegions(page)
+      await open(page, { width: 390, height: 844 }, browserName === 'webkit' ? 'ios' : 'android')
+      await sayMany(page, 100)
+      await expect(page.getByText('Entry 100 said.')).toBeInViewport({ timeout: READ })
+      const chat = page.getByRole('tab', { name: 'Chat' })
+      const terminal = page.getByRole('tab', { name: 'Terminal' })
+      const pane = page.locator('.m-pane')
+      const fresh = page.getByRole('button', { name: 'New messages' })
+      const readingAbove = place === 'above the end'
+      await chat.focus()
+      if (readingAbove) {
+        const row = pane.locator('.m-node').filter({ hasText: 'Entry 60 said.' })
+        await standAtEdge(page, row, 'top', -12)
+      }
+      const before = await restingReading(page)
+      expect(before.first).not.toBe('')
+      expect(before.fromEnd > 8).toBe(readingAbove)
+
+      // A lost connection removes the pictures panel above the rows and adds a notice outside the pane.
+      await page.evaluate((id) => {
+        window.krTestHost!.standings.say(id, { state: 'reconnecting', capacity: false, reason: 'Contact lost.' })
+      }, SESSION)
+      const notice = page.locator('.ms-banners-lead strong')
+      await expect(notice).toHaveText('Not in contact with this host')
+      const offline = await restingReading(page)
+      if (readingAbove) {
+        expect(offline.first).toBe(before.first)
+        expect(Math.abs(offline.offset - before.offset)).toBeLessThanOrEqual(1)
+      } else {
+        expect(offline.fromEnd).toBeLessThanOrEqual(8)
+      }
+      await expect(chat).toBeFocused()
+
+      // A key changes views before the finger lifts. Only the shared pane remains to hear the cancellation.
+      const touch = { pointerType: 'touch', pointerId: 7, isPrimary: true, button: 0 }
+      await pane.dispatchEvent('pointerdown', touch)
+      await frames(page)
+      await page.keyboard.press('ArrowRight')
+      await expect(page.getByTestId('mobile-conversation')).toHaveCount(0)
+      await expect(terminal).toBeFocused()
+      await pane.dispatchEvent('pointercancel', touch)
+      await forgetInsertedWords(page)
+      await sayMany(page, 20, 101)
+      await page.evaluate((id) => {
+        const host = window.krTestHost!
+        const actions = host.connectionHistory().at(-1)?.rights
+        if (!actions) throw new Error('Missing session rights')
+        host.standings.say(id, {
+          state: 'open', via: 'owner', grant_id: '', actions,
+          includes_live_screen: true, history_from_ms: null, ends_at_ms: null
+        })
+      }, SESSION)
+      await expect(notice).toHaveCount(0)
+      const replies = async () => (await insertedWords(page)).filter((words) => words === 'New message from the agent.')
+      await expect.poll(replies, { timeout: READ }).toHaveLength(1)
+      await expect(terminal).toBeFocused()
+      await recordStarts(page)
+      await page.keyboard.press('ArrowLeft')
+      const last = page.getByText('Entry 120 said.')
+      await expect(last).toBeAttached()
+      const back = await restingReading(page)
+      await expect(chat).toBeFocused()
+      expect(await replies()).toHaveLength(1)
+      const scene = `chat-return-${browserName}-${text.scale === 1 ? 'default' : 'largest'}-${readingAbove ? 'history' : 'live'}`
+      await page.screenshot({ path: screenshotPath(scene) })
+      if (readingAbove) {
+        expect(back.first).toBe(before.first)
+        expect(Math.abs(back.offset - before.offset)).toBeLessThanOrEqual(1)
+        await expect(last).not.toBeInViewport()
+        await expect(fresh).toBeInViewport()
+        await fresh.focus()
+        await page.keyboard.press('Enter')
+        await expect(pane).toBeFocused()
+      } else {
+        expect(back.fromEnd, 'distance from the live end after the interrupted touch').toBeLessThanOrEqual(8)
+      }
+      await expect(fresh).toHaveCount(0)
+      await expect(last).toBeInViewport()
+
+      await keyboard(page, 291)
+      const field = page.getByLabel('Message this session')
+      await field.focus()
+      await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+      await say(page, [['message', 'Ready.']])
+      const reply = pane.getByText('Ready.', { exact: true })
+      await expect(reply).toBeInViewport({ ratio: 0.99, timeout: READ })
+      expect((await restingReading(page)).fromEnd).toBeLessThanOrEqual(8)
+      const bottom = await reply.evaluate((node) => node.getBoundingClientRect().bottom - (window.innerHeight - 291))
+      expect(bottom, 'the last line stays above the keyboard').toBeLessThanOrEqual(1)
+      await expect(field).toBeFocused()
+      expect(await startsSoFar(page)).toEqual([])
+    })
+  }
+}
 
 test('draws the labels of the quiet rows, of a tool and of a turn’s end whole at 320 points and the largest text', async ({ page }) => {
   await withSystemTextScale(page, TEXTS[1]?.scale ?? 1)

@@ -282,6 +282,13 @@ export function useReaderPlace({
     pane.addEventListener('pointercancel', onUp, { passive: true })
     pane.addEventListener('touchstart', onTouchStart, { passive: true })
     return () => {
+      // A view switch can remove Chat before the finger lifts. End that touch
+      // while the pane still shows the rows the reader left.
+      if (fingerDown()) {
+        down.clear()
+        touching = 0
+        release()
+      }
       releaseAfterToggle.current = null
       pane.removeEventListener('scroll', onScroll)
       pane.removeEventListener('pointerdown', onDown)
