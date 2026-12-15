@@ -51,7 +51,7 @@ import { AttachmentPaths } from '../../components/AttachmentPaths'
 import { AttachmentThumb } from '../../components/AttachmentThumb'
 import { UploadRowView, type UploadActions } from '../components/upload-row'
 import { readKeptDraft, usePairedFiles, type PairedFiles } from '../usePairedFiles'
-import type { UploadRow } from '../../model/paired-uploads'
+import { needsDraftClear, type UploadRow } from '../../model/paired-uploads'
 import { SIGN_IN_AGAIN } from '../../model/transfer-words'
 import {
   approvalNoticeFor,
@@ -724,6 +724,9 @@ export function MobileSession({
   const holdsDraft =
     paired &&
     [...pairedFiles.rows.values()].some((row) => row.sessionId === sessionId && row.phase.kind === 'bound')
+  const recovering = holdsDraft && [...pairedFiles.rows.values()].some(
+    (row) => row.sessionId === sessionId && needsDraftClear(row.phase)
+  )
   const heldForFiles = holdsDraft && !filesShown
 
   // A draft written before the agent was read keeps the first conversation it learns, so that a
@@ -2209,6 +2212,7 @@ export function MobileSession({
                   attachment={attachment}
                   actions={actionsFor(pairedFiles, row, filesShown && !busy)}
                   target={target}
+                  recovering={recovering}
                   others={boundOthers(pairedFiles.rows, sessionId, attachment.localId)}
                 />
               )
@@ -2243,6 +2247,7 @@ export function MobileSession({
               attachment={null}
               actions={actionsFor(pairedFiles, row, filesShown && !busy)}
               target={target}
+              recovering={recovering}
               others={0}
             />
           ))}

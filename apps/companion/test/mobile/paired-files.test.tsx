@@ -681,7 +681,7 @@ describe('the draft the application keeps across a restart', () => {
     expect(host.started).toHaveLength(1)
   })
 
-  it('keeps a new file until Remove explicitly clears the interrupted draft', async () => {
+  it('keeps a new file through a failed retry, hiding, reopening and clearing the earlier draft', async () => {
     const { port, controls } = fakeHost()
     controls.reachAsPhone({ rights: RIGHTS })
     const host = controls.pairedUploads
@@ -697,22 +697,109 @@ describe('the draft the application keeps across a restart', () => {
     await pick(person, 'next.pdf')
     const key = await started(controls)
     act(() => { host.finish(key) })
-    await waitFor(() => {
-      expect(lineOfFile('next.pdf').getByTestId('upload-line')).toHaveTextContent(/Remove/)
-    })
+    const warning = words.REMOVE_FIRST
+    const clear = () => screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' })
+    const hide = () => screen.getByRole('button', { name: 'Hide this file, next.pdf' })
+    const blocked = async () => {
+      await waitFor(() => { expect(lineOfFile('next.pdf').getByTestId('upload-line').textContent).toBe(warning) })
+      expect(clear()).toHaveTextContent('Clear draft files')
+      expect(clear()).toHaveAccessibleDescription('Clears all files from this draft.')
+      expect(hide()).toHaveTextContent('Hide this file')
+      expect(screen.getByRole('button', { name: 'Add again' })).toBeEnabled()
+      expect(host.ended).toEqual([])
+      expect(host.kept(SESSION).draftId).toBe(prior)
+      expect(host.kept(SESSION).attachments).toHaveLength(1)
+      expect(host.open().map((file) => file.key)).toEqual([key])
+    }
+    const reopen = async () => {
+      await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+      await openRow(person)
+    }
+    await blocked()
+    await reopen()
+    await person.click(await screen.findByRole('button', { name: 'Add again' }))
+    await blocked()
+    await person.click(hide())
+    expect(screen.queryByText(technicalWordText('next.pdf'))).toBeNull()
+    expect(screen.getByRole('button', { name: /^Remove shown[.]pdf/ })).toBeEnabled()
     expect(host.ended).toEqual([])
-    expect(host.kept(SESSION).draftId).toBe(prior)
-    expect(host.kept(SESSION).attachments).toHaveLength(1)
-    await person.click(screen.getByRole('button', { name: /^Remove shown[.]pdf/ }))
+    expect(host.open().map((file) => file.key)).toEqual([key])
+    await reopen()
+    await person.click(await screen.findByRole('button', { name: 'Add to draft' }))
+    await blocked()
+    await person.click(clear())
     await waitFor(() => { expect(host.ended).toEqual([SESSION]) })
     expect(host.kept(SESSION).made).toBe(false)
+    await waitFor(() => { expect(screen.queryByRole('button', { name: /^Clear draft files/ })).toBeNull() })
+    expect(line()).not.toContain('Clear draft files')
+    expect(hide()).toBeEnabled()
     await person.click(await screen.findByRole('button', { name: 'Add again' }))
     await screen.findByText('Added to this draft')
     expect(host.kept(SESSION).draftId).not.toBe(prior)
     expect(host.started).toHaveLength(1)
+    expect(host.open()).toEqual([])
     expect(controls.promptParams).toHaveLength(0)
     expect(controls.queuedParams).toHaveLength(0)
   })
+
+  for (const away of ['stay', 'earlier file', 'draft', 'reopen'] as const) {
+    it(`keeps the chosen focus while Add again waits and fails: ${away}`, async () => {
+      const { port, controls } = fakeHost()
+      controls.reachAsPhone({ rights: RIGHTS })
+      const host = controls.pairedUploads
+      host.keep(SESSION, handleOf('shown'))
+      const kept = host.kept.bind(host)
+      vi.spyOn(host, 'kept').mockImplementation((id) => ({ ...kept(id), revision: null }))
+      const { person } = await mountPhone(port, 'ios')
+      await screen.findByText('Added to this draft')
+      await pick(person, 'next.pdf')
+      const key = await started(controls)
+      act(() => { host.finish(key) })
+      const retry = await screen.findByRole('button', { name: 'Add again' })
+      const bind = port.draftAddAttachment.bind(port)
+      let release: () => void = () => undefined
+      const pending = new Promise<void>((resolve) => { release = resolve })
+      const request = vi.spyOn(port, 'draftAddAttachment').mockImplementationOnce(async (...args) => {
+        await pending
+        return bind(...args)
+      })
+      await person.click(retry)
+      await waitFor(() => { expect(request).toHaveBeenCalledTimes(1) })
+      expect(retry).toHaveFocus()
+      expect(retry).toHaveAttribute('aria-busy', 'true')
+      expect(retry).toHaveAttribute('aria-disabled', 'true')
+      await person.keyboard('{Enter} ')
+      await person.click(retry)
+      expect(request).toHaveBeenCalledTimes(1)
+      const field = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message this session' })
+      const earlier = screen.getByRole('button', { name: /^Clear draft files/ })
+      if (away === 'earlier file') act(() => { earlier.focus() })
+      if (away === 'draft') {
+        await person.type(field, 'keep this')
+        field.setSelectionRange(2, 6)
+      }
+      if (away === 'reopen') {
+        await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+        await openRow(person)
+        expect(retry).not.toBeInTheDocument()
+      }
+      const chosen = document.activeElement
+      await act(async () => { release(); await pending })
+      await waitFor(() => {
+        const current = screen.getByRole('button', { name: 'Add again' })
+        expect(current).not.toHaveAttribute('aria-busy', 'true')
+        expect(current).not.toHaveAttribute('aria-disabled', 'true')
+        if (away !== 'reopen') expect(current).toBe(retry)
+        else expect(current).not.toHaveFocus()
+      })
+      if (away !== 'reopen') expect(document.activeElement).toBe(chosen)
+      if (away === 'draft') expect([field.selectionStart, field.selectionEnd]).toEqual([2, 6])
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(host.ended).toEqual([])
+      expect(host.started).toHaveLength(1)
+      expect(host.binds).toHaveLength(2)
+    })
+  }
 
   it('has its files shown on the composer as added to it, once each', async () => {
     const { port, controls } = fakeHost()

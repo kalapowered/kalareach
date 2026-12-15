@@ -69,7 +69,7 @@ pub const CHANGED_AGAIN: &str =
     "the draft changed again while the file was being added: the file was not added";
 
 /// An interrupted bind left earlier files on the draft.
-pub const REMOVE_FIRST: &str = "We couldn’t confirm the last change. To start over, choose Remove to clear all files from this draft. Then choose Add again.";
+pub const REMOVE_FIRST: &str = "The host kept this file. We couldn’t confirm the last change. To start over, choose Clear draft files, then Add again.";
 
 /// Remove no longer describes the draft that this device holds.
 pub const CHANGED_BEFORE_REMOVE: &str = "The files changed. Check the draft and try again.";

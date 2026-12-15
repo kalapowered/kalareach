@@ -13,11 +13,11 @@
  * lands on something that moved, and focus never has to be put back.
  */
 
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { Button } from '../../components/ui'
-import { canCancel, lineOf, type UploadRow } from '../../model/paired-uploads'
+import { canCancel, lineOf, needsDraftClear, type UploadRow } from '../../model/paired-uploads'
 import { describeBytes } from '../model/media'
 import type { DraftAttachment } from '../../model/drafts'
 import { AttachmentThumb } from '../../components/AttachmentThumb'
@@ -42,6 +42,7 @@ export function UploadRowView({
   attachment,
   actions,
   target,
+  recovering,
   others
 }: {
   readonly row: UploadRow
@@ -49,10 +50,15 @@ export function UploadRowView({
   readonly attachment: DraftAttachment | null
   readonly actions: UploadActions
   readonly target: number
+  readonly recovering: boolean
   /** How many other files are bound to the same draft. */
   readonly others: number
 }): ReactNode {
-  const line = lineOf(row.phase)
+  const nameId = useId()
+  const effectId = useId()
+  const held = needsDraftClear(row.phase)
+  const clear = recovering && row.phase.kind === 'bound'
+  const line = lineOf(held && !recovering ? { kind: 'kept', words: null } : row.phase)
   const phase = row.phase.kind
   const percent = line.progress === null ? null : Math.round(line.progress * 100)
   const cancelling = phase === 'cancelling'
@@ -60,7 +66,8 @@ export function UploadRowView({
   // window's to cancel, and the person may take the card off the composer.
   const stored = phase === 'checking' && attachment?.upload === 'uploaded'
   const cancels = !stored && (canCancel(row.phase) || cancelling)
-  const adds = phase === 'kept'
+  const retrying = phase === 'retrying'
+  const adds = phase === 'kept' || retrying
   const settled =
     phase === 'cancelled' ||
     phase === 'refused' ||
@@ -74,7 +81,7 @@ export function UploadRowView({
     <div className="m-upload" data-testid="m-upload" data-phase={phase} data-tone={line.tone}>
       <div className="m-upload-head">
         {attachment === null ? null : <AttachmentThumb attachment={attachment} />}
-        <span className="m-attachment-name">
+        <span className="m-attachment-name" id={nameId}>
           <TechnicalWord text={row.name} />
         </span>
         <span className="m-row-detail">{describeBytes(row.byteLen)}</span>
@@ -114,19 +121,30 @@ export function UploadRowView({
           </Button>
         ) : null}
         {adds ? (
-          <Button style={sizing} onClick={actions.add}>
+          <Button
+            style={sizing}
+            onClick={retrying ? undefined : actions.add}
+            aria-busy={retrying || undefined}
+            aria-disabled={retrying || undefined}
+            aria-describedby={held ? nameId : undefined}
+          >
             {row.phase.kind === 'kept' && row.phase.words === null ? 'Add to draft' : 'Add again'}
           </Button>
+        ) : null}
+        {clear ? (
+          <span className="visually-hidden" id={effectId}>Clears all files from this draft.</span>
         ) : null}
         {settled && phase !== 'adding' ? (
           <Button
             tone="quiet"
             style={sizing}
-            aria-label={phase === 'bound' ? removeLabel(row.name, others) : `Remove ${row.name}`}
-            disabled={actions.remove === undefined}
+            aria-label={clear ? `Clear draft files, including ${row.name}` : held ? `Hide this file, ${row.name}` :
+              phase === 'bound' ? removeLabel(row.name, others) : `Remove ${row.name}`}
+            aria-describedby={clear ? effectId : undefined}
+            disabled={retrying || actions.remove === undefined}
             onClick={actions.remove}
           >
-            Remove
+            {clear ? 'Clear draft files' : held ? 'Hide this file' : 'Remove'}
           </Button>
         ) : null}
       </div>

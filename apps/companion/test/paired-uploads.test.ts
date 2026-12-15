@@ -170,6 +170,7 @@ describe('each state of a file in words (KR-REQ-13.12)', () => {
     [{ kind: 'cancelled', released: null }, 'Cancelled.', null],
     [{ kind: 'cancelled', released: '4404019' }, 'Cancelled. The host released 4.2 MB.', null],
     [{ kind: 'adding' }, 'Sent in full. Adding it to this draft', 1],
+    [{ kind: 'retrying' }, words.REMOVE_FIRST, null],
     [{ kind: 'bound' }, 'Added to this draft', null],
     [
       { kind: 'kept', words: null },
@@ -194,7 +195,7 @@ describe('each state of a file in words (KR-REQ-13.12)', () => {
       const phase = { kind, done: 0, of: 1, words: '' } as Phase
       expect(canCancel(phase), kind).toBe(true)
     }
-    for (const kind of ['cancelling', 'cancelAsked', 'cancelled', 'adding', 'bound', 'kept', 'refused'] as const) {
+    for (const kind of ['cancelling', 'cancelAsked', 'cancelled', 'adding', 'retrying', 'bound', 'kept', 'refused'] as const) {
       const phase = { kind, released: null, words: null, said: null, refusal: { kind: 'other', words: '' } } as Phase
       expect(canCancel(phase), kind).toBe(false)
     }

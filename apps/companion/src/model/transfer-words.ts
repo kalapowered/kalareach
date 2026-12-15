@@ -65,7 +65,7 @@ export const NEWER_DRAFT =
 /** The draft changed twice while a file was being added to it. */
 export const CHANGED_AGAIN = 'the draft changed again while the file was being added: the file was not added'
 
-export const REMOVE_FIRST = 'We couldn’t confirm the last change. To start over, choose Remove to clear all files from this draft. Then choose Add again.'
+export const REMOVE_FIRST = 'The host kept this file. We couldn’t confirm the last change. To start over, choose Clear draft files, then Add again.'
 export const CHANGED_BEFORE_REMOVE = 'The files changed. Check the draft and try again.'
 
 /** The host was asked to make the draft and its answer has not been received. */

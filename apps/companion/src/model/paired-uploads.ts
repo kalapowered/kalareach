@@ -21,6 +21,7 @@ import {
   CANCELLED_BEFORE_SENT,
   NO_LONGER_HELD,
   PUBLISHED_AND_KEPT,
+  REMOVE_FIRST,
   isNoOpenUpload,
   refusalOf,
   sentence,
@@ -53,6 +54,8 @@ export type Phase =
   | { readonly kind: 'cancelled'; readonly released: string | null }
   /** Sent in full and being added to the draft. */
   | { readonly kind: 'adding' }
+  /** Keep the recovery controls mounted during a retry. */
+  | { readonly kind: 'retrying' }
   /** Sent in full and on the draft. */
   | { readonly kind: 'bound' }
   /** Sent in full, kept by the host, and not on the draft: `words` says why, or null for a file a restart found. */
@@ -143,6 +146,10 @@ function share(done: number, of: number): number {
   return of > 0 ? Math.min(1, Math.max(0, done / of)) : 0
 }
 
+export function needsDraftClear(phase: Phase): boolean {
+  return phase.kind === 'retrying' || (phase.kind === 'kept' && phase.words === REMOVE_FIRST)
+}
+
 /** The words for a phase, and how far it is. */
 export function lineOf(phase: Phase): Line {
   switch (phase.kind) {
@@ -195,7 +202,11 @@ export function lineOf(phase: Phase): Line {
       return { text: 'Sent in full. Adding it to this draft', progress: 1, tone: 'plain' }
     case 'bound':
       return { text: 'Added to this draft', progress: null, tone: 'done' }
+    case 'retrying':
     case 'kept':
+      if (phase.kind === 'retrying' || phase.words === REMOVE_FIRST) {
+        return { text: REMOVE_FIRST, progress: null, tone: 'warning' }
+      }
       return {
         text:
           phase.words === null
@@ -493,7 +504,10 @@ export class PairedUploads {
   /** Adds a published file to the draft again, or for the first time after a restart. */
   async bind(key: string, handle: AttachmentHandle, bind: Bind): Promise<void> {
     const still = this.guard()
-    this.#patch(key, { phase: { kind: 'adding' }, handle })
+    const row = this.#rows.get(key)
+    if (row?.phase.kind === 'retrying') return
+    const retry = row !== undefined && needsDraftClear(row.phase)
+    this.#patch(key, { phase: { kind: retry ? 'retrying' : 'adding' }, handle })
     await this.#binding(key, handle, bind, still)
   }
 

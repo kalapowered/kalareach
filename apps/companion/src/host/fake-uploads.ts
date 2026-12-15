@@ -207,6 +207,7 @@ export class FakeUploads {
     const transfer = String(params.transfer_id)
     const attachment = { handle: this.#handles.get(transfer) ?? { transfer_id: transfer } }
     draft.attachments.push(attachment)
+    this.#left = this.#left.filter((entry) => entry.handle?.transfer_id !== transfer)
     const value: PairedBound & { readonly attachment: unknown } = {
       draftId: draft.draftId,
       revision: String(draft.revision),
@@ -308,6 +309,19 @@ export class FakeUploads {
   finish(key: string): void {
     const live = this.#need(key)
     this.#live.delete(key)
+    // Native code lists a published upload until the bind succeeds.
+    this.#left.push({
+      key,
+      sessionId: live.sessionId,
+      fileName: live.name,
+      byteLen: live.byteLen,
+      state: 'published',
+      stage: 'published',
+      acknowledgedChunks: live.of,
+      chunks: live.of,
+      handle: live.handle,
+      said: null
+    })
     live.resolve(live.handle)
   }
 
