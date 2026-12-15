@@ -8,7 +8,7 @@
 import { expect, test, type Locator } from './page-errors'
 
 import { screenshotPath } from './evidence'
-import { LARGEST, SCREENS, TARGET, TEXTS, raiseRequests, withSystemTextScale } from './phone-sizes'
+import { LARGEST, SCREENS, TARGET, TEXTS, raiseRequests, readNow, withSystemTextScale } from './phone-sizes'
 
 interface Box {
   readonly left: number
@@ -141,7 +141,34 @@ test('the bars and session list respect the physical safe edges in RTL', async (
   const tabs = page.getByRole('navigation', { name: 'Sections' }).getByRole('button')
   await check('tab bar', tabs.last(), tabs.first())
   await check('session row', page.locator('button.pl-row[data-session]').first())
-  await open('session=8a7b6c50-22bb-4c3d-8e4f-000000000101')
+  const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+  const badge = tabs.first().locator('.m-tab-badge')
+  await expect(badge).toHaveText('4')
+  await page.evaluate((id) => {
+    const host = window.krTestHost
+    if (!host) throw new Error('No scripted host')
+    for (let n = 5; n <= 100; n++) host.records.raiseFinishedTurn(id, `turn-${String(n)}`, null)
+  }, session)
+  await readNow(page)
+  await expect(tabs.first()).toHaveAccessibleName(/^Needs you\s*, 100 waiting for you$/)
+  await expect(badge).toHaveText('99+')
+  // WebKit can overlap adjacent character boxes. Their centres show the order on screen.
+  const [first, second, plus] = await badge.evaluate((element) => {
+    const text = element.firstChild
+    if (!(text instanceof Text)) throw new Error('Missing badge count')
+    const range = document.createRange()
+    return [0, 1, 2].map(offset => {
+      range.setStart(text, offset)
+      range.setEnd(text, offset + 1)
+      const { left, width } = range.getBoundingClientRect()
+      if (!width) throw new Error('Missing badge character')
+      return left + width / 2
+    })
+  })
+  expect.soft(first).toBeLessThan(second)
+  expect.soft(plus, 'the plus follows both digits in RTL').toBeGreaterThan(second)
+
+  await open(`session=${session}`)
   await check(
     'session bar',
     page.getByRole('button', { name: 'Settings', exact: true }),

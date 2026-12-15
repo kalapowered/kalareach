@@ -489,6 +489,8 @@
 
 .m-tab-badge {
   position: absolute;
+  /* Keep the plus after the digits in 99+ while the badge follows the glyph in RTL. */
+  unicode-bidi: plaintext;
   /*
    * Over the glyph's top corner at the base size: its bottom edge 15px down the glyph's 26px and its
    * left edge 14px along it. The glyph does not grow with the text and the badge does, so as the
