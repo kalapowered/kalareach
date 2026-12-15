@@ -1002,16 +1002,27 @@
   --view-floor: var(--stream-floor);
   /* The switch row: its target, the control's padding and border, the space under it, and a little over. */
   --switch-room: calc(var(--target) + 8px + var(--gap-2) + 6px);
-  grid-template-rows: minmax(var(--switch-room), 1fr) auto;
+  --body-room: var(--switch-room);
+  grid-template-rows: minmax(var(--body-room), 1fr) auto;
 }
 
 /* While the notices stack has a notice it takes the first row, and the body keeps its least height under it. */
 .m-session[data-pane='semantic']:has(> .ms-notices > .ms-banners:not([data-count='0'])) {
-  grid-template-rows: fit-content(50%) minmax(var(--switch-room), 1fr) auto;
+  grid-template-rows: fit-content(50%) minmax(var(--body-room), 1fr) auto;
 }
 
 .m-main:has(> .m-session[data-pane='semantic']) {
   overflow: hidden;
+}
+
+/* Paired file cards can exceed the whole place. Keep the switch and three lines
+   of Chat together, then let a swipe on the cards or their gaps reach either end. */
+.m-session[data-pane='semantic']:has(> .m-composer .m-attachments > .m-upload) {
+  --body-room: calc(var(--switch-room) + var(--stream-floor));
+}
+
+.m-main:has(> .m-session[data-pane='semantic'] > .m-composer .m-attachments > .m-upload) {
+  overflow-y: auto;
 }
 
 /* Keep a control centred by the browser above the software keyboard. */
