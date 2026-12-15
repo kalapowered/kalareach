@@ -31,6 +31,34 @@ async function checkStart(sheet: Locator, surface: string): Promise<void> {
 }
 
 for (const surface of ['android', 'ios']) {
+  for (const [name, parent] of [['Settings', '.m-shell'], ['Session actions', 'body > .sheet-layer']] as const) {
+    test(`${name} keeps landscape margins inside the safe area on ${surface}`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.setViewportSize({ width: 844, height: 390 })
+      await page.goto(`/harness.html?surface=${surface}&session=8a7b6c50-22bb-4c3d-8e4f-000000000101`)
+      await page.getByRole('button', { name, exact: true }).click()
+      const sheet = page.locator(parent).getByRole('dialog', { name, exact: true })
+      await expect(sheet).toHaveAttribute('data-presentation', 'here')
+      const bounds = await sheet.evaluate((node) => {
+        const root = document.documentElement
+        root.style.setProperty('--safe-left', '52px')
+        root.style.setProperty('--safe-right', '4px')
+        root.style.setProperty('--safe-bottom', '21px')
+        return ['ltr', 'rtl'].map((dir) => {
+          root.dir = dir
+          const { left, right } = node.getBoundingClientRect()
+          const { bottom } = node.querySelector('.dialog-body')!.getBoundingClientRect()
+          return { dir: getComputedStyle(node).direction, left, right: innerWidth - right, clear: innerHeight - bottom }
+        })
+      })
+      await page.keyboard.press('Escape')
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      for (const { clear } of bounds) expect(clear).toBeGreaterThanOrEqual(21 - 0.5)
+      const margins = bounds.map(({ dir, left, right }) => [dir, Math.round(left - 52), Math.round(right - 4)])
+      expect(margins, 'physical margins inside the safe area').toEqual([['ltr', 16, 16], ['rtl', 16, 16]])
+    })
+  }
+
   for (const reducedMotion of ['reduce', 'no-preference'] as const) {
     test(`Start stays reachable after a drag and a quick reopen on ${surface} with motion ${reducedMotion}`, async ({ page }) => {
       const now = Date.now()
