@@ -65,7 +65,7 @@ import {
   type ComposerOffers
 } from '../../model/agent'
 import { claimWasLost, keptEntry } from '../../model/draft-book'
-import { Badge, Banner, Button } from '../../components/ui'
+import { Badge, Banner, Button, CommitButton, type PressGuard } from '../../components/ui'
 import { StandingBanner } from '../../components/StandingBanner'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { isOver, rightsOf } from '../../model/openings'
@@ -143,7 +143,7 @@ import { Palette } from '../session/Palette'
 import { NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
 import { useAgentStart } from '../session/useAgentStart'
 import { newShortcut, useLaunchChips } from '../session/useLaunchChips'
-import { SendControl, createPressRecord, type Role, type SendAction } from '../session/SendControl'
+import { SendControl, createPressRecord, useTurnPress, type Role, type SendAction } from '../session/SendControl'
 import { Stream } from '../session/Stream'
 import { useStreamKeeper } from '../session/stream-keeper'
 import { tapKey } from '../session/key-send'
@@ -225,6 +225,12 @@ function isForSession(id: string, sessionId: string): boolean {
   return id.startsWith(`local:${sessionId}:`)
 }
 
+// A first save assigns an ID without changing the draft. Once assigned, a different
+// ID means another record even when the edit number and files have not changed.
+function sameDraftRecord(before: string | undefined, after: string | undefined): boolean {
+  return before === undefined || before === after
+}
+
 /** The session screen. */
 export function MobileSession({
   sessionId,
@@ -284,7 +290,7 @@ export function MobileSession({
     [token, standingOpen]
   )
   const versions = useMemo(() => outputVersions(JSON.stringify([sessionId, token])), [sessionId, token])
-  const { unread, answered: agentRead } = useSessionAgent(sessionId, { gate })
+  const { unread, answered: agentRead, hasSuccessfulRead } = useSessionAgent(sessionId, { gate })
   // Whether the host serves this session's conversation, read while the screen is open. The view is
   // the person's press, else the route, else the conversation (`view.ts`): nothing the host says moves
   // it. What the conversation shows waits for this to settle: the opening, the host's answer, and the
@@ -1735,7 +1741,8 @@ export function MobileSession({
     reading.current = true
     const text = draft.text
     // The window's draft, which the press is compared with after the read.
-    const pressedOn = draftMark(book.draft(sessionId))
+    const checked = book.draft(sessionId)
+    const pressedOn = draftMark(checked)
     // The screen's opening at the press: the read and the send are made under it, or not at all.
     const opening = openings.tokenOf(sessionId)
     void readBeforeQuoting({
@@ -1758,7 +1765,8 @@ export function MobileSession({
         }
         // What the person typed while the record was read is not what the press was made on: it
         // stays where it is, and the next press sends it.
-        if (draftMark(book.draft(sessionId)) !== pressedOn) {
+        const current = book.draft(sessionId)
+        if (draftMark(current) !== pressedOn || !sameDraftRecord(checked.stored?.id, current.stored?.id)) {
           say('The message changed while the earlier prompt was read. Nothing was sent.', 'danger')
           return
         }
@@ -1848,22 +1856,39 @@ export function MobileSession({
   )
   const reasonFirst = hints.length === 0 ? null : hintLine(hints[0] ?? '', 0)
   const reasonRest = hints.slice(1).map((words, index) => hintLine(words, index + 1))
-  // When every action that holds the session is one nobody knows the end of, a person who checked
-  // can send anyway: that is a new action, and the earlier ones stay listed as they are.
-  const release =
-    waiting.length > 0 && waiting.every((each) => each.state === 'unknown') ? (
-      <Button
-        data-testid="composer-send-anyway"
-        aria-describedby={describedBy}
-        disabled={!submittable(draft, carriesFiles) || !submitOffer.offered || busy || heldForFiles}
-        style={{ minBlockSize: target }}
-        onClick={() => {
-          sendAnyway()
-        }}
-      >
-        {SEND_ANYWAY_WORDS}
-      </Button>
-    ) : null
+  // The check covers the draft and the unresolved actions the person saw at press time.
+  // A new turn or a fresh revision of the same receipt still allows the usual read before sending.
+  const canRelease = waiting.length > 0 && waiting.every((each) => each.state === 'unknown')
+  const releaseDisabled =
+    !hasSuccessfulRead || !submittable(draft, carriesFiles) || !submitOffer.offered || busy || heldForFiles
+  const releasePress = useTurnPress(canRelease && !releaseDisabled
+    ? JSON.stringify([
+        sessionId, token, draft.target.applicationInstanceId, draft.target.agentBindingRevision,
+        draftMark(draft), waiting.map((each) => [each.localId, each.actionId])
+      ])
+    : null)
+  const releaseGuard: PressGuard = {
+    begin: (button, began) => {
+      const press = releasePress.begin(button, began)
+      return press === null ? null : { press, id: draft.stored?.id }
+    },
+    end: (button, kept) => {
+      const { press, id } = kept as { press: object; id: string | undefined }
+      return releasePress.end(button, press) && sameDraftRecord(id, draft.stored?.id)
+    }
+  }
+  const release = canRelease ? (
+    <CommitButton
+      data-testid="composer-send-anyway"
+      aria-describedby={describedBy}
+      disabled={releaseDisabled}
+      style={{ minBlockSize: target }}
+      guard={releaseGuard}
+      onCommit={sendAnyway}
+    >
+      {SEND_ANYWAY_WORDS}
+    </CommitButton>
+  ) : null
   // The control that goes with a draft in conflict stands in the same line as the first reason.
   const retarget =
     draft.state === 'conflicted' && currentTarget !== null ? (

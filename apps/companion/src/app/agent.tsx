@@ -78,6 +78,8 @@ export interface SessionAgentView {
   readonly unread: string | null
   /** Whether a read of this visit has answered, or failed. It is false while the opening is not open. */
   readonly answered: boolean
+  /** A successful read survives a failed poll. A new opening or a return requires a fresh read. */
+  readonly hasSuccessfulRead: boolean
   /** Reads again now, as after an action the view took. */
   readonly refresh: () => void
 }
@@ -130,11 +132,20 @@ export function useSessionAgent(
   )
   // The visit whose first read has ended, in an answer or in a failure.
   const [answeredVisit, setAnsweredVisit] = useState<object | null>(null)
+  const [turnVisit, setTurnVisit] = useState<object | null>(null)
   const again = useRef<() => void>(() => undefined)
 
   useEffect(() => {
+    let visibilityChanges = 0
+    const visibilityChanged = () => {
+      visibilityChanges += 1
+      setTurnVisit(null)
+    }
+    document.addEventListener('visibilitychange', visibilityChanged)
+    const stopVisibility = () => document.removeEventListener('visibilitychange', visibilityChanged)
+
     // An opening that is not open reads nothing; the effect runs again when it is.
-    if (waiting) return
+    if (waiting) return stopVisibility
     let watching: Watch | null = null
 
     const once = async (): Promise<Read> => {
@@ -234,10 +245,14 @@ export function useSessionAgent(
     const cadence = readOnCadence(() => {
       const current = watching?.read() ?? null
       if (current === null) return Promise.resolve()
+      const changesAtStart = visibilityChanges
       return ask(once)
         .then((found) => {
           if (!current()) return
+          // A snapshot from before the return can supply history, but cannot confirm a turn.
+          const fresh = changesAtStart === visibilityChanges
           fold(found)
+          setTurnVisit(fresh ? visit : null)
           setUnread(null)
           setAnsweredVisit(visit)
         })
@@ -262,6 +277,7 @@ export function useSessionAgent(
     again.current = cadence.now
     const started = watching
     return () => {
+      stopVisibility()
       cadence.stop()
       started.stop()
       again.current = () => undefined
@@ -276,6 +292,7 @@ export function useSessionAgent(
   return {
     unread: !waiting && unread?.visit === visit ? unread.words : null,
     answered: !waiting && answeredVisit === visit,
+    hasSuccessfulRead: !waiting && turnVisit === visit,
     refresh
   }
 }

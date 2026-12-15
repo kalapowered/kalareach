@@ -7,13 +7,16 @@
  * of an action rather than waiting for an event that may never come.
  */
 
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AgentMutationResult, Receipt } from '@kalareach/protocol'
 
 import { App } from '../src/App'
+import { AGENT_READ_CADENCE_MS } from '../src/app/agent'
+import { RECEIPT_READ_FIRST_MS } from '../src/app/receipts'
+import { SETTLE_MS } from '../src/mobile/session/settle'
 import { AppProvider } from '../src/app/state'
 import { fakeHost } from '../src/host/fake'
 import { FakeDraftStore } from '../src/host/fake-drafts'
@@ -1212,6 +1215,247 @@ describe('on the phone', () => {
     await person.click(screen.getByRole('button', { name: 'Send' }))
     return { ...host, device, person }
   }
+
+  describe('a held Send anyway', () => {
+    const field = () => screen.getByLabelText('Message this session')
+    const button = () => screen.getByTestId('composer-send-anyway')
+    const finger = { pointerId: 1, pointerType: 'touch', isPrimary: true, button: 0, clientX: 0, clientY: 0 }
+    const next = 'Review this file'
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    })
+
+    async function advance(ms = 0) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    }
+
+    async function pending() {
+      vi.useFakeTimers()
+      const { port, controls } = fakeHost()
+      const recorded: Recorded = { state: 'unknown', revision: '3' }
+      const reads: string[] = []
+      const sent: unknown[] = []
+      const quotes: (Supersession | undefined)[] = []
+      const answer = (attempt: number) => ({
+        ...UNCONFIRMED,
+        action_id: [ACTION, ANOTHER_ACTION, THIRD_ACTION][attempt - 1]
+      })
+      const observed = answering(port, answer, recorded, reads, sent, quotes)
+      render(<AppProvider port={observed}><MobileApp surface="ios" storage={null} /></AppProvider>)
+      await advance()
+      fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
+      await advance()
+      fireEvent.click(screen.getByRole('button', { name: /Session 1\b/ }))
+      await advance()
+      fireEvent.change(field(), { target: { value: 'Earlier prompt' } })
+      await advance(SETTLE_MS + 1)
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }), { detail: 0 })
+      await advance()
+      expect(sent).toMatchObject([{ text: 'Earlier prompt' }])
+      expect(reads).toContain(ACTION)
+      fireEvent.change(field(), { target: { value: next } })
+      await advance()
+      expect(button()).toBeEnabled()
+      return { controls, observed, recorded, reads, sent, quotes }
+    }
+
+    function lift(control: HTMLElement) {
+      fireEvent.pointerUp(control, finger)
+      if (control.isConnected) fireEvent.click(control, { detail: 1 })
+    }
+
+    it('does not send an edit made before a touch lifts', async () => {
+      const { sent, quotes } = await pending()
+      const buttonAtPress = button()
+      const updated = next + ' first'
+      fireEvent.pointerDown(buttonAtPress, finger)
+      fireEvent.change(field(), { target: { value: updated } })
+      await advance()
+      expect(field()).toHaveValue(updated)
+      expect(button()).toBeEnabled()
+      lift(buttonAtPress)
+      await advance()
+      expect(sent, 'Touch sent text edited during the press').toEqual([expect.objectContaining({ text: 'Earlier prompt' })])
+      expect(field()).toHaveValue(updated)
+      fireEvent.click(button(), { detail: 0 })
+      await advance()
+      expect(sent).toHaveLength(2)
+      expect(sent[1]).toMatchObject({ text: updated })
+      expect(quotes[1]).toEqual({ action_id: ACTION, revision: '3' })
+    })
+
+    for (const settled of [false, true]) {
+      const result = settled ? 'waits for a new press when the newest receipt settles' : 'uses a refreshed revision of the same unknown receipt'
+      it(result, async () => {
+        const { recorded, reads, sent, quotes } = await pending()
+        fireEvent.click(button(), { detail: 0 })
+        await advance()
+        expect(sent).toHaveLength(2)
+        expect(reads).toContain(ANOTHER_ACTION)
+        expect(quotes[1]).toEqual({ action_id: ACTION, revision: '3' })
+        const final = 'Check the second file'
+        fireEvent.change(field(), { target: { value: final } })
+        await advance(RECEIPT_READ_FIRST_MS - 40)
+        expect(screen.getByText(/2 actions have no confirmed outcome yet/)).toBeInTheDocument()
+        const held = button()
+        act(() => held.focus())
+        fireEvent.keyDown(held, { key: ' ' })
+        const count = reads.length
+        recorded.revision = '4'
+        if (settled) recorded.byAction = { [ANOTHER_ACTION]: 'applied' }
+        await advance(80)
+        expect(reads.slice(count)).toContain(ANOTHER_ACTION)
+        if (settled) expect(screen.getByText(/One action has no confirmed outcome yet/)).toBeInTheDocument()
+        expect(held).toBeEnabled()
+        expect(field()).toHaveValue(final)
+        if (fireEvent.keyUp(held, { key: ' ' })) fireEvent.click(held, { detail: 0 })
+        await advance()
+        if (settled) {
+          expect(sent.length, 'Space sent past a different unknown action').toBe(2)
+          expect(field()).toHaveValue(final)
+          fireEvent.click(button(), { detail: 0 })
+          await advance()
+        }
+        expect(sent).toHaveLength(3)
+        expect(sent[2]).toMatchObject({ text: final })
+        expect(quotes[2]).toEqual({ action_id: settled ? ACTION : ANOTHER_ACTION, revision: '4' })
+      })
+    }
+
+    it('keeps a deliberate press through a change of turn in the same conversation', async () => {
+      const { controls, sent, quotes } = await pending()
+      const held = button()
+      fireEvent.pointerDown(held, finger)
+      controls.records.endTurn(SESSION_MAIN)
+      controls.records.startTurn(SESSION_MAIN)
+      await advance(AGENT_READ_CADENCE_MS)
+      lift(held)
+      await advance()
+      expect(sent).toHaveLength(2)
+      expect(sent[1]).toMatchObject({ text: next })
+      expect(quotes[1]).toEqual({ action_id: ACTION, revision: '3' })
+    })
+
+    it('leaves the changed agent and the earlier draft alone at release', async () => {
+      const { controls, sent } = await pending()
+      const held = button()
+      fireEvent.pointerDown(held, finger)
+      controls.records.restartAgent(SESSION_MAIN)
+      await advance(AGENT_READ_CADENCE_MS)
+      expect(button()).toBeDisabled()
+      expect(screen.getByTestId('composer-retarget')).toBeEnabled()
+      lift(held)
+      await advance()
+      expect(sent).toHaveLength(1)
+      expect(field()).toHaveValue(next)
+    })
+
+    for (const phase of ['press', 'receipt read']) {
+      for (const save of ['first', 'same', 'copy']) {
+        const copy = save === 'copy'
+        const title = save === 'first'
+          ? 'keeps the same draft when it receives its first ID during the ' + phase
+          : phase === 'press'
+            ? (copy ? 'cancels a press when a late save replaces the stored draft' : 'allows a late save of the same draft')
+            : 'a save during the receipt read ' + (copy ? 'requires a fresh press after a replacement' : 'allows a save to the same record')
+        it(title, async () => {
+          const { controls, observed, recorded, reads, sent, quotes } = await pending()
+          if (save === 'first') {
+            fireEvent.change(field(), { target: { value: '' } })
+            await advance()
+          }
+          const prior = controls.drafts.all().find((row) => row.text === next)
+          expect(prior === undefined).toBe(save === 'first')
+          const edited = next + ' later'
+          let finishSave = () => {}
+          const heldSave = new Promise<void>((resolve) => { finishSave = resolve })
+          const write = observed.deviceDraftSave.bind(observed)
+          const delayed = vi.spyOn(observed, 'deviceDraftSave').mockImplementationOnce(async (request) => {
+            // Only the copy case has another writer racing this save.
+            if (copy && prior) controls.drafts.save({ ...prior, expectedRevision: prior.revision, text: 'Other window' })
+            const result = await write(request)
+            await heldSave
+            return result
+          })
+          fireEvent.change(field(), { target: { value: edited } })
+          await advance()
+          expect(delayed).toHaveBeenCalledTimes(1)
+          expect(delayed.mock.calls[0][0]).toMatchObject({
+            id: prior?.id ?? null, expectedRevision: prior?.revision ?? null, text: edited
+          })
+          const stored = controls.drafts.all().find((row) => row.text === edited)
+          expect(stored?.copyOf).toBe(copy ? prior?.id : null)
+          expect(stored?.id !== prior?.id).toBe(save !== 'same')
+
+          const control = button()
+          let finishRead = () => {}
+          recorded.hold = new Promise<void>((resolve) => { finishRead = resolve })
+          const count = reads.length
+          fireEvent.pointerDown(control, finger)
+          if (phase === 'receipt read') {
+            lift(control)
+            await advance()
+            expect(reads.slice(count)).toEqual([ACTION])
+          }
+          finishSave()
+          await advance()
+          expect(field()).toHaveValue(edited)
+          expect(sent).toHaveLength(1)
+          if (phase === 'press') lift(control)
+          finishRead()
+          await advance()
+          if (copy) {
+            const reason = phase === 'press' ? 'Touch sent a replacement draft after its late save' : 'The receipt released a different stored draft'
+            expect(sent.length, reason).toBe(1)
+            expect(field()).toHaveValue(edited)
+            expect(controls.drafts.all()).toContainEqual(expect.objectContaining({ id: stored?.id, text: edited }))
+            expect(button()).toBeEnabled()
+            fireEvent.click(button(), { detail: 0 })
+            await advance()
+          }
+          expect(sent.length, save === 'first' ? 'The same draft acquired its first ID' : 'Fresh press').toBe(2)
+          expect(sent[1]).toMatchObject({ text: edited })
+          expect(quotes[1]).toEqual({ action_id: ACTION, revision: '3' })
+        })
+      }
+    }
+
+    it('requires an agent read on return before the earlier prompt can be retried', async () => {
+      const { controls, sent } = await pending()
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      const held = controls.hold('agentSnapshot')
+      await advance(AGENT_READ_CADENCE_MS)
+      expect(held.count).toBe(1)
+      visibility.mockReturnValue('hidden')
+      fireEvent(document, new Event('visibilitychange'))
+      visibility.mockReturnValue('visible')
+      fireEvent(document, new Event('visibilitychange'))
+      await advance()
+      expect(button(), 'Send anyway on return before a new read').toBeDisabled()
+      await act(async () => { held.answer(0) })
+      expect(held.count).toBe(2)
+      expect(button()).toBeDisabled()
+      await act(async () => { held.release() })
+      expect(button()).toBeEnabled()
+      expect(sent).toHaveLength(1)
+      expect(field()).toHaveValue(next)
+    })
+
+    it('keeps the deliberate retry after an ordinary failed poll in the same visit', async () => {
+      const { controls, sent, quotes } = await pending()
+      controls.records.refuseHistory('No snapshot')
+      await advance(AGENT_READ_CADENCE_MS)
+      expect(screen.getByText('This conversation could not be read')).toBeInTheDocument()
+      expect(button()).toBeEnabled()
+      fireEvent.click(button(), { detail: 0 })
+      await advance()
+      expect(sent).toHaveLength(2)
+      expect(sent[1]).toMatchObject({ text: next })
+      expect(quotes[1]).toEqual({ action_id: ACTION, revision: '3' })
+    })
+  })
 
   it('settles an action whose outcome was never confirmed by asking the host, and then sends again', async () => {
     const recorded = { state: 'applied' as Receipt['state'] }

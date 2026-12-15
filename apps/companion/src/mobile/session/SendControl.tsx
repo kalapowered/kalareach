@@ -32,7 +32,7 @@ import {
   type RefObject
 } from 'react'
 
-import { CommitButton, Sheet, beganAt } from '../../components/ui'
+import { CommitButton, Sheet, beganAt, type PressGuard } from '../../components/ui'
 import { useLongPress } from './long-press'
 import { CLICK_WAIT_MS, SETTLE_MS } from './settle'
 
@@ -117,6 +117,17 @@ export function createPressRecord(): PressRecord {
         document.removeEventListener('keydown', drop, true)
       }
     }
+  }
+}
+
+export function useTurnPress(turn: string | null): PressGuard {
+  const shown = useRef({ since: 0 })
+  useLayoutEffect(() => {
+    shown.current = { since: performance.now() }
+  }, [turn])
+  return {
+    begin: (_button, began) => turn !== null && began >= shown.current.since ? shown.current : null,
+    end: (_button, kept) => turn !== null && kept === shown.current
   }
 }
 
