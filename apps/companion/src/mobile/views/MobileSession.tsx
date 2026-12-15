@@ -290,7 +290,7 @@ export function MobileSession({
     [token, standingOpen]
   )
   const versions = useMemo(() => outputVersions(JSON.stringify([sessionId, token])), [sessionId, token])
-  const { unread, answered: agentRead, hasSuccessfulRead } = useSessionAgent(sessionId, { gate })
+  const { unread, answered: agentRead, hasSuccessfulRead, turnConfirmed } = useSessionAgent(sessionId, { gate })
   // Whether the host serves this session's conversation, read while the screen is open. The view is
   // the person's press, else the route, else the conversation (`view.ts`): nothing the host says moves
   // it. What the conversation shows waits for this to settle: the opening, the host's answer, and the
@@ -1889,23 +1889,36 @@ export function MobileSession({
       {SEND_ANYWAY_WORDS}
     </CommitButton>
   ) : null
-  // The control that goes with a draft in conflict stands in the same line as the first reason.
-  const retarget =
-    draft.state === 'conflicted' && currentTarget !== null ? (
-      <Button
-        data-testid="composer-retarget"
-        style={{ minBlockSize: target }}
-        onClick={(event) => {
-          // The button disappears on activation. Keep keyboard focus beside the draft without opening the keyboard.
-          if (event.detail === 0 && document.activeElement === event.currentTarget) {
-            lineRef.current?.focus({ preventScroll: true })
-          }
-          book.retarget(sessionId, currentTarget)
-        }}
-      >
-        Move draft here
-      </Button>
-    ) : null
+  // A new turn in the same conversation is still the same destination. A different
+  // conversation or a replacement draft needs its own press, as does a return after a failed read.
+  // CommitButton decides on pointerup, keyup or an assistive click. Capture that
+  // event so only a non-pointer activation passes focus to the composer line.
+  const passDraftFocus = useRef(false)
+  const canMove = draft.state === 'conflicted' && currentTarget !== null
+  const moveTarget = canMove && turnConfirmed && connected === true
+    ? JSON.stringify([sessionId, token, liveInstance, liveBinding?.binding_revision, draft.stored?.id, draft.revision])
+    : null
+  const moveGuard = useTurnPress(moveTarget)
+  const retarget = canMove ? (
+    <CommitButton
+      data-testid="composer-retarget"
+      style={{ minBlockSize: target }}
+      disabled={moveTarget === null}
+      guard={moveGuard}
+      onPointerUpCapture={() => { passDraftFocus.current = false }}
+      onKeyUpCapture={(event) => { passDraftFocus.current = document.activeElement === event.currentTarget }}
+      onClickCapture={(event) => {
+        passDraftFocus.current = event.detail === 0 && document.activeElement === event.currentTarget
+      }}
+      onCommit={() => {
+        // The control disappears. Keep its focus beside the draft without raising the keyboard.
+        if (passDraftFocus.current) lineRef.current?.focus({ preventScroll: true })
+        book.retarget(sessionId, currentTarget)
+      }}
+    >
+      Move draft here
+    </CommitButton>
+  ) : null
   const terminalWarnings = frame === null ? [] : warningsOf(frame, leftBlankOnPhone(frame))
 
   const field = draftsStatus === 'opening' ? (
@@ -1989,7 +2002,7 @@ export function MobileSession({
         id: queueId,
         testId: 'composer-queue',
         describedBy: sharedReason,
-        disabled: !submittable(draft, carriesFiles) || busy || waiting.length > 0 || heldForFiles,
+        disabled: !hasSuccessfulRead || !submittable(draft, carriesFiles) || busy || waiting.length > 0 || heldForFiles,
         run: () => {
           send('queue', draft.text)
         }
@@ -2013,6 +2026,7 @@ export function MobileSession({
         testId: 'composer-steer',
         describedBy: steerNote === null ? undefined : [steerNoteId, sharedReason].filter(Boolean).join(' '),
         disabled:
+          !hasSuccessfulRead ||
           draft.state !== 'bound' ||
           draft.text.trim().length === 0 ||
           steerCarriesFiles ||
@@ -2830,6 +2844,7 @@ export function MobileSession({
                   sendId={sendId}
                   describedBy={describedBy}
                   sendDisabled={
+                    !hasSuccessfulRead ||
                     !submittable(draft, carriesFiles) ||
                     !submitOffer.offered ||
                     busy ||

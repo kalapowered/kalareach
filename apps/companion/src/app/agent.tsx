@@ -80,6 +80,8 @@ export interface SessionAgentView {
   readonly answered: boolean
   /** A successful read survives a failed poll. A new opening or a return requires a fresh read. */
   readonly hasSuccessfulRead: boolean
+  /** Whether the last successful read confirms the turn state for this visit since the last return. */
+  readonly turnConfirmed: boolean
   /** Reads again now, as after an action the view took. */
   readonly refresh: () => void
 }
@@ -293,6 +295,7 @@ export function useSessionAgent(
     unread: !waiting && unread?.visit === visit ? unread.words : null,
     answered: !waiting && answeredVisit === visit,
     hasSuccessfulRead: !waiting && turnVisit === visit,
+    turnConfirmed: !waiting && turnVisit === visit && unread?.visit !== visit,
     refresh
   }
 }
