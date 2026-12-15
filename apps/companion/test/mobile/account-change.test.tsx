@@ -72,6 +72,47 @@ function handleOf(id: string): AttachmentHandle {
   }
 }
 
+describe('open uploads in the phone fixture', () => {
+  it('lists a late publication only for the account that started it', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: RIGHTS, organisation: true })
+    controls.account.set(signedIn('aa'))
+    const subject = { sessionId: SESSION, sessionEpoch: '1' }
+    const first = port.attachmentUploadBytes({ name: 'first.pdf', bytes: new Uint8Array(3) }, subject, 'first', 'aa')
+    expect((await port.uploadsOpen('aa')).map((row) => row.key)).toEqual(['first'])
+    controls.account.set(signedIn('bb'))
+    await expect(port.uploadsOpen('aa')).rejects.toMatchObject({ message: SIGN_IN_AGAIN })
+    await expect(port.uploadsOpen()).rejects.toMatchObject({ message: SIGN_IN_AGAIN })
+    await expect(port.uploadsOpen('bb')).resolves.toEqual([])
+    controls.pairedUploads.finish('first')
+    const earlier = await first
+    const second = port.attachmentUploadBytes({ name: 'second.pdf', bytes: new Uint8Array(5) }, subject, 'second', 'bb')
+    controls.pairedUploads.finish('second')
+    const current = await second
+    const handles = async (mark: string) => (await port.uploadsOpen(mark)).map((row) => row.handle)
+    expect(await handles('bb')).toEqual([current])
+    await expect(port.uploadCancel('first', 'bb')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+    controls.account.set(signedIn('aa'))
+    expect(await handles('aa')).toEqual([earlier])
+    controls.pairedUploads.keep(SESSION, earlier)
+    await expect(port.uploadsOpen('aa')).resolves.toEqual([])
+    controls.account.set(signedIn('bb'))
+    expect(await handles('bb')).toEqual([current])
+  })
+
+  it('keeps the same list across sign-ins on a host without an organisation', async () => {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: RIGHTS, organisation: false })
+    controls.account.set(signedIn('aa'))
+    const subject = { sessionId: SESSION, sessionEpoch: '1' }
+    const pending = port.attachmentUploadBytes({ name: 'kept.pdf', bytes: new Uint8Array(4) }, subject, 'kept', 'aa')
+    controls.pairedUploads.finish('kept')
+    const handle = await pending
+    controls.account.set(signedIn('bb'))
+    expect((await port.uploadsOpen('bb')).map((row) => row.handle)).toEqual([handle])
+  })
+})
+
 describe('a file being read when the account changes', () => {
   it('is not sent for the new account, and its card is off the screen with the words for it', async () => {
     const { port, controls } = fakeHost()
@@ -218,17 +259,13 @@ describe('files picked on the phone, when the account changes before their turn'
   it('reads and starts a file of the new sign-in while the earlier one’s upload is still held at the host, and shows nothing of the earlier file', async () => {
     const { port, controls, person, input, uploads } = await opened()
     const reading = vi.spyOn(File.prototype, 'arrayBuffer')
-    const open = port.uploadsOpen.bind(port)
-    const listed = vi.spyOn(port, 'uploadsOpen')
     try {
       await person.upload(input, new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }))
       await waitFor(() => {
         expect(controls.pairedUploads.started).toHaveLength(1)
       })
-      // The application lists the uploads of the account in force only, as native code does.
-      const first = controls.pairedUploads.started[0]?.key
-      listed.mockImplementation(async (mark) => (await open(mark)).filter((each) => each.key !== first))
       controls.account.set(signedIn('aa'))
+      await expect(port.uploadsOpen('aa')).resolves.toEqual([])
       expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
       await waitFor(() => {
         expect(screen.queryByTestId('m-upload')).toBeNull()
@@ -246,23 +283,19 @@ describe('files picked on the phone, when the account changes before their turn'
       expect(screen.queryByText(/one\.pdf/)).toBeNull()
       expect(screen.getByText('two.pdf')).toBeInTheDocument()
     } finally {
-      listed.mockRestore()
       reading.mockRestore()
     }
   })
 
   it('shows nothing when the application answers the earlier file’s call that the file is kept, after the account changed and the next file began', async () => {
     const { port, controls, person, input, uploads } = await opened()
-    const open = port.uploadsOpen.bind(port)
-    const listed = vi.spyOn(port, 'uploadsOpen')
     await person.upload(input, new File([new Uint8Array(3)], 'one.pdf', { type: 'application/pdf' }))
     await waitFor(() => {
       expect(controls.pairedUploads.started).toHaveLength(1)
     })
     const first = controls.pairedUploads.started[0]?.key ?? ''
-    // The application lists the uploads of the account in force only, as native code does.
-    listed.mockImplementation(async (mark) => (await open(mark)).filter((each) => each.key !== first))
     controls.account.set(signedIn('aa'))
+    await expect(port.uploadsOpen('aa')).resolves.toEqual([])
     expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
     await person.upload(anyFileInput(), new File([new Uint8Array(4)], 'two.pdf', { type: 'application/pdf' }))
     await waitFor(() => {
@@ -275,7 +308,6 @@ describe('files picked on the phone, when the account changes before their turn'
     expect(screen.queryByText(/was not sent/)).toBeNull()
     expect(screen.getByText('two.pdf')).toBeInTheDocument()
     expect([...uploads.snapshot().values()].map((row) => row.name)).toEqual(['two.pdf'])
-    listed.mockRestore()
   })
 
   it('keeps the card of a file the application keeps for its account when the account is followed A, B, A with its replies late, and adds the file once it is published', async () => {

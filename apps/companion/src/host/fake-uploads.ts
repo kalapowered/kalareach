@@ -36,7 +36,11 @@ export interface StartedUpload {
   readonly sessionId: string | null
 }
 
+// A plain host keeps uploads for the device. An organisation keeps them for the sign-in.
+type Owner = string | null | undefined
+
 interface Live {
+  readonly owner: Owner
   readonly key: string
   readonly name: string
   readonly byteLen: number
@@ -75,7 +79,8 @@ export class FakeUploads {
   readonly #handles = new Map<string, AttachmentHandle>()
   readonly #make: (file: HandedFile) => AttachmentHandle
   readonly #throw: (failure: ScriptedFailure) => never
-  #left: OpenUpload[] = []
+  readonly #owner: () => Owner
+  readonly #saved = new Map<Owner, OpenUpload[]>()
   #endRefused: ScriptedFailure | null = null
   #refuseNext: ScriptedFailure | null = null
   #bindRefusal: ScriptedFailure | null = null
@@ -85,9 +90,19 @@ export class FakeUploads {
   #cancelGate: { readonly promise: Promise<void>; readonly release: () => void } | null = null
   #draftCounter = 0
 
-  constructor(make: (file: HandedFile) => AttachmentHandle, fail: (failure: ScriptedFailure) => never) {
+  constructor(make: (file: HandedFile) => AttachmentHandle, fail: (failure: ScriptedFailure) => never, owner: () => Owner) {
+    this.#owner = owner
     this.#make = make
     this.#throw = fail
+  }
+
+  #left(owner: Owner): OpenUpload[] {
+    let rows = this.#saved.get(owner)
+    if (!rows) {
+      rows = []
+      this.#saved.set(owner, rows)
+    }
+    return rows
   }
 
   // What the page asks.
@@ -103,6 +118,7 @@ export class FakeUploads {
     this.#handles.set(handle.transfer_id, handle)
     return new Promise((resolve, reject) => {
       this.#live.set(key, {
+        owner: this.#owner(),
         key,
         name: file.name,
         byteLen: handedLength(file),
@@ -122,7 +138,8 @@ export class FakeUploads {
   }
 
   open(): readonly OpenUpload[] {
-    const live = [...this.#live.values()].map(
+    const owner = this.#owner()
+    const live = [...this.#live.values()].filter((each) => each.owner === owner).map(
       (each): OpenUpload => ({
         key: each.key,
         state: each.state,
@@ -136,21 +153,23 @@ export class FakeUploads {
         said: null
       })
     )
-    return [...live, ...this.#left]
+    return [...live, ...this.#left(owner)]
   }
 
   async cancel(key: string): Promise<UploadCancelled> {
+    const owner = this.#owner()
     this.cancels.push(key)
     if (this.#cancelGate !== null) await this.#cancelGate.promise
-    const live = this.#live.get(key)
-    const left = this.#left.find((each) => each.key === key)
+    const entry = this.#live.get(key)
+    const live = entry?.owner === owner ? entry : undefined
+    const left = this.#left(owner).find((each) => each.key === key)
     if (live === undefined && left === undefined) {
       this.#throw({ code: 'INVALID_ARGUMENT', message: 'no open upload has that key' })
     }
     // The application records a cancel first: whatever fails after it, the upload is cancelled, and
     // it is listed as such until the cancel is finished.
     if (this.#cancelState === 'asked' || this.#cancelFailure !== null) {
-      this.#markAsked(key)
+      this.#markAsked(key, owner)
       if (this.#cancelFailure !== null) {
         const failure = this.#cancelFailure
         this.#cancelFailure = null
@@ -158,7 +177,7 @@ export class FakeUploads {
       }
       return { key, state: 'asked', releasedByteLen: null, handle: null, said: this.#askedSaid }
     }
-    this.#left = this.#left.filter((each) => each.key !== key)
+    this.#saved.set(owner, this.#left(owner).filter((each) => each.key !== key))
     if (this.#cancelState === 'published') {
       const handle = live?.handle ?? left?.handle ?? null
       if (live !== undefined) {
@@ -207,7 +226,7 @@ export class FakeUploads {
     const transfer = String(params.transfer_id)
     const attachment = { handle: this.#handles.get(transfer) ?? { transfer_id: transfer } }
     draft.attachments.push(attachment)
-    this.#left = this.#left.filter((entry) => entry.handle?.transfer_id !== transfer)
+    this.#bound(transfer)
     const value: PairedBound & { readonly attachment: unknown } = {
       draftId: draft.draftId,
       revision: String(draft.revision),
@@ -220,6 +239,12 @@ export class FakeUploads {
   keep(sessionId: string, handle: AttachmentHandle): void {
     const draft = this.#drafts.get(sessionId) ?? this.#start(sessionId, '')
     draft.attachments.push({ handle })
+    this.#bound(handle.transfer_id)
+  }
+
+  #bound(transfer: string): void {
+    const owner = this.#owner()
+    this.#saved.set(owner, this.#left(owner).filter((entry) => entry.handle?.transfer_id !== transfer))
   }
 
   kept(sessionId: string): { made: boolean; draftId: string | null; revision: string | null; attachments: unknown[] } {
@@ -276,7 +301,7 @@ export class FakeUploads {
 
   /** What the application left from an earlier run, as `uploadsOpen` lists it. */
   leave(entries: readonly OpenUpload[]): void {
-    this.#left = [...entries]
+    this.#saved.set(this.#owner(), [...entries])
   }
 
   progress(key: string, done: number, of: number): void {
@@ -310,7 +335,7 @@ export class FakeUploads {
     const live = this.#need(key)
     this.#live.delete(key)
     // Native code lists a published upload until the bind succeeds.
-    this.#left.push({
+    this.#left(live.owner).push({
       key,
       sessionId: live.sessionId,
       fileName: live.name,
@@ -364,7 +389,8 @@ export class FakeUploads {
       this.#live.delete(key)
       live.reject({ code: 'PERMISSION_DENIED', message: CANCELLED_WORDS })
     }
-    this.#left = this.#left.filter((each) => each.key !== key)
+    const owner = live ? live.owner : this.#owner()
+    this.#saved.set(owner, this.#left(owner).filter((each) => each.key !== key))
   }
 
   /** Holds the host's answer to a cancel until `releaseCancels`. */
@@ -393,10 +419,10 @@ export class FakeUploads {
     return draft
   }
 
-  #markAsked(key: string): void {
+  #markAsked(key: string, owner: Owner): void {
     const live = this.#live.get(key)
-    if (live !== undefined) live.state = 'cancelAsked'
-    this.#left = this.#left.map((each) => (each.key === key ? { ...each, state: 'cancelAsked' } : each))
+    if (live && live.owner === owner) live.state = 'cancelAsked'
+    this.#saved.set(owner, this.#left(owner).map((each) => (each.key === key ? { ...each, state: 'cancelAsked' } : each)))
   }
 
   #need(key: string): Live {

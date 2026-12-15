@@ -163,6 +163,7 @@ import { AGENT_DRAFT_ADD_ATTACHMENT_PARAMS, DRAFT_CREATE_PARAMS, decodeParams } 
 import { FakeChannelMessageStore } from './fake-channel-messages'
 import { FakeDraftStore } from './fake-drafts'
 import { FakeUploads } from './fake-uploads'
+import { SIGN_IN_AGAIN } from '../model/transfer-words'
 import {
   ScriptedLaunchCommands,
   ScriptedLaunching,
@@ -2092,7 +2093,11 @@ export function fakeHost(
         submitted: false
       }
     },
-    (failure) => refuse(failure.code, failure.message)
+    (failure) => refuse(failure.code, failure.message),
+    () => {
+      if (!pairedDevice || !organisationHost) return undefined
+      return accountView.state === 'signed_in' ? accountView.mark : null
+    }
   )
   const connectionNow = (): ConnectionState =>
     receivedConnection({ ...connectionBody(), revision: connectionRevision })
@@ -3124,7 +3129,12 @@ export function fakeHost(
       return Promise.resolve(handle)
     },
     // The application answers both from what it holds, with no connection to the host.
-    uploadsOpen: () => Promise.resolve(pairedUploads.open()),
+    uploadsOpen: (mark) => {
+      if (organisationHost && accountView.state === 'signed_in' && mark !== accountView.mark) {
+        return refused('PERMISSION_DENIED', SIGN_IN_AGAIN)
+      }
+      return Promise.resolve(pairedUploads.open())
+    },
     uploadCancel: (transferKey) => pairedUploads.cancel(transferKey),
     draftEnd: (subject, sessionId, expected) => {
       requireConnection()
