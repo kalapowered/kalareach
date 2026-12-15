@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
 import { androidWindow, keyboard } from './keyboard'
-import { LARGEST, withSystemTextScale } from './phone-sizes'
+import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
@@ -109,13 +109,12 @@ async function repaint(page: Page, rows: number, row: 6 | 8, text: string): Prom
 
 test.use({ hasTouch: true, reducedMotion: 'reduce' })
 
-async function openZoomed(page: Page, surface: 'ios' | 'android', height: number, chromium: boolean) {
+async function openSession(page: Page, surface: 'ios' | 'android', height: number): Promise<void> {
   await page.setViewportSize({ width: 320, height })
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-  return zoomTerminal(page, surface, height, chromium)
 }
 
-async function zoomTerminal(page: Page, surface: 'ios' | 'android', height: number, chromium: boolean) {
+async function takeTerminal(page: Page, surface: 'ios' | 'android', height: number, inset: number) {
   const tab = page.getByRole('tab', { name: 'Terminal' })
   await expect(tab).toBeVisible()
   // In this program a drag moves the window even with the program keyboard up.
@@ -126,13 +125,28 @@ async function zoomTerminal(page: Page, surface: 'ios' | 'android', height: numb
   const live = page.getByRole('button', { name: 'Back to the live screen' })
   const field = page.getByLabel('Type to the program')
   await expect(lines.first()).toContainText('$ cargo')
-  await page.getByRole('switch', { name: 'Take control' }).tap()
-  await field.focus()
-  if (surface === 'android') await androidWindow(page, height - 260, true)
-  else await keyboard(page, 260)
-  await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
+  const take = page.getByRole('switch', { name: 'Take control' })
+  await take.tap()
+  await expect(take).toBeChecked()
+  if (inset > 0) {
+    await field.focus()
+    if (surface === 'android') await androidWindow(page, height - inset, true)
+    else await keyboard(page, inset)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
+  }
   await expect(terminal).toHaveAttribute('aria-busy', 'false')
   await expect(terminal.locator('.m-terminal-grid')).toHaveCSS('font-size', '26px')
+  return { terminal, lines, live, field }
+}
+
+async function openZoomed(page: Page, surface: 'ios' | 'android', height: number, chromium: boolean) {
+  await openSession(page, surface, height)
+  return zoomTerminal(page, surface, height, chromium)
+}
+
+async function zoomTerminal(page: Page, surface: 'ios' | 'android', height: number, chromium: boolean) {
+  const view = await takeTerminal(page, surface, height, 260)
+  const { terminal } = view
   const original = await snapshot(page)
   await pinch(terminal, chromium)
   await expect(terminal.locator('.m-terminal-grid')).toHaveCSS('font-size', '52px')
@@ -140,7 +154,7 @@ async function zoomTerminal(page: Page, surface: 'ios' | 'android', height: numb
     const { reported, drawn } = await snapshot(page)
     return reported && reported.columns !== original.reported?.columns && drawn === Math.min(8, reported.rows)
   }).toBe(true)
-  return { terminal, lines, live, field }
+  return view
 }
 
 // Compare the paint from this browser at each height. A DOM box can extend below the
@@ -202,6 +216,48 @@ async function ink(item: Locator, name: string) {
 }
 
 for (const surface of ['ios', 'android'] as const) {
+  for (const [height, inset] of [[480, 0], [568, 284]] as const) {
+    test(`Live keeps its full tap area on ${surface} at 320x${height} with keyboard inset ${inset}`, async ({ page }) => {
+      await withSystemTextScale(page, LARGEST)
+      await openSession(page, surface, height)
+      const { terminal, lines, live, field } = await takeTerminal(page, surface, height, inset)
+      await expect(lines).toHaveCount(1)
+      await move(terminal, -1)
+      await expect(lines.first()).toContainText('$ echo')
+      await expect(live).toHaveText('Live')
+
+      // The sticky switch can cover the top of the terminal even when the button fits its own box.
+      const tap = await live.evaluate(button => {
+        const box = button.getBoundingClientRect()
+        const bar = document.querySelector('.ms-switch')
+        const viewport = window.visualViewport
+        if (!bar || !viewport) throw new Error('Missing switch or visual viewport')
+        const top = Math.max(box.top, bar.getBoundingClientRect().bottom)
+        const bottom = Math.min(box.bottom, viewport.offsetTop + viewport.height)
+        const x = Math.round(box.left + box.width / 2)
+        const y = Math.round(box.top + box.height / 2)
+        const hit = (px: number, py: number) => button.contains(document.elementFromPoint(px, py))
+        const hits = hit(x, y) && hit(x, Math.ceil(top)) && hit(x, Math.floor(bottom) - 1) &&
+          hit(Math.ceil(box.left), y) && hit(Math.floor(box.right) - 1, y)
+        const clear = top === box.top && bottom === box.bottom
+        return { x, y, width: box.width, visible: bottom - top, viewport: viewport.height, clear, hits }
+      })
+      expect(tap.viewport).toBe(height - inset)
+      expect(tap.visible, 'Live exposes its full target below the switch').toBeGreaterThanOrEqual(TARGET[surface])
+      expect(tap.width).toBeGreaterThanOrEqual(TARGET[surface])
+      await expect(live).toBeInViewport({ ratio: 1 })
+      expect(tap.clear && tap.hits).toBe(true)
+      const before = await snapshot(page)
+      await page.touchscreen.tap(tap.x, tap.y)
+      await expect(live).toHaveCount(0)
+      await expect(lines.first()).toContainText('$ cargo')
+      const after = await snapshot(page)
+      expect(after.moves.slice(before.moves.length)).toEqual([{ number: before.moves.length + 1, live: true }])
+      expect(after.inputs).toEqual(['take'])
+      if (inset > 0) await expect(field).toBeFocused()
+    })
+  }
+
   test(`the enlarged terminal preserves descenders and the whole cursor above the keyboard on ${surface}`, async ({
     page, browserName
   }) => {

@@ -995,6 +995,15 @@
   padding-block-end: 0;
 }
 
+/* The sticky switch covers the top of the terminal by the body's scroll offset.
+ * Move half that distance from the bottom padding to the top. The grid keeps its
+ * height and the cursor uses the same top padding as the text. */
+.m-session[data-pane='terminal']:not([data-keyboard]) .ms-view > .m-terminal:only-child:not([data-zoomed]) .m-terminal-grid {
+  --pad-transfer: clamp(0px, var(--switch-cover, 0px) / 2, var(--gap-2));
+  --terminal-pad-block: calc(var(--gap-2) + var(--pad-transfer));
+  padding-block-end: calc(var(--gap-2) - var(--pad-transfer));
+}
+
 /*
  * The conversation never has less than three lines at its type's own size, whatever the composer
  * holds. The composer takes what it needs of the rest and the conversation all that is left, which
@@ -1411,10 +1420,8 @@
  * Where the engine knows the container unit, as both engines that the build targets do, it lies wholly inside the
  * terminal's area at every text size; an engine without the unit draws today's control. The layer is that area, drawn over the terminal
  * and out of the way of a finger; it is out of the flow, so it takes no part in the terminal's height, and the
- * control is measured against its height (`cqh`). Where the terminal leaves the control the height that its text
- * and its target need, the control is drawn as a button is. Where it leaves less, the control's padding gives way
- * first and its text size after it, so that one line of text still fits between the two insets; its target
- * is then the room that the terminal leaves.
+ * control is measured against its height (`cqh`). The insets give way to the platform target.
+ * Only a terminal with less room than the target limits the button to the height of the terminal.
  */
 .m-terminal-live-room {
   position: absolute;
@@ -1425,8 +1432,6 @@
 }
 
 .m-terminal-live {
-  /* What the control may be tall: the terminal's height less the inset over it and the inset under it. */
-  --live-room: calc(100cqh - 2 * var(--gap-2));
   position: absolute;
   inset-block-end: var(--gap-2);
   inset-inline-end: var(--gap-2);
@@ -1451,6 +1456,18 @@
  * while the room is as tall as the button.
  */
 @supports (height: 1cqh) {
+  .m-terminal-live {
+    --live-room: min(100cqh, max(var(--target), 100cqh - 2 * var(--gap-2)));
+    /* At the one-row floor the switch can cover the top. Anchor Live at the bottom.
+       The floor includes two 1px borders outside this container. */
+    --live-inset: clamp(0px, 100cqh + 2px - var(--terminal-floor), (100cqh - var(--live-room)) / 2);
+    inset-block-end: var(--live-inset);
+  }
+
+  .m-terminal-live > .btn:focus-visible {
+    outline-offset: clamp(-2px, var(--live-inset) - 3px, 4px);
+  }
+
   .m-terminal .m-terminal-live > .btn {
     --live-text: max(0px, min(0.75rem, calc((var(--live-room) - 2px) / 1.4)));
     font-size: var(--live-text);

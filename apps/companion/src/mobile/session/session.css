@@ -1170,19 +1170,45 @@
 
 /* ---- Under the terminal ---------------------------------------------------------------------- */
 
+/* At large type the field and its actions occupy separate rows. Reserve five targets
+   (tabs, Live, status, actions and keys), the field line and the fixed spacing.
+   The 13px covers the switch frame, field and terminal borders and program field.
+   Divide the rest between the switch padding, two half gaps and the dock. */
+@media (max-height: 640px) {
+  .m-session[data-pane='terminal'][data-composer='line']:not([data-keyboard]):has(.ms-field):has(.ms-view > .m-terminal:only-child) {
+    --terminal-gap: clamp(
+      2px,
+      (100dvh - var(--topbar-room, 0px) - var(--safe-bottom) - 5 * var(--target)
+        - var(--field-size) * var(--field-leading) - 5 * var(--gap-2) - 13px) / 3,
+      var(--gap-2)
+    );
+    row-gap: calc(var(--terminal-gap) / 2);
+  }
+
+  .m-session[data-pane='terminal']:not([data-keyboard]) > .ms-body > .ms-switch {
+    padding-block-end: var(--terminal-gap, var(--gap-2));
+  }
+}
+
+/* Above the program keyboard the field and actions are gone. Share the space
+   after four targets, the switch frame, borders, program field and rounding. */
+.m-session[data-keyboard][data-typing='program']:has(.ms-view > .m-terminal:only-child:not([data-zoomed])) {
+  row-gap: clamp(1px, (100% - max(var(--safe-bottom), var(--keyboard)) - 4 * var(--target) - 12px) / 2, var(--gap-1));
+}
+
 /* One column as wide as the window: a line of words that is longer ends in an ellipsis and never widens the dock. */
 .ms-dock {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--gap-2);
-  padding-block-start: var(--gap-2);
+  padding-block-start: var(--terminal-gap, var(--gap-2));
 }
 
 /* Android rounds accessible bounds outwards. Move two pixels of the dock's
    top padding below the keys without resizing the terminal or its tray. */
 :root[data-surface='android'] .m-session[data-pane='terminal']:not([data-keyboard]) .ms-dock {
-  padding-block: calc(var(--gap-2) - 2px) 2px;
+  padding-block: calc(var(--terminal-gap, var(--gap-2)) - 2px) 2px;
 }
 
 /*
