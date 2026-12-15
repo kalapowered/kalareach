@@ -112,6 +112,10 @@ test.use({ hasTouch: true, reducedMotion: 'reduce' })
 async function openZoomed(page: Page, surface: 'ios' | 'android', height: number, chromium: boolean) {
   await page.setViewportSize({ width: 320, height })
   await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+  return zoomTerminal(page, surface, height, chromium)
+}
+
+async function zoomTerminal(page: Page, surface: 'ios' | 'android', height: number, chromium: boolean) {
   const tab = page.getByRole('tab', { name: 'Terminal' })
   await expect(tab).toBeVisible()
   // In this program a drag moves the window even with the program keyboard up.
@@ -298,4 +302,138 @@ for (const surface of ['ios', 'android'] as const) {
       await page.screenshot({ path: screenshotPath(`manual-${surface}-${height}-${browserName}`) })
     })
   }
+}
+
+async function pairedTerminal(page: Page, surface: 'ios' | 'android', browserName: string) {
+  await withSystemTextScale(page, LARGEST)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+  await page.waitForSelector('.m-shell')
+  await page.evaluate(() => {
+    const host = window.krTestHost
+    if (!host) throw new Error('Missing phone host')
+    host.reachAsPhone({ host: 'Studio', rights: ['session.view', 'agent.prompt', 'terminal.input', 'session.close'] })
+    host.setHostInUse({ kind: 'paired', reference: 'studio-reference', name: 'Studio' })
+  })
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+  await page.locator(`.pl-row[data-session="${SESSION}"]`).press('Enter')
+  const draft = page.getByLabel('Message this session')
+  await draft.fill('Keep this draft')
+  await expect(draft).toBeFocused()
+  await expect(draft).toHaveValue('Keep this draft')
+  const opening = () => page.evaluate(id => window.krTestHost?.standings.tokenOf(id), SESSION)
+  const token = await opening()
+  expect(token).toBeTruthy()
+  const { terminal, field, lines } = await zoomTerminal(page, surface, 568, browserName === 'chromium')
+  const status = page.locator('.ms-thin[data-tier="unread"] [data-testid="terminal-status"]')
+  const connection = () => page.evaluate(() => window.krTestHost?.connectionHistory().at(-1))
+  const before = await connection()
+  if (!before) throw new Error('Missing paired connection')
+  expect(before).toMatchObject({ connected: true, paired: true })
+  expect(before.rights).toContain('terminal.input')
+
+  async function checkView() {
+    await expect(page.getByTestId('attach-again')).toHaveCount(0)
+    await expect(terminal).toHaveAttribute('data-mode', 'control')
+    await expect(terminal).toHaveAttribute('data-zoomed', '')
+    await expect(terminal.locator('.m-terminal-grid')).toHaveCSS('font-size', '52px')
+    await expect(page.locator('.ms-keyrow button[data-key]')).toHaveCount(7)
+    expect(await opening()).toBe(token)
+    expect((await snapshot(page)).inputs).toEqual(['take'])
+  }
+
+  async function checkTyping() {
+    await checkView()
+    await expect(field).toHaveCount(1)
+    await expect(field).toBeFocused()
+    await expect(page.locator('.ms-keyrow button[data-key]:disabled')).toHaveCount(0)
+    await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
+    await expect(terminal).toHaveAttribute('aria-busy', 'false')
+    await expect(lines).toHaveCount(1)
+    expect((await snapshot(page)).reported).toEqual({ columns: 7, rows: 1 })
+  }
+
+  async function returnToChat() {
+    if (surface === 'android') await androidWindow(page, 568, false)
+    else await keyboard(page, 0)
+    await expect(page.locator('.m-session')).not.toHaveAttribute('data-keyboard', '')
+    await expect(page.locator('.m-session > .ms-body')).toHaveCSS('margin-bottom', '0px')
+    await expect(terminal).toHaveCSS('max-height', 'none')
+    await page.getByRole('tab', { name: 'Chat' }).press('Enter')
+    await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'semantic')
+    await expect(draft).toHaveValue('Keep this draft')
+    await draft.tap()
+    await expect(draft).toBeFocused()
+    await expect(draft).toBeInViewport()
+    expect(await opening()).toBe(token)
+    const result = await page.evaluate(() => {
+      const host = window.krTestHost
+      if (!host) throw new Error('Missing phone host')
+      return {
+        inputs: host.terminalViews.map(view => view.inputs.map(input => input.kind)),
+        submissions: host.submissions, launches: host.launches.length
+      }
+    })
+    expect(result.inputs).toHaveLength(1)
+    expect([['take'], ['take', 'release']]).toContainEqual(result.inputs[0])
+    expect(result.submissions).toBe(0)
+    expect(result.launches).toBe(0)
+  }
+
+  await checkTyping()
+  return { before, connection, terminal, field, status, checkView, checkTyping, returnToChat }
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  test(`keeps program focus and the draft when an unread reply leaves the phone connected on ${surface}`, async ({ page, browserName }) => {
+    const { before, connection, status, checkTyping, returnToChat } = await pairedTerminal(page, surface, browserName)
+    for (const fit of ['older', 'newer'] as const) {
+      await page.evaluate(value => window.krTestHost?.setUnreadContact(value), fit)
+      expect(await connection()).toMatchObject({
+        connected: true, paired: true, rights: before.rights, link: before.link, contact: { state: 'unread', version_fit: fit }
+      })
+      await expect(status).toHaveCount(0)
+      await checkTyping()
+    }
+    await page.screenshot({ path: screenshotPath(`terminal-unread-connected-${surface}-${browserName}`) })
+    await page.evaluate(() => window.krTestHost?.setOpenUnread(null))
+    expect(await connection()).toMatchObject({ connected: true, paired: true, rights: before.rights, link: before.link })
+    await expect(status).toHaveCount(0)
+    await checkTyping()
+    await returnToChat()
+  })
+
+  test(`keeps focus on the pane after reconnecting until the user taps the terminal on ${surface}`, async ({ page, browserName }) => {
+    const { before, connection, terminal, field, status, checkView, checkTyping, returnToChat } =
+      await pairedTerminal(page, surface, browserName)
+    const pane = page.locator('.m-session .ms-view')
+    const disabled = page.locator('.ms-keyrow button[data-key]:disabled')
+    for (const fit of ['older', 'newer'] as const) {
+      await page.evaluate(versionFit => window.krTestHost?.setOpenUnread({ versionFit }), fit)
+      expect(await connection()).toMatchObject({
+        connected: false, paired: false, rights: null, link: before.link, contact: { state: 'unread', version_fit: fit }
+      })
+      await expect(status).toHaveText(fit === 'older' ? 'Studio needs a KalaReach update.' : 'Studio has a newer KalaReach than this app.')
+      await expect(status).toBeInViewport()
+      await expect(field).toHaveCount(0)
+      await expect(page.locator('textarea[data-program-keyboard]')).toHaveCount(0)
+      await expect(disabled).toHaveCount(7)
+      await expect(pane).toBeFocused()
+      if (surface === 'ios') await expect(page.locator('.m-session')).not.toHaveAttribute('data-keyboard', '')
+      else await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+      await checkView()
+      await expect(pane).toBeFocused()
+    }
+    await page.screenshot({ path: screenshotPath(`terminal-unread-lost-${surface}-${browserName}`) })
+    await page.evaluate(() => window.krTestHost?.setOpenUnread(null))
+    await expect(status).toHaveCount(0)
+    expect(await connection()).toMatchObject({ connected: true, paired: true, rights: before.rights, link: before.link + 1 })
+    await expect(field).toHaveCount(1)
+    await expect(disabled).toHaveCount(0)
+    await checkView()
+    await expect(pane).toBeFocused()
+    await terminal.tap()
+    await checkTyping()
+    await returnToChat()
+  })
 }
