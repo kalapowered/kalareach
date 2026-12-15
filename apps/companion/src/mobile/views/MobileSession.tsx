@@ -143,7 +143,7 @@ import { Palette } from '../session/Palette'
 import { NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
 import { useAgentStart } from '../session/useAgentStart'
 import { newShortcut, useLaunchChips } from '../session/useLaunchChips'
-import { SendControl, createPressRecord, useTurnPress, type Role, type SendAction } from '../session/SendControl'
+import { SendControl, createPressRecord, useTurnPress, type DroppedPress, type SendAction } from '../session/SendControl'
 import { Stream } from '../session/Stream'
 import { useStreamKeeper } from '../session/stream-keeper'
 import { tapKey } from '../session/key-send'
@@ -192,6 +192,7 @@ const INTERRUPT_LABEL = 'Interrupt the turn'
  * met a control that was gone by the release.
  */
 const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
+const EDITED_WORDS = 'The draft changed, so this press sent nothing.'
 
 /**
  * What a send says where no agent is bound to the session: nothing from the phone reaches it. The screen
@@ -405,12 +406,13 @@ export function MobileSession({
   // controls: a press that began in an earlier mount (another session shown under the finger) commits
   // nothing in the present one.
   const [sendPress] = useState(createPressRecord)
-  // How many presses on Send or Stop were dropped since the line of a dropped press was last empty (none when it
-  // is). The control clears it at the next commit, at a change of its slot and at a key's start. Each drop is a
-  // new count, and the words are drawn again under it, so a screen reader says each one.
-  const [dropped, setDropped] = useState(0)
-  const onDropped = useCallback((role: Role | null) => {
-    setDropped((count) => (role === null ? 0 : count + 1))
+  // Give each dropped press a new key so a screen reader announces even two identical messages.
+  const [dropped, setDropped] = useState<{ count: number; words: string } | null>(null)
+  const onDropped = useCallback((reason: DroppedPress | null) => {
+    setDropped((last) => reason === null ? null : {
+      count: (last?.count ?? 0) + 1,
+      words: reason === 'edit' ? EDITED_WORDS : DROPPED_WORDS
+    })
   }, [])
   const [fit, setFit] = useState<{ readonly lines: number } | null>(null)
   // The fit of the field for the present form, for the one place that lays the text out again after a change of the mark.
@@ -439,7 +441,7 @@ export function MobileSession({
   }, [dropped, fitDropped])
   // While the words stand the room can change under them: a keyboard, the window, the page's scroll, the text's size.
   useEffect(() => {
-    if (dropped === 0) return undefined
+    if (dropped === null) return undefined
     const element = sessionRef.current
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitDropped)
     if (element !== null) observer?.observe(element)
@@ -2883,7 +2885,7 @@ export function MobileSession({
                * they move and cover no control; each drop is a new element, which a screen reader says again.
                */}
               <p ref={droppedRef} className="ms-dropped" role="status" data-testid="press-dropped">
-                {dropped === 0 ? null : <span key={dropped}>{DROPPED_WORDS}</span>}
+                {dropped === null ? null : <span key={dropped.count}>{dropped.words}</span>}
               </p>
             </>
           ) : null}

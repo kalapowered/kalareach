@@ -17,7 +17,7 @@ import { fakeHost } from '../../src/host/fake'
 import { GUARD_WAIT_MS, useCompositionGuard } from '../../src/mobile/session/composition-guard'
 import { LONG_PRESS_MS, useLongPress } from '../../src/mobile/session/long-press'
 import { AttachControl } from '../../src/mobile/session/AttachControl'
-import { SendControl, createPressRecord, type PressRecord, type Role, type SendAction } from '../../src/mobile/session/SendControl'
+import { SendControl, createPressRecord, type DroppedPress, type PressRecord, type Role, type SendAction } from '../../src/mobile/session/SendControl'
 import { CLICK_WAIT_MS, SETTLE_MS } from '../../src/mobile/session/settle'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
@@ -162,6 +162,55 @@ async function quiet(): Promise<void> {
 }
 
 const DROPPED = 'That press did nothing: the button had just changed.'
+
+describe("an edit while Send is held", () => {
+  for (const undo of [false, true]) {
+    it(undo ? 'keeps the press cancelled if the edit is undone' : 'requires a fresh press for the edited text', async () => {
+      const { seen, person } = await open()
+      const field = screen.getByLabelText('Message this session')
+      await person.type(field, 'Review the file')
+      await settled()
+      const send = screen.getByRole('button', { name: 'Send' })
+      fireEvent.pointerDown(send, FINGER)
+      expect(field).toHaveFocus()
+      await person.keyboard('s')
+      expect(field).toHaveValue('Review the files')
+      if (undo) await person.keyboard('{Backspace}')
+      const text = undo ? 'Review the file' : 'Review the files'
+      expect(field).toHaveValue(text)
+      expect(send).toBeEnabled()
+      fireEvent.pointerUp(send, FINGER)
+      fireEvent.click(send, { detail: 1 })
+      await quiet()
+      expect(seen.submitted, 'A held Send must not submit after an edit').toEqual([])
+      expect(field).toHaveValue(text)
+      expect(screen.getByTestId('press-dropped')).toHaveTextContent('The draft changed, so this press sent nothing.')
+
+      tap(send)
+      await waitFor(() => { expect(field).toHaveValue('') })
+      expect(seen.submitted).toEqual([text])
+      expect(seen.interrupted).toEqual([])
+    })
+  }
+
+  it('sends the marked text once when composition ends without changing it', async () => {
+    const { seen } = await open()
+    const field = screen.getByLabelText<HTMLTextAreaElement>('Message this session')
+    field.focus()
+    fireEvent.compositionStart(field, { data: '' })
+    fireEvent.change(field, { target: { value: 'はい' } })
+    field.setSelectionRange(2, 2)
+    fireEvent.compositionUpdate(field, { data: 'はい' })
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent.pointerDown(send, FINGER)
+    fireEvent.compositionEnd(field, { data: 'はい' })
+    fireEvent.pointerUp(send, FINGER)
+    fireEvent.click(send, { detail: 1 })
+    await waitFor(() => { expect(field).toHaveValue('') })
+    expect(seen.submitted).toEqual(['はい'])
+    expect(seen.interrupted).toEqual([])
+  })
+})
 
 describe("the phone's Stop beside Send", () => {
   it('ignores the second tap of a double tap, says so, and interrupts once after the settle time', async () => {
@@ -463,7 +512,7 @@ interface Log {
   readonly sent: string[]
   readonly stopped: string[]
   readonly pressed: string[]
-  readonly dropped: (Role | null)[]
+  readonly dropped: (DroppedPress | null)[]
 }
 
 const logged = (): Log => ({ sent: [], stopped: [], pressed: [], dropped: [] })
@@ -497,7 +546,7 @@ const PLAIN_CLICK = (): MouseEvent => new MouseEvent('click', { bubbles: true, c
 const committed = (log: Log, name: 'Send' | 'Stop'): string[] => (name === 'Send' ? log.sent : log.stopped)
 
 /** The presses that the screen has said were dropped, in order: a clearing of the line is no saying. */
-const said = (log: Log): Role[] => log.dropped.filter((each): each is Role => each !== null)
+const said = (log: Log): DroppedPress[] => log.dropped.filter((each): each is DroppedPress => each !== null)
 
 function actionOf(id: string, run: () => void, disabled = false): SendAction {
   return { id, testId: id, disabled, run }
@@ -1272,6 +1321,24 @@ describe("the phone's press that is judged at its begin", () => {
       }
     }
   )
+
+  it('drops a settled press across a typed edit and takes the next press immediately', () => {
+    const typed = { current: false }
+    const { log, view } = readyPast(false, typed)
+    const send = screen.getByRole('button', { name: 'Send' })
+    fireEvent(send, fingerAt('pointerdown', performance.now()))
+    typed.current = true
+    view.rerender(<Bare empty={false} log={log} typed={typed} />)
+    fireEvent(send, fingerAt('pointerup', performance.now()))
+    fireEvent(send, clickAt(1, performance.now()))
+    expect(log.sent).toEqual([])
+    expect(said(log)).toEqual(['edit'])
+
+    fireEvent(send, fingerAt('pointerdown', performance.now()))
+    fireEvent(send, fingerAt('pointerup', performance.now()))
+    fireEvent(send, clickAt(1, performance.now()))
+    expect(log.sent).toEqual(['send'])
+  })
 
   it('commits nothing for a press that began inside the mount\'s settle time, though a typed letter came before its click', () => {
     vi.useFakeTimers({ toFake: ['performance'] })

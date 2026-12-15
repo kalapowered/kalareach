@@ -60,6 +60,9 @@ const TITLE = 'More ways to send'
 /** The two controls that stand in the one place. */
 export type Role = 'send' | 'stop'
 
+/** Which action changed, or an edit to the draft under a held Send. */
+export type DroppedPress = Role | 'edit'
+
 /**
  * A press that has begun on the control in the place: in which mount of the control, what it was, in which
  * version of the mount, whether it began (by the event's own stamp) before the control was ready, and by
@@ -76,6 +79,8 @@ export interface Press {
   readonly role: Role
   /** The mount's number at the begin: it grows at each change of role and at each change from live to off. */
   readonly version: number
+  /** A separate count lets the status distinguish an edit from a change of button. */
+  readonly edit: number
   /** Whether the begin lay before the time that the control was ready from: decided at the begin, kept to the click. */
   readonly early: boolean
   readonly by: 'pointer' | 'key'
@@ -172,7 +177,7 @@ export function SendControl({
   /** The screen's one record of the press that is under way on Send or Stop, whichever mount it began in. */
   readonly pressed: PressRecord
   /** Tells the screen which press was dropped (so it can say so), or that none stands. */
-  readonly onDropped: (dropped: Role | null) => void
+  readonly onDropped: (dropped: DroppedPress | null) => void
   /** Where the focus goes where the control that held it has gone. */
   readonly focusWhenGone: () => HTMLElement | null
 }): ReactNode {
@@ -236,6 +241,7 @@ export function SendControl({
   // change's time (no settle time is added, the role is the same), so a press whose own stamp lies before it,
   // handled after it, meets the time rule.
   const version = useRef(0)
+  const edit = useRef(0)
   const wasLive = useRef(live)
   const turn = stopInSlot ? stop.turn : null
   const previousTurn = useRef(turn)
@@ -267,8 +273,10 @@ export function SendControl({
       const held = pressed.read()
       if (held !== null && held.by === 'key') pressed.write(null)
       onDropped(null)
-    } else if (typed && role === 'send' && sinceMount.current) {
-      readyFrom.current = Math.min(readyFrom.current, performance.now())
+    } else if (typed && role === 'send') {
+      // An edit cancels the held press even if the text changes back. A fresh tap need not wait.
+      edit.current += 1
+      if (sinceMount.current) readyFrom.current = Math.min(readyFrom.current, performance.now())
     }
     roleNow.current = role
   })
@@ -400,6 +408,10 @@ export function SendControl({
       onDropped(role)
       return
     }
+    if (counted?.role === 'send' && counted.edit !== edit.current) {
+      onDropped('edit')
+      return
+    }
     onDropped(null)
     if (role === 'stop' && stop !== null) stop.run()
     else onSend()
@@ -456,6 +468,7 @@ export function SendControl({
               mount,
               role,
               version: version.current,
+              edit: edit.current,
               early: beganAt(event.timeStamp) < readyFrom.current,
               by: 'pointer',
               pointer: event.pointerId,
@@ -474,6 +487,7 @@ export function SendControl({
               mount,
               role,
               version: version.current,
+              edit: edit.current,
               early: beganAt(event.timeStamp) < readyFrom.current,
               by: 'key',
               pointer: -1,
