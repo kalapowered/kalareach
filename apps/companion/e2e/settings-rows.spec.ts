@@ -192,8 +192,24 @@ test("the stacked switch's press target is drawn against the row under it, at 32
   // The press target of each switch is outlined, so that the picture shows how far it reaches.
   await page.addStyleTag({ content: '.switch-control::after { outline: 2px solid #d0021b; outline-offset: 0; }' })
   const first = sheet.locator('[data-testid="settings-notifications"] [role="switch"]').first()
-  await first.evaluate((control) => {
-    control.scrollIntoView({ block: 'center' })
+  // Centre the switch in the body. Scrolling the outer sheet would move its header too.
+  const offset = await first.evaluate((control) => {
+    const body = control.closest<HTMLElement>('.dialog-body')
+    if (!body) throw new Error('the switch has no scrolling body')
+    const frame = body.getBoundingClientRect()
+    const centre = (frame.top + frame.bottom) / 2
+    const distance = () => {
+      const box = control.getBoundingClientRect()
+      return (box.top + box.bottom) / 2 - centre
+    }
+    body.scrollTop += distance()
+    return distance()
   })
   await page.screenshot({ path: screenshotPath(`settings-switch-target-320-largest-${info.project.name}`) })
+  const heading = sheet.getByRole('heading', { name: 'Settings', exact: true })
+  const close = sheet.getByRole('button', { name: 'Close settings' })
+  expect(Math.abs(offset), 'the switch is centred in the body').toBeLessThanOrEqual(1)
+  await expect(first).toBeInViewport({ ratio: 1 })
+  await expect.soft(heading, 'the whole Settings heading').toBeInViewport({ ratio: 1 })
+  await expect.soft(close, 'the whole Close target').toBeInViewport({ ratio: 1 })
 })
