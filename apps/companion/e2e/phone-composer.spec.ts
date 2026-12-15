@@ -1687,16 +1687,7 @@ async function sweepSizes(page: Page, frames: readonly number[], sizes: readonly
   )
 }
 
-/**
- * What is wrong at the rows, as sentences (at most three, the first rows that go wrong): the page does not stand, the
- * last two readings differ after the tries (the composer does not come to rest within two seconds), the reading 300 ms
- * after an equal pair differs from it (the composer changed again after it seemed at rest), or the field in the
- * short form is lower than its floor. A case asserts that there are none. A label that
- * differs from the drawn count is not one of them: after a change of the text's size ALONE the fit does not run, and the
- * field's height, the mark's presence and its count can stand as they were until the next input (a named limit of the
- * first tester build: a draft that no longer fits can then be scrolled inside the field with no mark; no loop, no page
- * error, no control out of reach); `printStale` says each stale count.
- */
+// A stable reading must describe the lines on screen without waiting for another edit.
 function steadyProblems(rows: readonly SizedRow[], what: string, floor: number): string[] {
   const problems: string[] = []
   for (const row of rows) {
@@ -1709,6 +1700,12 @@ function steadyProblems(rows: readonly SizedRow[], what: string, floor: number):
       problems.push(`the composer changed again after it seemed at rest ${at}: ${JSON.stringify([row.second, row.again])}`)
     } else if (row.second.form === 'line' && (row.second.field ?? floor) < floor) {
       problems.push(`the field is lower than its floor of ${String(floor)} px ${at}: ${JSON.stringify(row.second)}`)
+    }
+    if (row.second !== null) {
+      const expected = row.second.whole ? null : `${String(row.second.drawn)} lines`
+      if (row.second.label !== expected) {
+        problems.push(`the count differs from the text ${at}: ${JSON.stringify(row.second)}`)
+      }
     }
     if (problems.length >= 3 || !row.standing) break
   }
@@ -1729,21 +1726,6 @@ function printLate(rows: readonly SizedRow[], what: string, began: number): void
     if (printed > 40) break
     console.log(
       `LATE-FIT ${test.info().project.name}, ${what}: frame ${String(row.frame)} px, size ${String(row.size)}%, tries ${String(row.tries)}, label ${(row.early?.label ?? '').replace(/\D+/g, '')}, drawn ${String(row.early?.drawn ?? '')}`
-    )
-  }
-}
-
-/** Prints each reading whose label differs from the drawn count, one line each, at most twelve for a case. */
-function printStale(rows: readonly SizedRow[], what: string): void {
-  let printed = 0
-  for (const row of rows) {
-    const label = row.second?.label ?? null
-    const drawn = row.second?.drawn ?? null
-    if (label === null || drawn === null || label === `${String(drawn)} lines`) continue
-    printed += 1
-    if (printed > 12) break
-    console.log(
-      `STALE-LABEL ${test.info().project.name}, ${what}: frame ${String(row.frame)} px, size ${String(row.size)}%, label ${label.replace(/\D+/g, '')}, drawn ${String(drawn)}`
     )
   }
 }
@@ -1948,15 +1930,13 @@ test(`a draft of two lines at the edge of the field's least height keeps its mar
     steadyProblems(rows, 'with two lines', phone.target + 2),
     'the page stands, the composer rests and the field keeps its floor at every size of the text'
   ).toEqual([])
-  printStale(rows, 'two lines')
   const met: string[] = []
   for (const row of rows) {
     const said = `${row.second?.mark === true ? 'mark' : 'no mark'}, field ${String(row.second?.field)} px`
     if (met.at(-1)?.split(' from ')[0] !== said) met.push(`${said} from ${String(row.size)}%`)
   }
   console.log(`FLOOR-EDGE ${test.info().project.name}, ${phone.label}: ${met.join('; ')}`)
-  // The bound of the limit: the count is right after the next input. One letter is typed and taken away, the settle is
-  // waited, and a label that stands says the count of lines that the field draws.
+  // The next edit must preserve the count too.
   await field.press('x')
   await field.press('Backspace')
   // The draft of two lines does not fit the one line that the field shows at the smallest phone: its mark stands.
@@ -2023,17 +2003,8 @@ test(`the keyboard closed and raised at each width of the edge leaves the compos
   }
 })
 
-// KR-REQ-13.12, rule B: a change of the text size on a standing draft at widths of the edge: the size is taken up from 90%
-// to 130% and down again, in steps of two percent, at three frame widths; at each size the page stands, the composer
-// rests and the field keeps its floor. A label that differs from the drawn count is not a failure here: after a change
-// of the text's size ALONE the fit does not run, and the field's height, the mark's presence and its count can stand as
-// they were until the next input (a named limit of the first tester build: a draft that no longer fits can then be
-// scrolled inside the field with no mark; no loop, no page error, no control out of reach); each stale count is printed
-// under STALE-LABEL. In WebKit the count can follow a change of the text's size some tenths of a second late by itself:
-// the composer is read again every 100 ms until two readings in a row are equal, for at most two seconds, and a composer
-// that never rests fails, and so does one that changes again 300 ms after an equal pair (a slow flip); each size that
-// needed more tries is printed under LATE-FIT, and each sweep's sizes and time under SWEEP-TIME. At the end one letter is typed and taken away, the settle is waited, and the mark then stands with
-// the count of lines that the field draws.
+// Check both directions across the wrapping thresholds. A late fit can settle,
+// but the count must agree with the final column before the next keystroke.
 test(`a change of the text size on a standing draft at the edge leaves the composer at rest, on ${PHONES[1].label}`, async ({ page }) => {
   test.setTimeout(240_000)
   const phone = PHONES[1]
@@ -2053,9 +2024,7 @@ test(`a change of the text size on a standing draft at the edge leaves the compo
     steadyProblems(rows, 'on a standing draft', phone.target + 2),
     'the page stands, the composer rests and the field keeps its floor at every size and width'
   ).toEqual([])
-  printStale(rows, 'text size')
-  // The bound of the limit: the count is right after the next input. One letter is typed and taken away, the settle is
-  // waited, and the label says the count of lines that the field draws.
+  // The next edit must preserve the count too.
   await field.press('x')
   await field.press('Backspace')
   const last = await expectRest(page, 'after a letter typed and taken away at the end of the sizes', true, true)
@@ -3075,4 +3044,34 @@ test('a wide letter fits beside the line count at the Android wrap boundary', as
   expect(space.room).toBeGreaterThanOrEqual(space.em)
   expect(space.target).toBeGreaterThanOrEqual(PHONES[3].target)
   expect(await inset()).toBeGreaterThan(0)
+})
+
+// A change in the system text size can leave the frame width and the button width unchanged.
+test('the draft refits when only the system text size changes', async ({ page }) => {
+  const phone = PHONES[1]
+  await withSystemTextScale(page, 2.25)
+  await openSession(page, phone)
+  const field = page.getByLabel('Message this session')
+  const draft = 'WWWWW'
+  await field.fill(draft)
+  await keyboard(page, phone.keyboard)
+  await field.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(1, 3, 'backward'))
+  const original = await expectRest(page, 'before the text grows', true, true)
+  expect(original.whole).toBe(true)
+  const width = (await field.boundingBox())?.width
+  for (const scale of [LARGEST, 2.25]) {
+    await page.evaluate((ratio) => document.documentElement.style.setProperty('--text-scale', String(ratio)), scale)
+    const fit = await expectRest(page, `at scale ${String(scale)}`, true, true)
+    expect(fit.label).toBe(scale === LARGEST ? '2 lines' : null)
+    expect(fit.whole).toBe(scale !== LARGEST)
+    expect((await field.boundingBox())?.width).toBe(width)
+    await expect(field).toBeFocused()
+    await expect(field).toHaveValue(draft)
+    expect(await field.evaluate((area: HTMLTextAreaElement) => [
+      area.selectionStart, area.selectionEnd, area.selectionDirection
+    ])).toEqual([1, 3, 'backward'])
+  }
+  await page.keyboard.type('x')
+  await expect(field).toHaveValue('WxWW')
+  await expectRest(page, 'after replacing the selection', true, true)
 })
