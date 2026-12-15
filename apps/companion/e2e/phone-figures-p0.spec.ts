@@ -2,12 +2,12 @@
  * The figures of the session screen's frame, read from the built page and printed as `figure:` lines:
  * the bar and the tab bar (where one stands), the status pill in the sessions list, the switch row
  * and whether its labels keep to one line, and the room that is left for a view, on both phone sizes
- * at the default and the largest text. The case asserts only that each figure could be read; the lines
- * are what a person compares with the computed ones.
+ * at the default and the largest text. The list keeps short status words whole
+ * and their dots round.
  */
 
 import { expect, test, type Page } from './page-errors'
-
+import { brokenWords } from './layout'
 import { SCREENS, TEXTS, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -75,6 +75,22 @@ for (const screen of SCREENS) {
       await page.getByRole('button', { name: /^Sessions/ }).click()
       const pill = page.getByTestId('status-pill').first()
       await expect(pill).toBeVisible()
+      await page.evaluate(() => document.fonts.ready)
+      expect.soft(await brokenWords(page, '.pl-row .pl-status'), 'split status words').toEqual([])
+      for (const [kind, words] of [['needs', 'Needs you'], ['working', 'Working']] as const) {
+        const row = page.locator(`.pl-row[data-status="${kind}"]`).first()
+        await expect(row).toHaveAccessibleName(new RegExp(words))
+        const status = row.getByTestId('status-pill')
+        await expect(status).toHaveText(words)
+        const dot = status.locator('.pl-dot')
+        await expect(dot).toHaveAttribute('aria-hidden', 'true')
+        const { width, height } = await dot.evaluate((node) => {
+          const box = node.getBoundingClientRect()
+          return { width: box.width, height: box.height }
+        })
+        expect(height, words).toBeGreaterThan(0)
+        expect.soft(Math.abs(width - height), `round status dot: ${words}`).toBeLessThan(0.5)
+      }
       const pillBox = await pill.boundingBox()
       console.log(`figure: ${where}: list pill ${String(tenth(pillBox?.height ?? 0))} high, ${String(tenth(pillBox?.width ?? 0))} wide`)
 

@@ -39,6 +39,7 @@
 }
 
 .pl-dot {
+  flex: none;
   inline-size: 0.5em;
   block-size: 0.5em;
   border-radius: 50%;
@@ -202,6 +203,7 @@
 /* ---- Session rows -------------------------------------------------------------------------- */
 
 .pl-list {
+  container-type: inline-size;
   margin: 0;
   padding: 0;
   overflow: hidden;
@@ -359,6 +361,18 @@
   .pl-more {
     flex: 1 1 100%;
     border-top: 1px solid var(--line);
+  }
+}
+
+/* At large text sizes the words need the width of the decorative tile. */
+@container (max-width: 8rem) {
+  .pl-row > .pl-tile,
+  .pl-card[data-status] .pl-card-main > .pl-tile {
+    display: none;
+  }
+
+  .pl-line .pl-status {
+    gap: var(--gap-1);
   }
 }
 
