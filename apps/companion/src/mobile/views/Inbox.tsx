@@ -24,7 +24,7 @@
  * order.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { Badge, Banner, Button, Sheet } from '../../components/ui'
 import { useApp } from '../../app/state'
@@ -62,6 +62,8 @@ import {
 import { FollowedAnswers } from '../needs-you/follow'
 import { computerKey, THIS_COMPUTER, useLockBook } from '../needs-you/locks'
 import { AnswerSheet } from '../needs-you/sheet'
+import { usePairedComputers } from '../places/data'
+import { markNote } from '../places/model'
 import { minimumTarget, type Surface } from '../platform'
 import { Offers } from './Offers'
 
@@ -303,12 +305,31 @@ export function Inbox({
   // It is a claim about the requests that wait to be confirmed here too: it waits for a view of the
   // owner, and the owner's visit that could not read the list of hosts shows none of them.
   const confirmationsRead = useConfirmations()?.hosts_known === true
-  const whereOf = (entry: HostedRow): string => {
+  const { hosts: computers } = usePairedComputers()
+  const noticeId = useId()
+  const noticeMarks = useMemo(() => {
+    const marks = new Map<string, string>()
+    if (computers === null || computers === 'unavailable') return marks
+    for (const computer of computers) {
+      const mark = markNote(computer, computers)
+      if (mark) marks.set(computer.reference, mark)
+    }
+    return marks
+  }, [computers])
+  const whereOf = (entry: HostedRow) => {
     const sessionId = entry.row.item.session_id
-    const named = several ? `${entry.host.name} · ` : ''
-    if (sessionId === null) return several ? entry.host.name : 'This host'
-    const number = entry.numbers.get(sessionId)
-    return `${named}${number === undefined ? 'A session' : `Session ${number}`}`
+    const number = sessionId === null ? undefined : entry.numbers.get(sessionId)
+    const session = number === undefined ? 'A session' : `Session ${number}`
+    if (!several) return { text: sessionId === null ? 'This host' : session }
+    const suffix = sessionId === null ? '' : ` · ${session}`
+    const name = entry.host.name
+    const reference = entry.host.reference ?? (latest?.host?.kind === 'paired' ? latest.host.reference : null)
+    const mark = entry.row.kind === 'notice' && reference ? noticeMarks.get(reference) : null
+    if (!mark) return { text: name + suffix }
+    return {
+      text: `${name} ${mark}${suffix}`,
+      label: <><bdi>{name}</bdi>{' '}<bdi className="pl-mark">{mark}</bdi>{suffix}</>
+    }
   }
   // What a card, a line and the sheet say of one waiting item.
   const factsOf = (entry: HostedRow): CardFacts => {
@@ -317,7 +338,7 @@ export function Inbox({
     return {
       entry,
       session: number === undefined ? 'A session' : `Session ${number}`,
-      where: whereOf(entry),
+      where: whereOf(entry).text,
       computer: entry.host.name,
       computerKey: entry.host.reference ?? inUseComputer,
       waitingMs: Math.max(0, nowMs - Number(entry.row.item.first_seen_ms))
@@ -606,42 +627,47 @@ export function Inbox({
         <p className="m-empty">{here !== null ? emptyMessage('all') : 'Reading the inbox…'}</p>
       ) : rest.length > 0 ? (
         <ul className="m-list">
-          {rest.map((entry) => (
-            <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
-              <button
-                type="button"
-                className="m-row"
-                data-tone={entry.row.tone}
-                data-kind={entry.row.kind}
-                data-attention={entry.row.item.key}
-                data-host={entry.host.name}
-                style={{ minBlockSize: target }}
-                aria-label={`${entry.row.announcement} ${whereOf(entry)}.`}
-                onClick={() => {
-                  choose(entry)
-                }}
-              >
-                <span className="m-row-head">
-                  <span className="m-row-kind">{entry.row.label}</span>
-                  <span className="m-row-where">{whereOf(entry)}</span>
-                </span>
-                <span className="m-row-title">{entry.row.title}</span>
-                <span className="m-row-detail">{entry.row.detail}</span>
-              </button>
-              {entry.row.kind === 'notice' && entry.row.item.session_id && onOpenTerminal !== undefined ? (
-                // A notice that a program or a hook raised: the host's own words, and the way to the
-                // terminal where the program is waiting, on the computer that raised it.
-                <Button
-                  tone="quiet"
+          {rest.map((entry, index) => {
+            const where = whereOf(entry)
+            const whereId = where.label ? `${noticeId}-${index}` : undefined
+            return (
+              <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
+                <button
+                  type="button"
+                  className="m-row"
+                  data-tone={entry.row.tone}
+                  data-kind={entry.row.kind}
+                  data-attention={entry.row.item.key}
+                  data-host={entry.host.name}
+                  style={{ minBlockSize: target }}
+                  aria-label={`${entry.row.announcement} ${where.text}.`}
                   onClick={() => {
-                    openTerminalOf(entry)
+                    choose(entry)
                   }}
                 >
-                  Open terminal
-                </Button>
-              ) : null}
-            </li>
-          ))}
+                  <span className="m-row-head">
+                    <span className="m-row-kind">{entry.row.label}</span>
+                    <span className="m-row-where" id={whereId}>{where.label ?? where.text}</span>
+                  </span>
+                  <span className="m-row-title">{entry.row.title}</span>
+                  <span className="m-row-detail">{entry.row.detail}</span>
+                </button>
+                {entry.row.kind === 'notice' && entry.row.item.session_id && onOpenTerminal !== undefined ? (
+                  // A notice that a program or a hook raised: the host's own words, and the way to the
+                  // terminal where the program is waiting, on the computer that raised it.
+                  <Button
+                    tone="quiet"
+                    aria-describedby={whereId}
+                    onClick={() => {
+                      openTerminalOf(entry)
+                    }}
+                  >
+                    Open terminal
+                  </Button>
+                ) : null}
+              </li>
+            )
+          })}
         </ul>
       ) : null}
 

@@ -978,40 +978,44 @@ test.describe('computer marks in New session and Close', () => {
   }
 })
 
+async function noticePair(page: Page, surface: Surface, otherName: string) {
+  await page.goto('/harness.html?surface=' + surface + '&tab=attention')
+  await expect(page.getByTestId('needs-you-list')).toBeVisible()
+  return page.evaluate(({ id, otherName }) => {
+    const host = window.krTestHost
+    if (!host || '__TAURI_INTERNALS__' in window || host.standings.opens.length) throw new Error('Expected a fresh test host')
+    const studio = {
+      reference: 'studio-reference', name: 'Studio', mark: '3fa9-1c07-b2e4-77ab', in_use: true,
+      owner: true, authority: 'view sessions', grant_expires_at_ms: null, in_contact: true
+    }
+    const build = { ...studio, reference: 'build-reference', name: otherName, mark: '41b2-9c0d-77e1-02aa', in_use: false }
+    host.setHostInUse({ kind: 'paired', reference: studio.reference, name: studio.name })
+    host.setPairing({ hosts: [studio, build] })
+    host.records.raiseNotices(id, 1)
+    const inbox = host.records.attentionRead({
+      session_id: null, include_acknowledged: false, max_items: '200', after: null
+    })
+    const item = inbox.items.find(row =>
+      row.session_id === id && row.rule === 'attention.application_notice' && row.summary === 'Notice 1')
+    if (!item) throw new Error('Missing the application notice')
+    const peer = { reference: build.reference, name: build.name, inbox_epoch: 3 }
+    host.setInboxHosts([{
+      ...peer, read_serial: 7, read_at_ms: Date.now(), result: { ...inbox, items: [item] },
+      sessions: [{ session_id: id, display_number: '1' }]
+    }])
+    host.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
+    document.dispatchEvent(new Event('visibilitychange'))
+    return { studio, build, key: item.key }
+  }, { id: SESSION, otherName })
+}
+
 test.describe('the session opened from an application notice', () => {
   test.use({ hasTouch: true, reducedMotion: 'reduce', viewport: { width: 390, height: 844 }, serviceWorkers: 'block' })
 
   for (const surface of SURFACES) {
     for (const source of ['here', 'published', 'delayed'] as const) {
       test(`Close follows the ${source} computer from the main notice row on ${surface}`, async ({ page }) => {
-        await page.goto('/harness.html?surface=' + surface + '&tab=attention')
-        await expect(page.getByTestId('needs-you-list')).toBeVisible()
-        const { studio, build, key } = await page.evaluate(id => {
-          const host = window.krTestHost
-          if (!host || '__TAURI_INTERNALS__' in window || host.standings.opens.length) throw new Error('Expected a fresh test host')
-          const studio = {
-            reference: 'studio-reference', name: 'Studio', mark: '3fa9-1c07-b2e4-77ab', in_use: true,
-            owner: true, authority: 'view sessions', grant_expires_at_ms: null, in_contact: true
-          }
-          const build = { ...studio, reference: 'build-reference', name: 'STUDIO', mark: '41b2-9c0d-77e1-02aa', in_use: false }
-          host.setHostInUse({ kind: 'paired', reference: studio.reference, name: studio.name })
-          host.setPairing({ hosts: [studio, build] })
-          host.records.raiseNotices(id, 1)
-          const inbox = host.records.attentionRead({
-            session_id: null, include_acknowledged: false, max_items: '200', after: null
-          })
-          const item = inbox.items.find(row =>
-            row.session_id === id && row.rule === 'attention.application_notice' && row.summary === 'Notice 1')
-          if (!item) throw new Error('Missing the application notice')
-          const peer = { reference: build.reference, name: build.name, inbox_epoch: 3 }
-          host.setInboxHosts([{
-            ...peer, read_serial: 7, read_at_ms: Date.now(), result: { ...inbox, items: [item] },
-            sessions: [{ session_id: id, display_number: '1' }]
-          }])
-          host.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
-          document.dispatchEvent(new Event('visibilitychange'))
-          return { studio, build, key: item.key }
-        }, SESSION)
+        const { studio, build, key } = await noticePair(page, surface, 'STUDIO')
 
         const inbox = page.getByRole('group', { name: 'Filter the inbox' })
         const row = (name: string) => page.locator(`button[data-host="${name}"][data-kind="notice"][data-attention="${key}"]`)
@@ -1088,5 +1092,101 @@ test.describe('the session opened from an application notice', () => {
         )
       })
     }
+
+    test(`distinguishes application notices from two computers named Studio on ${surface}`, async ({ page }) => {
+      const { key } = await noticePair(page, surface, 'Studio')
+      const entries = page.locator(`button[data-host="Studio"][data-kind="notice"][data-attention="${key}"]`)
+      const inbox = page.getByRole('group', { name: 'Filter the inbox' })
+      await inbox.getByRole('button', { name: 'All', exact: true }).tap()
+      await expect(entries).toHaveCount(2)
+      await page.evaluate(async () => { await document.fonts.ready })
+      const observed = []
+      for (const index of [0, 1]) {
+        const row = entries.nth(index)
+        const where = row.locator('.m-row-where')
+        await where.scrollIntoViewIfNeeded()
+        await expect(where).toBeInViewport()
+        await expect(row.locator('.m-row-title')).toHaveText('Notice 1')
+        const terminal = row.locator('..').getByRole('button', { name: 'Open terminal', exact: true })
+        const name = await row.getAttribute('aria-label')
+        const description = await terminal.evaluate(node =>
+          document.getElementById(node.getAttribute('aria-describedby') ?? '')?.textContent ?? '')
+        await expect(row).toHaveAccessibleName(name!)
+        await expect(terminal).toHaveAccessibleDescription(description)
+        observed.push({ where: await where.innerText(), name, description })
+        await page.screenshot({ path: screenshotPath(`notice-studio-${index}-${surface}-${test.info().project.name}`) })
+      }
+      expect(await page.evaluate(() => {
+        const h = window.krTestHost!
+        return [h.usedHosts.length, h.standings.opens.length, h.terminalViews.length, h.launches.length, h.submissions]
+      })).toEqual([0, 0, 0, 0, 0])
+      // Both notices have the same time. The one on the computer in use comes first.
+      expect(observed, 'each notice and its terminal action must identify the same Studio').toEqual(
+        ['Studio 3fa9 · Session 1', 'Studio 41b2 · Session 1'].map(where => ({
+          where, name: expect.stringContaining(where), description: where
+        }))
+      )
+    })
+
+    test(`updates each notice mark when the paired list changes on ${surface}`, async ({ page }) => {
+      await page.setViewportSize({ width: 320, height: 568 })
+      await withSystemTextScale(page, SIZES[1].text.scale)
+      const { studio, build, key } = await noticePair(page, surface, 'Studio')
+      const rows = page.locator(`button[data-kind="notice"][data-attention="${key}"]`)
+      await page.getByRole('group', { name: 'Filter the inbox' }).getByRole('button', { name: 'All', exact: true }).tap()
+      const locations = rows.locator('.m-row-where')
+      await expect(locations).toHaveText(['Studio 3fa9 · Session 1', 'Studio 41b2 · Session 1'])
+      const publish = (known: boolean, other: typeof build) => page.evaluate(
+        change => window.krTestHost!.setPairing(change), { hosts_known: known, hosts: [other, studio] }
+      )
+      await publish(false, build)
+      await expect(locations).toHaveText(['Studio · Session 1', 'Studio · Session 1'])
+      const terminal = (index: number) =>
+        rows.nth(index).locator('..').getByRole('button', { name: 'Open terminal', exact: true })
+      for (const index of [0, 1]) {
+        await expect(rows.nth(index)).toHaveAccessibleName(/ Studio · Session 1\.$/)
+        await expect(terminal(index)).toHaveAccessibleDescription('')
+      }
+      const other = { ...build, mark: '3fa9-1c07-b2e4-02aa' }
+      await publish(true, other)
+      const marks = [studio.mark, other.mark]
+      await expect(locations).toHaveText(marks.map(mark => `Studio ${mark} · Session 1`))
+      await page.evaluate(async () => { await document.fonts.ready })
+      for (const index of [0, 1]) {
+        const mark = rows.nth(index).locator('.pl-mark')
+        await expect(mark).toHaveText(marks[index])
+        await mark.scrollIntoViewIfNeeded()
+        await expect(mark).toBeInViewport()
+        expect(await mark.evaluate(node => {
+          const row = node.closest('button')!
+          const box = row.getBoundingClientRect()
+          const range = document.createRange()
+          range.selectNodeContents(node)
+          const lines = [...range.getClientRects()].filter(r => r.width > 0)
+          return parseFloat(getComputedStyle(node).fontSize) > 30 && lines.length > 0 &&
+            row.scrollWidth <= row.clientWidth + 1 && box.left >= 0 && box.right <= window.innerWidth &&
+            lines.every(line => line.left >= box.left && line.right <= box.right)
+        })).toBe(true)
+        const where = `Studio ${marks[index]} · Session 1`
+        await expect(rows.nth(index)).toHaveAccessibleName(new RegExp(where))
+        await expect(terminal(index)).toHaveAccessibleDescription(where)
+        await page.screenshot({ path: screenshotPath(`notice-full-${index}-${surface}-${test.info().project.name}`) })
+      }
+      expect((await currentComputer(page)).reference).toBe(studio.reference)
+      expect(await page.evaluate(() => window.krTestHost!.usedHosts)).toEqual([])
+    })
+
+    test(`keeps unique computer names unchanged in application notices on ${surface}`, async ({ page }) => {
+      const { key } = await noticePair(page, surface, 'Office')
+      await page.getByRole('group', { name: 'Filter the inbox' }).getByRole('button', { name: 'All', exact: true }).tap()
+      for (const name of ['Studio', 'Office']) {
+        const row = page.locator(`button[data-host="${name}"][data-kind="notice"][data-attention="${key}"]`)
+        await expect(row.locator('.m-row-where')).toHaveText(`${name} · Session 1`)
+        await expect(row).toHaveAccessibleName(new RegExp(` ${name} · Session 1\\.$`))
+        await expect(row.locator('.pl-mark')).toHaveCount(0)
+        const terminal = row.locator('..').getByRole('button', { name: 'Open terminal', exact: true })
+        await expect(terminal).toHaveAccessibleDescription('')
+      }
+    })
   }
 })
