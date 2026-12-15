@@ -19,7 +19,7 @@ import type { SessionDescribeResult, SessionListResult } from '@kalareach/protoc
 
 import { readOnCadence, type Cadence } from '../app/cadence'
 import { ask } from '../mobile/model/call'
-import type { HostPort } from '../host/port'
+import { keyOfState, sameKey, type HostPort } from '../host/port'
 
 /** What a row has been told about one session. */
 export type Described = SessionDescribeResult
@@ -112,7 +112,10 @@ interface Reads {
   readonly asked: Set<string>
   /** The sessions waiting to be asked about or waiting for the host, whichever round asked. */
   readonly pending: Set<string>
-  readonly queue: string[]
+  readonly queue: { sessionId: string; refresh: boolean }[]
+  /** Rows still on screen or in the current search when a slot becomes free. */
+  wanted: ReadonlySet<string>
+  hides: number
   running: number
   /** False once another host or the screen's going has replaced these reads. */
   live: boolean
@@ -121,7 +124,17 @@ interface Reads {
 }
 
 function startReads(port: HostPort): Reads {
-  return { port, asked: new Set(), pending: new Set(), queue: [], running: 0, live: true, settled: [] }
+  return {
+    port,
+    asked: new Set(),
+    pending: new Set(),
+    queue: [],
+    wanted: new Set(),
+    hides: 0,
+    running: 0,
+    live: true,
+    settled: []
+  }
 }
 
 /**
@@ -142,38 +155,60 @@ function hidden(): boolean {
 /** Starts reads from the queue until `READS_AT_ONCE` are waiting for the host, none while hidden. */
 function pump(reads: Reads, answered: (sessionId: string, answer: Described) => void): void {
   while (reads.live && !hidden() && reads.running < READS_AT_ONCE) {
-    const sessionId = reads.queue.shift()
-    if (sessionId === undefined) return
+    const next = reads.queue.shift()
+    if (next === undefined) break
+    const { sessionId, refresh } = next
+    if (!reads.wanted.has(sessionId)) {
+      reads.pending.delete(sessionId)
+      reads.asked.delete(sessionId)
+      continue
+    }
+    const hides = reads.hides
+    const from = reads.port.connectionLatest()
     reads.running += 1
-    ask(() => reads.port.sessionDescribe({ session_id: sessionId }))
-      .then((answer) => {
-        if (reads.live) answered(sessionId, answer)
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        reads.running -= 1
-        reads.pending.delete(sessionId)
-        pump(reads, answered)
-        release(reads)
-      })
+    const settle = (answer: Described | undefined): void => {
+      reads.running -= 1
+      reads.pending.delete(sessionId)
+      if (!reads.live || hidden()) return
+      const now = reads.port.connectionLatest()
+      const sameHost = from === null
+        ? now === null
+        : now !== null && from.environment_id === now.environment_id && sameKey(keyOfState(from), keyOfState(now))
+      // The desktop can ask before its first connection report. Read again under the reported
+      // link. A paired computer must first list its own sessions.
+      const firstLocal = from === null && now?.host?.kind === 'local'
+      if (now?.connected !== false) {
+        if (!refresh && (firstLocal || (sameHost && hides !== reads.hides))) {
+          reads.pending.add(sessionId)
+          reads.queue.unshift({ sessionId, refresh: true })
+        } else if (sameHost && hides === reads.hides && answer?.session_id === sessionId) {
+          answered(sessionId, answer)
+        }
+      }
+      pump(reads, answered)
+    }
+    ask(() => reads.port.sessionDescribe({ session_id: sessionId })).then(settle, () => settle(undefined))
   }
+  release(reads)
 }
 
 /**
  * Asks about each of `ids` that has not been asked about in this round. A session whose read from
- * an earlier round has not answered is not asked about twice: that read's answer serves.
+ * an earlier round has not answered keeps its slot until that read settles.
  */
 function want(
   reads: Reads,
   ids: readonly string[],
   answered: (sessionId: string, answer: Described) => void
 ): void {
+  reads.wanted = new Set(ids)
+  if (hidden()) return
   for (const sessionId of ids) {
     if (reads.asked.has(sessionId)) continue
     reads.asked.add(sessionId)
     if (reads.pending.has(sessionId)) continue
     reads.pending.add(sessionId)
-    reads.queue.push(sessionId)
+    reads.queue.push({ sessionId, refresh: false })
   }
   pump(reads, answered)
 }
@@ -187,8 +222,8 @@ function want(
  * new list, and a cooldown after the last read of the one before has answered, while the page is
  * shown (`readOnCadence`), so a row follows what the host has published and says when its line has
  * aged. At most four reads wait for the host at any time, none starts while the page is hidden, a
- * slow answer is shown when it comes, and a session whose read is still on its way is not asked
- * about again; a read that never answers holds back only its own row. A read that fails leaves its
+ * slow answer is shown if the page has stayed visible, and no session has two reads in flight.
+ * A read that never answers holds back only its own row. A read that fails leaves its
  * row as it was, because every row has its directory to show. A read for another host, or
  * answering after the screen has gone, changes nothing.
  */
@@ -234,13 +269,30 @@ export function useDescriptions(
     )
     reading.current = { reads, cadence }
     cadence.now()
-    // Reads that were waiting for the page to be shown start when it is.
-    const shown = (): void => {
+    // On wake the cadence queues the rows now in view. Only reads already sent keep their slots.
+    const visibilityChanged = (): void => {
+      if (hidden()) {
+        reads.hides += 1
+        for (const { sessionId } of reads.queue) reads.pending.delete(sessionId)
+        reads.queue.length = 0
+        release(reads)
+        // A stored title still names the session. Its activity no longer describes the present.
+        setDescribed((held) => {
+          let next: Map<string, Described> | undefined
+          for (const [id, answer] of held) {
+            if (answer.activity_text === null) continue
+            next ??= new Map(held)
+            next.set(id, { ...answer, activity_text: null })
+          }
+          return next ?? held
+        })
+        return
+      }
       pump(reads, answered)
     }
-    document.addEventListener('visibilitychange', shown)
+    document.addEventListener('visibilitychange', visibilityChanged)
     return () => {
-      document.removeEventListener('visibilitychange', shown)
+      document.removeEventListener('visibilitychange', visibilityChanged)
       reads.live = false
       cadence.stop()
       release(reads)

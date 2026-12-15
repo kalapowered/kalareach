@@ -352,6 +352,50 @@ describe("the desktop session list shows each session's description", () => {
       expect([...controls.described].sort()).toEqual([SESSION_MAIN, SESSION_BUILD, SESSION_OFFLINE].sort())
     })
   })
+
+  it('checks the description again when the first connection report is a replacement', async () => {
+    const { port, controls } = describedHost()
+    const initial = controls.hold('connectionState')
+    const words = controls.hold('sessionDescribe')
+    open(port, { view: 'attention' })
+    await waitFor(() => expect(initial.count).toBeGreaterThan(0))
+    await userEvent.click(screen.getByRole('button', { name: 'Sessions' }))
+    await waitFor(() => expect(controls.described).toContain(SESSION_MAIN))
+    const row = screen.getByTestId('session-row-1')
+    expect(port.connectionLatest()).toBeNull()
+
+    controls.describe(SESSION_MAIN, { title: 'Installer', activity_text: 'Checking files' })
+    await act(async () => {
+      controls.replaceConnection()
+      initial.release()
+    })
+    expect(port.connectionLatest()?.replaced).toBe(1)
+    await act(async () => words.answer(controls.described.indexOf(SESSION_MAIN)))
+    expect(within(row).queryByTestId('description-activity')).toBeNull()
+    await act(async () => words.release())
+    expect(controls.described.filter((id) => id === SESSION_MAIN)).toHaveLength(2)
+    expect(row).toHaveTextContent('Installer')
+    expect(within(row).getByTestId('description-activity')).toHaveTextContent('Checking files')
+  })
+
+  it('stops observing the rows and drops queued reads when the list unmounts', async () => {
+    const { port, controls } = describedHost()
+    controls.addSessions(2)
+    const held = controls.hold('sessionDescribe')
+    const unobserve = vi.spyOn(IntersectionObserver.prototype, 'unobserve')
+    const disconnect = vi.spyOn(IntersectionObserver.prototype, 'disconnect')
+    open(port, { view: 'sessions' })
+    await waitFor(() => expect(held.count).toBe(4))
+    const row = screen.getByTestId('session-row-1')
+    cleanup()
+    expect(unobserve).toHaveBeenCalledWith(row)
+    expect(disconnect).toHaveBeenCalled()
+    await act(async () => {
+      held.release()
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(controls.described).toHaveLength(4)
+  })
 })
 
 // KR-REQ-13.10: the desktop's list has an application column, and a closed session shows none.
