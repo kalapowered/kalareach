@@ -97,6 +97,7 @@ export interface PairedFiles {
 
 export function usePairedFiles({
   active,
+  busy,
   sessionId,
   draft,
   nameSession,
@@ -106,6 +107,8 @@ export function usePairedFiles({
 }: {
   /** Whether the host is one this device is paired with and in contact. */
   readonly active: boolean
+  /** A bound removal would discard the whole draft while this screen checks or sends it. */
+  readonly busy: boolean
   /** The phone this runs on: it decides how a picked file is read for the hand-over. */
   readonly surface: Surface
   readonly sessionId: string
@@ -129,9 +132,9 @@ export function usePairedFiles({
   )
 
   // What a reconciliation uses is the newest of these, whichever render it was made in.
-  const latest = useRef({ files, nameSession, changeFiles })
+  const latest = useRef({ files, nameSession, changeFiles, busy })
   useEffect(() => {
-    latest.current = { files, nameSession, changeFiles }
+    latest.current = { files, nameSession, changeFiles, busy }
   })
 
   // The application's account of the uploads, and the draft it keeps for this session: what a
@@ -428,7 +431,7 @@ export function usePairedFiles({
   const remove = useCallback(
     (key: string) => {
       const row = uploads.snapshot().get(key)
-      if (row?.phase.kind === 'bound' && !uploads.ready(sessionId)) return
+      if (row?.phase.kind === 'bound' && (latest.current.busy || !uploads.ready(sessionId))) return
       removed.current.add(key)
       if (row?.phase.kind === 'bound') {
         // The host keeps one draft for the session and no way to take one file off it, so the draft

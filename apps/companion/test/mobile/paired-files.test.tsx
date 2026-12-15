@@ -1161,6 +1161,56 @@ describe('a paired file bound while the phone replaces its window', () => {
     return { ...current, controls, port, opening, ids, draftId: initial.draftId }
   }
 
+  it('does not end an unseen draft from Remove while the post-edit read waits', async () => {
+    const { controls, drafts, port, person } = await replaceWindow('after the read')
+    const field = screen.getByRole('textbox', { name: 'Message this session' })
+    await person.type(field, 'keep my message')
+    await drafts.settled()
+    const read = vi.spyOn(port, 'draftCreate')
+    const before = read.mock.calls.length
+    let finish: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      finish = resolve
+    })
+    read.mockImplementationOnce(async () => {
+      const value = controls.pairedUploads.kept(SESSION)
+      await held
+      return { value, receipt: null, action_id: null, answer_lost: false }
+    })
+    const end = vi.spyOn(port, 'draftEnd')
+    await person.click(screen.getByRole('button', { name: /^Send/ }))
+    await waitFor(() => {
+      expect(read.mock.calls.length).toBeGreaterThan(before)
+    })
+    const remove = screen.getByRole('button', { name: /^Remove shown.pdf/ })
+    expect(remove).toBeDisabled()
+    await person.click(remove)
+    await act(async () => {
+      finish()
+      await held
+    })
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Send/ })).toBeEnabled()
+    })
+    await drafts.settled()
+    expect(end).not.toHaveBeenCalled()
+    expect(controls.promptParams).toEqual([])
+    expect(controls.queuedParams).toEqual([])
+    expect(controls.pairedUploads.kept(SESSION).attachments).toHaveLength(2)
+    expect(screen.getAllByText('Added to this draft')).toHaveLength(2)
+    expect(field).toHaveValue('keep my message')
+    expect(controls.drafts.all()).toMatchObject([{ text: 'keep my message' }])
+    const confirmed = screen.getByRole('button', { name: 'Remove shown.pdf and the other files kept with this draft' })
+    expect(confirmed).toBeEnabled()
+    await person.click(confirmed)
+    await waitFor(() => {
+      expect(screen.queryByTestId('m-upload')).toBeNull()
+    })
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(controls.pairedUploads.ended).toEqual([SESSION])
+    expect(field).toHaveValue('keep my message')
+  })
+
   for (const change of [
     'draft ID', 'revision', 'unknown revision', 'text', 'duplicate',
     'incomplete', 'lost answer', 'both revisions unknown', 'both IDs empty'

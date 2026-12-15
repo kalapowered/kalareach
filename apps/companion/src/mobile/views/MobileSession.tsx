@@ -700,6 +700,7 @@ export function MobileSession({
   // Over a host this phone is paired with the application owns each upload, and the composer shows
   // where it stands and what the person can do about it.
   const pairedFiles = usePairedFiles({
+    busy,
     active: paired && connected === true,
     sessionId,
     draft,
@@ -2175,7 +2176,7 @@ export function MobileSession({
                   key={attachment.localId}
                   row={row}
                   attachment={attachment}
-                  actions={actionsFor(pairedFiles, row, filesShown)}
+                  actions={actionsFor(pairedFiles, row, filesShown && !busy)}
                   target={target}
                   others={boundOthers(pairedFiles.rows, sessionId, attachment.localId)}
                 />
@@ -2209,7 +2210,7 @@ export function MobileSession({
               key={row.key}
               row={row}
               attachment={null}
-              actions={actionsFor(pairedFiles, row, filesShown)}
+              actions={actionsFor(pairedFiles, row, filesShown && !busy)}
               target={target}
               others={0}
             />
@@ -2903,12 +2904,12 @@ function boundOthers(rows: ReadonlyMap<string, UploadRow>, sessionId: string, ke
 }
 
 /** What a person can do to the file a row stands for. */
-function actionsFor(files: PairedFiles, row: UploadRow, filesShown: boolean): UploadActions {
+function actionsFor(files: PairedFiles, row: UploadRow, canEnd: boolean): UploadActions {
   return {
     cancel: () => {
       files.cancel(row.key)
     },
-    remove: row.phase.kind === 'bound' && !filesShown ? undefined : () => files.remove(row.key),
+    remove: row.phase.kind === 'bound' && !canEnd ? undefined : () => files.remove(row.key),
     add: () => {
       files.add(row)
     }

@@ -512,6 +512,7 @@ describe('a card the device kept for an earlier sign-in', () => {
       () =>
         usePairedFiles({
           active: true,
+          busy: false,
           surface: 'ios',
           sessionId: SESSION,
           draft,
@@ -545,6 +546,7 @@ describe('a card the device kept for an earlier sign-in', () => {
       () =>
         usePairedFiles({
           active: true,
+          busy: false,
           surface: 'ios',
           sessionId: SESSION,
           draft,
@@ -812,11 +814,12 @@ describe('a stored card, when the list of uploads cannot be read', () => {
     const changes: ((files: readonly DraftAttachment[]) => readonly DraftAttachment[])[] = []
     const wrapper = ({ children }: { children: ReactNode }) => <AppProvider port={port}>{children}</AppProvider>
     const app: { uploads: ReturnType<typeof useApp>['uploads'] | null } = { uploads: null }
-    const { result } = renderHook(
-      () => {
+    const { result, rerender } = renderHook(
+      ({ busy }: { busy: boolean }) => {
         app.uploads = useApp().uploads
         return usePairedFiles({
           active: true,
+          busy,
           surface: 'ios',
           sessionId: SESSION,
           draft,
@@ -825,7 +828,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
           removed: { current: new Set<string>() }
         })
       },
-      { wrapper }
+      { wrapper, initialProps: { busy: false } }
     )
     const uploads = app.uploads
     if (uploads === null) throw new Error('the store was not read')
@@ -837,8 +840,32 @@ describe('a stored card, when the list of uploads cannot be read', () => {
       act(async () => {
         await uploads.reconcile(SESSION)
       })
-    return { listing, add, attachments, changes, uploads, result, reconcile }
+    return { listing, add, attachments, changes, uploads, result, reconcile, controls, rerender }
   }
+
+  it('checks the current busy state even when a bound Remove callback predates the press', async () => {
+    const { controls, listing, uploads, result, rerender, reconcile } = composerWith('t-bound')
+    controls.pairedUploads.keep(SESSION, handleOf('t-bound'))
+    listing.mockResolvedValue([])
+    await reconcile()
+    const key = 'file-t-bound'
+    const remove = result.current.remove
+    expect(uploads.snapshot().get(key)?.phase.kind).toBe('bound')
+    rerender({ busy: true })
+    await act(async () => {
+      remove(key)
+      await tick()
+    })
+    expect(controls.pairedUploads.ended).toEqual([])
+    expect(uploads.snapshot().get(key)?.phase.kind).toBe('bound')
+    rerender({ busy: false })
+    await act(async () => {
+      result.current.remove(key)
+      await tick()
+    })
+    expect(controls.pairedUploads.ended).toEqual([SESSION])
+    expect(uploads.snapshot().has(key)).toBe(false)
+  })
 
   it('J1: is neither offered nor dropped while the list cannot be read, and is settled by the next list that can be', async () => {
     const { listing, add, attachments, changes, uploads, reconcile } = composerWith('t-stored')
