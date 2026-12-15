@@ -16,6 +16,7 @@ import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
 import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { openRow } from './open-row'
 import { handedLimit } from '../../src/mobile/model/media'
 import type { AccountView } from '../../src/model/account'
@@ -1252,6 +1253,12 @@ describe('a paired file bound while the phone replaces its window', () => {
     expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue('check after opening')
     expect(controls.promptParams).toHaveLength(0)
     expect(controls.pairedUploads.ended).toHaveLength(0)
+    expect(drafts.snapshot().problem).toBeNull()
+    expect(controls.drafts.all()).toMatchObject([{ text: 'check after opening' }])
+    // Reopening restored the text. No keystroke shortened the new Send control's settle period.
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
+    })
     await person.click(screen.getByRole('button', { name: /^Send/ }))
     await waitFor(() => {
       expect(controls.promptParams).toHaveLength(1)
