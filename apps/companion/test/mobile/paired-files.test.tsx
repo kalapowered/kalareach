@@ -974,7 +974,7 @@ describe('the files on the draft go with the prompt that names it', () => {
   })
 
   it('keeps the files bound to the draft when the host did not confirm the prompt, so taking one off still ends the draft the application keeps', async () => {
-    const { controls, person } = await open()
+    const { controls, person, port } = await open()
     await pick(person, 'kept.pdf')
     const key = await started(controls)
     act(() => {
@@ -986,15 +986,24 @@ describe('the files on the draft go with the prompt that names it', () => {
     // The application keeps the draft, with its file, when nobody knows what became of the prompt.
     // The file is still bound to it on the screen, so that taking it off ends that draft and no
     // later prompt carries a file the person no longer sees.
+    const end = vi.spyOn(port, 'draftEnd')
+    const before = controls.pairedUploads.kept(SESSION)
+    expect(before.revision).toBe('2')
     controls.leaveNextSendUnconfirmed()
     await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'read the file')
     await person.click(screen.getByRole('button', { name: /^Send/ }))
     await waitFor(() => {
       expect(controls.promptParams).toHaveLength(1)
     })
+    const held = controls.pairedUploads.kept(SESSION)
+    expect(held).toMatchObject({ draftId: before.draftId, revision: '3', attachments: before.attachments })
     await person.click(await screen.findByRole('button', { name: /^Remove kept.pdf/ }))
     await waitFor(() => {
       expect(controls.pairedUploads.ended).toEqual([SESSION])
+    })
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(end.mock.calls[0]?.[2]).toEqual({
+      draftId: held.draftId, revision: '3', transferIds: [controls.pairedUploads.binds[0]?.transfer_id]
     })
   })
 
@@ -1168,6 +1177,9 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
     await person.click(await reach(person, 'Queue'))
 
     expect(await screen.findByText('Outcome unknown')).toBeInTheDocument()
+    expect(controls.pairedUploads.kept(SESSION)).toMatchObject({
+      draftId: controls.queuedParams[0]?.draft_id, revision: '3', made: true
+    })
     // The application still holds the draft with its text, and the file is still bound to it.
     expect(screen.getAllByTestId('m-upload')).toHaveLength(1)
     expect(controls.pairedUploads.ended).toEqual([])

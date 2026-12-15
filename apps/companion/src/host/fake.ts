@@ -2289,6 +2289,23 @@ export function fakeHost(
     receivedActions.set(action, 'received')
     return { ...answer, receipt: receipt(action, 'received', 'agent.prompt'), action_id: action, value: null }
   }
+  const answerPrompt = (params: AgentPromptParams, queued: boolean) => {
+    const answer = records.prompt(params, queued)
+    if (nextSendUnconfirmed) {
+      nextSendUnconfirmed = false
+      return answeredWhenReleased({ ...answer, receipt: null, value: null })
+    }
+    const draftId = pairedDevice ? params.draft_id : null
+    const session = params.target.subject.session_id
+    return answeredWhenReleased(answeredOrReceived(answer)).then((result) => {
+      // Like native code, release only the named draft once the application sees it applied.
+      const applied = result.value !== null || result.receipt?.state === 'applied'
+      if (applied && !result.answer_lost && draftId !== null && pairedUploads.kept(session).draftId === draftId) {
+        pairedUploads.sent(session)
+      }
+      return result
+    })
+  }
   /**
    * Answers a read with what the host holds now: at once, or when the test answers it while it
    * holds this kind of read. A refusal is kept as the answer too, and arrives as a rejection then,
@@ -2977,28 +2994,14 @@ export function fakeHost(
       checkOpening('composerSubmit', params.target.subject.session_id, opening)
       submissions += 1
       promptParams.push(params)
-      const answer = records.prompt(params, false)
-      // A prompt that names the draft a paired device keeps is the session's now.
-      if (pairedDevice && params.draft_id !== null) pairedUploads.sent(params.target.subject.session_id)
-      if (nextSendUnconfirmed) {
-        nextSendUnconfirmed = false
-        return answeredWhenReleased({ ...answer, receipt: null, value: null })
-      }
-      return answeredWhenReleased(answeredOrReceived(answer))
+      return answerPrompt(params, false)
     },
     composerQueue: (params, opening) => {
       requireConnection()
       checkOpening('composerQueue', params.target.subject.session_id, opening)
       submissions += 1
       queuedParams.push(params)
-      const answer = records.prompt(params, true)
-      // A queued prompt that names the draft a paired device keeps takes it as a sent one does.
-      if (pairedDevice && params.draft_id !== null) pairedUploads.sent(params.target.subject.session_id)
-      if (nextSendUnconfirmed) {
-        nextSendUnconfirmed = false
-        return answeredWhenReleased({ ...answer, receipt: null, value: null })
-      }
-      return answeredWhenReleased(answeredOrReceived(answer))
+      return answerPrompt(params, true)
     },
     composerSteer: (params, opening) => {
       requireConnection()
