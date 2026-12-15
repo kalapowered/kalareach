@@ -1298,6 +1298,11 @@
   min-block-size: var(--target);
 }
 
+/* Keep the ring clear of the scrolling keys' fade and the bottom of the screen. */
+.ms-key-more:focus-visible {
+  outline-offset: -2px;
+}
+
 .ms-keys::-webkit-scrollbar {
   display: none;
 }

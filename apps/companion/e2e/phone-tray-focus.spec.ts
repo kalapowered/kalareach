@@ -1,6 +1,6 @@
 import { platform } from 'node:os'
 
-import { expect, test, type Page } from './page-errors'
+import { expect, test, type Locator, type Page } from './page-errors'
 import { screenshotPath } from './evidence'
 import { TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -46,6 +46,34 @@ function host(page: Page) {
   })
 }
 
+// A button can fit while the fade over the scrolling keys covers one side of its ring.
+// Sample the middle of each painted edge, clear of rounded corners.
+async function checkFocusRing(button: Locator, name: string) {
+  const png = (await button.page().screenshot({ path: screenshotPath(name) })) as Uint8Array
+  const painted = await button.evaluate(async (node, bytes) => {
+    const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Cannot read the focus ring')
+    context.drawImage(image, 0, 0)
+    image.close()
+    const { left, right, top, bottom } = node.getBoundingClientRect()
+    const style = getComputedStyle(node)
+    const mid = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth) / 2
+    const colour = (style.outlineColor.match(/\d+/g) ?? []).slice(0, 3).map(Number)
+    const ink = (x: number, y: number) => {
+      const pixel = context.getImageData(Math.floor(x * canvas.width / innerWidth), Math.floor(y * canvas.height / innerHeight), 1, 1).data
+      return pixel[3] === 255 && colour.length === 3 && colour.every((c, i) => Math.abs(c - pixel[i]) <= 3)
+    }
+    const x = (left + right) / 2
+    const y = (top + bottom) / 2
+    return { left: ink(left - mid, y), right: ink(right + mid, y), top: ink(x, top - mid), bottom: ink(x, bottom + mid) }
+  }, Array.from(png))
+  expect(painted, 'all four sides of the More focus ring are visible').toEqual({ left: true, right: true, top: true, bottom: true })
+}
+
 for (const text of TEXTS) {
   test(`returns keyboard focus to More when Stop leaves the tray at ${text.name}`, async ({ page, browserName }) => {
     await withSystemTextScale(page, text.scale)
@@ -59,7 +87,7 @@ for (const text of TEXTS) {
     await expect(more).toBeInViewport()
     expect(await scrollPosition(page)).toEqual(before)
     const size = text.scale === 1 ? 'default' : 'large'
-    await page.screenshot({ path: screenshotPath(`tray-focus-${browserName}-${size}`) })
+    await checkFocusRing(more, `tray-focus-${browserName}-${size}`)
     await page.keyboard.press('Escape')
     await expect(more).toHaveAttribute('aria-expanded', 'false')
     await expect(more).toBeFocused()
