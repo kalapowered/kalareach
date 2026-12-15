@@ -377,3 +377,176 @@ for (const surface of ['ios', 'android'] as const) {
     await closed(page, opener)
   })
 }
+
+test.describe('New session and Close', () => {
+  test.use({ reducedMotion: 'reduce', serviceWorkers: 'block', viewport: { width: 390, height: 844 } })
+
+  test('identifies each Studio when its session number and ID match the other computer', async ({
+    page, context, baseURL, browserName
+  }) => {
+    test.setTimeout(60_000)
+    const surface = browserName === 'webkit' ? 'ios' : 'android'
+    const origin = new URL(baseURL ?? '').origin
+    expect(origin).toMatch(/^http:\/\/localhost:\d+$/)
+    const outside: string[] = []
+    await context.route('**/*', route => {
+      const request = route.request()
+      if (request.method() === 'GET' && new URL(request.url()).origin === origin) return route.continue()
+      outside.push(request.method())
+      return route.abort()
+    })
+    page.on('popup', () => outside.push('popup'))
+    page.on('websocket', () => outside.push('socket'))
+
+    // Both computers list the same session. Only the host reference and opening distinguish the visits.
+    const id = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+    const { studio, build } = await sessions(page, surface, 'Studio', 'Studio')
+    const opener = page.getByTestId('new-session-control')
+    const row = page.locator('.pl-row[data-session="' + id + '"]')
+    const chat = page.getByRole('tab', { name: 'Chat', exact: true })
+    const terminal = page.getByRole('tab', { name: 'Terminal', exact: true })
+    const actions = page.getByTestId('session-actions')
+    const picture = (stage: string) => page.screenshot({
+      path: screenshotPath(['studio-visit', browserName, surface, stage].join('-'))
+    })
+    const visits: string[][] = []
+    const seen: { warning: string; description: string }[] = []
+    const state = () => page.evaluate(id => {
+      const h = window.krTestHost
+      if (!h || '__TAURI_INTERNALS__' in window) throw new Error('Expected the scripted host')
+      const calls = h.standings.carried.filter(c => c.command === 'openTerminalView')
+      return {
+        token: h.standings.tokenOf(id) ?? null,
+        opens: h.standings.opens.map(r => [r.sessionId, r.opening]),
+        leaves: h.standings.leaves.map(r => [r.sessionId, r.opening]),
+        terminal: calls.map(c => [c.sessionId, c.opening]),
+        screens: h.terminalViews.filter(v => !v.closed && !v.ended).map(v => v.sessionId),
+        choices: h.usedHosts,
+        creates: h.sessionCreates.length,
+        closes: h.standings.carried.filter(c => c.command === 'sessionClose').length,
+        launches: h.launches.length, shortcuts: h.shortcutPresses.length,
+        sends: h.submissions, prompts: h.promptParams.length, queued: h.queuedParams.length,
+        interrupts: h.interrupts, inputs: h.terminalViews.flatMap(v => v.inputs), forgotten: h.forgottenHosts,
+        left: h.appLeft.count
+      }
+    }, id)
+    const checkList = async (mark: string) => {
+      await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible()
+      await expect(page.getByTestId('computer-heading').locator('.pl-mark')).toHaveText(mark)
+      await expect(row.getByTestId('session-number')).toHaveText('Session 1')
+      await expect(row.getByTestId('session-second-line')).toContainText('/Users/rs/work/kalareach')
+    }
+
+    const chooser = async (mark: string, change = false) => {
+      await checkList(mark)
+      await opener.tap()
+      const sheet = await sheetAtRest(page)
+      const name = 'On Studio ' + mark
+      const label = sheet.getByTestId('new-session-computer')
+      await expect(label).toHaveText(name)
+      await expect(label.locator('.pl-mark')).toBeInViewport({ ratio: 1 })
+      const start = await checkStart(sheet, surface)
+      await expect(start).toHaveAccessibleDescription(name)
+      const folder = sheet.getByRole('radio', { name: 'kalareach', exact: true })
+      await expect(folder).toHaveAccessibleDescription('/Users/rs/work/kalareach')
+      await folder.tap()
+      await expect(folder).toBeChecked()
+      if (change) return changeComputer(page, '41b2')
+      await picture('chooser-' + mark)
+      await sheet.getByRole('button', { name: 'Close new session' }).tap()
+      await closed(page, opener)
+    }
+
+    const visit = async (mark: string, reference: string, hold: boolean) => {
+      expect((await currentComputer(page)).reference).toBe(reference)
+      const gate = hold ? await page.evaluateHandle(() => window.krTestHost!.hold('sessionRead')) : null
+      try {
+        await row.tap()
+        await expect(chat).toHaveAttribute('aria-selected', 'true')
+        await expect(page.getByTestId('mobile-conversation')).toBeVisible()
+        await expect.poll(async () => (await state()).token).not.toBeNull()
+        const fromChat = await state()
+        if (!fromChat.token) throw new Error('Missing opening from Chat')
+        expect(visits.map(v => v[1])).not.toContain(fromChat.token)
+        visits.push([id, fromChat.token])
+        expect(fromChat.opens).toEqual(visits)
+        if (gate) await expect.poll(() => gate.evaluate(h => h.count)).toBeGreaterThan(0)
+        await terminal.tap()
+        await expect(terminal).toHaveAttribute('aria-selected', 'true')
+        await expect(page.getByTestId('mobile-terminal')).toBeVisible()
+        await expect.poll(async () => (await state()).screens).toEqual([id])
+        const fromTerminal = await state()
+        expect(fromTerminal.token).toBe(fromChat.token)
+        expect(fromTerminal.terminal).toEqual(visits)
+        expect(fromTerminal.leaves).toEqual(visits.slice(0, -1))
+
+        await actions.tap()
+        const list = page.getByRole('dialog', { name: 'Session actions' })
+        await expect(list).toHaveAttribute('data-presentation', 'here')
+        await list.getByTestId('close-session-action').tap()
+        const question = page.getByRole('dialog', { name: 'Close this session?' })
+        const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
+        const confirm = question.getByRole('button', { name: 'Close session', exact: true })
+        const words = question.getByTestId('close-session-words')
+        const read = async (stage: string, agent: string) => {
+          await expect(words).toContainText('Its terminal on Studio')
+          await expect(words).toContainText(agent)
+          await expect(cancel).toBeFocused()
+          await expect(cancel).toBeInViewport({ ratio: 1 })
+          const description = await confirm.evaluate(button =>
+            document.getElementById(button.getAttribute('aria-describedby') ?? '')?.textContent ?? '')
+          await expect(confirm).toHaveAccessibleDescription(description)
+          seen.push({ warning: await words.innerText(), description })
+          await picture(stage + '-' + mark)
+        }
+        try {
+          // Wait for the second Studio to confirm its own program.
+          if (gate) {
+            await read('pending', 'A program that runs in it stops.')
+            await gate.evaluate(h => h.release())
+          }
+          await read('confirmed', 'Claude Code stops, and its work ends.')
+        } finally {
+          await cancel.tap()
+        }
+        await expect(page.getByTestId('sheet')).toHaveCount(0)
+        await expect(actions).toBeFocused()
+        await expect(terminal).toHaveAttribute('aria-selected', 'true')
+        expect(await state()).toEqual(fromTerminal)
+        expect((await currentComputer(page)).reference).toBe(reference)
+        await page.getByRole('button', { name: /^Back to sessions/ }).tap()
+        await checkList(mark)
+        await expect.poll(async () => (await state()).leaves).toEqual(visits)
+        await expect.poll(async () => (await state()).screens).toEqual([])
+      } finally {
+        if (gate) {
+          await gate.evaluate(h => h.release())
+          await gate.dispose()
+        }
+      }
+    }
+
+    expect((await state()).opens).toEqual([])
+    const first = await currentComputer(page)
+    await chooser('3fa9')
+    await visit('3fa9', studio.reference, false)
+    await chooser('3fa9', true)
+    await chooser('41b2')
+    const second = await currentComputer(page)
+    expect(second.revision).toBeGreaterThan(first.revision)
+    expect(second.environment).toBe(first.environment)
+    await visit('41b2', build.reference, true)
+    expect(outside).toEqual([])
+    expect(await state()).toEqual({
+      token: null, opens: visits, leaves: visits, terminal: visits, screens: [], choices: [build.reference],
+      creates: 0, closes: 0, launches: 0, shortcuts: 0, sends: 0, prompts: 0, queued: 0,
+      interrupts: 0, inputs: [], forgotten: [], left: 0
+    })
+    await test.info().attach('studio-visits', { body: JSON.stringify(seen), contentType: 'application/json' })
+    expect(seen, 'New session and Close must identify the same computer').toEqual([
+      { warning: 'Its terminal on Studio 3fa9 ends. Claude Code stops, and its work ends.', description: 'Studio 3fa9' },
+      { warning: 'Its terminal on Studio 41b2 ends. A program that runs in it stops.', description: 'Studio 41b2' },
+      { warning: 'Its terminal on Studio 41b2 ends. Claude Code stops, and its work ends.', description: 'Studio 41b2' }
+    ])
+  })
+})
