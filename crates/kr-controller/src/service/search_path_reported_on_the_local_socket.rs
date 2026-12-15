@@ -488,3 +488,96 @@ async fn with_a_record_and_nothing_installed_each_package_is_not_found_and_the_a
         "the encoded answer names a path of the fixture: {encoded}"
     );
 }
+
+// Both bundles support these hosts. Only Codex can use setup. Claude Code needs a native bridge.
+#[cfg(all(
+    debug_assertions,
+    any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_next_list_offers_setup_when_a_reported_directory_appears_after_seeding() {
+    use crate::catalogue::agent_programs::Walk;
+    use kr_protocol::agent_programs::{AgentAdmission, SetupPrior};
+    use kr_protocol::hostinfo::CommandIntegrationState;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tokio::time::timeout(super::a_floor_owed_its_record::WAIT, async {
+        let door = Door::new().await;
+        let root = door.temp.root();
+        let catalogue = door.controller.catalogue();
+        catalogue
+            .program_walk
+            .set(Walk::within(root))
+            .expect("one walk");
+        let bundle = kr_plugin_catalogue::SeedBundle::embedded().expect("bundled packages");
+        let seeded = catalogue.seed(&bundle).await;
+        assert!(seeded.failure.is_none(), "{}", seeded.report());
+
+        let place = |path: &Path| {
+            std::fs::write(path, b"#!/bin/sh\n: > \"$0.ran\"\n").expect("stand-in");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        };
+        let bin = root.join("bin");
+        let later = root.join("new-bin");
+        std::fs::create_dir(&bin).expect("first directory");
+        place(&bin.join("claude"));
+        let report = kept(&door.send(&[bin.clone(), later.clone()]).await);
+        assert_eq!((report.kept, report.dropped), (U64::new(2), U64::new(0)));
+
+        let manager = ActorId::new("device:test").expect("a principal");
+        let read = async |id, expected| {
+            let mut request = list_request();
+            request.request_id = RequestId::new(id);
+            let frame = door.controller.read_method(&manager, &request, true).await;
+            let answer = listed(&frame);
+            assert!(answer.search_path.0.is_some());
+            for (id, program) in [
+                ("kalareach/claude-code", ProgramLookup::Found),
+                ("kalareach/codex", expected),
+            ] {
+                let row = answer
+                    .packages
+                    .iter()
+                    .find(|row| row.plugin_id.as_str() == id)
+                    .unwrap_or_else(|| panic!("missing {id}"));
+                assert_eq!(row.program, program, "{row:?}");
+                assert!(
+                    row.installed && row.enabled && !row.integration_grant_held,
+                    "{row:?}"
+                );
+                assert_eq!(row.admission.0, Some(AgentAdmission::Admitted), "{id}");
+                assert_eq!(row.integration, CommandIntegrationState::NotGranted, "{id}");
+            }
+            assert!(!bin.join("claude.ran").exists() && !later.join("codex.ran").exists());
+            answer.setup
+        };
+
+        assert!(read(1, ProgramLookup::NotFound).await.is_empty());
+        // The client returns after the install. No new path report or catalogue change.
+        std::fs::create_dir(&later).expect("new directory");
+        let codex = later.join("codex");
+        place(&codex);
+        let offers = read(2, ProgramLookup::Found).await;
+        let [offer] = offers.as_slice() else {
+            panic!("expected one setup offer: {offers:?}")
+        };
+        assert_eq!(offer.plugin_id.as_str(), "kalareach/codex");
+        assert_eq!(offer.prior, SetupPrior::UntouchedSeed);
+        assert!(
+            offer
+                .grant
+                .iter()
+                .any(|name| name == "command_integration.launch")
+        );
+        std::fs::remove_file(codex).expect("remove the stand-in");
+        assert!(read(3, ProgramLookup::NotFound).await.is_empty());
+    })
+    .await
+    .expect("bounded discovery");
+}
