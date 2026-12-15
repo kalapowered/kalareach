@@ -295,6 +295,7 @@
 }
 
 .ms-field {
+  container: draft-field / inline-size;
   position: relative;
   display: grid;
   flex: 1 1 var(--composer-field-floor);
@@ -388,6 +389,42 @@
   display: inline-block;
   font-variant-numeric: tabular-nums;
   text-align: end;
+}
+
+.ms-field-more-label svg {
+  display: none;
+}
+
+/* A three-digit label takes about 4.125rem. Below twice that width, stack
+   the chevron and count. The flex row sets the field width independently
+   of the count, so changing the label cannot switch its own layout. */
+@container draft-field (inline-size < 8.25rem) {
+  .ms-field-more {
+    padding-inline: var(--gap-1);
+  }
+
+  .ms-field-more-label {
+    display: inline-flex;
+    flex-direction: column-reverse;
+    align-items: center;
+    line-height: 1.2;
+  }
+
+  .ms-field-more-unit {
+    display: none;
+  }
+
+  .ms-field-more-label svg {
+    display: block;
+  }
+}
+
+/* Near the 4.5rem field minimum, leave room for a wide letter beside the
+   platform's minimum touch target. Keep the same inset with and without the mark. */
+@container draft-field (inline-size < 5rem) {
+  .ms-composer-line .ms-field > textarea {
+    padding-inline-start: var(--gap-1);
+  }
 }
 
 /*

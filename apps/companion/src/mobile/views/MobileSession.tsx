@@ -2704,7 +2704,17 @@ export function MobileSession({
                           <span className="ms-field-more-count" style={{ inlineSize: `${String(String(fit.lines).length)}ch` }}>
                             {fit.lines}
                           </span>
-                          {' lines'}
+                          <span className="ms-field-more-unit">{' lines'}</span>
+                          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+                            <path
+                              d="m6 15 6-6 6 6"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.8"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
                         </span>
                       </button>
                       <span className="visually-hidden" id={markHint}>
