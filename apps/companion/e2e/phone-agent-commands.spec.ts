@@ -556,6 +556,170 @@ for (const phone of PHONES) {
 test.describe('reading the active command list', () => {
   test.use({ hasTouch: true, reducedMotion: 'reduce' })
 
+  for (const change of ['reordered', 'withdrawn'] as const) {
+    for (const [route, size] of [['Chat', SIZES[0]], ['Chat', SIZES[2]], ['Back', SIZES[2]]] as const) {
+      test(`new reply after a command is ${change} in Terminal, ${route}, ${size.label}`, async ({ page, browserName }) => {
+        const phone = browserName === 'webkit' ? PHONES[0] : PHONES[1]
+        await openSession(page, { phone, size, height: 844, answer: 'listed', share: false })
+        const scene = `reply-${browserName}-${change}-${route}-${size.id}`
+        const list = page.getByTestId('palette-commands')
+        const entries = list.locator('button[data-command]')
+        const selected = list.locator('button[data-command="report4"]')
+        const commands = Array.from({ length: 18 }, (_, index) => ({
+          name: `report${String(index + 1)}`, summary: 'Show the results of the previous run and the time each check took.'
+        }))
+        const revision = await page.evaluate(({ session, commands }) => {
+          const { records } = window.krTestHost!
+          const { binding } = records.agentOf(session)
+          records.setTerminalCommands(session, { raw: { binding, state: 'listed', commands } })
+          return binding.binding_revision
+        }, { session: SESSION, commands })
+        await expect(entries).toHaveCount(commands.length, { timeout: READ_MS })
+        await expect(list).toHaveAccessibleName(HEADING)
+        await expect(selected).toHaveAccessibleDescription(SHOWS_TERMINAL)
+        await page.evaluate(async () => { await document.fonts.ready })
+        expect(await standsStill(list)).toBe(true)
+        await selected.evaluate((node) => {
+          const pane = node.closest<HTMLElement>('.m-pane')!
+          pane.scrollTop += node.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientTop - 2
+        })
+        const position = async () => {
+          expect(await standsStill(list)).toBe(true)
+          return list.evaluate((commands) => {
+            const pane = commands.closest<HTMLElement>('.m-pane')!
+            const top = pane.getBoundingClientRect().top + pane.clientTop
+            const first = Array.from(pane.querySelectorAll('[data-row][data-id], button[data-command]')).find((node) => {
+              const rect = node.getBoundingClientRect()
+              return rect.bottom > top && rect.top < top + pane.clientHeight
+            })
+            return {
+              first: first?.getAttribute('data-command') ?? first?.getAttribute('data-id') ?? null,
+              offset: first ? first.getBoundingClientRect().top - top : null,
+              scroll: pane.scrollTop, fromEnd: pane.scrollHeight - pane.clientHeight - pane.scrollTop,
+              height: pane.clientHeight, commands: commands.getBoundingClientRect().height
+            }
+          })
+        }
+        const held = await position()
+        expect(held.first).toBe('report4')
+        expect(Math.abs((held.offset ?? Infinity) - 2)).toBeLessThanOrEqual(1)
+        expect(held.fromEnd).toBeGreaterThan(8)
+        const notice = page.locator('[data-announcements] p').filter({ hasText: /^New message from the agent\.$/ })
+        await expect(notice).toHaveCount(0)
+        const tapVisible = async (control: Locator) => {
+          const point = await stood(control)
+          expect(point.met).toBe(NOTHING_ELSE)
+          await page.touchscreen.tap(point.x, point.y)
+        }
+        await tapVisible(selected)
+        await expectTerminalShownAndNothingWritten(page)
+        await expect(list).toHaveCount(0)
+
+        // Keep the binding. The announcement proves the reply arrived while Terminal was visible.
+        const [picked] = commands.splice(3, 1)
+        if (change === 'reordered') commands.splice(8, 0, picked)
+        await page.evaluate(({ session, commands, revision }) => {
+          const { records } = window.krTestHost!
+          const { binding } = records.agentOf(session)
+          if (binding.binding_revision !== revision) throw new Error('Unexpected binding change')
+          records.setTerminalCommands(session, { raw: { binding, state: 'listed', commands } })
+          records.appendEntry(session, 'message', 'Latest.')
+        }, { session: SESSION, commands, revision })
+        await expect(notice).toHaveCount(1, { timeout: READ_MS })
+        await expect(page.getByRole('tab', { name: 'Terminal' })).toHaveAttribute('aria-selected', 'true')
+        const chat = page.getByRole('tab', { name: 'Chat' })
+        if (route === 'Chat') {
+          await chat.tap()
+        } else {
+          // Back leaves the session. Reopening has a new keeper and no old selection to replay.
+          if (phone.surface === 'android') await page.evaluate(() => window.krTestHost!.pressBack())
+          else await page.getByRole('button', { name: /^Back to sessions/ }).tap()
+          await expect(page.getByRole('heading', { name: 'Sessions', level: 1 })).toBeVisible()
+          await page.locator(`.pl-row[data-session="${SESSION}"]`).tap()
+        }
+        await expect(chat).toHaveAttribute('aria-selected', 'true')
+        await expect(list).toHaveAccessibleName(HEADING, { timeout: READ_MS })
+        const latest = page.locator('[data-row="message"]').last().locator('.m-text')
+        await expect(latest).toHaveText('Latest.')
+        expect(await entries.evaluateAll((rows) => rows.map((row) => row.getAttribute('data-command'))))
+          .toEqual(commands.map(({ name }) => name))
+        const returned = await position()
+        const initial = await stood(latest)
+        console.log('CHAT-RETURN', scene, JSON.stringify({ held, returned, initial }))
+        expect(returned.commands).toBeGreaterThan(returned.height)
+        if (change === 'withdrawn') {
+          await expect(page.locator('[data-command="report4"]')).toHaveCount(0)
+        } else if (route === 'Chat') {
+          expect(returned.first).toBe(held.first)
+          expect(Math.abs((returned.offset ?? Infinity) - held.offset!)).toBeLessThanOrEqual(1)
+          await expect(selected.locator('code')).toBeInViewport()
+        }
+        const idle = async () => {
+          await expect(page.locator('[data-command]:focus, [data-command][data-pressed]')).toHaveCount(0)
+          expect(await page.evaluate(() => {
+            const host = window.krTestHost!
+            return {
+              opens: host.standings.opens.map((request) => request.sessionId),
+              views: host.terminalViews.map(({ sessionId, closed, inputs }) => ({ sessionId, closed, inputs })),
+              launches: host.launches.length, submissions: host.submissions
+            }
+          })).toEqual({
+            opens: route === 'Chat' ? [SESSION] : [SESSION, SESSION],
+            views: [{ sessionId: SESSION, closed: true, inputs: [] }], launches: 0, submissions: 0
+          })
+        }
+        await idle()
+        await page.screenshot({ path: screenshotPath(`${scene}-return`) })
+        const fresh = page.getByRole('button', { name: 'New messages' })
+        const offered = await fresh.count()
+        if (offered) {
+          await tapVisible(fresh)
+          await expect(fresh).toHaveCount(0)
+        }
+        const landing = await position()
+        const seen = await stood(latest)
+        const visible = seen.met === NOTHING_ELSE && Math.max(...Object.values(seen.past)) <= 1
+        console.log('CHAT-REPLY', scene, JSON.stringify({ offered, landing, seen, visible }))
+        await page.screenshot({ path: screenshotPath(`${scene}-landing`) })
+        await idle()
+
+        // Measure the landing first. Then try a real scroll over the pane without focusing the reply.
+        if (!visible) {
+          const pane = page.locator('.m-pane')
+          for (let step = 0; step < 6; step++) {
+            const wheel = await latest.evaluate((row) => {
+              const pane = row.closest<HTMLElement>('.m-pane')!
+              const box = pane.getBoundingClientRect()
+              const target = row.getBoundingClientRect()
+              const y = box.top + pane.clientTop + pane.clientHeight / 2
+              return {
+                x: box.left + box.width / 2, y, start: pane.scrollTop,
+                delta: Math.round(target.top + target.height / 2 - y)
+              }
+            })
+            if (Math.abs(wheel.delta) <= 1) break
+            await page.mouse.move(wheel.x, wheel.y)
+            await page.mouse.wheel(0, wheel.delta)
+            await expect.poll(() => pane.evaluate((box) => box.scrollTop), { timeout: 2000 }).not.toBe(wheel.start)
+            expect(await standsStill(latest)).toBe(true)
+            const now = await stood(latest)
+            if (now.met === NOTHING_ELSE && Math.max(...Object.values(now.past)) <= 1) break
+          }
+          await expect(latest).toBeInViewport({ ratio: 0.99 })
+          expect((await stood(latest)).met, 'the reply can be reached by scrolling').toBe(NOTHING_ELSE)
+          await page.screenshot({ path: screenshotPath(`${scene}-manual`) })
+          await idle()
+        }
+        console.log('CHAT-REACHABLE', scene, visible ? 'direct' : 'wheel')
+        if (offered) {
+          expect(visible, 'New messages must reveal the reply above the command list').toBe(true)
+        } else if (route === 'Chat') {
+          expect(visible, 'the reply is hidden and New messages is absent').toBe(true)
+        }
+      })
+    }
+  }
+
   test('keeps the previous message on the first Chat visit without following another agent’s /help', async ({ page, browserName }) => {
     const surface = browserName === 'webkit' ? 'ios' : 'android'
     await withSystemTextScale(page, LARGEST)
@@ -774,6 +938,68 @@ test.describe('reading the active command list', () => {
     await expectStands(last, 'last command after return', TARGET[phone.surface])
     expect(await overrunning(page, '[data-testid="palette"]')).toEqual([])
     await page.screenshot({ path: screenshotPath(`commands-end-${browserName}`) })
+  })
+
+  test('New messages reaches a reply beyond the window and keeps it above a replacement list', async ({ page, browserName }) => {
+    const phone = browserName === 'webkit' ? PHONES[0] : PHONES[1]
+    await openSession(page, { phone, size: SIZES[0], height: 844, answer: 'listed', share: false })
+    const pane = page.locator('.m-pane')
+    const list = page.getByTestId('palette-commands')
+    const commands = Array.from({ length: 18 }, (_, i) => ({
+      name: 'report' + String(i + 1), summary: 'Show the results of the last check.'
+    }))
+    await page.evaluate(({ session, commands }) => {
+      const { records } = window.krTestHost!
+      const { binding } = records.agentOf(session)
+      records.setTerminalCommands(session, { raw: { binding, state: 'listed', commands } })
+    }, { session: SESSION, commands })
+    const buttons = list.getByRole('button')
+    await expect(buttons).toHaveCount(commands.length, { timeout: READ_MS })
+    await pane.evaluate((box) => { box.scrollTop = 0 })
+    expect(await standsStill(list)).toBe(true)
+    await page.evaluate((session) => {
+      const { records } = window.krTestHost!
+      for (let i = 0; i < 420; i++) records.appendEntry(session, 'message', 'Update ' + String(i))
+      records.appendEntry(session, 'message', 'Final reply.')
+      records.appendEntry(session, 'turn.ended', '')
+    }, SESSION)
+    await expect(pane.locator('[data-row]')).toHaveCount(400, { timeout: READ_MS })
+    const reply = pane.locator('[data-row="message"]', { hasText: 'Final reply.' })
+    await expect(reply).toHaveCount(0)
+    const fresh = page.getByRole('button', { name: 'New messages' })
+    await fresh.focus()
+    await page.keyboard.press('Enter')
+    await expect(fresh).toHaveCount(0)
+    await expect(pane).toBeFocused()
+    await expect(reply).toBeInViewport({ ratio: 0.99 })
+    await expect(buttons).toHaveCount(commands.length)
+    const offset = () => reply.evaluate((row) => {
+      const box = row.closest<HTMLElement>('.m-pane')!
+      return row.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientTop
+    })
+    const before = await offset()
+    await page.evaluate(({ session, commands }) => {
+      const { records } = window.krTestHost!
+      records.restartAgent(session)
+      records.bindPlugin(session, 'kalareach/codex')
+      const { binding } = records.agentOf(session)
+      records.setTerminalCommands(session, { raw: { binding, state: 'listed', commands: commands.reverse() } })
+    }, { session: SESSION, commands })
+    await expect(list).toHaveAccessibleName('Codex CLI commands', { timeout: READ_MS })
+    expect(await standsStill(list)).toBe(true)
+    expect(Math.abs((await offset()) - before)).toBeLessThanOrEqual(1)
+    await expect(reply).toBeInViewport({ ratio: 0.99 })
+    await expect(pane).toBeFocused()
+    const last = buttons.last()
+    await expect(last).toHaveAttribute('data-command', 'report1')
+    await expect(last).not.toBeInViewport()
+    await bring(last, 'end')
+    expect(await standsStill(last)).toBe(true)
+    expect((await stood(last)).met).toBe(NOTHING_ELSE)
+    expect(await page.evaluate(() => {
+      const host = window.krTestHost!
+      return [host.terminalViews.length, host.submissions, host.launches.length]
+    })).toEqual([0, 0, 0])
   })
 })
 

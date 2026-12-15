@@ -76,7 +76,7 @@ export function useReaderPlace({
 }): {
   /** How many messages arrived while the reader was away from the end. */
   readonly fresh: number
-  /** Takes the reader to the end and has the stream follow it again. */
+  /** Shows the newest reply, following the end when it leaves that reply in view. */
   readonly toEnd: () => void
   /** Holds the reader's place before a change that the reader asked for, as a row's opening is. */
   readonly hold: () => void
@@ -130,8 +130,26 @@ export function useReaderPlace({
   }
 
   const toEnd = () => {
+    const element = root.current
+    const pane = paneOf(element)
+    if (element && pane && element.querySelector('.m-palette-commands')) {
+      // Commands follow the messages. If scrolling to the bottom would hide the
+      // reply, hold that message by its own ID and leave the commands below it.
+      const index = ids.findLastIndex((id) => messages.has(id))
+      const id = ids[index]
+      if (id !== undefined) {
+        const row = placed(element, null).find((item) => item.id === id)
+        const endTop = topOf(pane) + pane.scrollHeight - pane.clientHeight - pane.scrollTop
+        if (row === undefined || row.top < endTop - 1) {
+          setAnchor({ id, offset: 0 })
+          setKnown(ids.length)
+          // A burst of replies can put the newest one past the pinned window.
+          if (row === undefined) setView((current) => pin(ids.slice(0, index + 1), unpin(current)))
+          return
+        }
+      }
+    }
     setView((current) => unpin(current))
-    const pane = paneOf(root.current)
     if (pane !== null) pane.scrollTop = pane.scrollHeight
     written.current = null
   }
