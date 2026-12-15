@@ -1194,6 +1194,74 @@ for (const action of ['cancel', 'manual', 'reopen', 'resume'] as const) {
   })
 }
 
+test.describe('a setup offer found on return', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce', viewport: { width: 412, height: 915 } })
+
+  for (const dismiss of ['Cancel', 'backdrop'] as const) {
+    test(`one tap opens the review until a separate tap on ${dismiss}`, async ({ page, browserName }) => {
+      const surface = browserName === 'webkit' ? 'ios' : 'android'
+      await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+      const id = await page.evaluate(() => {
+        const host = window.krTestHost!
+        host.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+        host.offerAgents(1)
+        host.setSetup({ visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [] },
+          { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+        const session = host.addShellSession()
+        document.dispatchEvent(new Event('visibilitychange'))
+        return session
+      })
+      await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).tap()
+      await page.locator(`.pl-row[data-session="${id}"]`).tap()
+      await expect(page.getByRole('button', { name: 'Refresh setup' })).toBeVisible()
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+        window.krTestHost!.setSetup({
+          visit: 'found', host_device_id: 'studio', environment_id: 'local',
+          rows: [{ plugin_id: 'kalareach/codex', label: 'Codex CLI', attempt: 'fresh', status: 'available',
+            reference: 'offer', previous_attempt: null, earlier_unknown: false, previous: null }]
+        }, { hosts_known: true, ceremony: 'passcode', requests: [{
+          reference: 'review', host_name: 'Studio', title: 'Set up Codex CLI', detail: null, value: null,
+          facts: [{ label: 'Package', value: 'kalareach/codex', code: true }], notice: 'Access requested',
+          statement: null, placement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60_000
+        }] }, 'completed')
+        Reflect.deleteProperty(document, 'visibilityState')
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      const offer = page.getByRole('button', { name: 'Set up Codex CLI' })
+      await expect(offer).toBeEnabled()
+      await bringToCentre(offer)
+      await page.waitForTimeout(SETTLE_MS + 100)
+      // A compatibility click can land on the new sheet after the offer leaves on pointerup.
+      const clicks = await page.evaluateHandle(() => {
+        const targets: string[] = []
+        document.addEventListener('click', (event) => {
+          const target = event.target
+          if (target instanceof Element && target.closest('.sheet-layer')) targets.push(target.tagName)
+        }, true)
+        return targets
+      })
+      await offer.tap()
+      const review = page.getByRole('region', { name: 'Review setup on Studio' })
+      await expect(review).toContainText('kalareach/codex')
+      await expect(review.getByRole('button', { name: 'Confirm with your passcode' })).toBeEnabled()
+      await page.waitForTimeout(SETTLE_MS + 100)
+      expect(await clicks.jsonValue()).toEqual([])
+      const effects = () => page.evaluate(() => {
+        const host = window.krTestHost!
+        return { calls: host.setupCalls.filter((c) => !c.startsWith('list:')), reviewed: host.reviewed, launches: host.launches }
+      })
+      expect(await effects()).toEqual({ calls: ['cancel:empty', 'ask:offer'], reviewed: [], launches: [] })
+      if (dismiss === 'Cancel') await review.getByRole('button', { name: 'Cancel', exact: true }).tap()
+      else await page.getByTestId('sheet-scrim').tap({ position: { x: 10, y: 10 } })
+      await expect(review).toHaveCount(0)
+      await expect(page.getByText('Codex CLI: Setup cancelled')).toBeVisible()
+      expect(await effects()).toEqual({ calls: ['cancel:empty', 'ask:offer', 'cancel:found'], reviewed: [], launches: [] })
+    })
+  }
+})
+
 for (const event of ['foreground', 'background'] as const) {
   test('an Android setup review interrupted by ' + event, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: event === 'foreground' ? 'no-preference' : 'reduce' })

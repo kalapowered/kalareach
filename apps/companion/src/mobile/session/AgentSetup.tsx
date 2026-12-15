@@ -233,6 +233,24 @@ function enter(
   return leave
 }
 
+// Pointerup removes the offer before touchend. Keep the listener on the original button so
+// the browser cannot send the same tap to a control or the backdrop in the new sheet.
+function followOfferTouch(button: HTMLButtonElement, identifier: number): void {
+  const release = (event: TouchEvent) => {
+    clear()
+    if (!button.isConnected && event.touches.length === 0 && event.changedTouches.length === 1 &&
+        event.changedTouches[0]?.identifier === identifier && event.cancelable) event.preventDefault()
+  }
+  const clear = () => {
+    button.removeEventListener('touchstart', clear)
+    button.removeEventListener('touchcancel', clear)
+    button.removeEventListener('touchend', release)
+  }
+  button.addEventListener('touchstart', clear, { passive: true })
+  button.addEventListener('touchcancel', clear, { passive: true })
+  button.addEventListener('touchend', release, { passive: false })
+}
+
 function TimeLeft({ expiry }: { readonly expiry: number }): ReactNode {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -386,6 +404,10 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
                   tone={available === 1 ? 'primary' : 'default'}
                   guard={guard}
                   data-command={row.plugin_id}
+                  onTouchStart={(event) => {
+                    const finger = event.touches[0]
+                    if (event.touches.length === 1 && finger) followOfferTouch(event.currentTarget, finger.identifier)
+                  }}
                   onCommit={() => {
                     move.current = true
                     ask(row)
