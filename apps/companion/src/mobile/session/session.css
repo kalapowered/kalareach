@@ -1183,7 +1183,7 @@
 
   /* At zoom, share the gap above the switch as well. Reserve the larger
      of Live and one enlarged em with two insets and border clearance. */
-  .m-main:has(> .m-session[data-pane='terminal'][data-composer='line']:not([data-keyboard]) .ms-view > .m-terminal[data-mode='control'][data-zoomed]:only-child):has(.ms-field) {
+  .m-main:has(> .m-session[data-pane='terminal'][data-composer='line']:not([data-keyboard]) .ms-view > .m-terminal[data-zoomed]:only-child):has(.ms-field) {
     --zoom-gap: clamp(
       2px,
       (var(--terminal-space) - max(var(--target), 2 * var(--terminal-size) + 6px)) / 4,

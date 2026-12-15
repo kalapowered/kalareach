@@ -1400,7 +1400,7 @@
   /* A short phone can also have a hardware keyboard. Fit the same row with
      the usual padding as its upper limit, even while Live covers its end. */
   @media (max-height: 640px) {
-    .m-session[data-composer='line']:not([data-keyboard]) .ms-view > .m-terminal[data-mode='control'][data-zoomed]:only-child {
+    .m-session[data-composer='line']:not([data-keyboard]) .ms-view > .m-terminal[data-zoomed]:only-child {
       container: terminal-row / size;
       --terminal-pad-limit: var(--gap-2);
     }

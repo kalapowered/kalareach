@@ -293,6 +293,31 @@ for (const surface of ['ios', 'android'] as const) {
     })
   }
 
+  test(`View keeps the first zoomed row whole on ${surface} at 320x480`, async ({ page, browserName }) => {
+    await withSystemTextScale(page, LARGEST)
+    await openSession(page, surface, 720)
+    await page.getByRole('tab', { name: 'Terminal' }).tap()
+    const terminal = page.getByTestId('mobile-terminal')
+    const lines = terminal.getByTestId('mobile-terminal-line')
+    const row = lines.first().locator('[data-cells]')
+    await expect(row).toContainText('$ cargo')
+    await pinch(terminal, browserName === 'chromium')
+    await expect(row).toHaveCSS('font-size', '52px')
+    await expect(row).toHaveText('$ cargo')
+    const reference = await ink(row, `view-row-${surface}-720-${browserName}`)
+
+    await page.setViewportSize({ width: 320, height: 480 })
+    await expect(lines).toHaveCount(1)
+    await expect(row).toHaveText('$ cargo')
+    await expect(terminal).toHaveAttribute('data-mode', 'view')
+    const short = await ink(row, `view-row-${surface}-480-${browserName}`)
+    expect(await snapshot(page)).toMatchObject({ moves: [], inputs: [] })
+    expect(short.font).toEqual(reference.font)
+    expect(short.scale).toBe(reference.scale)
+    expect.soft(await row.evaluate(fullyExposed), 'View exposes the entire first row').toBe(true)
+    expect(short.rows, 'View preserves every pixel of the first row').toEqual(reference.rows)
+  })
+
   test(`Live restores the whole first zoomed row on ${surface} at 320x480`, async ({ page, browserName }) => {
     await withSystemTextScale(page, LARGEST)
     await openSession(page, surface, 720)
