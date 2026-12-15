@@ -37,8 +37,8 @@ use kr_protocol::method::Method;
 use kr_protocol::scalars::{Nullable, Uuid};
 use kr_protocol::transfer::{
     AgentDraftAddAttachmentParams, AgentDraftAddAttachmentResult, AttachmentContribution,
-    DraftAttachment, DraftCreateParams, DraftCreateResult, DraftDiscardParams, DraftUpdateParams,
-    DraftUpdateResult,
+    AttachmentHandle, DraftAttachment, DraftCreateParams, DraftCreateResult, DraftDiscardParams,
+    DraftRecord, DraftState, DraftUpdateParams, DraftUpdateResult, InsertionState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -198,6 +198,48 @@ struct DraftFile {
     /// The `draft.discard` that went out, kept until the host answers it.
     discard: Option<KeptRequest>,
     attachments: Vec<DraftAttachment>,
+}
+
+// A rebind can replace a grant or destination. It cannot change the published file.
+fn same_file(a: &AttachmentHandle, b: &AttachmentHandle) -> bool {
+    a.transfer_id == b.transfer_id
+        && a.environment_id == b.environment_id
+        && a.session_id == b.session_id
+        && a.content_digest == b.content_digest
+        && a.byte_len == b.byte_len
+        && a.original_file_name == b.original_file_name
+        && a.declared_media_type == b.declared_media_type
+        && a.published_at_ms == b.published_at_ms
+        && a.presented_as_image == b.presented_as_image
+        && a.preview == b.preview
+}
+
+impl DraftFile {
+    // Older versions of Drafts::bind appended a rebind. Remove this check and keep_latest
+    // once this app can no longer open entries from those versions. A read changes only
+    // the view. The next confirmed bind or edit replaces the old list on disk.
+    fn consistent_copies(&self) -> bool {
+        let mut seen = HashMap::new();
+        for item in &self.attachments {
+            let file = &item.handle;
+            if let Some(previous) = seen.insert(file.transfer_id, file)
+                && (!same_file(previous, file)
+                    || file.environment_id != self.environment_id
+                    || file.session_id.0 != Some(self.session_id))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn keep_latest(&mut self) {
+        let mut seen = HashSet::new();
+        self.attachments.reverse();
+        self.attachments
+            .retain(|item| seen.insert(item.handle.transfer_id));
+        self.attachments.reverse();
+    }
 }
 
 /// What the page sends to bind an uploaded file.
@@ -483,8 +525,8 @@ impl Drafts {
     fn entry(&self, paired: &Paired, session_id: SessionId) -> Result<Option<DraftFile>> {
         match self.read(paired, session_id)? {
             Read::Absent => Ok(None),
-            Read::Entry(file) => Ok(Some(*file)),
-            Read::Other => Err(CommandError::refused(NEWER_DRAFT)),
+            Read::Entry(file) if file.consistent_copies() => Ok(Some(*file)),
+            Read::Other | Read::Entry(_) => Err(CommandError::refused(NEWER_DRAFT)),
         }
     }
 
@@ -556,12 +598,15 @@ impl Drafts {
             attachments: Vec::new(),
         };
         match self.entry(paired, session_id)? {
-            Some(file) if file.draft_id.is_some() => Ok(KeptView {
-                made: true,
-                draft_id: file.draft_id,
-                revision: file.revision,
-                attachments: file.attachments,
-            }),
+            Some(mut file) if file.draft_id.is_some() => {
+                file.keep_latest();
+                Ok(KeptView {
+                    made: true,
+                    draft_id: file.draft_id,
+                    revision: file.revision,
+                    attachments: file.attachments,
+                })
+            }
             _ => Ok(none),
         }
     }
@@ -624,12 +669,82 @@ impl Drafts {
                                 .environment_id
                                 .is_none_or(|wanted| wanted == file.environment_id)
                             && file.account == account
+                            && file.consistent_copies()
                             && file
                                 .attachments
                                 .iter()
                                 .any(|attachment| attachment.handle.transfer_id == transfer_id)
                     })
         })
+    }
+
+    /// A paired draft names a session and no application. Its saved files also establish
+    /// ownership, so only the requested binding can introduce a transfer.
+    fn save_reply(
+        &self,
+        paired: &Paired,
+        file: &mut DraftFile,
+        expected: DraftRevision,
+        draft: &DraftRecord,
+        binding: Option<(&Bind, &DraftAttachment)>,
+    ) -> Result<()> {
+        if key_of_file(file) != key_of(paired, file.session_id)
+            || Some(draft.draft_id) != file.draft_id
+            || draft.environment_id != paired.environment_id
+            || draft.session_id.0 != Some(file.session_id)
+            || draft.application_instance_id.is_present()
+            || draft.device_id.0.is_some_and(|id| id != paired.device_id)
+            || draft.state != DraftState::Open
+            || file.revision.is_none_or(|known| expected < known)
+            || expected.get().checked_add(1) != Some(draft.revision.get())
+        {
+            return Err(mismatch());
+        }
+        file.keep_latest();
+        if let Some((request, bound)) = binding {
+            if bound.handle.transfer_id != request.transfer_id
+                || bound.handle.environment_id != file.environment_id
+                || bound.handle.session_id.0 != Some(file.session_id)
+                || bound.insertion_method != request.contribution.insertion_method
+                || bound.external_destination != request.contribution.external_destination
+                || bound.state != InsertionState::Recorded
+                || draft.attachments.last() != Some(bound)
+            {
+                return Err(mismatch());
+            }
+            if let Some(index) = file
+                .attachments
+                .iter()
+                .position(|item| item.handle.transfer_id == request.transfer_id)
+            {
+                if !same_file(&file.attachments[index].handle, &bound.handle) {
+                    return Err(mismatch());
+                }
+                file.attachments.remove(index);
+            }
+            file.attachments.push(bound.clone());
+        }
+        if file.attachments.len() != draft.attachments.len() {
+            return Err(mismatch());
+        }
+        for (kept, actual) in file.attachments.iter_mut().zip(&draft.attachments) {
+            if !same_file(&kept.handle, &actual.handle)
+                || kept.insertion_method != actual.insertion_method
+                || kept.external_destination != actual.external_destination
+                || actual.read_grant.0.as_ref().is_some_and(|grant| {
+                    grant.transfer_id != actual.handle.transfer_id
+                        || grant.environment_id != file.environment_id
+                        || grant.insertion_method != actual.insertion_method
+                })
+            {
+                return Err(mismatch());
+            }
+            kept.state = actual.state;
+            kept.upstream_evidence.clone_from(&actual.upstream_evidence);
+            kept.failure_detail.clone_from(&actual.failure_detail);
+        }
+        file.revision = Some(draft.revision);
+        self.write(paired, file)
     }
 
     /// Binds a published upload to the draft kept for the session, making the draft at the first
@@ -655,8 +770,9 @@ impl Drafts {
         if file.draft_id.is_none() {
             self.make(&paired, &target, &bind, &mut file).await?;
         }
-        // One stale revision is read from the host's own words and the bind goes on; a second ends.
-        let mut expected = file.revision;
+        // A conflict gives a revision for the retry but no list of files to save with it.
+        let confirmed = file.revision;
+        let mut expected = confirmed;
         for attempt in 0..2 {
             let (Some(draft_id), Some(expected_revision)) = (file.draft_id, expected) else {
                 break;
@@ -684,9 +800,14 @@ impl Drafts {
             match asked {
                 Ok(settled) => {
                     let result: AgentDraftAddAttachmentResult = settled.to_typed()?;
-                    file.revision = Some(result.draft.revision);
-                    file.attachments.push(result.attachment.clone());
-                    self.write(&paired, &file)?;
+                    file.revision = confirmed;
+                    self.save_reply(
+                        &paired,
+                        &mut file,
+                        expected_revision,
+                        &result.draft,
+                        Some((&bind, &result.attachment)),
+                    )?;
                     return Ok(Bound {
                         draft_id,
                         revision: result.draft.revision,
@@ -700,10 +821,10 @@ impl Drafts {
                         let _ = self.finish_ending(&paired, &mut file).await;
                         return Err(error.into());
                     };
-                    file.revision = Some(revision);
                     if attempt == 0 {
                         expected = Some(revision);
                     } else {
+                        file.revision = confirmed;
                         self.write(&paired, &file)?;
                         return Err(CommandError::unavailable(CHANGED_AGAIN));
                     }
@@ -722,7 +843,7 @@ impl Drafts {
                 }
                 // Anything else did not change the draft: its revision is the one it was.
                 Err(error) => {
-                    file.revision = Some(expected_revision);
+                    file.revision = confirmed;
                     self.write(&paired, &file)?;
                     return Err(error.into());
                 }
@@ -755,8 +876,9 @@ impl Drafts {
         if file.discard.is_some() || file.draft_id.is_none() {
             return Err(CommandError::refused(NO_DRAFT));
         }
+        let mut expected = file.revision;
         for attempt in 0..2 {
-            let (Some(draft_id), Some(expected_revision)) = (file.draft_id, file.revision) else {
+            let (Some(draft_id), Some(expected_revision)) = (file.draft_id, expected) else {
                 break;
             };
             let asked = paired
@@ -777,8 +899,10 @@ impl Drafts {
             match asked {
                 Ok(settled) => {
                     let result: DraftUpdateResult = settled.to_typed()?;
-                    file.revision = Some(result.draft.revision);
-                    self.write(&paired, &file)?;
+                    if result.draft.text != text {
+                        return Err(mismatch());
+                    }
+                    self.save_reply(&paired, &mut file, expected_revision, &result.draft, None)?;
                     return Ok(Updated {
                         draft_id,
                         revision: result.draft.revision,
@@ -788,8 +912,7 @@ impl Drafts {
                 Err(error) if error.code() == ErrorCode::DraftConflict && attempt == 0 => {
                     let said = host_words(&error).map_or_else(|| error.to_string(), str::to_owned);
                     if let Some(revision) = revision_in(&said) {
-                        file.revision = Some(revision);
-                        self.write(&paired, &file)?;
+                        expected = Some(revision);
                     } else {
                         // The host's words do not carry the revision: the draft is ended.
                         file.revision = None;
@@ -1283,6 +1406,10 @@ impl Drafts {
             }
         }
     }
+}
+
+fn mismatch() -> CommandError {
+    CommandError::invalid("the host's reply does not match this draft")
 }
 
 fn unkept(error: std::io::Error) -> CommandError {
