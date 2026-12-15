@@ -49,6 +49,29 @@ function shortcuts(...agents: Agent[]) {
   })
 }
 
+it('keeps the earlier Codex history when Claude starts a new conversation', async () => {
+  vi.useFakeTimers()
+  const { port, controls } = fakeHost()
+  const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+  const { records } = controls
+  render(<AppProvider port={port}><Chat session={session} /></AppProvider>)
+  await advance(0)
+  const stream = screen.getByTestId('mobile-conversation')
+  const earlier = within(stream).getByText(/^Codex started a conversation in /)
+  const detail = earlier.textContent
+
+  const instance = records.restartAgent(session)
+  records.bindPlugin(session, claude.plugin)
+  records.setTerminalCommands(session, {
+    raw: { ...listed, binding: records.agentOf(session).binding, commands: [claude.command] }
+  })
+  await advance(AGENT_READ_CADENCE_MS)
+  commands(claude)
+  expect(stream).toContainElement(earlier)
+  expect(earlier.textContent).toBe(detail)
+  expect(stream.querySelector(`[data-id="${instance}:1"][data-kind="thread.started"]`)).toHaveTextContent(/^Conversation started$/)
+})
+
 it('replaces Codex and Claude commands with current shell shortcuts without leaving Chat', async () => {
   vi.useFakeTimers()
   const { port, controls } = fakeHost()

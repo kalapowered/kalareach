@@ -1493,10 +1493,8 @@ export class ScriptedRecords {
   restartAgent(sessionId: string): string {
     this.#restarts += 1
     const instance = idOf('a1a1a1a1', 100 + this.#restarts)
-    this.#agents.set(
-      sessionId,
-      this.#agent(instance, [['thread.started', 'Codex started a new conversation.']], false)
-    )
+    // The test can bind any plugin to this instance. Chat already labels the event.
+    this.#agents.set(sessionId, this.#agent(instance, [['thread.started', '']], false))
     return instance
   }
 
