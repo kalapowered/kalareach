@@ -7,7 +7,7 @@
  * hint while it is empty, as an engine does.
  */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { fitField } from '../../src/mobile/session/field-fit'
 
@@ -32,6 +32,7 @@ function fieldWithHint(hintLines: number): HTMLTextAreaElement {
 
 describe("the composer's field fits its value (KR-REQ-13.19)", () => {
   afterEach(() => {
+    vi.restoreAllMocks()
     document.body.replaceChildren()
   })
 
@@ -70,5 +71,56 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     expect(area.style.height).toBe(`${String(LINE + 2 * PADDING)}px`)
     expect(frame.style.height).toBe('')
     expect(area.style.alignSelf).toBe('')
+  })
+
+  it('counts actual rows, including wrapped text, once per line height without retaining a measuring field', () => {
+    const area = fieldWithHint(1)
+    let rows = 1
+    let stride = 46
+    let samples = 0
+    area.style.fontSize = '32px'
+    area.style.lineHeight = '46.4px'
+    Object.defineProperty(area, 'clientWidth', { value: 169 })
+    Object.defineProperty(area, 'scrollHeight', { get: () => Math.round(rows * stride) + 2 * PADDING })
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) {
+      if (!(this instanceof HTMLTextAreaElement)) return 0
+      expect(this.isConnected).toBe(true)
+      expect(this.style.lineHeight).toBe(area.style.lineHeight)
+      expect(this.style.fontSize).toBe(area.style.fontSize)
+      expect(this.value).not.toContain('private')
+      samples += 1
+      return Math.round(this.value.split('\n').length * stride)
+    })
+    for (const [line, actual] of [[46.4, 46], [46.25, 46.25], [46.6, 47]]) {
+      area.style.lineHeight = `${String(line)}px`
+      stride = actual
+      for (rows of [1, 20, 99, 100, 300]) {
+        area.value = 'private\n'.repeat(rows - 1) + 'private'
+        expect(fitField(area, 1)?.lines).toBe(rows)
+        area.value = 'private'.repeat(rows)
+        expect(fitField(area, 1)?.lines).toBe(rows)
+        expect(document.querySelectorAll('textarea')).toHaveLength(1)
+      }
+    }
+    expect(samples).toBe(3)
+  })
+
+  it('does not cache a hidden field or a missing layout', () => {
+    const area = fieldWithHint(1)
+    area.style.lineHeight = '46.4px'
+    area.value = 'x\n'.repeat(99) + 'x'
+    let width = 0
+    Object.defineProperty(area, 'clientWidth', { get: () => width })
+    Object.defineProperty(area, 'scrollHeight', { get: () => 4600 + 2 * PADDING })
+    const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(0)
+    expect(fitField(area, 1)?.lines).toBe(99)
+    expect(height).not.toHaveBeenCalled()
+    width = 120
+    expect(fitField(area, 1)?.lines).toBe(99)
+    height.mockImplementation(function (this: Element) {
+      return this instanceof HTMLTextAreaElement ? 46 * this.value.split('\n').length : 0
+    })
+    expect(fitField(area, 1)?.lines).toBe(100)
+    expect(document.querySelectorAll('textarea')).toHaveLength(1)
   })
 })

@@ -3075,3 +3075,37 @@ test('the draft refits when only the system text size changes', async ({ page })
   await expect(field).toHaveValue('WxWW')
   await expectRest(page, 'after replacing the selection', true, true)
 })
+
+// At 200% the line height is 46.4px. A WebView can lay out each line at 46px.
+test('the count includes every hard and soft line of a long phone draft', async ({ page }) => {
+  const phone = PHONES[0]
+  await withSystemTextScale(page, 2)
+  await openSession(page, phone)
+  const field = page.getByLabel('Message this session')
+  await field.focus()
+  await keyboard(page, phone.keyboard)
+  for (const lines of [1, 20, 99, 100, 300]) {
+    await field.fill(Array.from({ length: lines }, () => 'W').join('\n'))
+    const hard = await expectRest(page, `with ${String(lines)} explicit lines`, false, true)
+    expect(hard.label).toBe(lines === 1 ? null : `${String(lines)} lines`)
+    if (lines === 1) continue
+
+    // Check the width independently of both the label and the field's scroll height.
+    const wrapped = 'W'.repeat(2 * lines)
+    await field.fill(wrapped)
+    const soft = await expectRest(page, `with ${String(lines)} wrapped lines`, false, true)
+    const perLine = await field.evaluate((area) => {
+      const style = getComputedStyle(area)
+      const canvas = document.createElement('canvas').getContext('2d')
+      if (!canvas) throw new Error('missing text measurement')
+      canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+      const width = area.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      return Math.floor(width / canvas.measureText('W').width)
+    })
+    expect(perLine).toBe(2)
+    expect(soft.label).toBe(`${String(lines)} lines`)
+    await expect(field).toHaveValue(wrapped)
+    await expect(field).toBeFocused()
+    await expectCaretInView(field, phone.keyboard)
+  }
+})
