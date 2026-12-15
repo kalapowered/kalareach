@@ -382,3 +382,96 @@ it('withdraws Codex in open Chat while the setup check on return waits and then 
   expect(calls()).toEqual(['list', 'cancel:installed', 'list'])
   expectNoActions(controls)
 })
+
+it('discards a late Studio setup offer after opening the same shell ID on Laptop', async () => {
+  const { port, controls, shell } = studioShell()
+  controls.offerAgents(2)
+  const [studio] = (await port.pairingView()).hosts
+  const laptop = { ...studio, reference: 'laptop-reference', name: 'Laptop', mark: '41b2-9c0d-77e1-02aa', in_use: false }
+  controls.setHostInUse({ kind: 'paired', reference: studio.reference, name: studio.name })
+  controls.setPairing({ hosts: [studio, laptop] })
+
+  // Capture the fake's first answer before the next computer supplies its own list.
+  let release!: () => void
+  const delay = new Promise<void>((resolve) => { release = resolve })
+  const { counts } = await showSessions({
+    ...port,
+    async setupList(id, opening) {
+      const list = await port.setupList(id, opening)
+      if (list.visit === 'first') await delay
+      return list
+    }
+  }, 'paired-setup')
+
+  async function open(device: 'studio' | 'laptop', visit: string) {
+    const computer = device === 'studio' ? studio : laptop
+    const list = await screen.findByRole('list', { name: computer.name })
+    const row = await within(list).findByRole('button', { name: /Session 4\b/ })
+    expect(row).toHaveAttribute('data-session', shell)
+    expect(port.connectionLatest()?.host).toMatchObject({ reference: computer.reference })
+    controls.setSetup({
+      visit, host_device_id: device, environment_id: 'local',
+      rows: device === 'studio' ? [{
+        plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
+        reference: `offer-${visit}`, attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
+      }] : []
+    }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
+    fireEvent.click(row)
+    const shortcut = await screen.findByRole('button', { name: 'Try Codex CLI' })
+    await waitFor(() => expect(shortcut).toHaveAccessibleDescription('Run in Terminal'))
+    expect(screen.getByTestId('mobile-conversation')).toHaveTextContent(computer.name)
+    expect(screen.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    return shortcut
+  }
+
+  async function switchTo(name: string) {
+    fireEvent.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+    const tabs = within(screen.getByRole('navigation', { name: 'Sections' }))
+    fireEvent.click(tabs.getByRole('button', { name: 'Computers' }))
+    const other = await screen.findByTestId('use-host')
+    expect(other).toHaveTextContent(name)
+    fireEvent.click(other)
+    await waitFor(() => expect(screen.getByTestId('host-in-use')).toHaveTextContent(name))
+    fireEvent.click(tabs.getByRole('button', { name: 'Sessions' }))
+  }
+
+  await open('studio', 'first')
+  await waitFor(() => expect(controls.setupCalls).toHaveLength(1))
+  await switchTo(laptop.name)
+  const shortcut = await open('laptop', 'empty')
+  const setup = within(await screen.findByRole('group', { name: 'Agent setup' }))
+  const refresh = setup.getByRole('button', { name: 'Refresh setup' })
+  expect(setup.queryByRole('status')).toBeNull()
+  expect(controls.setupCalls).toHaveLength(2)
+  refresh.focus()
+  await act(async () => { release() })
+  expect(controls.setupCalls.at(-1)).toBe('cancel:first')
+  expect(refresh).toHaveFocus()
+  expect(shortcut).toBeVisible()
+  expect(shortcut).toBeEnabled()
+  expect(screen.queryByRole('button', { name: 'Set up Codex CLI' })).toBeNull()
+  expect(Math.max(...counts), 'Codex setup offers before returning to Studio').toBe(0)
+
+  await switchTo(studio.name)
+  await open('studio', 'return')
+  const offer = await screen.findByRole('button', { name: 'Set up Codex CLI' })
+  expect(offer).toBeVisible()
+  expect(offer).toBeEnabled()
+  expect(Math.max(...counts)).toBe(1)
+  const { opens, leaves } = controls.standings
+  expect(opens.map(each => each.sessionId)).toEqual([shell, shell, shell])
+  expect(leaves.map(each => each.opening)).toEqual(opens.slice(0, 2).map(each => each.opening))
+  const reads = opens.map(({ opening }) => `list:${shell}:${opening}`)
+  expect(new Set(reads).size).toBe(3)
+  expect(controls.setupCalls).toEqual([reads[0], reads[1], 'cancel:first', 'cancel:empty', reads[2]])
+  expect(controls.usedHosts).toEqual([laptop.reference, studio.reference])
+  expect(controls.standings.carried.filter(({ command }) =>
+    /^(composer|approvalRespond|pluginActionInvoke|sessionClose)/.test(command))).toEqual([])
+  expect(controls.reviewed).toEqual([])
+  expect(controls.shortcutPresses).toEqual([])
+  expect(controls.launches).toEqual([])
+  expect(controls.terminalViews).toEqual([])
+  expect(controls.sessionCreates).toEqual([])
+  expect(controls.submissions).toBe(0)
+  expect(controls.interrupts).toBe(0)
+})
