@@ -286,6 +286,63 @@ describe('the sheet that starts a session from the phone', () => {
     expect(radio.closest('label')).toHaveAttribute('title', long)
   })
 
+  it('distinguishes folders when a refresh adds a path with the same shortened form', async () => {
+    const { port, controls } = fakeHost()
+    controls.withDefaultShell('managed', 'default')
+    const first = await firstSession(port)
+    const east = '/srv/customer projects/east/releases/current/packages/dashboard'
+    const west = '/srv/customer projects/west/releases/current/packages/dashboard'
+    const rows = [{ ...startedIn(first, 1, 'dashboard', 100), cwd: east }]
+    place(listing(port, rows))
+    const dialog = await openSheet()
+    const group = within(dialog).getByRole('radiogroup', { name: 'Start in' })
+    expect(within(group).getByRole('radio', { name: 'dashboard' })).toBeChecked()
+
+    rows.push({ ...startedIn(first, 2, 'dashboard', 200), cwd: west })
+    fireEvent(document, new Event('visibilitychange'))
+    await waitFor(() => expect(within(group).getAllByRole('radio', { name: 'dashboard' })).toHaveLength(2))
+    const [newer, original] = within(group).getAllByRole('radio', { name: 'dashboard' })
+    expect(original).toBeChecked()
+    expect(newer).not.toBeChecked()
+    expect(within(group).getByText(east)).toBeVisible()
+    expect(within(group).getByText(west)).toBeVisible()
+    expect(original).toHaveAccessibleDescription(east)
+    expect(newer).toHaveAccessibleDescription(west)
+    await userEvent.click(newer)
+    await userEvent.click(within(dialog).getByRole('button', START))
+    const sent = await sentParams(port, { cwd: west })
+    await waitFor(() => expect(controls.sessionCreates).toEqual([sent]))
+  })
+
+  it.each(['folder', 'switch', 'none'] as const)(
+    'removes the selected folder on refresh with focus on %s',
+    async (focus) => {
+      const { port, controls } = fakeHost()
+      const first = await firstSession(port)
+      const rows = [startedIn(first, 1, 'docs', 100), startedIn(first, 2, 'site', 200)]
+      place(listing(port, rows))
+      const dialog = await openSheet()
+      const folder = within(dialog).getByRole('radio', { name: 'docs' })
+      const fallback = within(dialog).getByRole('radio', { name: 'Default folder' })
+      const toggle = within(dialog).getByRole('switch', WINDOW)
+      await userEvent.click(folder)
+      expect(folder).toBeChecked()
+      expect(folder).toHaveFocus()
+      if (focus === 'switch') toggle.focus()
+      if (focus === 'none') folder.blur()
+      const before = { folder, switch: toggle, none: document.body }[focus]
+      expect(before).toHaveFocus()
+
+      rows.shift()
+      fireEvent(document, new Event('visibilitychange'))
+      await waitFor(() => expect(folder).not.toBeInTheDocument())
+      expect(fallback).toBeChecked()
+      expect(within(dialog).getByRole('radio', { name: 'site' })).not.toBeChecked()
+      expect(focus === 'folder' ? fallback : before, 'focus after folder removal').toHaveFocus()
+      expect(controls.sessionCreates).toHaveLength(0)
+    }
+  )
+
   it('chooses one folder at a time, and a new opening starts on the newest folder again', async () => {
     const { port } = fakeHost()
     const first = await firstSession(port)

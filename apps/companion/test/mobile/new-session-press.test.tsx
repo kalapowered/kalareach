@@ -24,6 +24,7 @@ async function setup() {
   const observed = { ...port, hostInfo }
   const close = vi.fn()
   const opener = createRef<HTMLElement>()
+  const startControl = createRef<HTMLButtonElement>()
   // Keep the parent in control of closing, so a release can race the same sheet leaving and returning.
   const draw = (folders = [EAST, WEST], open = true, reference = 'studio', environmentId = env) => (
     <AppProvider port={observed}>
@@ -31,11 +32,13 @@ async function setup() {
         open={open}
         surface="android"
         computer="Studio"
+        computerMark={null}
         several={false}
         folders={folders}
         connection={{ connected: true, environmentId, reference }}
         mayStart
         opener={opener}
+        startControl={startControl}
         onClose={close}
         onStarted={() => undefined}
         onOpenComputers={() => undefined}

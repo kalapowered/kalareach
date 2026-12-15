@@ -529,6 +529,32 @@ describe('the way to start a session in the sessions place', () => {
     expect(empty).not.toHaveTextContent('Or type')
   })
 
+  it('returns keyboard focus to the New session control when a session replaces the empty button', async () => {
+    const { port, controls } = fakeHost()
+    const first = await firstSession(port)
+    const rows: Listed[] = []
+    showConnected(listing(port, rows), true)
+    await screen.findByText('No sessions yet.')
+    const bar = await screen.findByTestId('new-session-control')
+    const empty = screen.getAllByRole('button', { name: 'New session' }).find((button) => button !== bar)
+    if (!empty) throw new Error('Missing empty list button')
+    empty.focus()
+    await userEvent.keyboard('{Enter}')
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+
+    rows.push(first)
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await rowsShown()
+    expect(empty).not.toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: 'Close new session' })).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(bar).toHaveFocus(), { timeout: 3000 })
+    expect(sheet).not.toBeInTheDocument()
+    expect(controls.sessionCreates).toEqual([])
+  })
+
   it('opens the sheet from the control and from the empty list’s button, and gives the focus back to each', async () => {
     const { port } = fakeHost()
     showConnected(listing(port, []), true)

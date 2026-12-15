@@ -16,7 +16,10 @@
  * the screen, and a passing message says what it was.
  */
 
-import { useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import {
+  useCallback, useId, useLayoutEffect, useRef, useState,
+  type ReactNode, type RefCallback, type RefObject
+} from 'react'
 
 import type { SessionCreateParams } from '@kalareach/protocol'
 
@@ -70,7 +73,7 @@ export const ANSWER_BOUND_MS = 20_000
 /** The shell a host without an answer of its own starts a session in. */
 const DEFAULT_SHELL_MODE: SessionCreateParams['shell_mode'] = 'managed'
 
-/** A path longer than this is shown cut in the middle. */
+/** Shorten longer paths unless that would make two choices look alike. */
 const MOST_SHOWN = 48
 
 /** One session of the list, as far as the folders are concerned. */
@@ -102,6 +105,12 @@ function shortened(path: string): string {
   const characters = Array.from(path)
   if (characters.length <= MOST_SHOWN) return path
   return `${characters.slice(0, 20).join('')}…${characters.slice(-27).join('')}`
+}
+
+/** A middle cut can hide the only difference between two paths. Show both in full in that case. */
+function folderDetails(folders: readonly string[]): readonly string[] {
+  const lines = folders.map(shortened)
+  return lines.map((line, index) => lines.indexOf(line) === lines.lastIndexOf(line) ? line : folders[index])
 }
 
 /** A folder's last name, which is what a row says first. */
@@ -147,9 +156,11 @@ function CheckGlyph(): ReactNode {
 
 /** The control at the end of the sessions place that opens the sheet. */
 export function NewSessionControl({
+  ref,
   surface,
   onPress
 }: {
+  readonly ref: RefObject<HTMLButtonElement | null>
   readonly surface: Surface
   /** Given the control that was pressed, which the sheet gives the focus back to as it closes. */
   readonly onPress: (opener: HTMLElement) => void
@@ -158,6 +169,7 @@ export function NewSessionControl({
   return (
     <div className="pl-bar">
       <button
+        ref={ref}
         type="button"
         className="pl-new"
         aria-label="New session"
@@ -173,8 +185,21 @@ export function NewSessionControl({
   )
 }
 
+/** A list refresh can omit the connected computer. Keep its mark for this sheet and reference only. */
+function ComputerMark({ mark }: { readonly mark: string | null }): ReactNode {
+  const [lastMark, setLastMark] = useState(mark)
+  if (mark !== null && mark !== lastMark) setLastMark(mark)
+  return lastMark === null ? null : (
+    <>
+      {' '}
+      <bdi className="pl-mark">{lastMark}</bdi>
+    </>
+  )
+}
+
 /** One place a session can start in: its name and, where there is one, its path under it. */
 function Choice({
+  ref,
   surface,
   group,
   id,
@@ -184,19 +209,21 @@ function Choice({
   disabled,
   onChoose
 }: {
+  readonly ref?: RefCallback<HTMLInputElement>
   readonly surface: Surface
   readonly group: string
   readonly id: string
   readonly name: string
-  /** The whole path, or null for the default folder, which only the host names. */
-  readonly path: string | null
+  /** The folder and its visible path, or null for the host's default. */
+  readonly path: { readonly full: string; readonly detail: string } | null
   readonly checked: boolean
   readonly disabled: boolean
   readonly onChoose: () => void
 }): ReactNode {
   return (
-    <label className="ms-row ns-choice" style={{ minBlockSize: minimumTarget(surface) }} title={path ?? undefined}>
+    <label className="ms-row ns-choice" style={{ minBlockSize: minimumTarget(surface) }} title={path?.full}>
       <input
+        ref={ref}
         type="radio"
         name={group}
         checked={checked}
@@ -209,7 +236,7 @@ function Choice({
         <span className="ms-row-title">{name}</span>
         {path === null ? null : (
           <span className="ms-row-detail" id={id}>
-            {shortened(path)}
+            {path.detail}
           </span>
         )}
       </span>
@@ -284,11 +311,13 @@ export function NewSessionSheet({
   open,
   surface,
   computer,
+  computerMark,
   several,
   folders,
   connection,
   mayStart,
   opener,
+  startControl,
   onClose,
   onOpenComputers,
   onStarted,
@@ -298,6 +327,8 @@ export function NewSessionSheet({
   readonly surface: Surface
   /** The name of the computer in use, or null where none is known yet. */
   readonly computer: string | null
+  /** The mark beside this name in Sessions when two paired computers share the name. */
+  readonly computerMark: string | null
   /** Whether another computer is paired, so that the person may want to change the one in use. */
   readonly several: boolean
   /** The start folders of the listed sessions, newest first. */
@@ -312,6 +343,8 @@ export function NewSessionSheet({
   readonly mayStart: boolean
   /** The control that opened the sheet, which the focus goes back to as it closes (a touch browser gives a pressed button none). */
   readonly opener: RefObject<HTMLElement | null>
+  /** The list's New session button, in case a refresh removes the one in the empty list. */
+  readonly startControl: RefObject<HTMLButtonElement | null>
   readonly onClose: () => void
   /** Goes to the computers place, as `Change` does after the sheet has closed. */
   readonly onOpenComputers: () => void
@@ -326,6 +359,7 @@ export function NewSessionSheet({
   )
   const group = useId()
   const heading = useId()
+  const computerId = useId()
   // The folder chosen, or null for the host's default. Each opening starts on the newest folder of
   // the list, and on the default only where the list has none.
   const [chosen, setChosen] = useState<string | null>(() => folders[0] ?? null)
@@ -378,6 +412,26 @@ export function NewSessionSheet({
       onClose()
     }
   }, [open, opened, connected, environmentId, reference, mayStart, onClose])
+
+  // React detaches the ref before removal, while the radio still has focus.
+  const lostFrom = useRef<Element | null>(null)
+  const trackFolder = useCallback<RefCallback<HTMLInputElement>>((radio) => {
+    if (radio === null) return undefined
+    return () => {
+      if (radio === document.activeElement) lostFrom.current = radio.closest('[role="radiogroup"]')
+    }
+  }, [])
+  // After the refresh, follow the checked choice only if the browser dropped focus.
+  useLayoutEffect(() => {
+    const choices = lostFrom.current
+    if (choices === null) return
+    lostFrom.current = null
+    if (!open || starting || !mayStart || opened === null || !sameConnection(opened, connection)) return
+    if (!choices.isConnected || choices.closest('[inert]') || document.activeElement !== document.body) return
+    choices.querySelector<HTMLInputElement>('input:checked:enabled')?.focus()
+  })
+
+  const details = folderDetails(folders)
 
   // A folder that has left the list since it was chosen is no longer offered, and is not started in:
   // the default stands in its place.
@@ -592,6 +646,15 @@ export function NewSessionSheet({
       title="New session"
       closeLabel="Close new session"
       returnTo={opener}
+      focusWhenGone={() => {
+        const current = now.current
+        const button = startControl.current
+        // A different computer can reuse the same button. Return to the page in that case.
+        if (opened === null || opened.reference !== current.reference || !sameConnection(opened, current)) {
+          return button?.closest('main') ?? null
+        }
+        return button
+      }}
       // While the host is being asked, the sheet's own controls hold. The platform's Back still closes it,
       // and the outcome is then said in passing.
       held={starting}
@@ -603,6 +666,7 @@ export function NewSessionSheet({
             style={{ minBlockSize: minimumTarget(surface) }}
             disabled={starting}
             aria-busy={starting}
+            aria-describedby={several ? computerId : undefined}
             guard={startGuard}
             onCommit={start}
           >
@@ -620,7 +684,12 @@ export function NewSessionSheet({
         {failure === null ? null : <Banner tone="danger" title={NOT_STARTED} detail={failure.detail} />}
 
         <div className="ns-on">
-          <p data-testid="new-session-computer">On {computer ?? 'your computer'}</p>
+          <p id={computerId} data-testid="new-session-computer">
+            On {computer === null ? 'your computer' : <bdi>{computer}</bdi>}
+            {several && reference !== null && computer !== null ? (
+              <ComputerMark key={reference} mark={computerMark} />
+            ) : null}
+          </p>
           {several ? (
             <button
               type="button"
@@ -642,11 +711,12 @@ export function NewSessionSheet({
             {folders.map((path, index) => (
               <Choice
                 key={path}
+                ref={trackFolder}
                 surface={surface}
                 group={group}
                 id={`${group}-${index}`}
                 name={folderName(path)}
-                path={path}
+                path={{ full: path, detail: details[index] }}
                 checked={selected === path}
                 disabled={starting}
                 onChoose={() => {

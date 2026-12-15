@@ -229,6 +229,7 @@ export function MobileSessions({
   const [sheetOpen, setSheetOpen] = useState(false)
   // The control that opened the sheet, which the focus goes back to as the sheet closes.
   const opener = useRef<HTMLElement | null>(null)
+  const startControl = useRef<HTMLButtonElement>(null)
   const openStart = useCallback((from: HTMLElement) => {
     opener.current = from
     setSheetOpen(true)
@@ -348,9 +349,10 @@ export function MobileSessions({
     </>
   )
 
-  return (
+  // The sheet holds the whole list inert, including rows that arrive while it is open.
+  const list = (
     <div ref={content} className="pl-place">
-      {mayStart ? <NewSessionControl surface={surface} onPress={openStart} /> : null}
+      {mayStart ? <NewSessionControl ref={startControl} surface={surface} onPress={openStart} /> : null}
       {PHONE_SHOWS.voice && onOpenVoice !== undefined ? (
         <button
           type="button"
@@ -568,11 +570,17 @@ export function MobileSessions({
           {keptEntryLine.title}
         </button>
       )}
+    </div>
+  )
 
+  return (
+    <>
+      {list}
       <NewSessionSheet
         open={sheetOpen}
         surface={surface}
         computer={inUseName}
+        computerMark={inUseMark}
         several={several}
         folders={folders}
         connection={{
@@ -582,11 +590,12 @@ export function MobileSessions({
         }}
         mayStart={mayStart}
         opener={opener}
+        startControl={startControl}
         onClose={closeStart}
         onOpenComputers={onOpenComputers}
         onStarted={onOpenStarted}
         onUnknown={listed.reload}
       />
-    </div>
+    </>
   )
 }

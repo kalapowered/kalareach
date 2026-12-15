@@ -420,6 +420,7 @@ describe('the Back of a sheet', () => {
 const HERE: Connection = { connected: true, environmentId: 'env-a', reference: 'ref-a' }
 const ELSEWHERE: Connection = { connected: true, environmentId: 'env-b', reference: 'ref-b' }
 const opener = createRef<HTMLElement>()
+const startControl = createRef<HTMLButtonElement>()
 
 /** The message in passing, as the application holds it. */
 function Said(): ReactNode {
@@ -440,11 +441,13 @@ function sheetOver(
         open
         surface="android"
         computer="studio"
+        computerMark={null}
         several={false}
         folders={[]}
         connection={connection}
         mayStart
         opener={opener}
+        startControl={startControl}
         onClose={onClose}
         onOpenComputers={() => undefined}
         onStarted={() => undefined}
@@ -635,11 +638,13 @@ function Closable({ port, told }: { readonly port: HostPort; readonly told: stri
         open={open}
         surface="android"
         computer="studio"
+        computerMark={null}
         several={false}
         folders={[]}
         connection={HERE}
         mayStart
         opener={opener}
+        startControl={startControl}
         onClose={() => {
           setOpen(false)
         }}
