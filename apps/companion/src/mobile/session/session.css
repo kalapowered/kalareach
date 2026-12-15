@@ -276,6 +276,19 @@
   padding-block-start: 0;
 }
 
+/* Let the terminal use the gap before the status row, leaving a pixel between them.
+   Keep the usual gap when one enlarged em, two 2px insets and both 1px borders fit. */
+@supports (height: 1cqh) {
+  .m-session[data-keyboard][data-typing='program'] > .ms-body:has(> .ms-view > .m-terminal[data-mode='control'][data-zoomed]) {
+    --terminal-spare: max(0px, var(--session-gap) - 1px);
+    margin-block-end: calc(-1 * var(--terminal-spare));
+  }
+
+  .m-session[data-keyboard][data-typing='program'] .ms-view > .m-terminal[data-mode='control'][data-zoomed] {
+    max-block-size: max(100% - var(--terminal-spare), var(--terminal-size) * var(--zoom) + 6px);
+  }
+}
+
 /* Under the conversation the row below the pane starts a little under the gap, so a touch in the gap is on nothing. */
 .m-session[data-pane='semantic'] > .m-composer.ms-composer {
   /* The frame of the line of a dropped press, which stands on the composer's top edge. */

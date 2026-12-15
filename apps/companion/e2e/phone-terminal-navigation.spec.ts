@@ -139,7 +139,7 @@ async function openZoomed(page: Page, surface: 'ios' | 'android', height: number
   return { terminal, lines, live, field }
 }
 
-// Compare the paint from this browser in both layouts. A DOM box can extend below the
+// Compare the paint from this browser at each height. A DOM box can extend below the
 // terminal, and a text run can clip its own descenders even when the entire box fits.
 async function ink(item: Locator, name: string) {
   const { clip, font, content, foreground, background, pitch } = await item.evaluate(async (node) => {
@@ -202,11 +202,11 @@ for (const surface of ['ios', 'android'] as const) {
     page, browserName
   }) => {
     await withSystemTextScale(page, LARGEST)
-    const capture = async (height: number) => {
+    const capture = async (height: 556 | 568 | 720) => {
       const { terminal, lines, field } = await openZoomed(page, surface, height, browserName === 'chromium')
       const suffix = `${surface}-${height}-${browserName}`
       const rows = await lines.count()
-      expect(rows).toBe(height === 568 ? 1 : 2)
+      expect(rows).toBe(height === 720 ? 2 : 1)
       for (let step = 0; step < 5; step++) await move(terminal, 1)
       await expect(lines.first()).toHaveText('$')
       const cursor = terminal.getByTestId('terminal-cursor')
@@ -218,25 +218,28 @@ for (const surface of ['ios', 'android'] as const) {
       const text = await ink(lines.last().locator('[data-cells]'), 'terminal-ink-' + suffix)
       await expect(field).toBeFocused()
       expect((await snapshot(page)).inputs).toEqual(['take'])
-      return { outline, text }
+      return { height, outline, text }
     }
 
     const tall = await capture(720)
-    const short = await capture(568)
-    expect(short.text.content).toBe('gjpqy_|')
-    expect(short.text.content).toBe(tall.text.content)
-    expect(short.text.font).toEqual(tall.text.font)
-    expect(short.text.font[1]).toBe('52px')
-    expect(short.text.scale).toBe(tall.text.scale)
-    expect.soft(short.text.rows, 'the last row keeps every descender pixel').toEqual(tall.text.rows)
-    for (const { outline } of [tall, short]) {
+    // At 556 the keyboard leaves less than one enlarged row unless the gap below it shrinks.
+    const compact = [await capture(568), await capture(556)]
+    for (const { height, text } of compact) {
+      expect(text.content).toBe('gjpqy_|')
+      expect(text.content).toBe(tall.text.content)
+      expect(text.font).toEqual(tall.text.font)
+      expect(text.font[1]).toBe('52px')
+      expect(text.scale).toBe(tall.text.scale)
+      expect.soft(text.rows, `the last row keeps every descender pixel (320x${height})`).toEqual(tall.text.rows)
+    }
+    for (const { height, outline } of [tall, ...compact]) {
       const { rows, pitch, scale } = outline
       const left = rows[0].indexOf('#')
       const right = rows[0].lastIndexOf('#')
       const whole = Math.abs(rows.length / scale - pitch) < 1 &&
         right > left && !rows[0].slice(left, right + 1).includes(' ') &&
         rows.at(-1) === rows[0] && rows.every(row => row[left] === '#' && row[right] === '#')
-      expect.soft(whole, 'the cursor shows all four edges at the full row height').toBe(true)
+      expect.soft(whole, `the cursor shows all four edges at the full row height (320x${height})`).toBe(true)
     }
   })
 
