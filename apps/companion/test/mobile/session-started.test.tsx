@@ -142,12 +142,18 @@ async function quiet(milliseconds = 80): Promise<void> {
 
 const paneShown = () => document.querySelector('[data-pane]')?.getAttribute('data-pane') ?? null
 
-/** Waits until the palette stands with its starts lit, and lets the settle time of a start that has just come pass. */
-async function litPalette(): Promise<HTMLElement> {
+/** A tab switch or a connection change can follow as soon as the first start is enabled. */
+async function waitForEnabledPalette(): Promise<HTMLElement> {
   const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
   await waitFor(() => {
     expect(within(group).getAllByRole('button')[0]).toBeEnabled()
   }, WAIT)
+  return group
+}
+
+/** A new start can be enabled before it accepts a press. */
+async function litPalette(): Promise<HTMLElement> {
+  const group = await waitForEnabledPalette()
   await quiet(SETTLE_MS + 100)
   return group
 }
@@ -1096,12 +1102,12 @@ describe('delayed shortcut events', () => {
         <AppProvider port={held}><OnSession sessionId={id} grantId={pairing ? null : SHARE} connected={connected} /></AppProvider>
       )
       const screenView = render(draw(true))
-      await litPalette()
+      await waitForEnabledPalette()
       if (source === 'Terminal') {
         await person.click(screen.getByRole('tab', { name: 'Terminal' }))
         await person.click(await screen.findByRole('switch', SWITCH, WAIT))
         await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
-        await litPalette()
+        await waitForEnabledPalette()
       }
       const publish = controls.holdPublications()
       const before = reads
@@ -1242,7 +1248,7 @@ describe('a shortcut waiting for the terminal writer', () => {
         openShellSession(held, controls)
       }
       if (source === 'Terminal') {
-        await litPalette()
+        await waitForEnabledPalette()
         await person.click(screen.getByRole('tab', { name: 'Terminal' }))
         await person.click(await screen.findByRole('switch', SWITCH, WAIT))
         await screen.findByRole('switch', { ...SWITCH, checked: true }, WAIT)
