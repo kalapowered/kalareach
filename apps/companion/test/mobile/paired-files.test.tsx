@@ -1160,7 +1160,10 @@ describe('a paired file bound while the phone replaces its window', () => {
     return { ...current, controls, port, opening, ids, draftId: initial.draftId }
   }
 
-  for (const change of ['draft ID', 'revision', 'unknown revision', 'text', 'duplicate', 'incomplete', 'lost answer'] as const) {
+  for (const change of [
+    'draft ID', 'revision', 'unknown revision', 'text', 'duplicate',
+    'incomplete', 'lost answer', 'both revisions unknown', 'both IDs empty'
+  ] as const) {
     it(`stops a named prompt on a mismatched ${change} and keeps one copy of the text`, async () => {
       const { person, drafts, controls, port } = await replaceWindow('before the read')
       const field = screen.getByRole('textbox', { name: 'Message this session' })
@@ -1178,6 +1181,17 @@ describe('a paired file bound while the phone replaces its window', () => {
         const value = { ...kept, revision: '4' as string | null }
         if (change === 'draft ID') value.draftId = '00000000-0000-4000-8000-000000000099'
         if (change === 'revision') value.revision = '5'
+        if (change === 'both revisions unknown' || change === 'both IDs empty') {
+          const edit = port.draftSetText.bind(port)
+          const key = change === 'both revisions unknown' ? 'revision' : 'draftId'
+          value[key] = change === 'both revisions unknown' ? null : ''
+          vi.spyOn(port, 'draftSetText').mockImplementationOnce(async (...args) => {
+            const answer = await edit(...args)
+            // Malformed native data can cross the boundary despite the static port type.
+            Reflect.set(answer, key, value[key])
+            return answer
+          })
+        }
         if (change === 'unknown revision') value.revision = null
         if (change === 'duplicate') value.attachments = [kept.attachments[0], kept.attachments[0]]
         if (change === 'incomplete') value.attachments = [kept.attachments[0], { handle: {} }]
@@ -1229,7 +1243,7 @@ describe('a paired file bound while the phone replaces its window', () => {
     await drafts.settled()
     expect(controls.drafts.all()).toMatchObject([{ text: 'check after opening' }])
     read.mockRestore()
-    await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+    await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
     await openRow(person)
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /^Send/ })).toBeEnabled()
@@ -1261,7 +1275,7 @@ describe('a paired file bound while the phone replaces its window', () => {
     await waitFor(() => {
       expect(read.mock.calls.length).toBeGreaterThan(previous)
     })
-    await person.click(screen.getByRole('button', { name: 'Back to sessions' }))
+    await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
     await openRow(person)
     expect(controls.standings.tokenOf(SESSION)).not.toBe(opening)
     await act(async () => {

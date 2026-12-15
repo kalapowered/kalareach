@@ -1446,6 +1446,7 @@ export function MobileSession({
           }
           if (
             !current() || !uploads.ready(sessionId) ||
+            confirmed.draftId === null || confirmed.revision === null ||
             confirmed.draftId !== updated.draftId || confirmed.revision !== updated.revision ||
             updated.text !== text || confirmed.held.length !== filesAtPress.length ||
             confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
@@ -1459,6 +1460,8 @@ export function MobileSession({
         lifecycle.setSubmissions((entries) => entries.filter((entry) => entry.localId !== submission.localId))
         if (sending !== null && !ended.done) {
           ended.done = true
+          // This press alone owns the token until holdSend. The book calls back in #end's
+          // finally, even on a reset. Waiting for the whole book would block on other sessions.
           await new Promise<void>((resolve) => {
             book.endSend(sending, 'refused', submission.localId, () => resolve())
           })

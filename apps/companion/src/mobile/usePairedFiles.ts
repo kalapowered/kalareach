@@ -68,7 +68,8 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
     made.answer_lost !== false || typeof view !== 'object' || view === null ||
     !('attachments' in view && Array.isArray(view.attachments)) ||
     !('made' in view && 'draftId' in view && 'revision' in view) ||
-    !(view.made === true && typeof view.draftId === 'string' && (view.revision === null || typeof view.revision === 'string') ||
+    !(view.made === true && typeof view.draftId === 'string' && view.draftId.trim() !== '' &&
+      (view.revision === null || (typeof view.revision === 'string' && /^\d+$/.test(view.revision))) ||
       view.made === false && view.draftId === null && view.revision === null && view.attachments.length === 0)
   ) throw new Error('')
   const held = keptHandlesOf(view)
