@@ -1120,6 +1120,158 @@ async fn kr_req_23_41_the_draft_is_made_at_the_first_bind_and_used_again() {
     adopted.stop().await;
 }
 
+/// Rebind the first file after the second one. A rebind can change the disclosed destination.
+async fn rebound_draft() -> (Adopted, Phone, Value, Value) {
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let session = adopted.workers[0].session_id;
+    let companion = &phone.companion;
+    let first = handed(companion);
+    let second = handed(companion);
+    let a = bind(companion, session, &first).expect("first binding");
+    let b = bind(companion, session, &second).expect("second binding");
+    let mut request = page_bind(session, &first);
+    request["contribution"]["external_destination"] = json!("Project archive");
+    let again = bind_params(companion, session, request).expect("explicit rebind");
+    let actor = kr_transport::listener::device_principal(&paired_of(companion).await.device_id);
+    let host = adopted
+        .host
+        .controller()
+        .transfer()
+        .service()
+        .draft(&actor, made_draft(&a))
+        .expect("host record");
+    assert_eq!(host.device_id.0, None);
+    assert_eq!(host.session_id.0, Some(session));
+    assert_eq!(host.application_instance_id.0, None);
+    assert_eq!(host.revision.get(), 4);
+    assert_eq!(host.attachments.len(), 2);
+    let previous = a["value"]["attachment"].clone();
+    let current = json!([b["value"]["attachment"], again["value"]["attachment"]]);
+    assert_eq!(previous["handle"], current[1]["handle"]);
+    assert!(previous["external_destination"].is_null());
+    assert_eq!(current[1]["external_destination"], "Project archive");
+    for (i, row) in host.attachments.iter().enumerate() {
+        assert_eq!(
+            current[i]["handle"]["transfer_id"],
+            json!(row.handle.transfer_id)
+        );
+    }
+    (adopted, phone, previous, current)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_23_41_a_rebind_moves_one_file_to_the_end_once() {
+    let (adopted, phone, _, expected) = rebound_draft().await;
+    let session = adopted.workers[0].session_id;
+    let shown = kept(&phone.companion, session).await;
+    let (_, bytes) = draft_file(&phone);
+    let saved: Value = serde_json::from_slice(&bytes).expect("stored binding");
+    adopted.stop().await;
+    assert_eq!(
+        shown["attachments"].as_array().unwrap().len(),
+        2,
+        "rebind duplicated the file"
+    );
+    assert_eq!(shown["attachments"], expected);
+    assert_eq!(saved["attachments"], expected);
+    assert_eq!(saved["revision"], "4");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_23_41_an_older_rebind_is_read_once_and_rewritten_only_on_confirmation() {
+    let (adopted, phone, previous, expected) = rebound_draft().await;
+    let session = adopted.workers[0].session_id;
+    let (path, bytes) = draft_file(&phone);
+    let mut old: Value = serde_json::from_slice(&bytes).expect("draft");
+    old["attachments"] = json!([previous, expected[0], expected[1]]);
+    let legacy = serde_json::to_vec(&old).unwrap();
+    std::fs::write(&path, &legacy).expect("the earlier phone's entry");
+    let view = kept(&phone.companion, session).await;
+    assert_eq!(std::fs::read(&path).unwrap(), legacy);
+    let updated = set_text(&phone.companion, session, "review").expect("edit");
+    let confirmed: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    adopted.stop().await;
+    assert_eq!(
+        view["attachments"].as_array().unwrap().len(),
+        2,
+        "duplicate on first read"
+    );
+    assert_eq!(view["attachments"], expected);
+    assert_eq!(updated["revision"], "5");
+    assert_eq!(confirmed["revision"], "5");
+    assert_eq!(confirmed["attachments"], expected);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_23_41_a_conflicting_earlier_copy_does_not_establish_ownership() {
+    let (adopted, phone, previous, expected) = rebound_draft().await;
+    let session = adopted.workers[0].session_id;
+    let paired = paired_of(&phone.companion).await;
+    let drafts = phone
+        .companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .paired_drafts();
+    let id = serde_json::from_value(previous["handle"]["transfer_id"].clone()).unwrap();
+    assert!(drafts.holds(&paired.who(), id));
+    let (path, bytes) = draft_file(&phone);
+    let mut old: Value = serde_json::from_slice(&bytes).unwrap();
+    let mut wrong = previous.clone();
+    wrong["handle"]["content_digest"] =
+        json!(kr_protocol::scalars::Digest256::from_bytes([37; 32]));
+    old["attachments"] = json!([wrong, previous, expected[0], expected[1]]);
+    let legacy = serde_json::to_vec(&old).unwrap();
+    std::fs::write(&path, &legacy).unwrap();
+    let read = try_kept(&phone.companion, session).await;
+    let held = drafts.holds(&paired.who(), id);
+    let edit = set_text(&phone.companion, session, "review");
+    let after = std::fs::read(&path).unwrap();
+    adopted.stop().await;
+    assert!(read.is_err(), "accepted a contradictory rebind");
+    assert!(!held);
+    assert!(edit.is_err());
+    assert_eq!(after, legacy);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn kr_req_23_41_an_edit_does_not_adopt_an_unrecognised_host_binding() {
+    let adopted = Adopted::start(1).await;
+    let (phone, _control) = phone_for(&adopted).await;
+    let companion = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    let first = bind(companion, session, &handed(companion)).expect("known binding");
+    let (path, before) = draft_file(&phone);
+    let other = handed(companion);
+    let request = page_bind(session, &other);
+    let actor = kr_transport::listener::device_principal(&paired_of(companion).await.device_id);
+    adopted
+        .host
+        .controller()
+        .transfer()
+        .service()
+        .draft_add_attachment(
+            &actor,
+            &kr_protocol::transfer::AgentDraftAddAttachmentParams {
+                draft_id: made_draft(&first),
+                expected_revision: kr_protocol::ids::DraftRevision::new(2),
+                transfer_id: serde_json::from_value(other["transfer_id"].clone()).unwrap(),
+                contribution: serde_json::from_value(request["contribution"].clone()).unwrap(),
+            },
+            None,
+            None,
+        )
+        .expect("another writer binds a second file");
+    let result = set_text(companion, session, "review");
+    let after = std::fs::read(&path).unwrap();
+    adopted.stop().await;
+    assert!(
+        result.is_err(),
+        "the edit accepted a file the draft did not hold"
+    );
+    assert_eq!(after, before);
+}
+
 /// The message the host's refusal of a draft update carries.
 fn said(error: &kr_client::ClientError) -> String {
     match error {
