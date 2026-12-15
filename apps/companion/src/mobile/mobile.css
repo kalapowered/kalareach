@@ -1382,6 +1382,27 @@
   transform: translate3d(calc(var(--pan-x, 0) * 1px), calc(var(--pan-y, 0) * 1px), 0);
 }
 
+/* Give up padding before line spacing. Keep the enlarged row inside the focus ring. */
+@supports (height: 1cqh) {
+  .m-session[data-typing='program'] .m-terminal[data-zoomed] {
+    container-type: size;
+  }
+
+  .m-session[data-typing='program'] .m-terminal[data-zoomed] .m-terminal-grid {
+    --terminal-natural-line: calc(1em * var(--terminal-leading));
+    --terminal-pad-block: clamp(2px, (100cqh - var(--terminal-natural-line)) / 2, var(--gap-1));
+    --terminal-pitch: clamp(1em, 100cqh - 2 * var(--terminal-pad-block), var(--terminal-natural-line));
+    line-height: var(--terminal-pitch);
+  }
+
+  /* Keep the cell and its clip at the full pitch. When leading is tight, move the
+     text baseline up by a quarter of the lost leading to leave room for descenders. */
+  .m-session[data-typing='program'] .m-terminal[data-zoomed] .m-terminal-grid [data-cells] {
+    block-size: var(--terminal-pitch);
+    line-height: calc(var(--terminal-pitch) - (var(--terminal-natural-line) - var(--terminal-pitch)) / 2);
+  }
+}
+
 /*
  * The way back to the live screen, in the thumb's corner of the terminal, while the window is above the live
  * screen, the view can move and the tray is shut. It stands over the last row's end for as long as all three

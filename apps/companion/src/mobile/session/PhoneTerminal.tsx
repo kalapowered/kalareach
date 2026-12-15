@@ -371,6 +371,7 @@ export function PhoneTerminal({
       className="m-terminal"
       ref={surfaceRef}
       data-mode={mode}
+      data-zoomed={!ended && (ZOOM_STEPS[zoom] ?? 1) > 1 ? '' : undefined}
       data-testid="mobile-terminal"
       aria-busy={busy}
       style={

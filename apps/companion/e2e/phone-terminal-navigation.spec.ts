@@ -81,9 +81,9 @@ function snapshot(page: Page) {
 }
 
 // Only the text changes. The host still supplies the window, the cursor and the settled moves.
-async function repaint(page: Page, rows: number, row: 6 | 8): Promise<void> {
-  const clock = row === 8 ? rows - 1 : 0
-  await page.evaluate(({ first, rows, clock }) => {
+async function repaint(page: Page, rows: number, row: 6 | 8, text: string): Promise<void> {
+  const offset = row === 8 ? rows - 1 : 0
+  await page.evaluate(({ first, rows, offset, text }) => {
     const rendition = {
       background: 'default', foreground: 'default', blink: 'none', underline: 'none',
       underline_colour: 'default', vertical_align: 'baseline', bold: false, faint: false,
@@ -92,12 +92,12 @@ async function repaint(page: Page, rows: number, row: 6 | 8): Promise<void> {
     window.krTestHost?.terminalViews.at(-1)?.show({
       lines: Array.from({ length: rows }, (_, index) => ({
         row: String(100 + first + index), soft_wrapped: false, truncated: false,
-        pieces: index === clock ? [{ column: 0, cells: 7, text: '$ 12:30', rendition, hyperlink: null }] : []
+        pieces: index === offset ? [{ column: 0, cells: text.length, text, rendition, hyperlink: null }] : []
       }))
     })
-  }, { first: row - clock, rows, clock })
-  const line = page.getByTestId('mobile-terminal-line').nth(clock)
-  await expect(line).toHaveText('$ 12:30')
+  }, { first: row - offset, rows, offset, text })
+  const line = page.getByTestId('mobile-terminal-line').nth(offset)
+  await expect(line).toHaveText(text)
   const visible = await line.locator('[data-cells]').evaluate((piece) => {
     const box = piece.getBoundingClientRect()
     const y = box.top + box.height / 2
@@ -109,37 +109,142 @@ async function repaint(page: Page, rows: number, row: 6 | 8): Promise<void> {
 
 test.use({ hasTouch: true, reducedMotion: 'reduce' })
 
+async function openZoomed(page: Page, surface: 'ios' | 'android', height: number, chromium: boolean) {
+  await page.setViewportSize({ width: 320, height })
+  await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
+  const tab = page.getByRole('tab', { name: 'Terminal' })
+  await expect(tab).toBeVisible()
+  // In this program a drag moves the window even with the program keyboard up.
+  await page.evaluate(() => window.krTestHost?.terminalWheel('unreported'))
+  await tab.tap()
+  const terminal = page.getByTestId('mobile-terminal')
+  const lines = terminal.getByTestId('mobile-terminal-line')
+  const live = page.getByRole('button', { name: 'Back to the live screen' })
+  const field = page.getByLabel('Type to the program')
+  await expect(lines.first()).toContainText('$ cargo')
+  await page.getByRole('switch', { name: 'Take control' }).tap()
+  await field.focus()
+  if (surface === 'android') await androidWindow(page, height - 260, true)
+  else await keyboard(page, 260)
+  await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
+  await expect(terminal).toHaveAttribute('aria-busy', 'false')
+  await expect(terminal.locator('.m-terminal-grid')).toHaveCSS('font-size', '26px')
+  const original = await snapshot(page)
+  await pinch(terminal, chromium)
+  await expect(terminal.locator('.m-terminal-grid')).toHaveCSS('font-size', '52px')
+  await expect.poll(async () => {
+    const { reported, drawn } = await snapshot(page)
+    return reported && reported.columns !== original.reported?.columns && drawn === Math.min(8, reported.rows)
+  }).toBe(true)
+  return { terminal, lines, live, field }
+}
+
+// Compare the paint from this browser in both layouts. A DOM box can extend below the
+// terminal, and a text run can clip its own descenders even when the entire box fits.
+async function ink(item: Locator, name: string) {
+  const { clip, font, content, foreground, background, pitch } = await item.evaluate(async (node) => {
+    await document.fonts.ready
+    const surface = node.closest('.m-terminal')
+    const grid = node.closest('.m-terminal-grid')
+    if (!surface || !grid) throw new Error('Missing terminal grid')
+    const rect = node.getBoundingClientRect()
+    const frame = surface.getBoundingClientRect()
+    const style = getComputedStyle(node)
+    const rgb = (colour: string) => (colour.match(/\d+/g) ?? []).slice(0, 3).map(Number)
+    const x = Math.floor(rect.left)
+    const y = Math.floor(Math.max(rect.top, frame.top + surface.clientTop))
+    const bottom = Math.min(rect.bottom, frame.top + surface.clientTop + surface.clientHeight)
+    return {
+      clip: { x, y, width: Math.ceil(rect.right) - x, height: Math.ceil(bottom) - y },
+      font: [style.fontFamily, style.fontSize, style.fontWeight, style.fontStyle, style.letterSpacing],
+      content: node.textContent,
+      foreground: rgb(node.hasAttribute('data-cells') ? style.color : style.borderTopColor),
+      background: rgb(getComputedStyle(surface).backgroundColor),
+      pitch: parseFloat(getComputedStyle(grid).lineHeight)
+    }
+  })
+  expect(foreground).toHaveLength(3)
+  expect(background).toHaveLength(3)
+  expect(foreground).not.toEqual(background)
+  const page = item.page()
+  const png = (await page.screenshot({ clip, path: screenshotPath(name) })) as unknown as Uint8Array
+  const { rows, scale } = await page.evaluate(async ({ bytes, foreground, background }) => {
+    const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
+    const canvas = document.createElement('canvas')
+    canvas.width = image.width
+    canvas.height = image.height
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Cannot read terminal pixels')
+    context.drawImage(image, 0, 0)
+    image.close()
+    const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data
+    const distance = (at: number, rgb: number[]) => rgb.reduce((sum, c, i) => sum + (rgba[at + i] - c) ** 2, 0)
+    const rows: string[] = []
+    for (let y = 0; y < canvas.height; y++) {
+      let row = ''
+      for (let x = 0; x < canvas.width; x++) {
+        const at = 4 * (y * canvas.width + x)
+        row += distance(at, foreground) < distance(at, background) ? '#' : ' '
+      }
+      rows.push(row)
+    }
+    // Remove only the empty margins. Keep every pixel between the first and last ink.
+    const first = rows.findIndex(row => row.includes('#'))
+    const last = rows.findLastIndex(row => row.includes('#'))
+    return { rows: rows.slice(first, last + 1), scale: window.devicePixelRatio }
+  }, { bytes: Array.from(png), foreground, background })
+  expect(rows.length).toBeGreaterThan(0)
+  return { rows, scale, pitch, font, content }
+}
+
 for (const surface of ['ios', 'android'] as const) {
+  test(`the enlarged terminal preserves descenders and the whole cursor above the keyboard on ${surface}`, async ({
+    page, browserName
+  }) => {
+    await withSystemTextScale(page, LARGEST)
+    const capture = async (height: number) => {
+      const { terminal, lines, field } = await openZoomed(page, surface, height, browserName === 'chromium')
+      const suffix = `${surface}-${height}-${browserName}`
+      const rows = await lines.count()
+      expect(rows).toBe(height === 568 ? 1 : 2)
+      for (let step = 0; step < 5; step++) await move(terminal, 1)
+      await expect(lines.first()).toHaveText('$')
+      const cursor = terminal.getByTestId('terminal-cursor')
+      await expect(cursor).toHaveAttribute('data-line', '0')
+      await expect(cursor).toHaveAttribute('data-shape', 'block')
+      const outline = await ink(cursor, 'terminal-outline-' + suffix)
+      for (let step = 5; step < 8 - rows; step++) await move(terminal, 1)
+      await repaint(page, rows, 8, 'gjpqy_|')
+      const text = await ink(lines.last().locator('[data-cells]'), 'terminal-ink-' + suffix)
+      await expect(field).toBeFocused()
+      expect((await snapshot(page)).inputs).toEqual(['take'])
+      return { outline, text }
+    }
+
+    const tall = await capture(720)
+    const short = await capture(568)
+    expect(short.text.content).toBe('gjpqy_|')
+    expect(short.text.content).toBe(tall.text.content)
+    expect(short.text.font).toEqual(tall.text.font)
+    expect(short.text.font[1]).toBe('52px')
+    expect(short.text.scale).toBe(tall.text.scale)
+    expect.soft(short.text.rows, 'the last row keeps every descender pixel').toEqual(tall.text.rows)
+    for (const { outline } of [tall, short]) {
+      const { rows, pitch, scale } = outline
+      const left = rows[0].indexOf('#')
+      const right = rows[0].lastIndexOf('#')
+      const whole = Math.abs(rows.length / scale - pitch) < 1 &&
+        right > left && !rows[0].slice(left, right + 1).includes(' ') &&
+        rows.at(-1) === rows[0] && rows.every(row => row[left] === '#' && row[right] === '#')
+      expect.soft(whole, 'the cursor shows all four edges at the full row height').toBe(true)
+    }
+  })
+
   for (const height of [568, 720]) {
     const size = `${surface} at 320x${height}`
     test(`manual scroll reaches the last zoomed row and survives a repaint on ${size}`, async ({ page, browserName }) => {
       await withSystemTextScale(page, LARGEST)
-      await page.setViewportSize({ width: 320, height })
-      await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
-      const tab = page.getByRole('tab', { name: 'Terminal' })
-      await expect(tab).toBeVisible()
-      // In this program a drag moves the window even with the program keyboard up.
-      await page.evaluate(() => window.krTestHost?.terminalWheel('unreported'))
-      await tab.tap()
-      const terminal = page.getByTestId('mobile-terminal')
-      const lines = terminal.getByTestId('mobile-terminal-line')
-      const live = page.getByRole('button', { name: 'Back to the live screen' })
-      const field = page.getByLabel('Type to the program')
-      await expect(lines.first()).toContainText('$ cargo')
-      await page.getByRole('switch', { name: 'Take control' }).tap()
-      await field.focus()
-      if (surface === 'android') await androidWindow(page, height - 260, true)
-      else await keyboard(page, 260)
-      await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
-      await expect(terminal).toHaveAttribute('aria-busy', 'false')
-      await expect(terminal.locator('.m-terminal-grid')).toHaveCSS('font-size', '26px')
-      const original = await snapshot(page)
-      await pinch(terminal, browserName === 'chromium')
-      await expect(terminal.locator('.m-terminal-grid')).toHaveCSS('font-size', '52px')
-      await expect.poll(async () => {
-        const { reported, drawn } = await snapshot(page)
-        return reported && reported.columns !== original.reported?.columns && drawn === Math.min(8, reported.rows)
-      }).toBe(true)
+      const { terminal, lines, live, field } = await openZoomed(page, surface, height, browserName === 'chromium')
 
       // Live returns from history to the first live line. Only the user's drags move farther down.
       await move(terminal, -1)
@@ -171,14 +276,14 @@ for (const surface of ['ios', 'android'] as const) {
       await expect(page.getByTestId('terminal-position')).toContainText(`lines ${9 - moved.drawn}–8 of`)
       await more.click()
       await expect(more).toHaveAttribute('aria-expanded', 'false')
-      await repaint(page, moved.drawn, 8)
+      await repaint(page, moved.drawn, 8, '$ 12:30')
       await page.screenshot({ path: screenshotPath(`last-${surface}-${height}-${browserName}`) })
 
       // Scroll back to the prompt. A clock update and the next ordinary frame keep that place.
       for (let step = 0; step < 3 - moved.drawn; step++) await move(terminal, -1)
       await expect(lines.first()).toHaveText('$')
       const before = await snapshot(page)
-      await repaint(page, moved.drawn, 6)
+      await repaint(page, moved.drawn, 6, '$ 12:30')
       await page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.show())
       await expect(lines.first()).toHaveText('$')
       await expect(terminal).toHaveAttribute('aria-busy', 'false')
