@@ -426,7 +426,10 @@ export function MobileSession({
     [token, standingOpen]
   )
   const versions = useMemo(() => outputVersions(JSON.stringify([sessionId, token])), [sessionId, token])
-  const { unread, answered: agentRead, hasSuccessfulRead, turnConfirmed } = useSessionAgent(sessionId, { gate })
+  const promptAccess = useRef(0)
+  const [accessCheck, setAccessCheck] = useState(0)
+  const { unread, answered: agentRead, hasSuccessfulRead, turnConfirmed } =
+    useSessionAgent(sessionId, { gate: { ...gate, accessCheck } })
   // Whether the host serves this session's conversation, read while the screen is open. The view is
   // the person's press, else the route, else the conversation (`view.ts`): nothing the host says moves
   // it. What the conversation shows waits for this to settle: the opening, the host's answer, and the
@@ -1551,11 +1554,12 @@ export function MobileSession({
     terminalRead.reading.revision === liveBinding?.binding_revision
       ? terminalRead.reading
       : null
+  const plugin = session.agent.instances?.find((each) => each.application_instance_id === liveInstance)?.plugin_id ?? null
   const agentName = useAgentLabel(
     port,
     sessionId,
     token,
-    session.agent.instances?.find((each) => each.application_instance_id === liveInstance)?.plugin_id ?? null,
+    plugin,
     // A cached list can precede the new session link. Name it only after this visit confirms the agent.
     turnConfirmed && terminalCommands?.state === 'listed'
   )
@@ -1618,7 +1622,7 @@ export function MobileSession({
         readonly quote: Supersession | null
         readonly mark: string | undefined
         readonly cycle: number
-        readonly independent?: () => boolean
+        readonly independent?: { target: DraftTarget; current: () => boolean; dispatched: () => void }
       }
     ) => {
       // A prompt, sent or queued, names the draft the device keeps when that draft holds files, so it
@@ -1626,7 +1630,7 @@ export function MobileSession({
       // text-only prompt carries none and does not wait. A steer and an interrupt carry no files.
       // The new field sends its own text. It cannot claim the held note or name its files.
       const independent = retry?.independent
-      if (independent && !independent()) return
+      if (independent && !independent.current()) return
       if ((action === 'submit' || action === 'queue') && receiptReads.processing(receiptIds)) return
       const prompts = !independent && (action === 'submit' || action === 'queue')
       if (action !== 'interrupt' && ((restoringFiles && !(retry && canOverride) && !independent) ||
@@ -1675,7 +1679,7 @@ export function MobileSession({
               applicationInstanceId: liveInstance,
               agentBindingRevision: liveBinding?.binding_revision ?? null
             }
-          : draft.target
+          : independent?.target ?? draft.target
       // The session is in the identity, so one session's outcome is never shown under another.
       const submission: Submission = {
         composerAction: action,
@@ -1772,9 +1776,9 @@ export function MobileSession({
         const target = { subject: subjectOf(sessionId, instance), binding_revision: revision }
         // The live-screen callback must send without waiting. Check the opening again there
         // because a drag can hold the dispatch after the draft read.
-        const dispatch = (confirmed: PromptDraft | null) => atLive(async () => {
+        const invoke = async (confirmed: PromptDraft | null) => {
           if (retry && (account.current !== mark || uploads.cycle !== retry.cycle)) throw new Error(SIGN_IN_AGAIN)
-          if (independent && !independent()) throw new Error('The session changed. Nothing was sent.')
+          if (independent && !independent.current()) throw new Error('The session changed. Nothing was sent.')
           if ((action === 'submit' || action === 'queue') && receiptReads.processing(receiptIds)) {
             throw new Error('The host is still processing the earlier prompt. Nothing was sent.')
           }
@@ -1792,14 +1796,19 @@ export function MobileSession({
             ? { draft_id: null, text }
             : { draft_id: confirmed.draftId, text: null, expected: confirmed, localId: submission.localId }
           try {
-            if (action === 'queue') return await marked.composerQueue({ target, ...body }, opening)
-            return await marked.composerSubmit({ target, ...body }, opening, quote ?? undefined)
+            const reply = action === 'queue'
+              ? marked.composerQueue({ target, ...body }, opening)
+              : marked.composerSubmit({ target, ...body }, opening, quote ?? undefined)
+            independent?.dispatched()
+            return await reply
           } catch (failure) {
             // An edit or a read can fail with the same code before we submit the prompt.
             filePromptRejected = confirmed !== null
             throw failure
           }
-        })
+        }
+        // The independent editor already waited for the live screen with its text still in place.
+        const dispatch = (confirmed: PromptDraft | null) => independent ? invoke(confirmed) : atLive(() => invoke(confirmed))
         if (fileTurn === null) return await dispatch(null)
 
         // A native edit must start at the displayed revision and advance it exactly once.
@@ -2400,7 +2409,8 @@ export function MobileSession({
   // A check can change what the person must review, never their separate text.
   const visitKey = JSON.stringify([sessionId, token, account.changes, uploads.cycle, grantId])
   const [editor, setEditor] = useState<{
-    visit: string; target: string; action: 'submit' | 'queue'; reviewed: string; text: string
+    visit: string; reviewed: string; text: string
+    route: { target: DraftTarget; action: 'submit' | 'queue'; moved: boolean }
     receipts: readonly string[]; openedAt: number
   } | null>(null)
   const editing = editor !== null && editor.visit === visitKey
@@ -2415,13 +2425,35 @@ export function MobileSession({
     const receipts = [...new Set([...editor.receipts, ...receiptIds])]
     setEditor({ ...editor, receipts, openedAt: receiptReads.version(receipts) })
   }
+  // Access can disappear and return before React renders. Retire the press immediately.
+  // Only an agent read started under the new permissions can confirm the destination again.
+  useLayoutEffect(() => {
+    if (!showingEarlier) return
+    const access = (state = port.connectionLatest()) => {
+      const record = openings.get(sessionId)
+      const allowed = state?.paired && state.connected && state.contact.state !== 'out_of_contact' &&
+        record?.token === token && record?.standing?.state === 'open' && record.standing.via === 'pairing'
+        ? rightsOf(record, state.rights) : null
+      return allowed?.includes('session.view') && allowed.includes('agent.prompt')
+        ? allowed.includes('files.upload') ? 'files' : 'text' : null
+    }
+    let previous = access()
+    const check = (state = port.connectionLatest()) => {
+      const next = access(state)
+      if (previous === next) return
+      previous = next
+      promptAccess.current += 1
+      setAccessCheck(promptAccess.current)
+    }
+    const stopOpening = openings.subscribe(check)
+    const stopConnection = port.watchConnection(check, () => check(null))
+    return () => { stopOpening(); stopConnection() }
+  }, [showingEarlier, openings, port, sessionId, token])
   const different = editing ? editor.text : null
   const newRoute = (authorised || inlineQueue) && hasSuccessfulRead && turnConfirmed && newAction && !over &&
     !withheld && filesShown && !pairedFiles.checkRequired && !pairedFiles.checking &&
-    draft.state === 'bound' && currentTarget !== null &&
-    draft.target.applicationInstanceId === currentTarget.applicationInstanceId &&
-    draft.target.agentBindingRevision === currentTarget.agentBindingRevision
-    ? JSON.stringify([visitKey, currentTarget, newAction])
+    !pairedFiles.discardPending && currentTarget !== null
+    ? JSON.stringify([visitKey, accessCheck, currentTarget, newAction])
     : null
   const reviewState = JSON.stringify([
     receiptId, receiptVersion, restored.result?.stamp, draftMark(draft), draft.stored?.id,
@@ -2430,7 +2462,20 @@ export function MobileSession({
   // Keep the same button under the finger until the browser has delivered its click.
   const [reviewed] = useAfterRelease(editor?.reviewed)
   const changed = editing && (reviewed ?? editor.reviewed) !== reviewState
-  const moved = editing && editor.target !== newRoute
+  const [releasedRoute] = useAfterRelease(editor?.route)
+  const accepted = editing ? releasedRoute ?? editor.route : null
+  const moved = accepted !== null && (!newRoute || !currentTarget ||
+    !sameTarget(accepted.target, currentTarget) || accepted.action !== newAction)
+  const destinationId = useId()
+  const destinationName = useAgentLabel(
+    port, sessionId, token, plugin, !!newRoute && (moved || accepted?.moved === true)
+  )?.trim()
+  const method = newAction === 'queue' ? 'Queue' : 'Send'
+  const routeChange = !accepted || !currentTarget || !moved ? ''
+    : accepted.target.applicationInstanceId !== currentTarget.applicationInstanceId ? 'New agent.'
+    : accepted.target.agentBindingRevision !== currentTarget.agentBindingRevision ? 'New conversation.'
+    : 'Method changed.'
+  const destinationWords = destinationName ? [routeChange, method, 'to', destinationName].filter(Boolean).join(' ') : null
   // A final read removes its row from the pending list. Keep the actions under review
   // and use the last change observed since this editor opened, including inline Queue.
   const lastChange = editing ? receiptReads.version(editor.receipts) : 0
@@ -2450,9 +2495,13 @@ export function MobileSession({
     : state === 'refused' ? competing ? 'One refused.' : 'Refused.'
     : UNCONFIRMED_SUMMARY
   const showResult = !!resultText || (editing && keyboardUp)
-  const writeAllowed = newRoute !== null && !moved && !busy && !processing && showingEarlier &&
+  const writeAllowed = newRoute !== null && !busy && !processing && showingEarlier &&
     (!restored.held || restored.canReview || restored.canRelease) &&
     pendingPrompts.every(row => row.state === 'unknown')
+  // Keep a focused choice in place while a replacement agent's name loads. Its old guard is gone.
+  const [hadChoice, setHadChoice] = useState(false)
+  const showChoice = writeAllowed && moved && (!!destinationName || hadChoice)
+  if (showChoice !== hadChoice) setHadChoice(showChoice)
   const comparable = (text: string) => text.replace(/\r\n?/g, '\n').trim()
   const newText = comparable(different ?? '')
   const duplicate = newText !== '' && (newText === comparable(draft.text) ||
@@ -2464,12 +2513,23 @@ export function MobileSession({
   } | null>(null)
   if (!showingEarlier && dismissal) setDismissal(null)
   const asking = dismissal?.asking === true
-  const readyText = !dismissal && writeAllowed && !changed && different !== null && !duplicate &&
-    promptTextProblem(different) === undefined && submittable({ ...draft, text: different, attachments: [] })
+  // Review, Move and Send can occupy the same space. A second tap must not advance the next step.
+  const [settling, setSettling] = useState(false)
+  useEffect(() => {
+    if (!settling) return
+    const timer = window.setTimeout(() => setSettling(false), SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [settling])
+  const readyText = !dismissal && !settling && writeAllowed && !moved && !changed &&
+    editing && accepted === editor.route && editor.reviewed === reviewState && different !== null &&
+    newText !== '' && !duplicate && promptTextProblem(different) === undefined
   const messageKey = readyText ? JSON.stringify([reviewState, newRoute, different]) : null
   const sendNewPress = useTurnPress(messageKey)
   const startWriting = useTurnPress(writeAllowed ? JSON.stringify([reviewState, newRoute]) : null)
-  const acceptResult = useTurnPress(!dismissal && changed && writeAllowed ? reviewState : null)
+  const choice = !dismissal && !settling && writeAllowed && editing && (!moved || !!destinationName)
+    ? JSON.stringify([reviewState, newRoute, destinationName, different]) : null
+  const acceptResult = useTurnPress(changed ? choice : null)
+  const acceptRoute = useTurnPress(moved && !changed ? choice : null)
   const [releasedWriting] = useAfterRelease(different !== null)
   const writing = releasedWriting && !asking
   const newField = useRef<HTMLTextAreaElement>(null)
@@ -2541,32 +2601,46 @@ export function MobileSession({
     return () => { currentMessage.current = null }
   }, [messageKey])
   const sendNew = async () => {
-    const editor = newField.current
+    const field = newField.current
     const request = currentMessage.current
     const destination = route.current
-    if (!editor || !messageKey || request?.key !== messageKey || different === null || !newRoute ||
+    if (!field || !editor || !messageKey || request?.key !== messageKey || different === null || !newRoute ||
       !newAction || destination?.key !== newRoute || reading.current) return
     const mark = account.current
     const cycle = uploads.cycle
     const visit = uploads.promptTurn(sessionId)
+    const changes = account.changes
     const current = () => visit.current() && account.current === mark &&
+      account.changes === changes && promptAccess.current === accessCheck &&
       route.current === destination && openings.isCurrent(sessionId, token) &&
       receiptReads.version(receiptIds) === receiptVersion && !receiptReads.processing(receiptIds)
     if (!current()) return
     reading.current = true
     try {
       const result = restored.held ? await restored.confirm() : { kind: 'unavailable' as const, stamp: undefined }
-      if (!result || !current() || newField.current !== editor) return
+      if (!result || !current() || newField.current !== field) return
       // The response can reach this continuation before React paints a new result.
       if (restored.held && result.stamp !== restored.result?.stamp) return
-      if (currentMessage.current !== request) {
+      const ready = () => current() && newField.current === field && currentMessage.current === request
+      if (!ready()) {
         say('The message changed. Nothing was sent.', 'danger')
         return
       }
-      send(newAction, different, { mark, cycle, independent: current,
-        quote: newAction === 'submit' && result.kind === 'quote' ? result.quote : null })
-      // A fast reply can clear busy before the next render.
-      setEarlierReview(null)
+      // A marker alone says nothing about the recipient. Only the original Submit can be quoted.
+      const target = editor.route.target
+      const prior = tracked && mine.filter(entry => entry.actionId === receiptId).length !== 1
+        ? null : tracked ?? correlated
+      const quote = !editor.route.moved && newAction === 'submit' && result.kind === 'quote' &&
+        prior?.shown?.queued === false && prior.sentTo?.applicationInstanceId === target.applicationInstanceId &&
+        prior.sentTo.agentBindingRevision === target.agentBindingRevision ? result.quote : null
+      await atLive(() => {
+        if (ready()) send(newAction, different, {
+          mark, cycle, quote, independent: { target, current: ready, dispatched: () => setEarlierReview(null) }
+        })
+        return Promise.resolve()
+      })
+    } catch (failure) {
+      if (current()) say(failureMessage(failure), 'danger')
     } finally {
       reading.current = false
     }
@@ -3298,9 +3372,11 @@ export function MobileSession({
         ) : different === null || !writing ? (
           <CommitButton style={{ minBlockSize: target }} disabled={!writeAllowed} guard={startWriting}
             onCommit={() => {
-              if (newRoute && newAction && receiptReads.version(receiptIds) === receiptVersion) {
+              if (newRoute && newAction && currentTarget && promptAccess.current === accessCheck &&
+                receiptReads.version(receiptIds) === receiptVersion) {
                 setEditor({
-                  visit: visitKey, target: newRoute, action: newAction, reviewed: reviewState, text: '',
+                  visit: visitKey, route: { target: currentTarget, action: newAction, moved: false },
+                  reviewed: reviewState, text: '',
                   receipts: [...new Set(receiptIds)], openedAt: receiptVersion
                 })
               }
@@ -3315,19 +3391,36 @@ export function MobileSession({
                 if (editor) setEditor({ ...editor, text: event.currentTarget.value })
               }} />
             </label>
-            {changed && writeAllowed ? (
+            {destinationWords ? <p id={destinationId} style={{ overflowWrap: 'anywhere' }}>{destinationWords}</p> : null}
+            {changed && writeAllowed && (!moved || showChoice) ? (
               <CommitButton style={{ minBlockSize: target }} disabled={!!dismissal} guard={acceptResult}
+                aria-disabled={(moved && !destinationName) || undefined}
                 onCommit={() => {
-                  if (editor && receiptReads.version(receiptIds) === receiptVersion) {
+                  if (editor && promptAccess.current === accessCheck && receiptReads.version(receiptIds) === receiptVersion) {
+                    if (moved) setSettling(true)
                     setEditor({ ...editor, reviewed: reviewState })
                     newField.current?.focus({ preventScroll: true })
                   }
                 }}>
                 Review result
               </CommitButton>
+            ) : showChoice ? (
+              <CommitButton style={{ minBlockSize: target }}
+                aria-describedby={destinationName ? destinationId : undefined} aria-disabled={!destinationName || undefined}
+                disabled={!!dismissal || (settling && accepted === editor?.route)} guard={acceptRoute}
+                onCommit={() => {
+                  if (!editor || !currentTarget || !newAction || !newRoute || !destinationName || promptAccess.current !== accessCheck ||
+                    receiptReads.version(receiptIds) !== receiptVersion || receiptReads.processing(receiptIds)) return
+                  setSettling(true)
+                  setEditor({ ...editor, route: { target: currentTarget, action: newAction, moved: true } })
+                  newField.current?.focus({ preventScroll: true })
+                }}>
+                Move new message here
+              </CommitButton>
             ) : null}
             {duplicate ? <p role="status">Write a different message.</p> : null}
             <CommitButton style={{ minBlockSize: target }} disabled={!readyText} guard={sendNewPress}
+              aria-describedby={!moved && destinationWords ? destinationId : undefined}
               onTouchEnd={(event) => {
                 // The release already checked the prompt. If Send becomes disabled before Android's
                 // mouse press, that press can move focus from the editor to the page behind the sheet.
@@ -3336,7 +3429,7 @@ export function MobileSession({
                   (reading.current || receiptReads.processing(receiptIds))) event.preventDefault()
               }}
               onCommit={() => { void sendNew() }}>
-              {editor?.action === 'queue' ? 'Queue new message' : 'Send new message'}
+              {accepted?.action === 'queue' ? 'Queue new message' : 'Send new message'}
             </CommitButton>
           </>
         )}
