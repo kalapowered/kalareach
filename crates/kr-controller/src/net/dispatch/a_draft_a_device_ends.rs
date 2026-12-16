@@ -1058,6 +1058,111 @@ async fn the_owner_ends_its_own_draft_at_the_local_door_and_none_of_a_devices() 
     world.serving.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bind_on_another_connection_stops_clear_of_the_earlier_list() {
+    race_bind_and_clear(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bind_waiting_on_another_connection_cannot_restore_a_cleared_draft() {
+    race_bind_and_clear(false).await;
+}
+
+async fn race_bind_and_clear(bind_first: bool) {
+    use super::tests::error_of;
+    use kr_protocol::transfer::DraftReadResult;
+
+    let world = fake::fake_worker(None).await;
+    let controller = &world.controller;
+    let service = controller.transfer().service();
+    let (clearing, _) = paired_connection(controller, 73, EVERY_RIGHT);
+    let adding = super::RemoteConnection::for_test(controller, clearing.device.clone());
+    assert_ne!(adding.connection_id(), clearing.connection_id());
+    let actor = clearing.device.principal();
+    let session = Some(world.session_id);
+    let id = a_draft_for(&world, &actor, session).draft_id;
+    let publish = |name| {
+        super::tests::a_published_attachment_for(
+            controller,
+            world.environment_id,
+            &actor,
+            name,
+            session,
+        )
+    };
+    let a = publish("earlier.bin");
+    let b = publish("later.bin");
+    let first = a_binding(&world, &adding, 1, &actor, id, &a);
+    let _: AgentDraftAddAttachmentResult = result_of(&adding.mutate(&first).await);
+    let shown: DraftReadResult = result_of(&clearing.read(&read_draft_request(id)).await);
+    assert_eq!(shown.files.len(), 1);
+    assert_eq!(shown.files[0].transfer_id, a.transfer_id);
+    let earlier = service.draft(&actor, id).unwrap();
+    let grant = earlier.attachments[0].read_grant.as_ref().unwrap().grant_id;
+    assert!(service.read_grant(grant).is_ok());
+
+    // Compare the membership by itself. A stale revision must not decide the race.
+    let clear = write_naming(
+        &world,
+        &clearing,
+        Method::DraftDiscard,
+        2,
+        &DraftDiscardParams {
+            draft_id: id,
+            expected_transfer_ids: Some(vec![a.transfer_id]),
+            expected_revision: None,
+        },
+        session,
+    );
+    let bind = a_binding(&world, &adding, 3, &actor, id, &b);
+    let (arrived, go) = controller.transfer().pause_after_the_outer_check();
+    let (clear_answer, bind_answer) = if bind_first {
+        let waiting = clearing.mutate(&clear);
+        tokio::pin!(waiting);
+        until_it_stops(arrived, &mut waiting).await;
+        let added = adding.mutate(&bind).await;
+        go.send(()).expect("Clear resumes after the bind");
+        (waiting.await, added)
+    } else {
+        let waiting = adding.mutate(&bind);
+        tokio::pin!(waiting);
+        until_it_stops(arrived, &mut waiting).await;
+        let cleared = clearing.mutate(&clear).await;
+        go.send(()).expect("the bind resumes after Clear");
+        (cleared, waiting.await)
+    };
+    if bind_first {
+        let added: AgentDraftAddAttachmentResult = result_of(&bind_answer);
+        assert_eq!(added.attachment.handle.transfer_id, b.transfer_id);
+        assert_eq!(error_of(&clear_answer).code, ErrorCode::DraftConflict);
+        let after: DraftReadResult = result_of(&clearing.read(&read_draft_request(id)).await);
+        assert_eq!(after.revision, added.draft.revision);
+        assert_eq!(after.files.len(), 2);
+        assert_eq!(after.files[0].transfer_id, a.transfer_id);
+        assert_eq!(after.files[1].transfer_id, b.transfer_id);
+        let kept = service.draft(&actor, id).unwrap();
+        assert_eq!(kept.revision, added.draft.revision);
+        assert_eq!(kept.attachments.len(), 2);
+        assert_eq!(kept.attachments[0].handle.transfer_id, a.transfer_id);
+        assert_eq!(kept.attachments[1].handle.transfer_id, b.transfer_id);
+        assert!(service.read_grant(grant).is_ok());
+        for file in kept.attachments {
+            let grant = file.read_grant.as_ref().unwrap().grant_id;
+            assert!(service.read_grant(grant).is_ok());
+        }
+    } else {
+        let result: DraftDiscardResult = result_of(&clear_answer);
+        assert_eq!(result.draft_id, id);
+        assert_eq!(error_of(&bind_answer).code, ErrorCode::InvalidArgument);
+        assert!(service.draft(&actor, id).is_err());
+        assert!(service.read_grant(grant).is_err());
+    }
+    // Each result belongs to its original action even on the other connection.
+    assert_eq!(adding.mutate(&clear).await, clear_answer);
+    assert_eq!(clearing.mutate(&bind).await, bind_answer);
+    world.serving.abort();
+}
+
 fn read_draft_request(draft_id: DraftId) -> kr_protocol::envelope::Request {
     kr_protocol::envelope::Request {
         request_id: kr_protocol::ids::RequestId::new(1),
