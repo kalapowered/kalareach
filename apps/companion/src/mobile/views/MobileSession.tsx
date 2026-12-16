@@ -3238,6 +3238,13 @@ export function MobileSession({
             ) : null}
             {duplicate ? <p role="status">Write a different message.</p> : null}
             <CommitButton style={{ minBlockSize: target }} disabled={!readyText} guard={sendNewPress}
+              onTouchEnd={(event) => {
+                // The release already checked the prompt. If Send becomes disabled before Android's
+                // mouse press, that press can move focus from the editor to the page behind the sheet.
+                if (surface === 'android' && document.activeElement === newField.current && event.cancelable &&
+                  event.touches.length === 0 && event.changedTouches.length === 1 &&
+                  (reading.current || receiptReads.processing(receiptIds))) event.preventDefault()
+              }}
               onCommit={() => { void sendNew() }}>
               {editor?.action === 'queue' ? 'Queue new message' : 'Send new message'}
             </CommitButton>

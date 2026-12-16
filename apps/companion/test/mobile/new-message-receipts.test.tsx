@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AppProvider } from '../../src/app/state'
@@ -18,7 +18,7 @@ afterEach(() => {
   localStorage.removeItem('kr.mobile.run')
 })
 
-async function writing() {
+async function writing(surface: 'ios' | 'android' = 'ios') {
   const { controls, port } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
   controls.pairedUploads.keep(SESSION, {
@@ -29,7 +29,7 @@ async function writing() {
   })
   const person = userEvent.setup()
   const mount = async () => {
-    render(<AppProvider port={port} uploadPollMs={10}><MobileApp surface="ios" storage={localStorage} /></AppProvider>)
+    render(<AppProvider port={port} uploadPollMs={10}><MobileApp surface={surface} storage={localStorage} /></AppProvider>)
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await openRow(person)
   }
@@ -244,4 +244,154 @@ it('keeps the review target under the finger through the compatibility click', a
   fireEvent.click(submit, { detail: 0 })
   await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
   expect(send.mock.calls[1][0]).toMatchObject({ text: NEW, draft_id: null })
+}, 20000)
+
+async function reviewed(surface: 'android' | 'ios') {
+  const scene = await writing(surface)
+  const { controls, wake, dialog, submit, field } = scene
+  controls.readReceiptsAs('unknown')
+  await wake()
+  const review = await within(dialog).findByRole('button', { name: 'Review result' })
+  fireEvent.click(review, { detail: 0 })
+  await waitFor(() => expect(submit).toBeEnabled())
+  expect(field).toHaveFocus()
+  return scene
+}
+
+const pointer = { button: 0, pointerId: 14, pointerType: 'touch', isPrimary: true, clientX: 0, clientY: 0 }
+
+function press(button: HTMLElement) {
+  const finger = { identifier: 14, target: button, clientX: 0, clientY: 0 }
+  fireEvent.pointerDown(button, pointer)
+  fireEvent.touchStart(button, { touches: [finger], changedTouches: [finger] })
+  expect(button).toHaveAttribute('data-pressed', 'true')
+  return finger
+}
+
+// jsdom delivers the event but cannot reproduce the WebView's native focus change.
+for (const timing of ['before the answer', 'after the answer'] as const) {
+  it('cancels the Android touch default on the pending Send check ' + timing, async () => {
+    const { controls, read, original, dialog, field, submit, kept } = await reviewed('android')
+    const calls = read.mock.calls.length
+    const status = within(dialog).getByRole('status')
+    let finish = () => {}
+    const held = new Promise<void>(resolve => { finish = resolve })
+    if (timing === 'before the answer') {
+      read.mockImplementationOnce(async (...args) => {
+        const reply = await original(...args)
+        await held
+        return reply
+      })
+    }
+    controls.readReceiptsAs('accepted')
+    const finger = press(submit)
+    expect(read).toHaveBeenCalledTimes(calls)
+    fireEvent.pointerUp(submit, pointer)
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(calls + 1))
+    if (timing === 'after the answer') await waitFor(() => expect(submit).toBeDisabled())
+    else expect(submit).toBeEnabled()
+    const end = createEvent.touchEnd(submit, { cancelable: true, touches: [], changedTouches: [finger] })
+    const bubbled = vi.fn()
+    window.addEventListener('touchend', bubbled)
+    try {
+      fireEvent(submit, end)
+    } finally {
+      window.removeEventListener('touchend', bubbled)
+      await act(async () => { finish(); await held })
+    }
+    expect(bubbled).toHaveBeenCalledWith(end)
+    expect(end.defaultPrevented).toBe(true)
+    await waitFor(() => expect(submit).toBeDisabled())
+    expect(within(dialog).getByRole('status')).toBe(status)
+    expect(status).toHaveTextContent('The host is still processing the earlier prompt.')
+    expect(within(dialog).getByRole('textbox', { name: 'New message' })).toBe(field)
+    fireEvent.click(submit, { detail: 1 })
+    fireEvent.click(submit, { detail: 0 })
+    expect(read).toHaveBeenCalledTimes(calls + 1)
+    kept(NEW)
+  }, 20000)
+}
+
+it('leaves a cancelled Android press alone and checks a fresh switch activation once', async () => {
+  const { controls, field, submit, read, kept } = await reviewed('android')
+  const calls = read.mock.calls.length
+  const finger = press(submit)
+  fireEvent.pointerCancel(submit, pointer)
+  fireEvent.touchCancel(submit, { touches: [], changedTouches: [finger] })
+  fireEvent.pointerUp(submit, pointer)
+  fireEvent.click(submit, { detail: 1 })
+  expect(read).toHaveBeenCalledTimes(calls)
+  kept(NEW)
+  controls.readReceiptsAs('dispatching')
+  fireEvent.click(submit, { detail: 0 })
+  await waitFor(() => expect(submit).toBeDisabled())
+  const other = { ...finger, identifier: 15 }
+  expect(fireEvent.touchEnd(submit, { cancelable: true, touches: [other], changedTouches: [finger] })).toBe(true)
+  expect(fireEvent.touchEnd(submit, { cancelable: true, touches: [], changedTouches: [finger, other] })).toBe(true)
+  expect(fireEvent.touchEnd(submit, { cancelable: false, touches: [], changedTouches: [finger] })).toBe(true)
+  expect(fireEvent.touchEnd(field, { cancelable: true, touches: [], changedTouches: [{ ...finger, target: field }] })).toBe(true)
+  expect(read).toHaveBeenCalledTimes(calls + 1)
+  kept(NEW)
+}, 20000)
+
+it('leaves the iOS touch default intact when a new Send check returns pending', async () => {
+  const { controls, read, submit, kept } = await reviewed('ios')
+  const calls = read.mock.calls.length
+  controls.readReceiptsAs('received')
+  const finger = press(submit)
+  fireEvent.pointerUp(submit, pointer)
+  await waitFor(() => expect(submit).toBeDisabled())
+  expect(fireEvent.touchEnd(submit, { cancelable: true, touches: [], changedTouches: [finger] })).toBe(true)
+  expect(read).toHaveBeenCalledTimes(calls + 1)
+  kept(NEW)
+}, 20000)
+
+it('withdraws a held Enter on a new pending receipt and requires a fresh mouse click', async () => {
+  const { controls, person, read, wake, submit, dialog, field, send } = await reviewed('android')
+  await person.tab()
+  expect(submit).toHaveFocus()
+  fireEvent.keyDown(submit, { key: 'Enter' })
+  expect(submit).toHaveAttribute('data-pressed', 'true')
+  controls.readReceiptsAs('accepted')
+  await wake()
+  expect(submit).toBeDisabled()
+  controls.readReceiptsAs('unknown')
+  await wake()
+  const review = await within(dialog).findByRole('button', { name: 'Review result' })
+  fireEvent.click(review, { detail: 0 })
+  await waitFor(() => expect(submit).toBeEnabled())
+  const calls = read.mock.calls.length
+  fireEvent.keyUp(submit, { key: 'Enter' })
+  fireEvent.click(submit, { detail: 1 })
+  expect(read).toHaveBeenCalledTimes(calls)
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(field).toHaveValue(NEW)
+  await person.click(submit)
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+  expect(read).toHaveBeenCalledTimes(calls + 1)
+  expect(send.mock.calls[1][0]).toMatchObject({ text: NEW, draft_id: null })
+  expect(controls.submissions).toBe(2)
+  expect(controls.queuedParams).toEqual([])
+}, 20000)
+
+it('checks Android Space on release once and leaves focus outside the editor alone', async () => {
+  const { controls, person, read, submit, dialog, field, send } = await reviewed('android')
+  const calls = read.mock.calls.length
+  controls.readReceiptsAs('received')
+  await person.tab()
+  expect(submit).toHaveFocus()
+  fireEvent.keyDown(submit, { key: ' ' })
+  fireEvent.keyDown(submit, { key: ' ', repeat: true })
+  expect(read).toHaveBeenCalledTimes(calls)
+  fireEvent.keyUp(submit, { key: ' ' })
+  await waitFor(() => expect(submit).toBeDisabled())
+  const back = within(dialog).getByRole('button', { name: 'Back to draft' })
+  act(() => { back.focus() })
+  const finger = { identifier: 14, target: submit, clientX: 0, clientY: 0 }
+  expect(fireEvent.touchEnd(submit, { cancelable: true, touches: [], changedTouches: [finger] })).toBe(true)
+  expect(back).toHaveFocus()
+  expect(field).toHaveValue(NEW)
+  expect(read).toHaveBeenCalledTimes(calls + 1)
+  expect(send).toHaveBeenCalledTimes(1)
+  expect(controls.submissions).toBe(1)
 }, 20000)
