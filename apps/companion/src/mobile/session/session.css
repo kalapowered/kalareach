@@ -937,6 +937,31 @@
   padding: 4px 8px;
 }
 
+/* Let the full warning use the width below the title and close control.
+   The explanation and both actions must fit when Keep editing takes focus. */
+.m-session .sheet[role='alertdialog']:has([data-prompt-review]) > .dialog-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 8px;
+  padding: 4px 12px 8px;
+}
+
+.m-session .sheet[role='alertdialog']:has([data-prompt-review]) > .dialog-header > div {
+  display: contents;
+}
+
+.m-session .sheet[role='alertdialog']:has([data-prompt-review]) > .dialog-header [data-sheet-close] {
+  grid-area: 1 / 2;
+}
+
+.m-session .sheet[role='alertdialog']:has([data-prompt-review]) > .dialog-header p {
+  grid-column: 1 / -1;
+}
+
+.m-session .sheet[role='alertdialog']:has([data-prompt-review]) > .dialog-body {
+  padding: 8px 12px;
+}
+
 /* The attach choices stand in the sheet's body, one under the other. */
 .ms-attach .m-composer-actions {
   display: grid;
