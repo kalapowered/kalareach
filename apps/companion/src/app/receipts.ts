@@ -43,10 +43,13 @@ export function awaitsReceipt(submission: Submission): boolean {
   )
 }
 
-// Older phone rows can name the note without saying whether they carried files.
-export function mayHaveFiles(row: Submission): boolean {
-  return row.shown?.files === true || row.pairedDraft !== undefined ||
-    (row.storedDraftId !== undefined && row.shown?.files !== false)
+// A released phone could send before the note was saved. On restore, wait for
+// the paired file list (null until read) if neither the row nor a note ID tells us.
+export function mayHaveFiles(row: Submission, retainedFiles: boolean | null): boolean | null {
+  if (row.pairedDraft !== undefined) return true
+  if (row.shown !== undefined) return row.shown.files
+  if (row.storedDraftId !== undefined) return true
+  return row.createdAtMs === 0 ? retainedFiles : false
 }
 
 // Only native storage can distinguish a missing proof from a failed read.
@@ -82,7 +85,8 @@ export function useReceiptReads({
   submissions,
   onReceipt,
   gate,
-  paired = false
+  paired = false,
+  holdsDraft = false
 }: {
   readonly sessionId: string
   readonly connected: boolean | null
@@ -90,8 +94,9 @@ export function useReceiptReads({
   readonly onReceipt: (localId: string, receipt: Receipt, statusOnly: boolean) => void
   readonly gate?: OpeningGate
   readonly paired?: boolean
+  readonly holdsDraft?: boolean
 }): void {
-  const { port, account, receiptReads } = useApp()
+  const { port, account, receiptReads, uploads } = useApp()
   const owed = submissions.filter(awaitsReceipt)
   // What the next read asks about, as of that read; and what changes whether a read is owed at all.
   const latest = useRef(owed)
@@ -119,7 +124,9 @@ export function useReceiptReads({
             const params = { action_id: each.actionId, session_id: sessionId }
             const owner = account.current
             const current = () => live && owner === account.current
-            const record = paired && mayHaveFiles(each)
+            const files = paired && mayHaveFiles(each, uploads.ready(sessionId) ? holdsDraft : null)
+            if (files === null) continue
+            const record = files
               ? await readFilePrompt(port, params, token, current)
               : { ...await port.actionRead(params, token), statusOnly: false }
             if (!current()) return
@@ -158,7 +165,7 @@ export function useReceiptReads({
       document.removeEventListener('visibilitychange', shown)
       reads.stop()
     }
-  }, [account, connected, owing, paired, port, receiptReads, sessionId, token, waiting])
+  }, [account, connected, holdsDraft, owing, paired, port, receiptReads, sessionId, token, uploads, waiting])
 }
 
 /** What reading the earlier prompt's record before a later prompt is sent came to. */

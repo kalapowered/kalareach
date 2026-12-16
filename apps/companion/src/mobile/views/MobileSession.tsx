@@ -903,8 +903,10 @@ export function MobileSession({
     standing.via === 'pairing' && rights?.includes('session.view') === true && rights.includes('files.upload')
   const { submittedActionId, settleApplied } = pairedFiles
   const pendingPrompts = unresolved(mine).filter(awaitsHost)
-  const inFlight = pendingPrompts.filter(mayHaveFiles)
-  const interrupted = paired && inFlight.some(entry => entry.state === 'unknown' && entry.actionId === null)
+  const filesFor = (entry: Submission) => mayHaveFiles(entry, filesShown ? holdsDraft : null)
+  const inFlight = pendingPrompts.filter(filesFor)
+  const interrupted = paired && (pendingPrompts.some(entry => filesFor(entry) === null) ||
+    inFlight.some(entry => entry.state === 'unknown' && entry.actionId === null))
   const tracked = submittedActionId
     ? mine.find(entry => entry.actionId === submittedActionId)
     : paired ? inFlight.filter(entry => entry.actionId !== null).at(-1) : undefined
@@ -2115,9 +2117,13 @@ export function MobileSession({
   )
   useLayoutEffect(() => { onTrackedReceipt.current = settleFromRecord }, [settleFromRecord])
   // One reader owns the paired action. A restricted visit must not start the generic reader for it.
-  const otherReceipts = mine.filter(entry => entry.actionId !== receiptId &&
-    (!paired || authorised || !mayHaveFiles(entry)))
-  useReceiptReads({ sessionId, connected, submissions: otherReceipts, onReceipt: settleFromRecord, gate, paired })
+  const otherReceipts = mine.filter(entry => {
+    if (entry.actionId === receiptId) return false
+    if (!paired) return true
+    const files = filesFor(entry)
+    return files !== null && (!files || authorised)
+  })
+  useReceiptReads({ sessionId, connected, submissions: otherReceipts, onReceipt: settleFromRecord, gate, paired, holdsDraft })
   // "I checked; send anyway" reads the record of the earlier prompt again first, so the request
   // names the revision the host holds now. A record that has become applied or refused is shown and
   // nothing is sent: the person has not seen what it came to. A second press while the read is
