@@ -237,7 +237,12 @@ it('discards a late agent label across two openings of one paired session', asyn
   const open = (opening: string) => port.openSession({ sessionId: SESSION_MAIN, opening, grantId: null })
   await open('old')
   const old = controls.hold('launchSurface')
-  const label = renderHook((opening: string) => useAgentLabel(port, SESSION_MAIN, opening, 'kalareach/claude-code', true), {
+  const target = {
+    sessionId: SESSION_MAIN,
+    applicationInstanceId: controls.records.sessionAgents(SESSION_MAIN).instances.instances[0].application_instance_id,
+    agentBindingRevision: controls.records.agentOf(SESSION_MAIN).binding.binding_revision
+  }
+  const label = renderHook((opening: string) => useAgentLabel(port, target, opening, 'kalareach/claude-code', true), {
     initialProps: 'old'
   })
   await waitFor(() => { expect(old.count).toBe(1) })

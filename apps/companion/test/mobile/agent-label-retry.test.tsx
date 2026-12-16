@@ -32,8 +32,13 @@ async function fixture() {
   const open = (opening: string) => port.openSession({ sessionId: session, opening, grantId: null })
   await open('first')
   const read = vi.spyOn(port, 'launchSurface')
+  const target = {
+    sessionId: session,
+    applicationInstanceId: controls.records.sessionAgents(session).instances.instances[0].application_instance_id,
+    agentBindingRevision: controls.records.agentOf(session).binding.binding_revision
+  }
   const start = (wanted = true) => renderHook(
-    ({ opening, active }) => useAgentLabel(port, session, opening, plugin, active),
+    ({ opening, active }) => useAgentLabel(port, target, opening, plugin, active),
     { initialProps: { opening: 'first', active: wanted } }
   )
   return { controls, read, start, open }

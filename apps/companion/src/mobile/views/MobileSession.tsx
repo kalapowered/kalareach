@@ -1571,7 +1571,7 @@ export function MobileSession({
   const plugin = session.agent.instances?.find((each) => each.application_instance_id === liveInstance)?.plugin_id ?? null
   const agentName = useAgentLabel(
     port,
-    sessionId,
+    currentTarget,
     token,
     plugin,
     // A cached list can precede the new session link. Name it only after this visit confirms the agent.
@@ -2489,7 +2489,7 @@ export function MobileSession({
     !sameTarget(accepted.target, currentTarget) || accepted.action !== newAction)
   const destinationId = useId()
   const destinationName = useAgentLabel(
-    port, sessionId, token, plugin, !!newRoute && (moved || !!accepted?.change)
+    port, currentTarget, token, plugin, !!newRoute && (moved || !!accepted?.change)
   )?.trim()
   const method = newAction === 'queue' ? 'Queue' : 'Send'
   const routeChange = !accepted || !currentTarget || !moved ? ''

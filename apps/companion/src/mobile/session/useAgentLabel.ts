@@ -11,20 +11,25 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { AGENT_READ_CADENCE_MS } from '../../app/agent'
 import { readOnCadence } from '../../app/cadence'
+import type { DraftTarget } from '../../model/drafts'
 import type { HostPort } from '../../host/port'
 
-/** The agent's name for `sessionId`'s instance recognised by `pluginId`, or null where the page has none. */
+/** The package name confirmed for this live instance and conversation. */
 export function useAgentLabel(
   port: HostPort,
-  sessionId: string,
+  target: DraftTarget | null,
   opening: string | undefined,
   pluginId: string | null,
   wanted: boolean
 ): string | null {
-  // Returning to the same plugin starts a new read, even if the intervening one never answered.
+  // Another admission can change the offer under the same package ID. Ordinary polls keep the key.
+  const sessionId = target?.sessionId
+  const instance = target?.applicationInstanceId
+  const revision = target?.agentBindingRevision
   const request = useMemo(
-    () => wanted && opening !== undefined && pluginId !== null ? { port, sessionId, opening, pluginId } : null,
-    [port, sessionId, opening, pluginId, wanted]
+    () => wanted && opening !== undefined && pluginId !== null && sessionId && instance && revision
+      ? { port, sessionId, opening, pluginId, instance, revision } : null,
+    [port, sessionId, opening, pluginId, instance, revision, wanted]
   )
   const [found, setFound] = useState<{
     readonly request: NonNullable<typeof request>
