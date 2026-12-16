@@ -1714,6 +1714,12 @@ export function MobileSession({
           // once the host performed it: the application ends its draft only then, so a prompt it
           // has only accepted, or whose outcome nobody knows, leaves the files bound to the draft.
           const performed = pairedDraft && state === 'applied'
+          // Keep the whole paired draft until the host confirms the outcome.
+          // The receipt still blocks another press while the host is working.
+          if (pairedDraft && !performed) {
+            end('unknown')
+            return
+          }
           if (performed) void uploads.completeSent(sessionId, wentWith)
           // The composer is cleared only when it still holds what was submitted. A person who
           // typed the next thing while this one was in flight keeps what they typed, whichever
@@ -1911,8 +1917,13 @@ export function MobileSession({
         storedDraftId: before.storedDraftId,
         sentTo: before.sentTo
       })
+      // Read the device's current bindings. A later upload can belong to a new draft.
+      if (paired && after.state === 'applied' &&
+        [...uploads.snapshot().values()].some((row) => row.sessionId === sessionId && row.phase.kind === 'bound')) {
+        void uploads.reconcile(sessionId)
+      }
     },
-    [lifecycle, book, sessionId]
+    [lifecycle, book, sessionId, paired, uploads]
   )
   useReceiptReads({ sessionId, connected, submissions: mine, onReceipt: settleFromRecord, gate })
   // "I checked; send anyway" reads the record of the earlier prompt again first, so the request
