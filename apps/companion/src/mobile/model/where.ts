@@ -7,10 +7,14 @@
  * the bar then says what every session is.
  */
 
+import type { ReadKey } from '../../host/port'
+
 /** What the list knew of one session when the person opened it. */
 export interface Where {
-  /** The session's title as the list showed it. */
+  /** The list title, with any later pin read on this visit. */
   readonly title: string
+  /** Clearing a pin ends its refreshes. The replacement title still belongs to this computer. */
+  readonly titleOrigin?: { readonly key: ReadKey; readonly environmentId: string; readonly pinned: boolean }
   /** The application in front in the session, or null for a shell. */
   readonly application: string | null
   /** When the phone requested the original list. */

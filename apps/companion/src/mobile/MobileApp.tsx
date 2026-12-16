@@ -20,6 +20,7 @@ import { useApp } from '../app/state'
 import { BACK_LAYER, useBackItem } from '../components/back-stack'
 import { Toast } from '../components/ui'
 import { failureMessage, holdsFor, keyOfState, sameKey, type ConnectionState, type StillReaching } from '../host/port'
+import { rightsOf } from '../model/openings'
 import {
   AttentionGlyph,
   HostsGlyph,
@@ -32,6 +33,8 @@ import {
 import { PhoneBoundary } from './components/PhoneBoundary'
 import { SessionBar } from './components/SessionBar'
 import { backName, backTarget, type Place, type SessionVisit, type Tab } from './model/back'
+import { ask } from './model/call'
+import type { View } from './session/view'
 import { lostSinceOf } from './model/terminal-status'
 import { useSessionStatus } from './model/session-status'
 import { titleOf, whereNow } from './model/where'
@@ -102,7 +105,7 @@ export function MobileApp(props: MobileAppProps): ReactNode {
 }
 
 function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps): ReactNode {
-  const { port, toast, dismissToast, rememberRights, confirmations } = useApp()
+  const { port, toast, dismissToast, rememberRights, confirmations, openings } = useApp()
   // Back and a tab change can replace the list while a Start request is out.
   const currentList = useRef<StartList | null>(null)
   const resolved =
@@ -376,7 +379,40 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
     connection.environmentId === started.environmentId && holdsFor(started.key, connection.snapshot)
     ? started
     : null
-  const sessionTitle = currentStart ? { number: currentStart.number } : titleOf(place.where)
+  const origin = place.where?.titleOrigin
+  const here = !origin || (connection?.snapshot?.connected && connection.rights?.includes('session.view') &&
+    connection.environmentId === origin.environmentId && holdsFor(origin.key, connection.snapshot))
+  const listedTitle = titleOf(here ? place.where : undefined)
+  const sessionTitle = currentStart ? { number: currentStart.number }
+    : origin?.pinned && here ? { pinned: listedTitle } : listedTitle
+  // A session summary has no title. Recheck only the pin of the row that opened this visit.
+  const changeNumber = useRef(0)
+  const onViewChange = useCallback((next: View) => {
+    const change = ++changeNumber.current
+    const { sessionId, where } = place
+    if (next !== 'semantic' || !where?.titleOrigin?.pinned || !sessionId || !here || document.hidden) return
+    const state = port.connectionLatest()
+    const opening = openings.get(sessionId)
+    if (!state?.connected || state.contact.state !== 'in_contact' ||
+        state.environment_id !== where.titleOrigin.environmentId || !sameKey(where.titleOrigin.key, keyOfState(state)) ||
+        opening?.standing?.state !== 'open' || opening.grantId !== null || opening.standing.via === 'share' ||
+        !rightsOf(opening, state.rights)?.includes('session.view')) return
+
+    const original = where.titleOrigin
+    void ask(() => port.sessionDescribe({ session_id: sessionId })).then(answer => {
+      // A later switch, opening or connection publication retires this answer.
+      if (change !== changeNumber.current || port.connectionLatest() !== state || openings.get(sessionId) !== opening ||
+          answer.session_id !== sessionId) return
+      // The source can change even if the words stay the same.
+      const pinned = answer.source === 'pinned'
+      const name = answer.title.trim()
+      if (pinned && (!name || name === where.title)) return
+      const titleOrigin = { ...original, pinned }
+      setPlace(current => current.sessionId === sessionId && current.where === where
+        ? { ...current, where: { ...where, title: name, titleOrigin } }
+        : current)
+    }).catch(() => undefined)
+  }, [here, openings, place, port])
   const differentFolder = currentStart && connection?.snapshot && sameKey(currentStart.key, keyOfState(connection.snapshot))
     ? currentStart.differentFolder
     : null
@@ -449,6 +485,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               sessionId={place.sessionId}
               grantId={place.grantId ?? null}
               initialPane={place.pane}
+              onViewChange={origin?.pinned ? onViewChange : undefined}
               where={differentFolder === null ? whereNow(place.where, application) : { differentFolder }}
               instanceAtRequest={instanceAtRequest}
               surface={resolved}

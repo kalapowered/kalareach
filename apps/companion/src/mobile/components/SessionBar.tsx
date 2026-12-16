@@ -75,7 +75,7 @@ export function SessionBar({
   readonly sessionId: string
   readonly visitComputerKey: SessionVisit['visitComputerKey']
   /** The list title, the plain word or the number from a confirmed start. */
-  readonly title: string | { readonly number: string }
+  readonly title: string | { readonly number: string } | { readonly pinned: string }
   /** What the way back is called: the place it leads to, and how many things wait for the person. */
   readonly backName: string
   /** How many things wait for the person, which the mark on the way back shows above zero. */
@@ -98,7 +98,9 @@ export function SessionBar({
   const opened = useSyncExternalStore(subscribe, () => openings.get(sessionId))
   const rights = opened === undefined ? null : rightsOf(opened, connectionRights)
   const holdsClose = rights?.includes('session.close') === true
-  const heading = typeof title === 'string' || rights?.includes('session.view') ? title : 'Session'
+  const pinned = typeof title !== 'string' && 'pinned' in title
+  const heading = pinned ? title.pinned
+    : typeof title === 'string' || rights?.includes('session.view') ? title : 'Session'
   return (
     <header className="m-topbar m-sessionbar" ref={bar}>
       <span className="m-topbar-side">
@@ -132,6 +134,7 @@ export function SessionBar({
           sessionId={sessionId}
           visitComputerKey={visitComputerKey}
           agent={agent}
+          pinnedName={pinned && rights?.includes('session.view') ? title.pinned : undefined}
           holdsClose={holdsClose}
           target={target}
           onClosed={onClosed}

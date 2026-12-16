@@ -21,11 +21,12 @@ import { useChannelMessages } from '../../app/channel-messages'
 import { useBook } from '../../app/drafts'
 import { useHeldConnection } from '../../app/rights'
 import { keptEntry } from '../../model/draft-book'
-import { failureMessage, type HostContact, type HostRow } from '../../host/port'
+import { failureMessage, keyOfState, type HostContact, type HostRow } from '../../host/port'
 import { ShownTitle } from '../../components/ShownTitle'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { Banner, Button } from '../../components/ui'
 import {
+  type Described,
   activityLine,
   applicationName,
   directoryName,
@@ -67,6 +68,7 @@ const NO_COMPUTERS: readonly HostRow[] = []
 /** One session of the computer in use, as its row says it. */
 interface Row {
   readonly id: string
+  readonly environmentId: string
   readonly number: string
   /** The directory's own name, which a row says until the host has described its session. */
   readonly directory: string | null
@@ -93,6 +95,7 @@ interface Other {
 function rowOf(session: SessionListResult['sessions'][number]): Row {
   return {
     id: session.session_id,
+    environmentId: session.environment_id,
     number: session.display_number,
     directory: directoryName(session.cwd),
     cwd: session.cwd,
@@ -146,6 +149,25 @@ function NoSessions({
         </Button>
       </div>
     </div>
+  )
+}
+
+/** A change of computer retires these rows, their descriptions and pending reads together. */
+function DescribedRows({ rows, labelledBy, children }: {
+  readonly rows: readonly Row[]
+  readonly labelledBy: string | undefined
+  readonly children: (row: Row, track: ReturnType<typeof useOnScreen>['track'], described: Described | undefined) => ReactNode
+}): ReactNode {
+  const { port } = useApp()
+  const { onScreen, track } = useOnScreen()
+  const descriptions = useDescriptions(port, rows.filter(row => onScreen.has(row.id)).map(row => row.id), rows)
+  return (
+    <ul className="pl-list" aria-labelledby={labelledBy}>
+      {rows.map(row => {
+        const answer = descriptions.get(row.id)
+        return children(row, track, answer?.session_id === row.id ? answer : undefined)
+      })}
+    </ul>
   )
 }
 
@@ -243,13 +265,6 @@ export function MobileSessions({
     setSheetOpen(false)
   }, [])
   const folders = useMemo(() => startFolders(rows ?? []), [rows])
-  // The host is asked about the rows a person can see, and the few either side of them.
-  const { onScreen, track } = useOnScreen()
-  const descriptions = useDescriptions(
-    port,
-    (rows ?? []).filter((row) => onScreen.has(row.id)).map((row) => row.id),
-    rows
-  )
 
   // The other computers: every one the pairing list names, with the contact the connection holds of
   // it and the session numbers its inbox gave. A group stands from the pairing list at once, so no
@@ -425,11 +440,14 @@ export function MobileSessions({
         </p>
       ) : null}
       {hasRows ? (
-        <ul className="pl-list" aria-labelledby={heading === null ? undefined : 'own-sessions-heading'}>
-          {rows.map((row) => {
+        <DescribedRows
+          key={JSON.stringify([key, latest?.inbox_epoch])}
+          rows={rows}
+          labelledBy={heading === null ? undefined : 'own-sessions-heading'}
+        >
+          {(row, track, described) => {
             const application = fresh && !failure?.refused ? row.application : null
             const meta = [application, row.meta].filter(Boolean).join(' · ')
-            const described = descriptions.get(row.id)
             const label = sourceLabel(described)
             const activity = activityLine(described)
             const overtaken = freshnessNote(described)
@@ -448,6 +466,10 @@ export function MobileSessions({
                       visitComputerKey: null,
                       where: {
                         title: shownTitle(row.directory ?? `Session ${row.number}`, described),
+                        titleOrigin: described?.source === 'pinned' &&
+                          latest?.connected && latest.host && row.environmentId === latest.environment_id
+                          ? { key: keyOfState(latest), environmentId: row.environmentId, pinned: true }
+                          : undefined,
                         application,
                         listedAt: readAt,
                         folder: row.directory,
@@ -492,8 +514,8 @@ export function MobileSessions({
                 </button>
               </li>
             )
-          })}
-        </ul>
+          }}
+        </DescribedRows>
       ) : null}
       {showUnreached && inUseName !== null ? (
         <div className="pl-offline" data-status={inUseState?.kind ?? 'unknown'} data-testid="in-use-state">

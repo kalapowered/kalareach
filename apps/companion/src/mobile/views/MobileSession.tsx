@@ -262,6 +262,7 @@ export function MobileSession({
   lostSince = null,
   initialPane,
   where,
+  onViewChange,
   instanceAtRequest,
   onOpenKept,
   onBack
@@ -271,6 +272,7 @@ export function MobileSession({
   readonly grantId?: string | null
   /** A list caption or a different start path from the creation reply. */
   readonly where?: Where | { readonly differentFolder: string }
+  readonly onViewChange?: (next: View) => void
   /** The instance the phone knew when it asked for the foreground, absent for a list caption. */
   readonly instanceAtRequest?: ForegroundRequest
   readonly surface: Surface
@@ -934,8 +936,9 @@ export function MobileSession({
     (next: View) => {
       drop()
       changeView(next)
+      if (next !== view) onViewChange?.(next)
     },
-    [drop, changeView]
+    [drop, changeView, view, onViewChange]
   )
   const openOutput = useCallback(() => {
     drop()

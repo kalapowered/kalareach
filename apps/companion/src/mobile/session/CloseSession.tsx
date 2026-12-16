@@ -70,6 +70,7 @@ interface CloseSessionProps {
   /** Only a direct visit uses the connection feed. A switch can finish before the feed updates. */
   readonly visitComputerKey: SessionVisit['visitComputerKey']
   readonly agent: string | null
+  readonly pinnedName?: string
   /** Whether this device holds the right to close a session. */
   readonly holdsClose: boolean
   /** The size of a target on this platform, in points. */
@@ -95,7 +96,7 @@ export function CloseSession(props: CloseSessionProps): ReactNode {
   return <SessionActions key={`${props.sessionId}/${opening ?? ''}`} {...props} />
 }
 
-function SessionActions({ sessionId, visitComputerKey, agent, holdsClose, target, onClosed }: CloseSessionProps): ReactNode {
+function SessionActions({ sessionId, visitComputerKey, agent, pinnedName, holdsClose, target, onClosed }: CloseSessionProps): ReactNode {
   const { port, say, openings } = useApp()
   const [open, setOpen] = useState(false)
   // Whether the sheet shows the question that closing asks first, and not the list of actions. It
@@ -360,6 +361,7 @@ function SessionActions({ sessionId, visitComputerKey, agent, holdsClose, target
       <Sheet
         open={open}
         title={asking ? 'Close this session?' : 'Session actions'}
+        description={pinnedName}
         closeLabel={asking ? 'Dismiss the question' : 'Dismiss the actions'}
         returnTo={opener}
         held={closing}
