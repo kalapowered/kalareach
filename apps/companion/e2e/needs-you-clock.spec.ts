@@ -131,10 +131,10 @@ test('the end of the opening motion: a press inside the time sends nothing, and 
   await page.goto('/harness.html?surface=ios&tab=attention')
   await nameTheRequest(page)
   await recordAnswers(page)
-  await watchOpening(page)
   await page.locator(`[data-attention^="${APPROVAL}"]`).first().click()
+  await page.getByTestId('sheet').waitFor()
   const answer = page.locator('.approval-pair [data-option]').last()
-  await pressAfterRefusal(page, answer, await pressAfterOpening(page, answer))
+  await pressAfterRefusal(page, answer, await pressAfterOpening(page, answer), 'fits')
 })
 
 test('a stationary tap on the grip during arrival lets the answers settle', async ({ page }) => {
@@ -206,17 +206,17 @@ test('the sheet scrolls to the answers by itself after a refused press: a press 
     return allow !== null && seen.whole(allow)
   })
   expect(atStart, 'the allowing answer is out of view at the sheet start').toBe(false)
-  // The first press is refused for the cut set, and the sheet scrolls to show it: a movement of its own. The answer
-  // lies out of view, so the first press is an activation with no pointer; the two that follow are by a pointer.
+
+  const answer = page.locator('.approval-pair [data-option]').last()
+  await watchScroll(page, answer)
+  // The offscreen activation must reveal the whole pair without sending the answer.
   await pressAllow(page, 'scrolls', 'no pointer')
   await expect(refusedLine(page), 'the first press says why nothing was sent').toBeVisible()
   expect(await sent(page), 'the first press sent nothing').toBe(0)
-  await page.waitForTimeout(INSIDE)
-  await pressAllow(page, 'scrolls')
+
+  const id = await pressAfterScroll(page, answer)
   expect(await sent(page), 'a press inside the time after the sheet scrolled by itself sent nothing').toBe(0)
-  await page.waitForTimeout(AFTER)
-  await pressAllow(page, 'scrolls')
-  await expect.poll(() => sent(page), { message: 'a press after the time sends the pressed answer once' }).toBe(1)
+  await pressAfterRefusal(page, answer, id, 'scrolls')
 })
 
 test('a person scrolls a part that holds an answer, and no list names it: a press inside the time sends nothing', async ({
@@ -725,40 +725,72 @@ test('a new shape of the same request: a press inside the time sends nothing, an
 
 interface OpeningSample {
   here: number
+  opened?: boolean
   down?: { stamp: number; received: number; trusted: boolean; form?: string; settled?: string; id: string }
   later?: { stamp: number; received: number; trusted: boolean; form?: string; settled?: string; id: string; still: boolean }
 }
 
-/** Record the end of the spring even if the browser takes time to move the pointer. */
-async function watchOpening(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const sample: OpeningSample = { here: 0 }
-    Object.assign(window, { openingSample: sample })
-    const watcher = new MutationObserver(() => {
-      if (!document.querySelector('.sheet[data-presentation="here"]')) return
-      sample.here = performance.now()
-      watcher.disconnect()
-    })
-    watcher.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-presentation'] })
+/** Use the first opening to locate the answer. Park the pointer before the measured opening. */
+async function positionForOpening(page: Page, answer: Locator) {
+  await comesToRest(page)
+  await showAnswer(page, answer)
+  const point = await answer.evaluate((button) => {
+    const box = button.getBoundingClientRect()
+    return {
+      x: box.left + box.width / 2, y: box.top + box.height / 2,
+      request: button.getAttribute('aria-describedby'), option: button.getAttribute('data-option')
+    }
   })
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('sheet')).toHaveCount(0)
+  const review = page.locator(`[data-attention^="${APPROVAL}"] [data-review]`).first()
+  await expect(review).toBeFocused()
+  await page.mouse.move(point.x, point.y)
+  expect(await sent(page), 'the first opening sent nothing').toBe(0)
+  await review.evaluate((control) => {
+    const sample: OpeningSample = { here: 0 }
+    let pressed = false
+    control.addEventListener('keydown', (event) => {
+      pressed = event instanceof KeyboardEvent && event.isTrusted && event.key === 'Enter'
+    }, { once: true })
+    const ready = new Promise<void>((resolve) => {
+      let moving = false
+      const watch = new MutationObserver(() => {
+        const phase = document.querySelector('.sheet')?.getAttribute('data-presentation')
+        if (phase === 'arriving') moving = true
+        if (phase !== 'here') return
+        sample.here = performance.now()
+        watch.disconnect()
+        sample.opened = pressed && moving
+        resolve()
+      })
+      watch.observe(document.body, {
+        subtree: true, childList: true, attributes: true, attributeFilter: ['data-presentation']
+      })
+    })
+    Object.assign(window, { openingSample: sample, openingReady: ready })
+  })
+  await page.keyboard.press('Enter')
+  return point
 }
 
 async function pressAfterOpening(page: Page, answer: Locator): Promise<string> {
-  // WebKit can spend the whole interval on the move inside mouse.click. Move during the spring.
-  const point = await answer.evaluate((button) => {
-    const sheet = button.closest('.sheet')
-    if (!sheet) throw new Error('Missing sheet')
-    const offset = new DOMMatrix(getComputedStyle(sheet).transform).m42
-    const box = button.getBoundingClientRect()
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2 - offset }
-  })
-  await page.mouse.move(point.x, point.y)
-  await comesToRest(page)
-  await answer.evaluate(async (button, { point, inside }) => {
-    const { openingSample: sample } = window as unknown as { openingSample: OpeningSample }
-    if (!sample.here) throw new Error('Missing end of opening motion')
+  const point = await positionForOpening(page, answer)
+  // Keep the wait and the hit test in the page. Only the trusted press crosses the driver boundary.
+  await page.evaluate(async ({ point, inside }) => {
+    const { openingReady, openingSample: sample } = window as unknown as {
+      openingReady: Promise<void>
+      openingSample: OpeningSample
+    }
+    await openingReady
+    if (!sample.here || !sample.opened) throw new Error('The keyboard did not open the moving sheet')
     const remaining = Math.ceil(sample.here + inside - performance.now())
     if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining))
+    const button = document.elementFromPoint(point.x, point.y)?.closest<HTMLElement>('.approval-pair [data-option]')
+    if (!button || button.getAttribute('aria-describedby') !== point.request || button.dataset.option !== point.option) {
+      throw new Error('The same request and option did not settle under the pointer')
+    }
+    if (performance.now() - sample.here >= 500) throw new Error('The pointer missed the early interval')
     const box = button.getBoundingClientRect()
     if (Math.abs(box.left + box.width / 2 - point.x) > 1 || Math.abs(box.top + box.height / 2 - point.y) > 1 ||
         !button.contains(document.elementFromPoint(point.x, point.y))) {
@@ -784,6 +816,7 @@ async function pressAfterOpening(page: Page, answer: Locator): Promise<string> {
   const press = sample.down
   if (!press) throw new Error('The answer received no pointer press')
   console.log('Opening press', JSON.stringify(sample))
+  expect(sample.opened).toBe(true)
   expect(press).toMatchObject({ trusted: true, form: 'fits', settled: 'false' })
   expect(press.stamp - sample.here).toBeGreaterThanOrEqual(INSIDE)
   expect(press.received - sample.here).toBeGreaterThanOrEqual(INSIDE)
@@ -795,7 +828,7 @@ async function pressAfterOpening(page: Page, answer: Locator): Promise<string> {
   return press.id
 }
 
-async function pressAfterRefusal(page: Page, answer: Locator, id: string): Promise<void> {
+async function pressAfterRefusal(page: Page, answer: Locator, id: string, form: Form): Promise<void> {
   const other = page.locator('.approval-pair [data-option]').first()
   const sentence = page.getByTestId('approval-authority')
   // A late frame can record the end of the spring after the sheet already reports settled.
@@ -845,14 +878,123 @@ async function pressAfterRefusal(page: Page, answer: Locator, id: string): Promi
     showAnswer(page, answer, { other, sentence })
   ])
   expect(await sent(page), 'the refusal did not send a delayed answer').toBe(0)
-  await pressAllow(page)
+  await pressAllow(page, form)
   const later = await page.evaluate(() => (window as unknown as { openingSample: OpeningSample }).openingSample.later)
   if (!later) throw new Error('The later press did not reach the same answer')
   console.log('Later press', JSON.stringify({ ...timing, ...later }))
-  expect(later).toMatchObject({ trusted: true, id, form: 'fits', settled: 'true', still: true })
+  expect(later).toMatchObject({ trusted: true, id, form, settled: 'true', still: true })
   expect(later.stamp - timing.last).toBeGreaterThanOrEqual(AFTER)
   expect(later.received - timing.last).toBeGreaterThanOrEqual(AFTER)
   await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
   await page.waitForTimeout(AFTER)
   expect(await page.evaluate(() => (window as unknown as { answersGiven: string[] }).answersGiven)).toEqual([id])
+}
+
+interface ScrollSample {
+  baseline: number[][]
+  id: string
+  activation: number
+  moved: number
+  refused: number
+  scroll: number
+  frame?: { stamp: number; received: number; top: number; scroll: number }
+  down?: {
+    stamp: number; received: number; trusted: boolean; id: string; form?: string; settled?: string
+    hit: boolean; top: number; scroll: number
+  }
+}
+
+/** Move before the offscreen activation. The sheet brings the lower answer up to the bottom of its room. */
+async function watchScroll(page: Page, answer: Locator): Promise<void> {
+  const point = await answer.evaluate((button) => {
+    const { seen } = window as unknown as { seen: SeenRoom }
+    const box = button.getBoundingClientRect()
+    return { x: box.left + box.width / 2, y: seen.room(button).bottom - box.height / 2 }
+  })
+  await page.mouse.move(point.x, point.y)
+  await answer.evaluate(async (button, same) => {
+    const sheet = button.closest<HTMLElement>('.sheet')
+    if (!sheet) throw new Error('Missing sheet')
+    const name = button.getAttribute('aria-describedby')
+    const option = button.getAttribute('data-option')
+    if (!name?.startsWith('approval-authority-') || !option) throw new Error('Missing request or option')
+    const id = name.slice('approval-authority-'.length) + ':' + option
+    const sample: ScrollSample = { baseline: [], id, activation: 0, moved: 0, refused: 0, scroll: 0 }
+    Object.assign(window, { scrollSample: sample })
+    const top = button.getBoundingClientRect().top
+    for (let i = 0; i < 3; i++) {
+      const frame = await new Promise<number>((resolve) => requestAnimationFrame(resolve))
+      const box = button.getBoundingClientRect()
+      sample.baseline.push([frame, performance.now(), box.top, sheet.scrollTop])
+      if (sheet.scrollTop !== 0 || Math.abs(box.top - top) > same) throw new Error('The answer moved before activation')
+    }
+    button.addEventListener('click', (event) => {
+      if (event.isTrusted || sheet.scrollTop !== 0) return
+      sample.activation = performance.now()
+    }, { capture: true, once: true })
+    // The click bubbles after the synchronous scroll. The browser may dispatch its scroll event much later.
+    document.addEventListener('click', () => {
+      if (!sample.activation || sheet.scrollTop <= 0) return
+      sample.moved = performance.now()
+      sample.scroll = sheet.scrollTop
+      requestAnimationFrame((stamp) => {
+        sample.frame = { stamp, received: performance.now(), top: button.getBoundingClientRect().top, scroll: sheet.scrollTop }
+      })
+    }, { once: true })
+    const watch = new MutationObserver(() => {
+      if (!sheet.querySelector('[data-testid="needs-you-refused"]')) return
+      sample.refused = performance.now()
+      watch.disconnect()
+    })
+    watch.observe(sheet, { subtree: true, childList: true })
+  }, SAME_PLACE)
+}
+
+async function pressAfterScroll(page: Page, answer: Locator): Promise<string> {
+  await answer.evaluate(async (button, inside) => {
+    const { scrollSample: sample, seen } = window as unknown as { scrollSample: ScrollSample; seen: SeenRoom }
+    if (!sample.moved || !sample.refused) throw new Error('Missing scroll or refusal')
+    const sheet = button.closest<HTMLElement>('.sheet')
+    const name = button.getAttribute('aria-describedby')
+    const option = button.getAttribute('data-option')
+    if (!sheet || !name?.startsWith('approval-authority-') || !option) throw new Error('Missing request or option')
+    const id = name.slice('approval-authority-'.length) + ':' + option
+    const remaining = Math.ceil(Math.max(sample.refused, sample.moved) + inside - performance.now())
+    if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining))
+    if (!seen.whole(button) || !seen.found(button) || sheet.scrollTop !== sample.scroll) {
+      throw new Error('The sheet did not reveal the answer')
+    }
+    Object.assign(window, { openingSample: { here: sample.moved } })
+    button.addEventListener('pointerdown', (event) => {
+      const received = performance.now()
+      if (!(event instanceof PointerEvent)) return
+      const surface = sheet.querySelector<HTMLElement>('[data-testid="needs-you-sheet"]')
+      const hit = button.contains(document.elementFromPoint(event.clientX, event.clientY))
+      sample.down = {
+        stamp: event.timeStamp, received, trusted: event.isTrusted, id, hit,
+        form: surface?.dataset.fit, settled: surface?.dataset.settled,
+        top: button.getBoundingClientRect().top, scroll: sheet.scrollTop
+      }
+    }, { capture: true, once: true })
+  }, INSIDE)
+  await page.mouse.down()
+  await page.waitForTimeout(TAP)
+  await page.mouse.up()
+  const sample = await page.evaluate(() => (window as unknown as { scrollSample: ScrollSample }).scrollSample)
+  const { down, ...movement } = sample
+  if (!down) throw new Error('The answer received no pointer press')
+  console.log('Scroll press', JSON.stringify({ ...movement, ...down }))
+  expect(down).toMatchObject({ trusted: true, hit: true, form: 'scrolls', settled: 'false', scroll: sample.scroll })
+  expect(down.id).toBe(sample.id)
+  expect(sample.baseline).toHaveLength(3)
+  expect(sample.activation).toBeGreaterThan(0)
+  expect(sample.moved).toBeGreaterThanOrEqual(sample.activation)
+  for (const at of [sample.activation, sample.moved, sample.refused]) {
+    for (const time of [down.stamp, down.received]) {
+      expect(time - at).toBeGreaterThanOrEqual(INSIDE)
+      expect(time - at).toBeLessThan(500)
+    }
+  }
+  await expect(refusedLine(page)).toContainText(MOVED)
+  return down.id
 }
