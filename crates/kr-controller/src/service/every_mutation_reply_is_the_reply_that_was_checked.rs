@@ -791,3 +791,111 @@ async fn checked_clear_local_selection_is_per_connection_and_follows_retained_lo
     current.serving.abort();
     old.serving.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checked_clear_local_replays_a_refusal_on_a_connection_without_clear() {
+    use kr_protocol::ids::DraftRevision;
+    use kr_protocol::scalars::Nullable;
+    use kr_protocol::transfer::{DraftCreateParams, DraftCreateResult, DraftDiscardParams};
+
+    let (temp, controller, _clock) = daemon().await;
+    let listener = bound(&temp);
+    let mut current = Caller::negotiated(&temp, &controller, &listener, StreamKind::Control).await;
+    let mut old =
+        Caller::offering_clear(&temp, &controller, &listener, StreamKind::Control, false).await;
+    let request = current.mutation(
+        &temp,
+        Method::DraftCreate,
+        ParamsValue::from_typed(&DraftCreateParams {
+            environment_id: temp.environment_id(),
+            device_id: Nullable::null(),
+            session_id: Nullable::null(),
+            application_instance_id: Nullable::null(),
+            text: String::new(),
+        })
+        .unwrap(),
+    );
+    let ControlFrame::Response(Response {
+        outcome: Outcome::Ok(value),
+        ..
+    }) = current.ask(request).await
+    else {
+        panic!("the owner could not create a draft");
+    };
+    let made: DraftCreateResult = value.to_typed().unwrap();
+    let stale = DraftRevision::new(2);
+    assert_ne!(made.draft.revision, stale);
+    let discard = current.mutation(
+        &temp,
+        Method::DraftDiscard,
+        ParamsValue::from_typed(&DraftDiscardParams {
+            draft_id: made.draft.draft_id,
+            expected_transfer_ids: Some(vec![]),
+            expected_revision: Some(stale),
+        })
+        .unwrap(),
+    );
+    let refused = current.ask(discard.clone()).await;
+    assert_eq!(code_of(&refused), Some(ErrorCode::DraftConflict));
+    assert_eq!(old.ask(discard).await, refused);
+    current.serving.abort();
+    old.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checked_clear_local_read_cannot_distinguish_a_devices_draft_from_a_missing_one() {
+    use kr_protocol::envelope::Request;
+    use kr_protocol::ids::{ActorId, DraftId};
+    use kr_protocol::method::MethodVersion;
+    use kr_protocol::scalars::Nullable;
+    use kr_protocol::transfer::{DraftCreateParams, DraftReadParams};
+
+    let (temp, controller, _clock) = daemon().await;
+    let listener = bound(&temp);
+    let mut owner = Caller::negotiated(&temp, &controller, &listener, StreamKind::Control).await;
+    let device = ActorId::new("device:test").unwrap();
+    let service = controller.transfer().service();
+    let foreign = service
+        .draft_create(
+            &device,
+            &DraftCreateParams {
+                environment_id: temp.environment_id(),
+                device_id: Nullable::null(),
+                session_id: Nullable::null(),
+                application_instance_id: Nullable::null(),
+                text: "private device text".to_owned(),
+            },
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .draft;
+    let mut refusals = Vec::new();
+    for draft_id in [foreign.draft_id, DraftId::new(kr_ipc::new_uuid())] {
+        let request = Request {
+            request_id: RequestId::new(owner.next),
+            method: Method::DraftRead.into(),
+            method_version: MethodVersion::V1,
+            params: ParamsValue::from_typed(&DraftReadParams { draft_id }).unwrap(),
+        };
+        owner.next += 1;
+        owner
+            .writer
+            .write_message(&ControlFrame::Request(request))
+            .await
+            .unwrap();
+        let ControlFrame::Response(Response {
+            outcome: Outcome::Error(error),
+            ..
+        }) = owner.read().await
+        else {
+            panic!("the owner read another principal's draft");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        refusals.push(error.message.replace(&draft_id.to_string(), "<draft>"));
+    }
+    assert_eq!(refusals[0], refusals[1]);
+    assert_eq!(service.draft(&device, foreign.draft_id).unwrap(), foreign);
+    owner.serving.abort();
+}
