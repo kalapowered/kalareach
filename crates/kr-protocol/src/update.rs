@@ -766,10 +766,11 @@ pub enum FileMode {
 /// One store a release's programs read: where a host keeps it, how its format version is
 /// recorded there, and the versions of it the release reads.
 ///
-/// A host that switches to a release looks for each store the release lists where the release says
-/// it is, reads the version recorded there and refuses the switch when it is outside
-/// `migrates_from..=version`, naming the store. It needs no table of its own, so a store a
-/// release adds is found by a host of an earlier release.
+/// The host verifies every entry from the list of stores at the path described in the target
+/// manifest, including the version of the transfers journal after any rollback step. If the
+/// version is not in the range `migrates_from..=reads_through.unwrap_or(version)` then the host
+/// rejects the transition and reports the store which failed. This allows an older host to verify
+/// additional stores listed in a later manifest.
 ///
 /// A store keeps its name, scope, path and recording for as long as its data is kept: a release
 /// that moves a store lists a new one, and the old file stays, at a version past what any earlier
@@ -790,14 +791,17 @@ pub struct ReleaseStore {
     pub version: u32,
     /// The oldest version of the store this release brings forward when it opens it.
     pub migrates_from: u32,
-    /// The newest version above `version` that this release reads without writing it: it opens a
-    /// store at any version up to this one as it finds it and migrates nothing, with one
-    /// exception below. A release reads no store above the version it writes unless it says so
-    /// here, and says so only for the next version of a store that a change already defines, so
-    /// that the release after it, which writes that version, can be rolled back to this one. The
-    /// exception is the transfers journal: it is read through the version a build before this
-    /// release wrote, which a daemon of this release brings down to the version it writes when it
-    /// starts, so that a host at that version can be updated. Absent for a store that has none.
+    /// The largest version greater than `version` which this version of the software can read.
+    /// Omit the field if this version of the software cannot read any larger version. Typically a
+    /// version of the software only lists the next version here, once the format has been
+    /// determined and the software can read it without migrating, to allow the software to roll
+    /// back after the next version of the software is released and has written the next version.
+    ///
+    /// For example, previous versions of the software wrote the transfers journal with version 5
+    /// and listed version 6 here. When their daemons opened a version 6 transfers journal, they
+    /// migrated it to version 5. This version of the software writes the transfers journal with
+    /// version 7 and migrates the transfers journal from version 6 when opened. This version of
+    /// the software omits this field for the transfers journal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_through: Option<u32>,
 }

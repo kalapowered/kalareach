@@ -338,8 +338,8 @@ filesystem of the directory above it, is still the recorded one.
 
 ## The journal, and what makes a transfer resumable
 
-`transfers.sqlite` runs in write-ahead-logging mode with full synchronisation and forward-only
-migrations. Every state change commits together with the outbox row that announces it, except the end
+`transfers.sqlite` uses write-ahead logging mode with full synchronisation.
+Every state change commits together with the outbox row that announces it, except the end
 of a draft by `draft.discard`, which the action's own record traces.
 
 | Table | What it holds |
@@ -352,9 +352,10 @@ of a draft by `draft.discard`, which the action's own record traces.
 | `ended_sessions` | the sessions whose workers have ended, which a draft, a binding or a prompt for one of them is refused against |
 | `grants` | narrow read grants over one attachment each |
 | `actions` | retained mutation outcomes, keyed by actor and action identifier |
+| `paste_settlements` | The claim and result for `input.paste_path`, keyed by actor and action identifier. |
 | `events`, `cursors` | the outbox and its consumers' positions |
 
-The journal is at schema version 5. The step from version 4 adds the two columns that record who
+A new journal starts at schema version 7. The step from version 4 adds the two columns that record who
 claimed a binding and the read grant of that claim. An older build that doesn't know about the
 `inserting` and `unknown` states will refuse to accept a version-5 journal. A journal that still
 holds sessions of an earlier build keeps its older version until they are settled. It has the
@@ -362,6 +363,17 @@ columns all the same, and no claim is made in it. No draft that names an applica
 either: a build before this one keeps no binding revision for a draft and records a prompt that
 names it under whichever revision the prompt is made under, and such a build can read the journal
 until those sessions have ended, so the create is refused until they have.
+
+The daemon will upgrade a v5 journal to v7 by creating the `paste_settlements` table (if
+necessary), adding any missing columns, and updating the version. Pasting from file paths is still
+not enabled for any product.
+
+For a successful paste when the result is visible, `open_request` records whether there was an open
+agent request. The `draft_attachments` table records the draft revision at which the file was bound
+as `binding_occurrence`. Each claim in `paste_settlements` records that same value and the draft
+revision that the user was shown as `shown_revision`. These columns will be `NULL` for rows which
+existed before the daemon added these columns. The user's choice of binding cannot be recovered
+from the position of the file in the list.
 
 The binding revision a draft that names an application was written under is not in the journal. It
 is kept in `draft-revisions.sqlite3`, beside the journal, a store of its own at schema version 1
@@ -403,18 +415,28 @@ The fence does not cover these cases:
 - A privacy record that is lost is seen only through a marker above the fence whose generation is
   higher than the restored one.
 
-A journal at schema version 6 is one that a build before this one wrote while it kept the revision
-in a column of the table of drafts. A journal this build makes has no such column. One brought back
-from version 6 keeps the column unused, and so does one below version 6 that a build before this one
-opened, which added it; a build at version 5 ignores the column. A daemon of this build brings a
-journal at version 6 to version 5 when it opens it: it writes the revisions the column holds to the
-store beside the journal, in one transaction, and then moves the version, so a stop between the two
-repeats the step with the same rows. If a revision cannot be written, the journal stays at version 6
-and the daemon does not start; the remedy is `kr host rollback` to the release that wrote version 6,
-which reads the journal as it is. `kr host rollback` takes the same step, before it checks the
-stores, for a journal that no daemon of this build has opened, when the release it goes to reads the
-journal below version 6. The step goes, with the version that the release lists as read through,
-once no supported upgrade can start from a journal at version 6.
+At schema version 6 an earlier build stored the binding revision of a draft that names an
+application in the `agent_binding_revision` column in `drafts`. That column is not present in new
+journals. If the journal was migrated, it will remain, but readers at schema v5 will ignore it.
+
+When opening a v6 journal, this version of the daemon will first store the agent binding revisions
+stored in that journal to `draft-revisions.sqlite3` in a single transaction, and then update the
+version of the journal to 7. If the daemon exits between these two events, it will store the same
+records again the next time it starts. If it fails to store the agent binding revisions, it will
+leave the journal at version 6 and refuse to start. `kr host rollback` can be used to roll back to
+a version that uses journal schema v6.
+
+When rolling back to a version that lists this journal but only reads versions below version 7,
+`kr host rollback` will update the version of a v7 journal to 5 without otherwise modifying it
+before examining data stores. The rows in `paste_settlements` will be ignored by readers at version
+5, and this version can read them again after it opens the journal.
+
+When rolling back to a version that lists this journal but only reads versions below version 6,
+`kr host rollback` will additionally store the agent binding revisions stored in each v6 journal
+before updating the version of that journal to 5. It will leave a v6 journal at version 6 if
+rolling back to a version that reads versions up to and including version 6. The migration and
+rollback procedures for journal schema v6 should be retained as long as there is a supported
+upgrade path that starts from version 6.
 
 When a rollback goes to a release that reads the transfers journal below version 6 and keeps no
 binding revision for a draft, that release records a prompt that names a draft written for an
