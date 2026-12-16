@@ -1170,15 +1170,85 @@ pub struct DraftUpdateResult {
     pub draft: DraftRecord,
 }
 
+/// The wire limit on the ordered list of transfer identifiers in a discard.
+pub const MAX_DRAFT_TRANSFER_IDS: usize = kr_cbor::Limits::DEFAULT.max_collection_len;
+
+/// Parameters of `draft.read`. Only the draft's principal can read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftReadParams {
+    /// The draft to review.
+    pub draft_id: DraftId,
+}
+
+/// One binding, with the name and size the person can review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftReadFile {
+    /// Identifies the transfer even when two files share a name.
+    pub transfer_id: TransferId,
+    /// The name supplied with the upload.
+    pub original_file_name: String,
+    /// The size of the uploaded file.
+    pub byte_len: U64,
+}
+
+/// The metadata of one draft at one revision.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftReadResult {
+    /// The draft the caller owns.
+    pub draft_id: DraftId,
+    /// Its environment.
+    pub environment_id: EnvironmentId,
+    /// Its session, if it names one.
+    pub session_id: Nullable<SessionId>,
+    /// Its application, if it names one.
+    pub application_instance_id: Nullable<ApplicationInstanceId>,
+    /// Whether the draft is open, conflicted or orphaned.
+    pub state: DraftState,
+    /// The content revision observed with these bindings.
+    pub revision: DraftRevision,
+    /// The files in binding order.
+    pub files: Vec<DraftReadFile>,
+}
+
 /// Parameters of `draft.discard`.
-///
-/// No revision is expected: the caller that most needs to end a draft is one that has lost the
-/// revision it last saw.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DraftDiscardParams {
     /// The draft to end.
     pub draft_id: DraftId,
+    /// A new action always names the files in order, including an empty list.
+    /// Keep omission only until old requests and their retained receipts have expired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Vec<TransferId>", extend("maxItems" = MAX_DRAFT_TRANSFER_IDS, "uniqueItems" = true))]
+    pub expected_transfer_ids: Option<Vec<TransferId>>,
+    /// Compare the exact content revision when the caller knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "DraftRevision")]
+    pub expected_revision: Option<DraftRevision>,
+}
+
+impl DraftDiscardParams {
+    /// Check a new discard after looking for an authorised retained answer.
+    ///
+    /// # Errors
+    ///
+    /// A missing list, an oversized list or a repeated transfer identifier is invalid.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let Some(ids) = self.expected_transfer_ids.as_ref() else {
+            return Err("a discard must name the draft's files in order");
+        };
+        if ids.len() > MAX_DRAFT_TRANSFER_IDS {
+            return Err("the draft's file list is too long");
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        if ids.iter().any(|id| !seen.insert(id)) {
+            return Err("the draft's file list repeats a transfer");
+        }
+        Ok(())
+    }
 }
 
 /// The result of `draft.discard`.
@@ -1222,6 +1292,146 @@ pub struct AgentDraftAddAttachmentResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_clear_refuses_bad_or_missing_membership_and_keeps_the_wire_order() {
+        use crate::envelope::ParamsValue;
+        use crate::scalars::Uuid;
+        use kr_cbor::CanonicalValue;
+
+        let draft_id = DraftId::new(Uuid::from_bytes([1; 16]));
+        let file = TransferId::new(Uuid::from_bytes([3; 16]));
+        let mut request = DraftDiscardParams {
+            draft_id,
+            expected_transfer_ids: None,
+            expected_revision: Some(DraftRevision::new(7)),
+        };
+        assert!(request.validate().is_err());
+        request.expected_transfer_ids = Some(vec![file, file]);
+        assert!(request.validate().is_err());
+        request.expected_transfer_ids = Some(Vec::new());
+        request.validate().expect("the person saw an empty draft");
+        let draft = kr_cbor::to_canonical_value(&draft_id).expect("identifier");
+        let valid = CanonicalValue::Array(vec![kr_cbor::to_canonical_value(&file).expect("file")]);
+        for (field, value) in [
+            ("expected_revision", CanonicalValue::Null),
+            ("expected_revision", CanonicalValue::text("7")),
+            (
+                "expected_revision",
+                CanonicalValue::integer(-1).expect("negative"),
+            ),
+            ("expected_transfer_ids", CanonicalValue::Null),
+            ("expected_transfer_ids", CanonicalValue::text("not a list")),
+            (
+                "expected_transfer_ids",
+                CanonicalValue::Array(vec![CanonicalValue::Null]),
+            ),
+            ("another_field", valid.clone()),
+        ] {
+            let mut map = kr_cbor::CanonicalMap::new();
+            map.insert("draft_id".to_owned(), draft.clone())
+                .expect("key");
+            if field != "expected_transfer_ids" {
+                map.insert("expected_transfer_ids".to_owned(), valid.clone())
+                    .expect("key");
+            }
+            map.insert(field.to_owned(), value).expect("key");
+            let params = ParamsValue::new(CanonicalValue::Map(map));
+            assert!(params.to_typed::<DraftDiscardParams>().is_err(), "{field}");
+        }
+        let all: Vec<_> = (0..=MAX_DRAFT_TRANSFER_IDS)
+            .map(|n| {
+                TransferId::new(Uuid::from_bytes(
+                    u128::try_from(n).expect("fits").to_be_bytes(),
+                ))
+            })
+            .collect();
+        request.expected_transfer_ids = Some(all);
+        assert!(request.validate().is_err());
+        let ids = request.expected_transfer_ids.as_mut().expect("list");
+        ids.pop();
+        ids.reverse();
+        request.validate().expect("at the limit");
+        let bytes =
+            kr_cbor::encode(&kr_cbor::to_canonical_value(&request).expect("bounded parameters"));
+        assert_eq!(
+            crate::wire::decode::<DraftDiscardParams>(&bytes, &kr_cbor::Limits::DEFAULT),
+            Ok(request)
+        );
+    }
+
+    #[test]
+    fn draft_clear_does_not_expose_text_grants_or_previews() {
+        use crate::envelope::ParamsValue;
+        use crate::scalars::Uuid;
+        let draft_id = DraftId::new(Uuid::from_bytes([3; 16]));
+        let id = |value| TransferId::new(Uuid::from_bytes([value; 16]));
+        let file = |value| DraftReadFile {
+            transfer_id: id(value),
+            original_file_name: "same.pdf".to_owned(),
+            byte_len: U64::new(42),
+        };
+        let read = DraftReadResult {
+            draft_id,
+            environment_id: EnvironmentId::new(Uuid::from_bytes([4; 16])),
+            session_id: Nullable::null(),
+            application_instance_id: Nullable::null(),
+            state: DraftState::Open,
+            revision: DraftRevision::new(9),
+            files: vec![file(2), file(1)],
+        };
+        let encoded = ParamsValue::from_typed(&read).expect("metadata");
+        assert_eq!(encoded.to_typed(), Ok(read));
+        let keys = |value: &ParamsValue| {
+            value
+                .as_value()
+                .as_map()
+                .expect("map")
+                .entries()
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(
+            keys(&encoded),
+            [
+                "draft_id",
+                "environment_id",
+                "session_id",
+                "application_instance_id",
+                "state",
+                "revision",
+                "files"
+            ]
+            .map(str::to_owned)
+            .into()
+        );
+        assert_eq!(
+            keys(&ParamsValue::from_typed(&file(1)).unwrap()),
+            ["transfer_id", "original_file_name", "byte_len"]
+                .map(str::to_owned)
+                .into()
+        );
+        assert_eq!(
+            keys(&ParamsValue::from_typed(&DraftReadParams { draft_id }).unwrap()),
+            ["draft_id".to_owned()].into()
+        );
+        let schema = crate::schema::protocol_schema();
+        let defs = &schema["$defs"];
+        for name in [
+            "DraftDiscardParams",
+            "DraftReadParams",
+            "DraftReadFile",
+            "DraftReadResult",
+        ] {
+            assert_eq!(defs[name]["additionalProperties"], false);
+        }
+        let guard = &defs["DraftDiscardParams"];
+        assert_eq!(guard["required"], serde_json::json!(["draft_id"]));
+        let list = &guard["properties"]["expected_transfer_ids"];
+        assert_eq!(list["uniqueItems"], true);
+        assert_eq!(list["maxItems"], MAX_DRAFT_TRANSFER_IDS);
+    }
 
     #[test]
     fn a_layout_covers_the_length_it_was_built_for() {

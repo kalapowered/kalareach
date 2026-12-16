@@ -260,6 +260,7 @@ pub(crate) const fn described_in(method: Method) -> Section {
         | Method::AgentApprovalInspect => at(METHOD_REFERENCE, "The agent methods"),
 
         Method::DraftCreate
+        | Method::DraftRead
         | Method::DraftUpdate
         | Method::DraftDiscard
         | Method::AgentDraftAddAttachment => at(TRANSFER, "Attachments, drafts and insertion"),

@@ -1123,6 +1123,7 @@ impl Controller {
     ) -> Result<()> {
         let actor_id = kr_protocol::sharing::local_actor(u64::from(peer.uid));
         let mut negotiated = false;
+        let mut draft_clear = false;
         // Where this connection's requests originally entered, when it is a process bridge's
         // helper and said so in its hello. Kept for the life of the connection and never replaced:
         // a connection says hello once.
@@ -1232,12 +1233,24 @@ impl Controller {
                         let Ok(window) = self.issue_window(connection_id) else {
                             break;
                         };
-                        ControlFrame::HelloAck(self.acknowledgement(
-                            stated,
-                            LocalRole::Controller,
-                            window,
-                            peer,
-                        ))
+                        let mut ack =
+                            self.acknowledgement(stated, LocalRole::Controller, window, peer);
+                        draft_clear = kind == StreamKind::Control
+                            && matches!(
+                                hello.client,
+                                kr_protocol::local::LocalClientKind::App
+                                    | kr_protocol::local::LocalClientKind::Cli
+                            )
+                            && kr_protocol::action::supports_draft_clear(&hello.capabilities);
+                        if draft_clear {
+                            ack.capabilities.insert(
+                                kr_protocol::ids::CapabilityId::new(
+                                    kr_protocol::action::DRAFT_CLEAR_CAPABILITY,
+                                )
+                                .expect("a fixed capability name"),
+                            );
+                        }
+                        ControlFrame::HelloAck(ack)
                     } else {
                         error_reply(
                             RequestId::new(0),
@@ -1331,6 +1344,12 @@ impl Controller {
                             .or_else(|| Self::read_not_listed(&request))
                         {
                             Some(refused) => refused,
+                            None if request.method.method() == Some(Method::DraftRead)
+                                && !draft_clear =>
+                            {
+                                let error = crate::transfer::clear_unsupported();
+                                error_reply(request.request_id, error.code, error.message)
+                            }
                             None => {
                                 let (answer, instead) = self.local_read(&actor_id, &request).await;
                                 // Checked again now the read has finished. A read that passed its
@@ -1385,6 +1404,7 @@ impl Controller {
                             &actor_id,
                             connection_id,
                             origin,
+                            draft_clear,
                             *mutation,
                         )
                         .await
@@ -1418,6 +1438,7 @@ impl Controller {
         actor_id: &ActorId,
         connection_id: ConnectionId,
         origin: Option<kr_protocol::local::BridgeOrigin>,
+        draft_clear: bool,
         mutation: MutationRequest,
     ) -> bool {
         let confirm = mutation.action_id;
@@ -1430,7 +1451,14 @@ impl Controller {
         // Receipt time, before anything this daemon waits for.
         let received_at = self.clock.now();
         let reply = self
-            .perform_at(actor_id, connection_id, origin, mutation, received_at)
+            .perform_at(
+                actor_id,
+                connection_id,
+                origin,
+                draft_clear,
+                mutation,
+                received_at,
+            )
             .await;
         // The acceptance reaches the caller here. A worker that is holding a close for this action
         // learns that it has, and only then starts signalling. A refusal made before anything ran
@@ -1459,7 +1487,7 @@ impl Controller {
         // the registry lock: sampling the clock after it would hand the request its whole lifetime
         // back after the wait.
         let received_at = self.clock.now();
-        self.perform_at(actor_id, connection_id, origin, mutation, received_at)
+        self.perform_at(actor_id, connection_id, origin, true, mutation, received_at)
             .await
             .into_frame()
     }
@@ -1484,6 +1512,7 @@ impl Controller {
         actor_id: &ActorId,
         connection_id: ConnectionId,
         origin: Option<kr_protocol::local::BridgeOrigin>,
+        draft_clear: bool,
         mutation: MutationRequest,
         received_at: kr_transport::clock::ContinuousInstant,
     ) -> DoorReply {
@@ -1570,6 +1599,12 @@ impl Controller {
         self.after_the_retained_lookup.wait().await;
         if let Some(retained) = retained {
             return told(Settled::of(retained.copied()), &standing).await;
+        }
+        if method == Method::DraftDiscard
+            && let Err(error) = crate::transfer::check_discard(&mutation.params, draft_clear)
+        {
+            let refusal = Given::fresh(error_reply(request_id, error.code, error.message));
+            return told(Settled::of(refusal), &standing).await;
         }
         // A first admission spends an identifier no other method of this actor has spent, and holds
         // it until its effect has ended.

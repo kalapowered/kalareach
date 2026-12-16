@@ -827,6 +827,14 @@ fn ending_a_draft_the_host_refuses_inside_the_lock_deletes_nothing_and_says_noth
                 &harness.actor,
                 &DraftDiscardParams {
                     draft_id: draft.draft_id,
+                    expected_transfer_ids: Some(
+                        draft
+                            .attachments
+                            .iter()
+                            .map(|file| file.handle.transfer_id)
+                            .collect(),
+                    ),
+                    expected_revision: Some(draft.revision),
                 },
                 Some(&action(&harness, "draft.discard", b"discard", &host)),
             );
@@ -861,6 +869,14 @@ fn ending_a_draft_the_host_refuses_inside_the_lock_deletes_nothing_and_says_noth
             &harness.actor,
             &DraftDiscardParams {
                 draft_id: unused.draft_id,
+                expected_transfer_ids: Some(
+                    unused
+                        .attachments
+                        .iter()
+                        .map(|file| file.handle.transfer_id)
+                        .collect(),
+                ),
+                expected_revision: Some(unused.revision),
             },
             Some(&action(&harness, "draft.discard", b"unused", &host)),
         )
@@ -873,6 +889,13 @@ fn ending_a_draft_the_host_refuses_inside_the_lock_deletes_nothing_and_says_noth
             &harness.actor,
             &DraftDiscardParams {
                 draft_id: sent.draft_id,
+                expected_transfer_ids: Some(
+                    sent.attachments
+                        .iter()
+                        .map(|file| file.handle.transfer_id)
+                        .collect(),
+                ),
+                expected_revision: Some(sent.revision),
             },
             Some(&action(&harness, "draft.discard", b"sent", &host)),
         )

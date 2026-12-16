@@ -126,6 +126,7 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     ),
     // The draft this device keeps for a session on a paired host ends when the composer drops it.
     ("draft_end", None),
+    ("draft_read", None),
     // The text a draft on a paired host holds, which the prompt that names the draft sends.
     ("draft_set_text", None),
     ("attachment_upload", Some(Method::UploadBegin)),
@@ -710,6 +711,12 @@ pub const NATIVE_METHODS: &[(&str, &[Method])] = &[
     ),
     // A draft kept on a paired host is ended by the host's own method.
     ("draft_end", &[Method::DraftDiscard]),
+    // A review may first resolve an exact stored frame on a replacement link.
+    ("draft_read", &[Method::DraftRead, Method::DraftDiscard]),
+    (
+        "draft_add_attachment",
+        &[Method::DraftRead, Method::DraftDiscard, Method::DraftCreate],
+    ),
     // The text of that draft is set by the host's own method.
     ("draft_set_text", &[Method::DraftUpdate]),
 ];
@@ -765,6 +772,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         draft_create,
         draft_add_attachment,
         draft_end,
+        draft_read,
         draft_set_text,
         attachment_upload,
         attachment_upload_bytes,
@@ -2536,24 +2544,44 @@ pub async fn draft_add_attachment(
     )
 }
 
-/// Ends the draft this device keeps for a session on the host it is paired with, because the
-/// composer dropped its files unsent.
+/// End only the files confirmed on this opening.
 #[tauri::command]
 pub async fn draft_end(
     state: State<'_, AppState>,
     subject: Subject,
     session_id: String,
     expected: Value,
+    opening: String,
     mark: Option<String>,
 ) -> Result<()> {
     let session_id = session_id
         .parse()
         .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
-    let paired = state.paired_for(mark.as_deref()).await?;
-    let target = subject.target(paired.environment_id)?;
+    let visit =
+        crate::paired_drafts::Visit::enter(&state, &subject, session_id, &opening, mark.as_deref())
+            .await?;
+    state.paired_drafts().end(&visit, decode(expected)?).await
+}
+
+/// Read the current files for a new Clear decision. A resolved prior Clear has no list.
+#[tauri::command]
+pub async fn draft_read(
+    state: State<'_, AppState>,
+    subject: Subject,
+    session_id: String,
+    expected: Value,
+    opening: String,
+    mark: Option<String>,
+) -> Result<Option<crate::paired_drafts::Review>> {
+    let session_id = session_id
+        .parse()
+        .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
+    let visit =
+        crate::paired_drafts::Visit::enter(&state, &subject, session_id, &opening, mark.as_deref())
+            .await?;
     state
         .paired_drafts()
-        .end(paired, target, session_id, decode(expected)?)
+        .review(&visit, decode(expected)?)
         .await
 }
 
@@ -5310,6 +5338,7 @@ mod tests {
         "uploads_open",
         "upload_cancel",
         "draft_end",
+        "draft_read",
         "draft_set_text",
         "question_kept",
         "question_dismiss_kept",
@@ -5683,6 +5712,7 @@ mod tests {
                 "uploads_open",
                 "upload_cancel",
                 "draft_end",
+                "draft_read",
                 "draft_set_text",
                 // The drafts this device keeps, in a store of its own.
                 "device_drafts",

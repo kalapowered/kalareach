@@ -247,6 +247,11 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
         false
     }
 
+    /// Whether this connection supports a draft read and a checked discard.
+    fn supports_draft_clear(&self) -> bool {
+        false
+    }
+
     /// Ends the connection.
     fn close(&self);
 
@@ -296,6 +301,7 @@ pub struct NetworkTransport {
     host_states_placement_reading: bool,
     supports_plugin_setup: bool,
     supports_draft_revision: bool,
+    supports_draft_clear: bool,
 }
 
 crate::debug_fields!(NetworkTransport { connection_id });
@@ -354,6 +360,9 @@ impl NetworkTransport {
                 actor: format!("device:{}", identity.device_id),
             },
             supports_draft_revision: kr_protocol::action::supports_draft_revision(
+                &authorised.selection.capabilities,
+            ),
+            supports_draft_clear: kr_protocol::action::supports_draft_clear(
                 &authorised.selection.capabilities,
             ),
             supports_plugin_setup: authorised
@@ -541,6 +550,10 @@ impl ControlTransport for NetworkTransport {
 
     fn supports_draft_revision(&self) -> bool {
         self.supports_draft_revision
+    }
+
+    fn supports_draft_clear(&self) -> bool {
+        self.supports_draft_clear
     }
 
     fn host_states_placement_reading(&self) -> bool {

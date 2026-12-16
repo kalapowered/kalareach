@@ -29,7 +29,8 @@ use kr_protocol::ids::{
 };
 use kr_protocol::scalars::{Digest256, TimestampMs, U64, Uuid};
 use kr_protocol::transfer::{
-    ChunkDescriptor, DownloadImmutability, DraftState, InsertionMethod, InsertionState, UploadState,
+    ChunkDescriptor, DownloadImmutability, DraftDiscardParams, DraftReadFile, DraftReadResult,
+    DraftState, InsertionMethod, InsertionState, UploadState,
 };
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
@@ -2877,6 +2878,21 @@ impl Store {
         Ok(Some(DraftRevision::new(expected.get().saturating_add(1))))
     }
 
+    /// The header and files come from one snapshot, even if another writer commits between reads.
+    pub(crate) fn draft_read(
+        &mut self,
+        actor: &ActorId,
+        draft_id: DraftId,
+    ) -> Result<DraftReadResult> {
+        let transaction = self
+            .connection
+            .transaction()
+            .map_err(TransferError::store)?;
+        let result = review_draft(&transaction, actor, draft_id)?;
+        transaction.commit().map_err(TransferError::store)?;
+        Ok(result)
+    }
+
     /// Ends a draft: deletes it with its attachment and prompt records, and revokes the read
     /// grants of its attachments, in one transaction.
     ///
@@ -2889,14 +2905,38 @@ impl Store {
     ///
     /// Returns [`TransferError::DraftConflict`] for a draft in use, [`TransferError::UnknownDraft`]
     /// when the draft is not there, and [`TransferError::StoreUnavailable`] when the write fails.
-    pub fn discard_draft(
+    pub(crate) fn discard_draft(
         &mut self,
-        draft_id: DraftId,
+        authorised: &DraftRow,
+        params: &DraftDiscardParams,
         action: Option<&RetainedAction>,
     ) -> Result<ActionOutcome> {
         let transaction = self.begin()?;
         if claim_action(&transaction, action)? == ActionOutcome::AlreadyPerformed {
             return Ok(ActionOutcome::AlreadyPerformed);
+        }
+        // A retained ID-only request can replay above. A fresh one must name the whole list.
+        params.validate().map_err(TransferError::invalid)?;
+        let draft_id = params.draft_id;
+        let actual = review_draft(&transaction, &authorised.actor_id, draft_id)?;
+        if authorised.draft_id != draft_id
+            || actual.environment_id != authorised.environment_id
+            || actual.session_id.0 != authorised.session_id
+            || actual.application_instance_id.0 != authorised.application_instance_id
+            || params
+                .expected_revision
+                .is_some_and(|revision| revision != actual.revision)
+            || !params.expected_transfer_ids.as_ref().is_some_and(|ids| {
+                actual
+                    .files
+                    .iter()
+                    .map(|file| file.transfer_id)
+                    .eq(ids.iter().copied())
+            })
+        {
+            return Err(TransferError::DraftConflict {
+                detail: "the draft changed after its files were reviewed".to_owned(),
+            });
         }
         let draft = uuid_sql(draft_id.get());
         let sent: bool = transaction
@@ -3690,6 +3730,67 @@ impl Store {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(TransferError::store)
     }
+}
+
+// Read only the fields a person needs to review. The left join keeps every binding in the
+// comparison. Missing metadata fails the read instead of silently shortening the list.
+fn review_draft(
+    transaction: &Transaction<'_>,
+    actor: &ActorId,
+    draft_id: DraftId,
+) -> Result<DraftReadResult> {
+    let draft = uuid_sql(draft_id.get());
+    let mut result = transaction
+        .query_row(
+            "SELECT environment_id, session_id, application_instance_id, state, revision
+           FROM drafts WHERE draft_id = ?1 AND actor_id = ?2",
+            params![draft, actor.as_str()],
+            |row| {
+                Ok(DraftReadResult {
+                    draft_id,
+                    environment_id: EnvironmentId::new(uuid_column(row, 0)?),
+                    session_id: kr_protocol::scalars::Nullable(
+                        optional_uuid(row, 1)?.map(SessionId::new),
+                    ),
+                    application_instance_id: kr_protocol::scalars::Nullable(
+                        optional_uuid(row, 2)?.map(ApplicationInstanceId::new),
+                    ),
+                    state: text_column(row, 3, DraftState::parse)?,
+                    revision: DraftRevision::new(from_i64(row.get(4)?)),
+                    files: Vec::new(),
+                })
+            },
+        )
+        .optional()
+        .map_err(TransferError::store)?
+        .ok_or_else(|| TransferError::UnknownDraft {
+            draft: draft_id.to_string(),
+        })?;
+    let mut statement = transaction
+        .prepare(
+            "SELECT binding.transfer_id, upload.original_file_name, upload.declared_byte_len
+           FROM draft_attachments AS binding
+           LEFT JOIN uploads AS upload ON upload.transfer_id = binding.transfer_id
+                AND upload.actor_id = ?2 AND upload.environment_id = ?3
+          WHERE binding.draft_id = ?1 ORDER BY binding.ordinal",
+        )
+        .map_err(TransferError::store)?;
+    let files = statement
+        .query_map(
+            params![draft, actor.as_str(), uuid_sql(result.environment_id.get())],
+            |row| {
+                Ok(DraftReadFile {
+                    transfer_id: TransferId::new(uuid_column(row, 0)?),
+                    original_file_name: row.get(1)?,
+                    byte_len: U64::new(from_i64(row.get(2)?)),
+                })
+            },
+        )
+        .map_err(TransferError::store)?;
+    result.files = files
+        .collect::<std::result::Result<_, _>>()
+        .map_err(TransferError::store)?;
+    Ok(result)
 }
 
 /// Writes an action's row inside the caller's transaction.
@@ -5051,7 +5152,15 @@ mod tests {
             .expect("writes a draft");
         assert_eq!(side_rows(&path), 1);
         store
-            .discard_draft(draft_id(1), None)
+            .discard_draft(
+                &a_draft(1, Some(0x0A), Some(7)),
+                &kr_protocol::transfer::DraftDiscardParams {
+                    draft_id: draft_id(1),
+                    expected_transfer_ids: Some(Vec::new()),
+                    expected_revision: Some(DraftRevision::new(1)),
+                },
+                None,
+            )
             .expect("ends the draft");
         assert_eq!(side_rows(&path), 0);
     }

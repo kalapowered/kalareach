@@ -579,17 +579,19 @@ export class PairedUploads {
    * Ends the draft the device keeps for `sessionId` with `end`, in the session's turn, and drops the
    * rows that were bound to it when the turn began (the ones that were still being added are in that
    * turn's order, so they are bound or kept by then). Answers their keys. When `end` fails the rows
-   * stay and the failure is rethrown. A row that is not bound when the turn begins ends nothing.
+   * stay and the failure is rethrown. A review or stale press returns null and keeps the files.
    */
-  end(sessionId: string, key: string, end: () => Promise<void>): Promise<readonly string[]> {
+  end(sessionId: string, key: string | null, end: () => Promise<boolean>): Promise<readonly string[] | null> {
     const still = this.guard()
     return this.#inTurn(sessionId, async () => {
       still()
-      if (!this.ready(sessionId) || this.#rows.get(key)?.phase.kind !== 'bound') return []
+      if (!this.ready(sessionId) || (key !== null && this.#rows.get(key)?.phase.kind !== 'bound')) return null
       const gone = [...this.#rows]
         .filter(([, row]) => row.sessionId === sessionId && row.phase.kind === 'bound')
         .map(([each]) => each)
-      await end()
+      // A read can find a file even after an interrupted first bind left no local card.
+      if (key === null && gone.length > 0) return null
+      if (!await end()) return null
       still()
       for (const each of gone) this.#rows.delete(each)
       this.#changed()

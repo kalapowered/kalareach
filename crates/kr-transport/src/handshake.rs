@@ -116,6 +116,9 @@ impl LocalIdentity {
             .chain(CapabilityId::new(
                 kr_protocol::action::DRAFT_REVISION_CAPABILITY,
             ))
+            .chain(CapabilityId::new(
+                kr_protocol::action::DRAFT_CLEAR_CAPABILITY,
+            ))
             .collect(),
             max_receive: ReceiveLimits::default(),
             control_floor: crate::scheduler::MIN_CONTROL_FRAME_LEN,
@@ -983,6 +986,31 @@ mod tests {
         let selected = intersect(&host, &client);
         assert_eq!(selected.len(), 1);
         assert!(selected.contains(&shared));
+    }
+
+    #[test]
+    fn draft_clear_is_independent_of_the_prompt_revision_on_each_link() {
+        use kr_protocol::action::{
+            DRAFT_CLEAR_CAPABILITY, DRAFT_REVISION_CAPABILITY, supports_draft_clear,
+            supports_draft_revision,
+        };
+        let both: CanonicalSet<_> = [DRAFT_CLEAR_CAPABILITY, DRAFT_REVISION_CAPABILITY]
+            .into_iter()
+            .map(|s| CapabilityId::new(s).expect("valid"))
+            .collect();
+        for (name, clear, send) in [
+            (DRAFT_CLEAR_CAPABILITY, true, false),
+            (DRAFT_REVISION_CAPABILITY, false, true),
+            ("draft.clear/1", false, false),
+        ] {
+            let one = [CapabilityId::new(name).expect("valid")]
+                .into_iter()
+                .collect();
+            for selected in [intersect(&both, &one), intersect(&one, &both)] {
+                assert_eq!(supports_draft_clear(&selected), clear);
+                assert_eq!(supports_draft_revision(&selected), send);
+            }
+        }
     }
 
     /// KR-REQ-23.13: a major mismatch is UNSUPPORTED_SCHEMA.

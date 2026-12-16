@@ -40,7 +40,7 @@ use kr_protocol::envelope::{
 };
 use kr_protocol::error::{ErrorCode, ProtocolError};
 use kr_protocol::frame::StreamKind;
-use kr_protocol::ids::{ActorId, RequestId, SessionId, TransferId};
+use kr_protocol::ids::{ActorId, RequestId, SessionId};
 use kr_protocol::method::{Method, MethodGroup};
 use kr_protocol::scalars::TimestampMs;
 use kr_transfer::service::{Action, RetainedOutcome, Subject};
@@ -1220,24 +1220,31 @@ impl TransferModule {
         .map_err(|_| unavailable("the sessions of earlier builds could not be noted".to_owned()))?
     }
 
-    /// The session the upload `transfer_id` of `actor_id` is bound to, when it is bound to one.
-    ///
-    /// # Errors
-    ///
-    /// Returns the service's unknown-transfer refusal when `actor_id` holds no such upload.
+    /// Resolve a stored read under the caller's principal before choosing a grant.
     pub(crate) async fn stored_session(
         &self,
         actor_id: &ActorId,
-        transfer_id: TransferId,
+        request: &Request,
     ) -> Answer<Option<SessionId>> {
+        let subject = match request.method.method() {
+            Some(Method::UploadStatus) => {
+                let params: kr_protocol::transfer::UploadStatusParams = typed(&request.params)?;
+                Subject::Transfer(params.transfer_id)
+            }
+            Some(Method::DraftRead) => {
+                let params: kr_protocol::transfer::DraftReadParams = typed(&request.params)?;
+                Subject::Draft(params.draft_id)
+            }
+            _ => {
+                return Err(ProtocolError::new(
+                    ErrorCode::InvalidArgument,
+                    "no stored transfer subject",
+                ));
+            }
+        };
         let service = Arc::clone(&self.service);
         let actor = actor_id.clone();
-        blocking(move || {
-            Ok(service
-                .stored_subject(&actor, Subject::Transfer(transfer_id))?
-                .session_id)
-        })
-        .await
+        blocking(move || Ok(service.stored_subject(&actor, subject)?.session_id)).await
     }
 
     /// Serves one transfer read and returns the frame it answers with.
@@ -1374,6 +1381,7 @@ impl TransferModule {
         let params = request.params.clone();
         blocking(move || match method {
             Method::UploadStatus => encode(&service.upload_status(&actor, &typed(&params)?)?),
+            Method::DraftRead => encode(&service.draft_read(&actor, &typed(&params)?)?),
             Method::DownloadBegin => encode(&service.download_begin(&actor, &typed(&params)?)?),
             Method::DownloadChunk => encode(&service.download_chunk(&actor, &typed(&params)?)?),
             _ => Err(ProtocolError::new(
@@ -2362,6 +2370,28 @@ pub(crate) fn without_draft(mutation: &MutationRequest) -> Answer<()> {
     Ok(())
 }
 
+pub(crate) fn clear_unsupported() -> ProtocolError {
+    ProtocolError::new(
+        ErrorCode::UnsupportedCapability,
+        "Update the client and host to review and clear draft files.",
+    )
+}
+
+/// Both doors ask this only after looking up the original frame under current authority.
+/// An unchecked request may recover an old answer, but cannot start an action.
+pub(crate) fn check_discard(params: &ParamsValue, negotiated: bool) -> Answer<()> {
+    if !negotiated {
+        return Err(clear_unsupported());
+    }
+    let discard: kr_protocol::transfer::DraftDiscardParams = typed(params)?;
+    if discard.expected_transfer_ids.is_none() && discard.expected_revision.is_none() {
+        return Err(clear_unsupported());
+    }
+    discard
+        .validate()
+        .map_err(|reason| ProtocolError::new(ErrorCode::InvalidArgument, reason))
+}
+
 /// Returns the stored object a transfer mutation acts on, where it names one.
 fn subject_of(params: &ParamsValue, method: Method) -> Answer<Option<Subject>> {
     Ok(match method {
@@ -2698,6 +2728,7 @@ mod tests {
             Method::DownloadBegin,
             Method::DownloadChunk,
             Method::DraftCreate,
+            Method::DraftRead,
             Method::DraftUpdate,
             Method::DraftDiscard,
             Method::AgentDraftAddAttachment,
@@ -2729,6 +2760,7 @@ mod tests {
             Method::DownloadBegin,
             Method::DownloadChunk,
             Method::DraftCreate,
+            Method::DraftRead,
             Method::DraftUpdate,
             Method::DraftDiscard,
             Method::AgentDraftAddAttachment,

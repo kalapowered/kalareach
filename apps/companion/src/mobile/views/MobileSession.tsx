@@ -145,6 +145,7 @@ import { Palette } from '../session/Palette'
 import { NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
 import { useAgentStart } from '../session/useAgentStart'
 import { newShortcut, useLaunchChips } from '../session/useLaunchChips'
+import { SETTLE_MS } from '../session/settle'
 import { SendControl, createPressRecord, useTurnPress, type DroppedPress, type SendAction } from '../session/SendControl'
 import { Stream } from '../session/Stream'
 import { useStreamKeeper } from '../session/stream-keeper'
@@ -184,7 +185,7 @@ import { RetainedOutput } from '../../views/Output'
 type Pane = 'semantic' | 'terminal' | 'output'
 
 /** How long nothing about the keyboard or the page's pan has changed before the field's place is worked out once more. */
-const SETTLE_MS = 150
+const KEYBOARD_SETTLE_MS = 150
 
 /** What a submission of an interrupt is called where it is listed: it carries no text of its own. */
 const INTERRUPT_LABEL = 'Interrupt the turn'
@@ -271,11 +272,14 @@ function boundFiles(
     .filter((row): row is UploadRow => row?.sessionId === sessionId && row.phase.kind === 'bound')
 }
 
-function ReviewFiles({ files }: { readonly files: readonly UploadRow[] }): ReactNode {
-  useAnnounced(CHANGED_BEFORE_REMOVE)
+function ReviewFiles({ files, message }: {
+  readonly files: readonly Pick<UploadRow, 'key' | 'name' | 'byteLen'>[]
+  readonly message: string
+}): ReactNode {
+  useAnnounced(message)
   return (
     <div className="ms-file-review" style={{ overflowWrap: 'anywhere' }}>
-      <p>{CHANGED_BEFORE_REMOVE}</p>
+      <p>{message}</p>
       {files.length === 0 ? <p>No files are attached.</p> : (
         <ol aria-label="Files on this draft" style={{ paddingInlineStart: 0 }}>
           {files.map((file, index) => (
@@ -293,6 +297,30 @@ function ReviewFiles({ files }: { readonly files: readonly UploadRow[] }): React
         </ol>
       )}
     </div>
+  )
+}
+
+function ClearDecision({ pending, onClear, target }: {
+  readonly pending: boolean
+  readonly onClear: () => void
+  readonly target: number
+}): ReactNode {
+  const [settled, setSettled] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(true), SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+  const guard = useTurnPress(settled && !pending ? 'clear' : null)
+  return (
+    <CommitButton
+      tone="danger"
+      disabled={!settled || pending}
+      guard={guard}
+      onCommit={onClear}
+      style={{ minBlockSize: target, minInlineSize: target }}
+    >
+      Clear draft files
+    </CommitButton>
   )
 }
 
@@ -824,6 +852,12 @@ export function MobileSession({
   const recovering = holdsDraft && filesShown && pairedFiles.interrupted
   const storedFiles = paired && draft.attachments.some((file) => file.upload === 'uploaded' && file.handle !== null)
   const heldForFiles = (holdsDraft && pairedFiles.shown === null) || ((holdsDraft || storedFiles) && !filesShown)
+  const mayCheck = paired && filesShown && connected === true && standing?.state === 'open' &&
+    standing.via === 'pairing' && rights?.includes('session.view') === true && rights.includes('files.upload')
+  const checkEmpty = mayCheck && pairedFiles.interrupted && !holdsDraft
+  const clearing = mayCheck ? pairedFiles.review : null
+  if (!mayCheck && pairedFiles.review) pairedFiles.dismissReview()
+
   // A review belongs to this opening and account. Keep no copy of the file names.
   const [review, setReview] = useState<{ current: () => boolean } | null>(null)
   const reviewing = review !== null && review.current() && filesShown && connected === true && paired &&
@@ -1159,7 +1193,7 @@ export function MobileSession({
       // viewport in steps while it does: whatever was worked out in the middle of that is worked out
       // again once nothing has changed for a moment, so it is the final layout the field rests in.
       window.clearTimeout(settleTimer)
-      if (again) settleTimer = window.setTimeout(() => cover(false), SETTLE_MS)
+      if (again) settleTimer = window.setTimeout(() => cover(false), KEYBOARD_SETTLE_MS)
     }
     cover()
     const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => cover())
@@ -1431,7 +1465,7 @@ export function MobileSession({
         ? boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)
         : []
       const pairedDraft = shown.length > 0
-      if (pairedDraft && !uploads.ready(sessionId)) return
+      if (pairedDraft && (pairedFiles.checking || !uploads.ready(sessionId))) return
       if (prompts && paired && !pairedDraft && [...uploads.snapshot().values()].some(
         (row) => row.sessionId === sessionId && row.phase.kind === 'bound'
       )) return
@@ -1742,6 +1776,7 @@ export function MobileSession({
       pairedFiles.rows,
       pairedFiles.found,
       pairedFiles.shown,
+      pairedFiles.checking,
       rememberDraft,
       uploads,
       nameSession,
@@ -1966,7 +2001,7 @@ export function MobileSession({
         : 'To send text only, choose Hide this file for each remaining upload.'
       : 'Files still block text-only messages.'
     : notSubmittableBecause(draft, carriesFiles, connected !== false)
-  const draftReason = heldForFiles && !recoveryBlocked
+  const draftReason = checkEmpty ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
     ? recovering
       ? 'Reopen the session or use Clear draft files.'
       : 'Reopen this session to check the draft files.'
@@ -2010,7 +2045,7 @@ export function MobileSession({
   // A new turn or a fresh revision of the same receipt still allows the usual read before sending.
   const canRelease = waiting.length > 0 && waiting.every((each) => each.state === 'unknown')
   const releaseDisabled =
-    !hasSuccessfulRead || !submittable(draft, carriesFiles) || !submitOffer.offered || busy || heldForFiles
+    !hasSuccessfulRead || !submittable(draft, carriesFiles) || !submitOffer.offered || busy || pairedFiles.checking || heldForFiles
   const releasePress = useTurnPress(canRelease && !releaseDisabled
     ? JSON.stringify([
         sessionId, token, draft.target.applicationInstanceId, draft.target.agentBindingRevision,
@@ -2155,7 +2190,7 @@ export function MobileSession({
         id: queueId,
         testId: 'composer-queue',
         describedBy: sharedReason,
-        disabled: !hasSuccessfulRead || !submittable(draft, carriesFiles) || busy || waiting.length > 0 || heldForFiles,
+        disabled: !hasSuccessfulRead || !submittable(draft, carriesFiles) || busy || waiting.length > 0 || pairedFiles.checking || heldForFiles,
         run: () => {
           send('queue', draft.text)
         }
@@ -2241,7 +2276,7 @@ export function MobileSession({
   // reasons above the field. In the conversation's short form at most one line stands above the row: where a reason
   // stands there, or where the session has little room, this line is not drawn (`data-away`; the style keeps its words
   // in the page for a screen reader).
-  const reasonDrawn = reasonFirst !== null && !(emptyDraft && ownIndex === 0)
+  const reasonDrawn = checkEmpty || (reasonFirst !== null && !(emptyDraft && ownIndex === 0))
   const reasonStands = reasonDrawn || release !== null || retarget !== null || earlierActions !== null || steerNote !== null
   const stateAway = pane === 'semantic' && (lowRoom || (keyboardUp && reasonStands))
   const lastState = mine.slice(-1).map((submission) => (
@@ -2445,7 +2480,7 @@ export function MobileSession({
                   key={attachment.localId}
                   row={row}
                   attachment={attachment}
-                  actions={actionsFor(pairedFiles, row, filesShown && !busy, heldForFiles ? sharedReason : undefined)}
+                  actions={actionsFor(pairedFiles, row, filesShown && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
                   target={target}
                   recovering={recovering}
                   unconfirmed={heldForFiles}
@@ -2481,7 +2516,7 @@ export function MobileSession({
               key={row.key}
               row={row}
               attachment={null}
-              actions={actionsFor(pairedFiles, row, filesShown && !busy, heldForFiles ? sharedReason : undefined)}
+              actions={actionsFor(pairedFiles, row, filesShown && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
               target={target}
               recovering={recovering}
               unconfirmed={heldForFiles}
@@ -2520,9 +2555,18 @@ export function MobileSession({
   // sends. It has no bound and no scroll of its own: under the terminal it is a part of the one group that scrolls.
   const aboveField = (
     <div className="ms-compose-above">
-      {reasonFirst === null && release === null && retarget === null ? null : (
+      {reasonFirst === null && release === null && retarget === null && !checkEmpty ? null : (
         <div className="ms-reason-line">
           {reasonFirst}
+          {checkEmpty ? (
+            <CommitButton
+              disabled={busy || pairedFiles.checking}
+              style={{ minBlockSize: target }}
+              onCommit={pairedFiles.checkEmpty}
+            >
+              Check draft files
+            </CommitButton>
+          ) : null}
           {release}
           {retarget}
         </div>
@@ -2606,6 +2650,22 @@ export function MobileSession({
     >
       {/* The session's skeleton, the same in both views: the notices stand first, above the body that scrolls, so that the switch row does not lie over them; the body holds the switch row and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
       <Sheet
+        key={clearing?.serial ?? 'no-clear'}
+        open={clearing !== null}
+        held={pairedFiles.checking}
+        title="Review draft files"
+        closeLabel="Back to draft"
+        returnTo={lineRef}
+        onClose={pairedFiles.dismissReview}
+      >
+        {clearing ? (
+          <>
+            <ReviewFiles files={clearing.files} message="Check the host’s list. Clear removes all files from this draft." />
+            <ClearDecision pending={pairedFiles.checking} onClear={pairedFiles.confirmClear} target={target} />
+          </>
+        ) : null}
+      </Sheet>
+      <Sheet
         open={reviewing}
         title="Check files"
         closeLabel="Back to draft"
@@ -2613,7 +2673,10 @@ export function MobileSession({
         onClose={() => setReview(null)}
       >
         {reviewing ? (
-          <ReviewFiles files={boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)} />
+          <ReviewFiles
+            files={boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)}
+            message={CHANGED_BEFORE_REMOVE}
+          />
         ) : null}
       </Sheet>
       <div className="ms-notices">
@@ -3025,7 +3088,7 @@ export function MobileSession({
                 {showsComposer ? (
                 <SendControl
                   // Returning from file review starts the same settle time as a new opening.
-                  key={`send:${sessionId}:${token ?? ''}:${reviewing ? 'review' : 'draft'}`}
+                  key={`send:${sessionId}:${token ?? ''}:${reviewing || clearing !== null ? 'review' : 'draft'}`}
                   sendId={sendId}
                   describedBy={describedBy}
                   sendDisabled={
@@ -3034,6 +3097,7 @@ export function MobileSession({
                     !submitOffer.offered ||
                     busy ||
                     waiting.length > 0 ||
+                    pairedFiles.checking ||
                     heldForFiles
                   }
                   onSend={() => {

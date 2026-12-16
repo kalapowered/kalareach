@@ -852,7 +852,7 @@ describe('the answer to a cancel applies only to the row that asked it', () => {
     replies[0]?.resolve(answer('published', 'k-1'))
     await cancelling
     expect(uploads.snapshot().get('k-1')?.phase).toEqual({ kind: 'bound' })
-    const end = vi.fn(() => Promise.resolve())
+    const end = vi.fn(() => Promise.resolve(true))
     expect(await uploads.end('s-1', 'k-1', end)).toEqual(['k-1'])
     expect(end).toHaveBeenCalledTimes(1)
   })

@@ -588,7 +588,10 @@ export function tauriPort(): HostPort {
       mutate<Settled>('draft_add_attachment', params, subject, { mark }),
     uploadsOpen: (mark) => call('uploads_open', { mark }),
     uploadCancel: (transferKey, mark) => call('upload_cancel', { transferKey, mark }),
-    draftEnd: (subject, sessionId, expected, mark) => call('draft_end', { subject, sessionId, expected, mark }),
+    draftEnd: (subject, sessionId, { expected, opening }, mark) =>
+      call('draft_end', { subject, sessionId, expected, opening, mark }),
+    draftRead: (subject, sessionId, { expected, opening }, mark) =>
+      call('draft_read', { subject, sessionId, expected, opening, mark }),
     draftSetText: (subject, sessionId, { text, expected }, mark) =>
       call('draft_set_text', { subject, sessionId, text, expected, mark }),
 

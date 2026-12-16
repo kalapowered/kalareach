@@ -105,7 +105,7 @@ describe('what is asked of a session runs in the order it was asked for', () => 
     controls.pairedUploads.finish('B')
     await vi.waitFor(() => expect(phase('B')).toBe('adding'))
 
-    const end = vi.fn(() => Promise.resolve())
+    const end = vi.fn(() => Promise.resolve(true))
     const ending = uploads.end(SESSION, 'A', end)
     await tick()
     expect(end).not.toHaveBeenCalled()
@@ -122,7 +122,7 @@ describe('what is asked of a session runs in the order it was asked for', () => 
     note('A', true)
     note('C', false)
     const ended = deferred()
-    const ending = uploads.end(SESSION, 'A', () => ended.promise)
+    const ending = uploads.end(SESSION, 'A', () => ended.promise.then(() => true))
     await tick()
     const bind = vi.fn(() => Promise.resolve())
     const binding = uploads.bind('C', handle('C'), bind)
@@ -145,7 +145,7 @@ describe('what is asked of a session runs in the order it was asked for', () => 
     await expect(uploads.end(SESSION, 'A', () => Promise.reject(refused))).rejects.toBe(refused)
     expect(phase('A')).toBe('bound')
     // A later turn still runs: a failed one does not hold the queue.
-    expect(await uploads.end(SESSION, 'A', () => Promise.resolve())).toEqual(['A'])
+    expect(await uploads.end(SESSION, 'A', () => Promise.resolve(true))).toEqual(['A'])
   })
 
   it('deletes only the rows that went with the prompt the host performed', async () => {

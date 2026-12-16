@@ -2367,13 +2367,7 @@ fn ending_a_draft_deletes_it_with_what_it_holds_and_changes_no_upload() {
 
     let ended = harness
         .service
-        .draft_discard(
-            &harness.actor,
-            &DraftDiscardParams {
-                draft_id: created.draft_id,
-            },
-            None,
-        )
+        .draft_discard(&harness.actor, &reviewed_discard(&read), None)
         .expect("ends the draft");
     assert_eq!(ended.draft_id, created.draft_id);
 
@@ -2467,13 +2461,7 @@ fn a_draft_in_use_is_refused_and_nothing_is_deleted() {
 
         let refused = harness
             .service
-            .draft_discard(
-                &harness.actor,
-                &DraftDiscardParams {
-                    draft_id: created.draft_id,
-                },
-                None,
-            )
+            .draft_discard(&harness.actor, &reviewed_discard(&read), None)
             .expect_err(name);
         assert_eq!(
             refused.code(),
@@ -2503,9 +2491,15 @@ fn another_principals_draft_and_a_gone_draft_are_refused_alike_and_the_draft_sta
     let created = draft(&harness);
     let never = DraftId::new(Uuid::from_bytes([77; 16]));
     let discard = |actor: &kr_protocol::ids::ActorId, draft_id: DraftId| {
-        harness
-            .service
-            .draft_discard(actor, &DraftDiscardParams { draft_id }, None)
+        harness.service.draft_discard(
+            actor,
+            &DraftDiscardParams {
+                draft_id,
+                expected_transfer_ids: Some(Vec::new()),
+                expected_revision: None,
+            },
+            None,
+        )
     };
 
     let theirs = discard(&other, created.draft_id).expect_err("not the other's draft");
@@ -2706,13 +2700,7 @@ fn a_binding_that_brings_a_spent_draft_back_into_the_count_asks_the_bound() {
     // The device ends a draft; the same binding is served, though the other device holds its bound.
     harness
         .service
-        .draft_discard(
-            &device,
-            &DraftDiscardParams {
-                draft_id: counting[1].draft_id,
-            },
-            None,
-        )
+        .draft_discard(&device, &reviewed_discard(&counting[1]), None)
         .expect("ends the draft");
     assert_eq!(open(&other), 3, "the other device's places are its own");
     bind_with_limit(&harness, &spent, &second, Some(3)).expect("a place is free");
@@ -2740,9 +2728,7 @@ fn a_binding_that_brings_a_spent_draft_back_into_the_count_asks_the_bound() {
 fn a_draft_ended_by_an_action_is_answered_from_its_record_when_the_action_is_asked_again() {
     let harness = Harness::create();
     let created = draft(&harness);
-    let params = DraftDiscardParams {
-        draft_id: created.draft_id,
-    };
+    let params = reviewed_discard(&created);
     let id = kr_ipc::new_uuid();
     let action = draft_action(&harness, id, "draft.discard", b"discard");
 
@@ -2803,9 +2789,15 @@ fn a_draft_a_session_of_an_earlier_build_may_have_been_sent_is_kept() {
         .note_unseen_prompt_sessions(&std::collections::BTreeSet::from([session]))
         .expect("notes the session");
     let discard = |draft_id: DraftId| {
-        harness
-            .service
-            .draft_discard(&harness.actor, &DraftDiscardParams { draft_id }, None)
+        harness.service.draft_discard(
+            &harness.actor,
+            &DraftDiscardParams {
+                draft_id,
+                expected_transfer_ids: Some(Vec::new()),
+                expected_revision: None,
+            },
+            None,
+        )
     };
 
     let refused = discard(noted.draft_id).expect_err("the session may have been sent it");
@@ -3020,4 +3012,488 @@ fn a_stale_draft_update_kept_under_text_that_is_no_code_names_the_action_and_not
     );
     assert!(!said.contains("rm -rf"), "{said}");
     assert!(!said.contains("/Users/someone"), "{said}");
+}
+
+fn reviewed_discard(draft: &kr_protocol::transfer::DraftRecord) -> DraftDiscardParams {
+    DraftDiscardParams {
+        draft_id: draft.draft_id,
+        expected_transfer_ids: Some(
+            draft
+                .attachments
+                .iter()
+                .map(|file| file.handle.transfer_id)
+                .collect(),
+        ),
+        expected_revision: Some(draft.revision),
+    }
+}
+
+fn manual_file(
+    h: &Harness,
+    draft: &kr_protocol::transfer::DraftRecord,
+    n: u8,
+) -> kr_protocol::transfer::DraftRecord {
+    bound_and_offered(
+        h,
+        draft,
+        InsertionMethod::ManualTerminalWorkflow,
+        Offered::Recorded,
+        n,
+    )
+    .0
+}
+
+fn assert_unchanged(
+    h: &Harness,
+    before: &kr_protocol::transfer::DraftRecord,
+    params: &DraftDiscardParams,
+    code: ErrorCode,
+) {
+    let payload = kr_cbor::to_canonical_vec(params).unwrap();
+    let action = draft_action(h, kr_ipc::new_uuid(), "draft.discard", &payload);
+    let total = h.service.staged_byte_len().unwrap();
+    let refused = h
+        .service
+        .draft_discard(&h.actor, params, Some(&action))
+        .expect_err("a stale or incomplete review cannot discard the draft");
+    assert_eq!(refused.code(), code);
+    assert!(
+        h.service
+            .retained_action(
+                &h.actor,
+                action.action_id,
+                &action.method,
+                action.payload_digest
+            )
+            .unwrap()
+            .is_none(),
+        "no proposed success survived"
+    );
+    assert_eq!(&h.service.draft(&h.actor, before.draft_id).unwrap(), before);
+    assert_eq!(h.service.staged_byte_len().unwrap(), total);
+    for file in &before.attachments {
+        let grant = file.read_grant.as_ref().unwrap();
+        assert_eq!(&h.service.read_grant(grant.grant_id).unwrap(), grant);
+        assert_eq!(
+            h.service
+                .attachment_handle(&h.actor, file.handle.transfer_id)
+                .unwrap(),
+            file.handle
+        );
+    }
+}
+
+#[test]
+fn a_late_attachment_blocks_clear_at_a_known_or_unknown_revision() {
+    let h = Harness::create();
+    let first = manual_file(&h, &draft(&h), 1);
+    let later = manual_file(&h, &first, 2);
+    let mut params = reviewed_discard(&first);
+    assert_unchanged(&h, &later, &params, ErrorCode::DraftConflict);
+    params.expected_revision = None;
+    assert_unchanged(&h, &later, &params, ErrorCode::DraftConflict);
+    params.expected_revision = Some(later.revision);
+    assert_unchanged(&h, &later, &params, ErrorCode::DraftConflict);
+    h.service
+        .draft_discard(&h.actor, &reviewed_discard(&later), None)
+        .expect("fresh confirmation");
+    for attachment in &later.attachments {
+        assert!(
+            h.service
+                .read_grant(attachment.read_grant.as_ref().unwrap().grant_id)
+                .is_err()
+        );
+        assert_eq!(
+            h.service
+                .attachment_handle(&h.actor, attachment.handle.transfer_id)
+                .unwrap(),
+            attachment.handle
+        );
+    }
+}
+
+#[test]
+fn an_empty_review_cannot_discard_an_unconfirmed_first_binding() {
+    let h = Harness::create();
+    let empty = draft(&h);
+    let bound = manual_file(&h, &empty, 1);
+    let mut params = reviewed_discard(&empty);
+    params.expected_revision = None;
+    assert_unchanged(&h, &bound, &params, ErrorCode::DraftConflict);
+}
+
+#[test]
+fn an_id_alone_or_a_repeated_transfer_is_not_a_fresh_discard() {
+    let h = Harness::create();
+    let bound = manual_file(&h, &draft(&h), 1);
+    let id = bound.attachments[0].handle.transfer_id;
+    let mut params = reviewed_discard(&bound);
+    params.expected_revision = None;
+    params.expected_transfer_ids = None;
+    assert_unchanged(&h, &bound, &params, ErrorCode::InvalidArgument);
+    params.expected_transfer_ids = Some(vec![id, id]);
+    assert_unchanged(&h, &bound, &params, ErrorCode::InvalidArgument);
+}
+
+#[test]
+fn clear_compares_order_identity_and_length_even_without_a_revision() {
+    let h = Harness::create();
+    let first = manual_file(&h, &draft(&h), 1);
+    let second = manual_file(&h, &first, 2);
+    let a = &second.attachments[0].handle;
+    let b = second.attachments[1].handle.transfer_id;
+    let c = kr_protocol::ids::TransferId::new(kr_ipc::new_uuid());
+    let moved = h
+        .service
+        .draft_add_attachment(
+            &h.actor,
+            &AgentDraftAddAttachmentParams {
+                draft_id: second.draft_id,
+                expected_revision: second.revision,
+                transfer_id: a.transfer_id,
+                contribution: contribution(a, InsertionMethod::ManualTerminalWorkflow),
+            },
+            None,
+            None,
+        )
+        .expect("rebind changes only order")
+        .draft;
+    let mut params = reviewed_discard(&second);
+    params.expected_revision = None;
+    for ids in [
+        vec![a.transfer_id, b],
+        vec![b, c],
+        vec![b],
+        vec![b, a.transfer_id, c],
+    ] {
+        params.expected_transfer_ids = Some(ids);
+        assert_unchanged(&h, &moved, &params, ErrorCode::DraftConflict);
+    }
+    let mut actual = reviewed_discard(&moved);
+    actual.expected_revision = None;
+    h.service
+        .draft_discard(&h.actor, &actual, None)
+        .expect("exact membership at unknown revision");
+}
+
+#[test]
+fn a_supplied_revision_protects_text_even_when_the_files_have_not_changed() {
+    let h = Harness::create();
+    let prior = manual_file(&h, &draft(&h), 1);
+    let later = h
+        .service
+        .draft_update(
+            &h.actor,
+            &DraftUpdateParams {
+                draft_id: prior.draft_id,
+                text: "replacement".to_owned(),
+                expected_revision: prior.revision,
+            },
+            None,
+        )
+        .unwrap()
+        .draft;
+    let mut params = reviewed_discard(&prior);
+    for revision in [
+        prior.revision,
+        DraftRevision::new(0),
+        DraftRevision::new(u64::MAX),
+    ] {
+        params.expected_revision = Some(revision);
+        assert_unchanged(&h, &later, &params, ErrorCode::DraftConflict);
+    }
+    params.expected_revision = None;
+    h.service
+        .draft_discard(&h.actor, &params, None)
+        .expect("reviewed files still match");
+}
+
+#[test]
+fn an_explicit_empty_list_can_clear_an_empty_draft() {
+    let h = Harness::create();
+    let empty = draft(&h);
+    let mut params = reviewed_discard(&empty);
+    params.expected_revision = None;
+    h.service
+        .draft_discard(&h.actor, &params, None)
+        .expect("an empty review");
+    assert!(h.service.draft(&h.actor, empty.draft_id).is_err());
+}
+
+#[test]
+fn an_id_only_discard_can_still_replay_an_earlier_answer() {
+    use kr_transfer::service::RetainedOutcome;
+    let h = Harness::create();
+    let id = DraftId::new(kr_ipc::new_uuid());
+    let params = DraftDiscardParams {
+        draft_id: id,
+        expected_revision: None,
+        expected_transfer_ids: None,
+    };
+    let bytes = kr_cbor::to_canonical_vec(&params).unwrap();
+    assert_eq!(
+        bytes,
+        kr_cbor::to_canonical_vec(&std::collections::BTreeMap::from([("draft_id", id)])).unwrap()
+    );
+    let expected = kr_protocol::transfer::DraftDiscardResult { draft_id: id };
+    for success in [true, false] {
+        let action = draft_action(&h, kr_ipc::new_uuid(), "draft.discard", &bytes);
+        let answer = if success {
+            RetainedOutcome::Ok(kr_cbor::to_canonical_vec(&expected).unwrap())
+        } else {
+            RetainedOutcome::Error {
+                code: ErrorCode::DraftConflict,
+                detail: "prior refusal".to_owned(),
+            }
+        };
+        h.service
+            .record_action(
+                &h.actor,
+                action.action_id,
+                &action.method,
+                action.payload_digest,
+                &answer,
+            )
+            .unwrap();
+        let replay = h.service.draft_discard(&h.actor, &params, Some(&action));
+        if success {
+            assert_eq!(replay.unwrap(), expected);
+        } else {
+            assert_eq!(replay.unwrap_err().code(), ErrorCode::DraftConflict);
+        }
+        let changed = DraftDiscardParams {
+            expected_transfer_ids: Some(Vec::new()),
+            ..params.clone()
+        };
+        let different = draft_action(
+            &h,
+            action.action_id,
+            "draft.discard",
+            &kr_cbor::to_canonical_vec(&changed).unwrap(),
+        );
+        assert_eq!(
+            h.service
+                .draft_discard(&h.actor, &changed, Some(&different))
+                .unwrap_err()
+                .code(),
+            ErrorCode::IdConflict
+        );
+    }
+}
+
+#[test]
+fn a_binding_between_authorisation_and_commit_cannot_be_discarded() {
+    struct BeforeCommit {
+        other: kr_transfer::TransferService,
+        actor: kr_protocol::ids::ActorId,
+        params: AgentDraftAddAttachmentParams,
+    }
+    impl kr_transfer::service::AdmissionHook for BeforeCommit {
+        fn ask(&self) -> Result<(), kr_protocol::error::ProtocolError> {
+            Ok(())
+        }
+        fn run(&self, commit: &mut dyn FnMut()) -> Result<(), kr_protocol::error::ProtocolError> {
+            self.other
+                .draft_add_attachment(&self.actor, &self.params, None, None)
+                .expect("the late binding commits");
+            commit();
+            Ok(())
+        }
+    }
+    let h = Harness::create();
+    let seen = manual_file(&h, &draft(&h), 1);
+    let handle = h.publish(&pattern(77), "image/png", "late.png");
+    let other =
+        kr_transfer::TransferService::with_clock(&h.host.environment(), h.clock.clone()).unwrap();
+    let mut request = reviewed_discard(&seen);
+    request.expected_revision = None;
+    let mut action = draft_action(
+        &h,
+        kr_ipc::new_uuid(),
+        "draft.discard",
+        &kr_cbor::to_canonical_vec(&request).unwrap(),
+    );
+    action.admission = Admission::new(std::sync::Arc::new(BeforeCommit {
+        actor: h.actor.clone(),
+        other,
+        params: AgentDraftAddAttachmentParams {
+            draft_id: seen.draft_id,
+            expected_revision: seen.revision,
+            transfer_id: handle.transfer_id,
+            contribution: contribution(&handle, InsertionMethod::ManualTerminalWorkflow),
+        },
+    }));
+    let refused = h
+        .service
+        .draft_discard(&h.actor, &request, Some(&action))
+        .expect_err("a stale or incomplete review cannot discard the draft");
+    assert_eq!(refused.code(), ErrorCode::DraftConflict);
+    let actual = h.service.draft(&h.actor, seen.draft_id).unwrap();
+    assert_eq!(actual.attachments.len(), 2);
+    assert_eq!(actual.attachments[1].handle.transfer_id, handle.transfer_id);
+    assert!(
+        h.service
+            .retained_action(
+                &h.actor,
+                action.action_id,
+                &action.method,
+                action.payload_digest
+            )
+            .unwrap()
+            .is_none()
+    );
+    for file in actual.attachments {
+        h.service
+            .read_grant(file.read_grant.as_ref().unwrap().grant_id)
+            .expect("the grant survives");
+    }
+}
+
+#[test]
+fn the_review_names_only_the_target_revision_and_ordered_file_metadata() {
+    use kr_protocol::transfer::DraftReadParams;
+    let h = Harness::create();
+    let a = manual_file(&h, &draft(&h), 1);
+    let ab = manual_file(&h, &a, 2);
+    let first = &ab.attachments[0].handle;
+    let moved = h
+        .service
+        .draft_add_attachment(
+            &h.actor,
+            &AgentDraftAddAttachmentParams {
+                draft_id: a.draft_id,
+                expected_revision: ab.revision,
+                transfer_id: first.transfer_id,
+                contribution: contribution(first, InsertionMethod::ManualTerminalWorkflow),
+            },
+            None,
+            None,
+        )
+        .unwrap()
+        .draft;
+    let before = h.service.staged_byte_len().unwrap();
+    let params = DraftReadParams {
+        draft_id: moved.draft_id,
+    };
+    let review = h
+        .service
+        .draft_read(&h.actor, &params)
+        .expect("the owner reviews the files");
+    assert_eq!(
+        review.files[0].transfer_id,
+        ab.attachments[1].handle.transfer_id
+    );
+    assert_eq!(review.files[1].transfer_id, first.transfer_id);
+    let files = moved
+        .attachments
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "transfer_id":entry.handle.transfer_id,
+                "original_file_name":entry.handle.original_file_name,
+                "byte_len":entry.handle.byte_len
+            })
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        serde_json::to_value(&review).unwrap(),
+        serde_json::json!({
+            "draft_id":moved.draft_id,
+            "environment_id":moved.environment_id,
+            "session_id":moved.session_id,
+            "application_instance_id":moved.application_instance_id,
+            "state":moved.state,
+            "revision":moved.revision,
+            "files":files
+        })
+    );
+    assert_eq!(h.service.draft_read(&h.actor, &params).unwrap(), review);
+    assert_eq!(h.service.draft(&h.actor, moved.draft_id).unwrap(), moved);
+    assert_eq!(h.service.staged_byte_len().unwrap(), before);
+}
+
+#[test]
+fn a_foreign_draft_and_a_missing_one_give_the_same_review_refusal() {
+    use kr_protocol::transfer::DraftReadParams;
+    let h = Harness::create();
+    let current = manual_file(&h, &draft(&h), 1);
+    let params = DraftReadParams {
+        draft_id: current.draft_id,
+    };
+    let other = kr_protocol::ids::ActorId::new("device:another").unwrap();
+    let denied = h.service.draft_read(&other, &params).unwrap_err();
+    let action = draft_action(&h, kr_ipc::new_uuid(), "draft.discard", b"private");
+    let checked = reviewed_discard(&current);
+    h.service
+        .draft_discard(&h.actor, &checked, Some(&action))
+        .unwrap();
+    let gone = h.service.draft_read(&other, &params).unwrap_err();
+    assert_eq!(denied.code(), ErrorCode::InvalidArgument);
+    assert_eq!(denied.to_string(), gone.to_string());
+    assert_eq!(
+        h.service
+            .draft_discard(&other, &checked, Some(&action))
+            .unwrap_err()
+            .to_string(),
+        gone.to_string()
+    );
+    assert_eq!(
+        h.service
+            .draft_discard(&h.actor, &checked, Some(&action))
+            .unwrap()
+            .draft_id,
+        params.draft_id
+    );
+}
+
+#[test]
+fn expired_uploads_stay_in_the_review_and_the_membership_check() {
+    let h = Harness::create();
+    let current = manual_file(&h, &draft(&h), 1);
+    let id = current.attachments[0].handle.transfer_id;
+    let params = kr_protocol::transfer::DraftReadParams {
+        draft_id: current.draft_id,
+    };
+    let before = h.service.draft_read(&h.actor, &params).unwrap();
+    h.clock
+        .advance(kr_protocol::transfer::UNUSED_ATTACHMENT_LIFETIME.get() + 1);
+    let sweep = h.service.sweep(&kr_transfer::RetainEverything).unwrap();
+    assert_eq!(sweep.expired_attachments, 1);
+    assert!(h.service.attachment_handle(&h.actor, id).is_err());
+    let after = h.service.draft_read(&h.actor, &params).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(after.files[0].transfer_id, id);
+    let mut request = reviewed_discard(&current);
+    request.expected_revision = None;
+    request.expected_transfer_ids = Some(Vec::new());
+    assert_eq!(
+        h.service
+            .draft_discard(&h.actor, &request, None)
+            .unwrap_err()
+            .code(),
+        ErrorCode::DraftConflict
+    );
+    request.expected_transfer_ids = Some(vec![id]);
+    h.service
+        .draft_discard(&h.actor, &request, None)
+        .expect("the expired binding was reviewed");
+}
+
+#[test]
+fn a_draft_read_without_a_target_or_files_returns_an_empty_list() {
+    let h = Harness::create();
+    let created = a_sessionless_draft(&h, &h.actor, None).unwrap();
+    let read = h
+        .service
+        .draft_read(
+            &h.actor,
+            &kr_protocol::transfer::DraftReadParams {
+                draft_id: created.draft_id,
+            },
+        )
+        .unwrap();
+    assert_eq!(read.session_id, Nullable::null());
+    assert_eq!(read.application_instance_id, Nullable::null());
+    assert_eq!(read.revision, created.revision);
+    assert!(read.files.is_empty());
 }

@@ -79,14 +79,31 @@ impl Caller {
         listener: &Listener,
         kind: StreamKind,
     ) -> Self {
+        Self::offering_clear(temp, controller, listener, kind, true).await
+    }
+
+    async fn offering_clear(
+        temp: &kr_ipc::testing::TempHost,
+        controller: &Arc<Controller>,
+        listener: &Listener,
+        kind: StreamKind,
+        clear: bool,
+    ) -> Self {
         let mut caller = Self::connect(temp, controller, listener, kind).await;
+        let mut capabilities = CanonicalSet::new();
+        if clear {
+            capabilities.insert(
+                kr_protocol::ids::CapabilityId::new(kr_protocol::action::DRAFT_CLEAR_CAPABILITY)
+                    .expect("capability"),
+            );
+        }
         caller
             .writer
             .write_message(&ControlFrame::Hello(LocalHello {
                 offered_versions: vec![PROTOCOL_VERSION],
                 build_id: BuildId::new("kr-test/0").expect("a build identifier"),
                 client: LocalClientKind::Cli,
-                capabilities: CanonicalSet::new(),
+                capabilities,
                 max_receive: ReceiveLimits::default(),
                 origin: None,
             }))
@@ -95,6 +112,10 @@ impl Caller {
         let ControlFrame::HelloAck(acknowledged) = caller.read().await else {
             panic!("the daemon acknowledges the hello");
         };
+        assert_eq!(
+            kr_protocol::action::supports_draft_clear(&acknowledged.capabilities),
+            clear && kind == StreamKind::Control
+        );
         caller.window = Some(acknowledged.action_window.action_window_id);
         caller
     }
@@ -285,6 +306,8 @@ fn params_for_a_route(
         Method::DraftDiscard => Some(
             ParamsValue::from_typed(&kr_protocol::transfer::DraftDiscardParams {
                 draft_id: kr_protocol::ids::DraftId::new(kr_ipc::new_uuid()),
+                expected_transfer_ids: Some(vec![]),
+                expected_revision: None,
             })
             .expect("encodes"),
         ),
@@ -639,4 +662,109 @@ async fn an_answer_written_while_the_lease_ends_is_the_leases_own_word() {
         "it is not the answer the door made"
     );
     caller.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checked_clear_local_selection_is_per_connection_and_follows_retained_lookup() {
+    use kr_protocol::envelope::Request;
+    use kr_protocol::method::MethodVersion;
+    use kr_protocol::scalars::Nullable;
+    use kr_protocol::transfer::{
+        DraftCreateParams, DraftCreateResult, DraftDiscardParams, DraftDiscardResult,
+        DraftReadParams, DraftReadResult,
+    };
+
+    fn result<T: kr_protocol::wire::WireMessage>(frame: &ControlFrame) -> T {
+        let ControlFrame::Response(Response {
+            outcome: Outcome::Ok(value),
+            ..
+        }) = frame
+        else {
+            panic!("the controller did not return a result: {frame:?}");
+        };
+        value.to_typed().expect("closed result schema")
+    }
+
+    async fn read(caller: &mut Caller, params: &DraftReadParams) -> ControlFrame {
+        let request = Request {
+            request_id: RequestId::new(caller.next),
+            method: Method::DraftRead.into(),
+            method_version: MethodVersion::V1,
+            params: ParamsValue::from_typed(params).unwrap(),
+        };
+        caller.next += 1;
+        caller
+            .writer
+            .write_message(&ControlFrame::Request(request))
+            .await
+            .unwrap();
+        caller.read().await
+    }
+
+    let (temp, controller, _clock) = daemon().await;
+    let listener = bound(&temp);
+    let mut current = Caller::negotiated(&temp, &controller, &listener, StreamKind::Control).await;
+    let mut old =
+        Caller::offering_clear(&temp, &controller, &listener, StreamKind::Control, false).await;
+    let create = current.mutation(
+        &temp,
+        Method::DraftCreate,
+        ParamsValue::from_typed(&DraftCreateParams {
+            environment_id: temp.environment_id(),
+            device_id: Nullable::null(),
+            session_id: Nullable::null(),
+            application_instance_id: Nullable::null(),
+            text: "private draft text".to_owned(),
+        })
+        .unwrap(),
+    );
+    let made: DraftCreateResult = result(&current.ask(create).await);
+    let draft_id = made.draft.draft_id;
+    let params = DraftReadParams { draft_id };
+    let view: DraftReadResult = result(&read(&mut current, &params).await);
+    assert_eq!(view.draft_id, draft_id);
+    assert_eq!(view.revision, made.draft.revision);
+    assert!(view.files.is_empty());
+    assert_eq!(
+        code_of(&read(&mut old, &params).await),
+        Some(ErrorCode::UnsupportedCapability)
+    );
+    let checked = ParamsValue::from_typed(&DraftDiscardParams {
+        draft_id,
+        expected_transfer_ids: Some(vec![]),
+        expected_revision: Some(view.revision),
+    })
+    .unwrap();
+    let unselected = old.mutation(&temp, Method::DraftDiscard, checked.clone());
+    assert_eq!(
+        code_of(&old.ask(unselected).await),
+        Some(ErrorCode::UnsupportedCapability)
+    );
+    let mut discard = current.mutation(
+        &temp,
+        Method::DraftDiscard,
+        ParamsValue::from_typed(&params).unwrap(),
+    );
+    assert_eq!(
+        code_of(&current.ask(discard.clone()).await),
+        Some(ErrorCode::UnsupportedCapability)
+    );
+    assert_eq!(
+        result::<DraftReadResult>(&read(&mut current, &params).await),
+        view
+    );
+    discard.params = checked;
+    discard.request_id = RequestId::new(current.next);
+    current.next += 1;
+    let answer: DraftDiscardResult = result(&current.ask(discard.clone()).await);
+    assert_eq!(answer.draft_id, draft_id);
+    // Same action, parameters and original window. The second socket never selected Clear.
+    let repeated: DraftDiscardResult = result(&old.ask(discard).await);
+    assert_eq!(repeated, answer);
+    assert_eq!(
+        code_of(&read(&mut current, &params).await),
+        Some(ErrorCode::InvalidArgument)
+    );
+    current.serving.abort();
+    old.serving.abort();
 }

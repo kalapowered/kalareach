@@ -11,6 +11,7 @@
 
 import type {
   AttachmentHandle,
+  DraftReview,
   HandedFile,
   OpenUpload,
   PairedBound,
@@ -75,9 +76,9 @@ export class FakeUploads {
   readonly texts: { readonly sessionId: string; readonly text: string }[] = []
   readonly ended: string[] = []
   readonly #live = new Map<string, Live>()
-  readonly #drafts = new Map<string, HostDraft>()
+  readonly #byOwner = new Map<Owner, Map<string, HostDraft>>()
   /** The handle of each upload this host published, by transfer: a draft's attachment carries the handle it was bound with. */
-  readonly #handles = new Map<string, AttachmentHandle>()
+  readonly #handles = new Map<string, { readonly owner: Owner; readonly handle: AttachmentHandle }>()
   readonly #make: (file: HandedFile) => AttachmentHandle
   readonly #throw: (failure: ScriptedFailure) => never
   readonly #owner: () => Owner
@@ -95,6 +96,16 @@ export class FakeUploads {
     this.#owner = owner
     this.#make = make
     this.#throw = fail
+  }
+
+  get #drafts(): Map<string, HostDraft> {
+    const owner = this.#owner()
+    let drafts = this.#byOwner.get(owner)
+    if (!drafts) {
+      drafts = new Map()
+      this.#byOwner.set(owner, drafts)
+    }
+    return drafts
   }
 
   #left(owner: Owner): OpenUpload[] {
@@ -116,10 +127,11 @@ export class FakeUploads {
     }
     this.started.push({ key, name: file.name, byteLen: handedLength(file), sessionId })
     const handle = this.#make(file)
-    this.#handles.set(handle.transfer_id, handle)
+    const owner = this.#owner()
+    this.#handles.set(handle.transfer_id, { owner, handle })
     return new Promise((resolve, reject) => {
       this.#live.set(key, {
-        owner: this.#owner(),
+        owner,
         key,
         name: file.name,
         byteLen: handedLength(file),
@@ -215,6 +227,13 @@ export class FakeUploads {
       this.#bindRefusal = null
       this.#throw(failure)
     }
+    const transfer = String(params.transfer_id)
+    const owner = this.#owner()
+    const upload = this.#handles.get(transfer)
+    const handle = upload?.handle ?? this.#left(owner).find((row) => row.handle?.transfer_id === transfer)?.handle
+    if ((upload && upload.owner !== owner) || (owner !== undefined && !handle)) {
+      this.#throw({ code: 'PERMISSION_DENIED', message: 'no upload for this account has that transfer' })
+    }
     const sessionId = String(params.session_id)
     const previous = this.kept(sessionId)
     if (previous.made && previous.revision === null) {
@@ -224,8 +243,7 @@ export class FakeUploads {
     const draft = this.#drafts.get(sessionId) ?? this.#start(sessionId, typeof params.text === 'string' ? params.text : '')
     draft.revision += 1
     // The application's own shape: the attachment carries the handle it was bound with.
-    const transfer = String(params.transfer_id)
-    const attachment = { handle: this.#handles.get(transfer) ?? { transfer_id: transfer } }
+    const attachment = { handle: handle ?? { transfer_id: transfer } }
     draft.attachments.push(attachment)
     this.#bound(transfer)
     const value: PairedBound & { readonly attachment: unknown } = {
@@ -284,7 +302,7 @@ export class FakeUploads {
     this.#endRefused = failure
   }
 
-  end(sessionId: string, expected: ShownDraft): void {
+  #checkShown(sessionId: string, expected: ShownDraft): void {
     const current = this.kept(sessionId)
     const files = this.#drafts.get(sessionId)?.attachments
     if (
@@ -292,6 +310,24 @@ export class FakeUploads {
       files?.length !== expected.transferIds.length ||
       files.some((file, i) => file.handle.transfer_id !== expected.transferIds[i])
     ) this.#throw({ code: 'DRAFT_CONFLICT', message: CHANGED_BEFORE_REMOVE })
+  }
+
+  review(sessionId: string, expected: ShownDraft): DraftReview {
+    this.#checkShown(sessionId, expected)
+    const draft = this.#drafts.get(sessionId)
+    if (!draft) this.#throw({ code: 'DRAFT_CONFLICT', message: NO_DRAFT })
+    return {
+      draftId: draft.draftId,
+      revision: String(draft.revision),
+      attachments: draft.attachments.map(({ handle }) => {
+        const { transfer_id, original_file_name, byte_len } = handle as AttachmentHandle
+        return { handle: { transfer_id, original_file_name, byte_len } }
+      })
+    }
+  }
+
+  end(sessionId: string, expected: ShownDraft): void {
+    this.#checkShown(sessionId, expected)
     if (this.#endRefused !== null) {
       const failure = this.#endRefused
       this.#endRefused = null
@@ -299,6 +335,14 @@ export class FakeUploads {
     }
     this.ended.push(sessionId)
     this.#drafts.delete(sessionId)
+  }
+
+  /** Keep the original account and draft while the answer is in flight. */
+  releaseOnApply(sessionId: string, draftId: string): () => void {
+    const drafts = this.#drafts
+    return () => {
+      if (drafts.get(sessionId)?.draftId === draftId) drafts.delete(sessionId)
+    }
   }
 
   /** The prompt named the draft and the host took it: the draft is the session's now. */
@@ -316,9 +360,6 @@ export class FakeUploads {
   /** What the application left from an earlier run, as `uploadsOpen` lists it. */
   leave(entries: readonly OpenUpload[]): void {
     this.#saved.set(this.#owner(), [...entries])
-    for (const entry of entries) {
-      if (entry.handle) this.#handles.set(entry.handle.transfer_id, entry.handle)
-    }
   }
 
   progress(key: string, done: number, of: number): void {

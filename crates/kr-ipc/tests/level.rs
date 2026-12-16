@@ -52,9 +52,13 @@ impl Worker {
                 return Vec::new();
             };
             let (mut reader, mut writer) = split(connection, StreamKind::Control);
-            let Ok(ControlFrame::Hello(_)) = reader.read_message::<ControlFrame>().await else {
+            let Ok(ControlFrame::Hello(hello)) = reader.read_message::<ControlFrame>().await else {
                 return Vec::new();
             };
+            assert_eq!(
+                kr_protocol::action::supports_draft_clear(&hello.capabilities),
+                matches!(hello.client, LocalClientKind::App | LocalClientKind::Cli)
+            );
             let connection_id = ConnectionId::new(kr_ipc::new_uuid());
             let acknowledgement = LocalHelloAck {
                 selected_version: PROTOCOL_VERSION,
@@ -244,4 +248,22 @@ async fn a_client_that_is_not_a_daemon_is_not_refused_by_the_daemon_s_rule() {
             .map(|build| build.protocol_version),
         Some(another_level())
     );
+}
+
+#[tokio::test]
+async fn draft_clear_is_offered_by_the_app_and_cli_but_not_by_a_worker() {
+    for kind in [
+        LocalClientKind::App,
+        LocalClientKind::Cli,
+        LocalClientKind::Worker,
+    ] {
+        let worker = Worker::start(stating(PACKAGE_VERSION));
+        let client = worker.connect(kind).await.expect("hello");
+        drop(client);
+        assert!(worker.sent_after_hello().await.is_empty());
+    }
+    let worker = Worker::start(stating(PACKAGE_VERSION));
+    let link = worker.connect_as_daemon().await.expect("daemon hello");
+    drop(link);
+    assert!(worker.sent_after_hello().await.is_empty());
 }

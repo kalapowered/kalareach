@@ -69,6 +69,8 @@ async fn a_repeat_of_a_discard_on_a_replacement_connection_is_answered_from_its_
         .expect("a result of the declared shape");
     let params = DraftDiscardParams {
         draft_id: made.draft.draft_id,
+        expected_transfer_ids: Some(vec![]),
+        expected_revision: Some(made.draft.revision),
     };
     let window = first.action_window_id();
     let action = ActionId::new(kr_ipc::new_uuid());
@@ -235,6 +237,8 @@ async fn a_draft_written_for_an_application_is_ended_by_a_request_that_names_it(
         .expect("a result of the declared shape");
     let ending = DraftDiscardParams {
         draft_id: made.draft.draft_id,
+        expected_transfer_ids: Some(vec![]),
+        expected_revision: Some(made.draft.revision),
     };
 
     let naming_none = raw
@@ -265,5 +269,145 @@ async fn a_draft_written_for_an_application_is_ended_by_a_request_that_names_it(
         .expect("a result of the declared shape");
     assert_eq!(ended.draft_id, made.draft.draft_id);
     raw.close();
+    host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checked_clear_paired_selection_does_not_gate_an_authorised_replay() {
+    use kr_protocol::transfer::{DraftReadParams, DraftReadResult};
+
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let host = Host::start(&owner).await;
+    let (session_id, _) = an_open_session(&host);
+    let device = Device::create().await;
+    let record = net_support::pair_with(
+        &host,
+        &device,
+        &owner,
+        net_support::proposal(&[ActionRight::SessionView]),
+    )
+    .await;
+    let target = on_the_session(&host, session_id);
+    let first = RawDevice::connect(&host, &device, &record).await;
+    first.claim();
+    let made: DraftCreateResult = first
+        .mutate(
+            Method::DraftCreate,
+            ActionId::new(kr_ipc::new_uuid()),
+            target.clone(),
+            &draft_params(&host, session_id, "text outside the review"),
+        )
+        .await
+        .unwrap()
+        .to_typed()
+        .unwrap();
+    let id = made.draft.draft_id;
+    let read = DraftReadParams { draft_id: id };
+    let shown: DraftReadResult = first
+        .read(Method::DraftRead, &read)
+        .await
+        .unwrap()
+        .to_typed()
+        .unwrap();
+    assert_eq!(shown.session_id.0, Some(session_id));
+    assert_eq!(shown.environment_id, host.environment_id);
+    assert!(shown.files.is_empty());
+
+    let fresh = DraftDiscardParams {
+        draft_id: id,
+        expected_transfer_ids: Some(vec![]),
+        expected_revision: Some(shown.revision),
+    };
+    let stale = DraftDiscardParams {
+        expected_revision: Some(DraftRevision::new(2)),
+        ..fresh.clone()
+    };
+    assert_ne!(fresh.expected_revision, stale.expected_revision);
+    let wrong = ActionId::new(kr_ipc::new_uuid());
+    let window = first.action_window_id();
+    let mismatch = first
+        .mutate_in(
+            window.clone(),
+            Method::DraftDiscard,
+            wrong,
+            target.clone(),
+            &stale,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(mismatch.code, ErrorCode::DraftConflict);
+    let changed = first
+        .mutate_in(
+            window.clone(),
+            Method::DraftDiscard,
+            wrong,
+            target.clone(),
+            &fresh,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(changed.code, ErrorCode::IdConflict);
+    first.close();
+
+    let old = RawDevice::without_clear(&host, &device, &record).await;
+    old.claim();
+    let unavailable = old.read(Method::DraftRead, &read).await.unwrap_err();
+    assert_eq!(unavailable.code, ErrorCode::UnsupportedCapability);
+    let action = ActionId::new(kr_ipc::new_uuid());
+    let unsupported = old
+        .mutate(Method::DraftDiscard, action, target.clone(), &fresh)
+        .await
+        .unwrap_err();
+    assert_eq!(unsupported.code, ErrorCode::UnsupportedCapability);
+    let repeated = old
+        .mutate_in(window, Method::DraftDiscard, wrong, target.clone(), &stale)
+        .await
+        .unwrap_err();
+    assert_eq!(repeated, mismatch);
+    old.close();
+
+    let current = RawDevice::connect(&host, &device, &record).await;
+    current.claim();
+    assert_eq!(
+        current
+            .read(Method::DraftRead, &read)
+            .await
+            .unwrap()
+            .to_typed::<DraftReadResult>()
+            .unwrap(),
+        shown
+    );
+    // An id-only request has the old shape. Neither it nor the unsupported link spent the action.
+    let legacy = current
+        .mutate(Method::DraftDiscard, action, target.clone(), &read)
+        .await
+        .unwrap_err();
+    assert_eq!(legacy.code, ErrorCode::UnsupportedCapability);
+    let window = current.action_window_id();
+    let result: DraftDiscardResult = current
+        .mutate_in(
+            window.clone(),
+            Method::DraftDiscard,
+            action,
+            target.clone(),
+            &fresh,
+        )
+        .await
+        .unwrap()
+        .to_typed()
+        .unwrap();
+    assert_eq!(result.draft_id, id);
+    current.close();
+
+    let last = RawDevice::without_clear(&host, &device, &record).await;
+    last.claim();
+    let replay: DraftDiscardResult = last
+        .mutate_in(window, Method::DraftDiscard, action, target, &fresh)
+        .await
+        .unwrap()
+        .to_typed()
+        .unwrap();
+    assert_eq!(replay, result);
+    last.close();
     host.stop().await;
 }

@@ -821,6 +821,181 @@ describe('the draft the application keeps across a restart', () => {
     })
   }
 
+  describe('checked removal on a paired host', () => {
+    const conflict = receivedFailure({
+      code: 'DRAFT_CONFLICT', message: 'the draft changed', retry: 'no_retry', user_action: 'none'
+    })
+    const review = () => screen.findByRole('dialog', { name: 'Review draft files' })
+    const clear = (dialog: HTMLElement) => within(dialog).getByRole('button', { name: 'Clear draft files' })
+    const names = (dialog: HTMLElement) => Array.from(
+      within(dialog).getByRole('list', { name: 'Files on this draft' }).querySelectorAll('bdi'), (n) => n.textContent
+    )
+    async function changed() {
+      const f = await shownDraft()
+      const original = f.host.kept(SESSION)
+      if (original.draftId === null) throw new Error('missing draft')
+      const opening = f.controls.standings.tokenOf(SESSION)
+      const expected = { draftId: original.draftId, revision: original.revision, transferIds: ['shown', 'second'] }
+      const actual = {
+        draftId: original.draftId, revision: '9007199254740995',
+        attachments: ['shown', 'second', 'new'].map((id) => ({ handle: handleOf(id) }))
+      }
+      const end = vi.spyOn(f.port, 'draftEnd').mockRejectedValueOnce(conflict)
+      const read = vi.spyOn(f.port, 'draftRead').mockResolvedValue(actual)
+      const remove = () => f.person.click(screen.getByRole('button', { name: /^Remove shown[.]pdf/ }))
+      return { ...f, opening, expected, actual, original, end, read, remove }
+    }
+
+    it('shows all host files in order and requires a separate press under the same opening', async () => {
+      const { host, person, controls, opening, expected, actual, original, end, read, remove, drafts } = await changed()
+      const field = screen.getByRole('textbox', { name: 'Message this session' })
+      await person.type(field, 'keep this note')
+      await drafts.settled()
+      await remove()
+      const dialog = await review()
+      expect(names(dialog)).toEqual(['shown.pdf', 'second.pdf', 'new.pdf'])
+      expect(within(dialog).getByRole('button', { name: 'Back to draft' })).toHaveFocus()
+      expect(end).toHaveBeenCalledTimes(1)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(read.mock.calls[0]?.[2]).toEqual({ expected, opening })
+      expect(end.mock.calls[0]?.[2]).toEqual({ expected, opening })
+      expect(read.mock.calls[0]?.[3]).toBe(end.mock.calls[0]?.[3])
+      expect(host.kept(SESSION)).toEqual(original)
+      expect(drafts.draft(SESSION).attachments.map((a) => a.transferId)).toEqual(expected.transferIds)
+      expect(controls.promptParams).toEqual([])
+      expect(controls.queuedParams).toEqual([])
+      const accept = clear(dialog)
+      await waitFor(() => expect(accept).toBeEnabled())
+      expect(end).toHaveBeenCalledTimes(1)
+      end.mockImplementationOnce(async () => { host.sent(SESSION) })
+      await person.click(accept)
+      await waitFor(() => expect(dialog).not.toBeInTheDocument())
+      expect(end).toHaveBeenCalledTimes(2)
+      expect(end.mock.calls[1]?.[2]).toEqual({ opening, expected: {
+        draftId: actual.draftId, revision: actual.revision, transferIds: ['shown', 'second', 'new']
+      } })
+      expect(screen.queryByTestId('m-upload')).toBeNull()
+      expect(field).toHaveValue('keep this note')
+    })
+
+    it('replaces a conflicting review without clearing again until another decision', async () => {
+      const { host, person, actual, original, end, read, remove } = await changed()
+      await remove()
+      const first = await review()
+      const button = clear(first)
+      await waitFor(() => expect(button).toBeEnabled())
+      end.mockRejectedValueOnce(conflict)
+      read.mockResolvedValueOnce({ ...actual, revision: '9007199254740996', attachments: [...actual.attachments].reverse() })
+      await person.click(button)
+      // Both lists contain the same names. Wait for the first sheet to give up focus.
+      await waitFor(() => expect(first).not.toBeInTheDocument())
+      const next = await review()
+      expect(within(next).getByRole('button', { name: 'Back to draft' })).toHaveFocus()
+      expect(within(next).getByText('new.pdf')).toBeInTheDocument()
+      await waitFor(() => expect(names(next)).toEqual(['new.pdf', 'second.pdf', 'shown.pdf']))
+      expect(read.mock.calls[1]?.[2]).toEqual(end.mock.calls[1]?.[2])
+      expect(end).toHaveBeenCalledTimes(2)
+      await person.click(within(next).getByRole('button', { name: 'Back to draft' }))
+      await waitFor(() => expect(next).not.toBeInTheDocument())
+      expect(host.kept(SESSION)).toEqual(original)
+      expect(end).toHaveBeenCalledTimes(2)
+    })
+
+    for (const why of ['unsupported', 'lost Clear answer', 'read refused', 'wrong draft', 'duplicate', 'unconfirmed'] as const) {
+      it(`keeps the saved list and withholds unverified names on ${why}`, async () => {
+        const { host, actual, original, end, read, remove } = await changed()
+        const hidden = { handle: handleOf('private-host-file') }
+        const noRead = why === 'unsupported' || why === 'lost Clear answer'
+        if (noRead) {
+          end.mockReset().mockRejectedValueOnce(receivedFailure({
+            code: why === 'unsupported' ? 'RESOURCE_UNAVAILABLE' : 'DRAFT_CONFLICT',
+            message: why === 'unsupported' ? words.UPDATE_THE_HOST_TO_END_A_DRAFT : 'lost answer', user_action: 'none',
+            retry: why === 'unsupported' ? 'no_retry' : 'outcome_unknown'
+          }))
+        } else if (why === 'read refused') {
+          read.mockRejectedValueOnce(new Error('private-host-file.pdf'))
+        } else {
+          read.mockResolvedValueOnce({
+            draftId: why === 'wrong draft' ? 'other' : actual.draftId,
+            revision: why === 'unconfirmed' ? '' : '8',
+            attachments: why === 'duplicate' ? [hidden, hidden] : [hidden]
+          })
+        }
+        await remove()
+        const notice = why === 'unsupported' ? words.UPDATE_THE_HOST_TO_END_A_DRAFT
+          : why === 'lost Clear answer' ? /lost answer/i : 'Could not check the draft files.'
+        expect(await screen.findByText(notice)).toBeInTheDocument()
+        expect(screen.queryByRole('dialog', { name: 'Review draft files' })).toBeNull()
+        expect(document.body).not.toHaveTextContent('private-host-file')
+        expect(end).toHaveBeenCalledTimes(1)
+        expect(read).toHaveBeenCalledTimes(noRead ? 0 : 1)
+        expect(host.kept(SESSION)).toEqual(original)
+      })
+    }
+
+    it('recognises a retained applied Clear without issuing another discard', async () => {
+      const { host, end, read, remove } = await changed()
+      read.mockImplementationOnce(async () => { host.sent(SESSION); return null })
+      await remove()
+      await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull())
+      expect(screen.queryByRole('dialog', { name: 'Review draft files' })).toBeNull()
+      expect(end).toHaveBeenCalledTimes(1)
+      expect(read).toHaveBeenCalledTimes(1)
+    })
+
+    for (const change of ['opening', 'rights', 'account'] as const) {
+      it(`withholds the read when the ${change} changes`, async () => {
+        const { person, controls, actual, read, end, remove } = await changed()
+        let resume = () => {}
+        const held = new Promise<void>((resolve) => { resume = resolve })
+        read.mockImplementationOnce(async () => { await held; return actual })
+        await remove()
+        await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+        if (change === 'opening') {
+          await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+          await openRow(person)
+        } else {
+          act(() => {
+            if (change === 'rights') controls.setRights(['session.view'])
+            else controls.account.set(signedIn('other'))
+          })
+        }
+        await act(async () => { resume(); await held })
+        expect(end).toHaveBeenCalledTimes(1)
+        expect(screen.queryByRole('dialog', { name: 'Review draft files' })).toBeNull()
+        expect(document.body).not.toHaveTextContent('new.pdf')
+      })
+    }
+
+    it('offers review after an interrupted first bind with no local file card', async () => {
+      const { port, controls } = fakeHost()
+      controls.reachAsPhone({ rights: RIGHTS })
+      const host = controls.pairedUploads
+      host.keep(SESSION, handleOf('unseen'))
+      const draftId = host.kept(SESSION).draftId
+      if (!draftId) throw new Error('missing interrupted draft')
+      host.kept(SESSION).attachments.length = 0
+      const kept = host.kept.bind(host)
+      vi.spyOn(host, 'kept').mockImplementation((id) => ({ ...kept(id), revision: null }))
+      const read = vi.spyOn(port, 'draftRead').mockResolvedValue({
+        draftId, revision: '9', attachments: [{ handle: handleOf('unseen') }]
+      })
+      const end = vi.spyOn(port, 'draftEnd').mockImplementation(async () => { host.sent(SESSION) })
+      const { person } = await mountPhone(port, 'ios')
+      expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull()
+      await person.click(await screen.findByRole('button', { name: 'Check draft files' }))
+      const dialog = await review()
+      expect(names(dialog)).toEqual(['unseen.pdf'])
+      expect(end).not.toHaveBeenCalled()
+      expect(read.mock.calls[0]?.[2].expected).toEqual({ draftId, revision: null, transferIds: [] })
+      await waitFor(() => expect(clear(dialog)).toBeEnabled())
+      await person.click(clear(dialog))
+      await waitFor(() => expect(dialog).not.toBeInTheDocument())
+      expect(end.mock.calls[0]?.[2].expected).toEqual({ draftId, revision: '9', transferIds: ['unseen'] })
+      expect(end).toHaveBeenCalledTimes(1)
+    })
+  })
+
   for (const changed of ['draft', 'revision', 'membership', 'order'] as const) {
     it('refuses a stale Remove after a change of ' + changed, async () => {
       const { person, host, first, other, port } = await shownDraft()
@@ -939,12 +1114,12 @@ describe('the draft the application keeps across a restart', () => {
     await person.click(lineOfFile('fresh.pdf').getByRole('button', { name: /^Remove fresh[.]pdf/ }))
     await act(async () => { await Promise.allSettled([turn.mock.results[0].value]) })
     console.log('RETRY8572 ' + JSON.stringify({
-      kind: 'order', cards, stored, shown: end.mock.calls[0]?.[2].transferIds,
+      kind: 'order', cards, stored, shown: end.mock.calls[0]?.[2].expected.transferIds,
       actual: [first, retained], removed: host.ended.length === 2
     }))
     expect.soft(cards).toEqual(['fresh.pdf', 'next.pdf'])
     expect.soft(stored).toEqual([first, retained])
-    expect.soft(end.mock.calls[0]?.[2]).toEqual({
+    expect.soft(end.mock.calls[0]?.[2].expected).toEqual({
       draftId: current.draftId, revision: current.revision, transferIds: [first, retained]
     })
     expect(end).toHaveBeenCalledTimes(1)
@@ -973,11 +1148,11 @@ describe('the draft the application keeps across a restart', () => {
     await person.click(clear)
     await act(async () => { await Promise.allSettled([turn.mock.results[0].value]) })
     console.log('RETRY8572 ' + JSON.stringify({
-      kind: 'revision', reads, original: prior.revision, supplied: end.mock.calls[0]?.[2].revision,
+      kind: 'revision', reads, original: prior.revision, supplied: end.mock.calls[0]?.[2].expected.revision,
       removed: host.ended.length === 1
     }))
     expect.soft(reads).toBe(1)
-    expect.soft(end.mock.calls[0]?.[2]).toEqual({
+    expect.soft(end.mock.calls[0]?.[2].expected).toEqual({
       draftId: prior.draftId, revision: null, transferIds: ['shown', 'second']
     })
     expect(end).toHaveBeenCalledTimes(1)
@@ -1044,7 +1219,7 @@ describe('the draft the application keeps across a restart', () => {
       expect(result.prompts).toBe(0)
       if (visit === 'stay') {
         expect(end).toHaveBeenCalledTimes(1)
-        expect(end.mock.calls[0]?.[2]).toEqual({ draftId: prior, revision: null, transferIds: ['shown'] })
+        expect(end.mock.calls[0]?.[2].expected).toEqual({ draftId: prior, revision: null, transferIds: ['shown'] })
         expect(end.mock.calls[0]?.[3]).toBe('aa')
         expect(host.ended).toEqual([SESSION])
       } else {
@@ -1146,8 +1321,8 @@ describe('the draft the application keeps across a restart', () => {
       if (action === 'change account') {
         act(() => {
           host.sent(SESSION)
-          host.keep(SESSION, handleOf('other'))
           controls.account.set(signedIn('bb'))
+          host.keep(SESSION, handleOf('other'))
         })
         await screen.findByRole('button', { name: /^Remove other[.]pdf/ })
         expect(screen.queryByRole('button', { name: /^Clear draft files/ })).toBeNull()
@@ -1575,7 +1750,7 @@ describe('the files on the draft go with the prompt that names it', () => {
       expect(controls.pairedUploads.ended).toEqual([SESSION])
     })
     expect(end).toHaveBeenCalledTimes(1)
-    expect(end.mock.calls[0]?.[2]).toEqual({
+    expect(end.mock.calls[0]?.[2].expected).toEqual({
       draftId: held.draftId, revision: '3', transferIds: [controls.pairedUploads.binds[0]?.transfer_id]
     })
   })

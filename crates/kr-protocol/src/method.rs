@@ -1432,6 +1432,13 @@ methods! {
     confirmation: None, idempotency: ACTION,
     doc: "Create a device-owned draft that survives attachment replacement.";
 
+    DraftRead = "draft.read", DraftsAndMedia,
+    effect: Read, ingress: [LocalIpc, PairedDevice], rights: [basis(ResourceOwner)],
+    selectors: [Draft],
+    history: NotApplicable, capability: NO_CAPABILITY, freshness: CurrentAuthority,
+    confirmation: None, idempotency: READ,
+    doc: "Read the target, state, revision and ordered file metadata of the caller's draft.";
+
     DraftUpdate = "draft.update", DraftsAndMedia,
     effect: Write, ingress: [LocalIpc, PairedDevice], rights: [basis(ResourceOwner)],
     selectors: [Draft],

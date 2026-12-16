@@ -2691,6 +2691,22 @@ impl RawDevice {
         }
     }
 
+    /// A paired connection that offers no checked Clear capability.
+    pub async fn without_clear(host: &Host, device: &Device, record: &DeviceRecord) -> Self {
+        let mut dial = paired_dial(host, device, record);
+        let identity = Arc::get_mut(&mut dial.identity).expect("fresh identity");
+        identity.capabilities = identity
+            .capabilities
+            .iter()
+            .filter(|item| item.as_str() != kr_protocol::action::DRAFT_CLEAR_CAPABILITY)
+            .cloned()
+            .collect();
+        match Self::dialled(dial).await {
+            Ok(device) => device,
+            Err(failed) => failed.into_panic(),
+        }
+    }
+
     /// Connects a paired device that says it can receive `max_receive` and no more.
     pub async fn connect_receiving(
         host: &Host,

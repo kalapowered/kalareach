@@ -2193,6 +2193,21 @@ export interface ShownDraft {
   readonly transferIds: readonly string[]
 }
 
+/** A paired draft operation belongs to the opening that displayed its files. */
+export interface DraftPress {
+  readonly opening: string
+  readonly expected: ShownDraft
+}
+
+/** Only native code verifies which files this account may review. The result is for Clear alone. */
+export interface DraftReview {
+  readonly draftId: string
+  readonly revision: string
+  readonly attachments: readonly {
+    readonly handle: Pick<AttachmentHandle, 'transfer_id' | 'original_file_name' | 'byte_len'>
+  }[]
+}
+
 // Remove can name an unresolved draft. A prompt needs a known content revision.
 export interface PromptDraft extends ShownDraft {
   readonly revision: string
@@ -2724,7 +2739,9 @@ export interface HostPort {
    */
   uploadCancel(transferKey: string, mark?: string): Promise<UploadCancelled>
   /** Ends the draft this device keeps for the session on a paired host, because its files were dropped. */
-  draftEnd(subject: SessionSubject, sessionId: string, expected: ShownDraft, mark?: string): Promise<void>
+  draftEnd(subject: SessionSubject, sessionId: string, press: DraftPress, mark?: string): Promise<void>
+  /** A null reply confirms completion of a previously submitted Clear. */
+  draftRead(subject: SessionSubject, sessionId: string, press: DraftPress, mark?: string): Promise<DraftReview | null>
   /**
    * Sets the text of the draft this device keeps for the session on a paired host, which the prompt
    * that names the draft then sends.

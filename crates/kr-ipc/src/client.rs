@@ -500,7 +500,19 @@ async fn hello(
             offered_versions: offer.versions.clone(),
             build_id,
             client: kind,
-            capabilities: CanonicalSet::new(),
+            // Only an app or CLI can ask the controller to read or discard a draft.
+            capabilities: if matches!(kind, LocalClientKind::App | LocalClientKind::Cli) {
+                [
+                    kr_protocol::ids::CapabilityId::new(
+                        kr_protocol::action::DRAFT_CLEAR_CAPABILITY,
+                    )
+                    .expect("a fixed capability name"),
+                ]
+                .into_iter()
+                .collect()
+            } else {
+                CanonicalSet::new()
+            },
             max_receive,
             origin,
         }))

@@ -4118,8 +4118,12 @@ async fn each_draft_command_and_a_draft_prompt_is_refused_at_its_entry_for_an_ea
             json!({ "subject": subject, "params": bind }),
         ),
         (
+            "draft_read",
+            json!({ "subject": subject, "sessionId": session.to_string(),"opening":"screen","expected":expected }),
+        ),
+        (
             "draft_end",
-            json!({ "subject": subject, "sessionId": session.to_string(),
+            json!({ "subject": subject, "sessionId": session.to_string(),"opening":"screen",
                 "expected": {"draftId":kr_ipc::new_uuid(), "revision":"1", "transferIds":[]} }),
         ),
         (
@@ -4172,4 +4176,155 @@ async fn each_draft_command_and_a_draft_prompt_is_refused_at_its_entry_for_an_ea
         );
     }
     rig.stop().await;
+}
+
+/// The signed-in member's last local record must survive a sweep until that
+/// same member explicitly clears it on the current screen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_members_last_record_ends_only_after_a_reviewed_clear() {
+    use kr_protocol::scalars::{Digest256, U64};
+    use kr_protocol::transfer::{
+        AgentDraftAddAttachmentParams, AttachmentContribution, DraftCreateParams, InsertionMethod,
+        UploadBeginParams, UploadFinishParams,
+    };
+    let rig = Rig::start_with(SERVED, 1).await;
+    rig.connection(true).await;
+    let c = rig.companion();
+    let state = c.app.state::<companion_tauri::AppState>();
+    let mark = state.account_of(true).await.unwrap().unwrap().to_hex();
+    let paired = state.paired_for(Some(&mark)).await.unwrap();
+    assert!(paired.account.is_some());
+    let session = rig.session();
+    let opening = "member-screen";
+    assert_eq!(open(c, session, opening).unwrap()["state"], "open");
+    let subject = json!({"sessionId":session,"sessionEpoch":"1"});
+
+    // This role can review its own existing draft. Prepare an older, zero-byte
+    // attachment in the fixture before testing the two owner calls.
+    let actor = kr_transport::listener::device_principal(&paired.device_id);
+    let host = &rig.fixture.host;
+    let store = host.controller().transfer().service();
+    let digest = Digest256::from_bytes(kr_cbor::sha256(&[]));
+    let id = store
+        .upload_begin(
+            &actor,
+            &UploadBeginParams {
+                environment_id: paired.environment_id,
+                session_id: Nullable::some(session),
+                device_id: Nullable::null(),
+                declared_byte_len: U64::ZERO,
+                declared_digest: digest,
+                declared_media_type: "application/octet-stream".to_owned(),
+                original_file_name: "review.bin".to_owned(),
+            },
+            None,
+            None,
+        )
+        .unwrap()
+        .transfer_id;
+    store
+        .upload_finish(
+            &actor,
+            &UploadFinishParams {
+                transfer_id: id,
+                declared_byte_len: U64::ZERO,
+                declared_digest: digest,
+            },
+            None,
+        )
+        .unwrap();
+    let draft = store
+        .draft_create(
+            &actor,
+            &DraftCreateParams {
+                environment_id: paired.environment_id,
+                session_id: Nullable::some(session),
+                device_id: Nullable::null(),
+                application_instance_id: Nullable::null(),
+                text: String::new(),
+            },
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .draft;
+    let bound = store
+        .draft_add_attachment(
+            &actor,
+            &AgentDraftAddAttachmentParams {
+                draft_id: draft.draft_id,
+                expected_revision: draft.revision,
+                transfer_id: id,
+                contribution: AttachmentContribution {
+                    operation_id: "attach".to_owned(),
+                    accepted_media_types: vec!["application/octet-stream".to_owned()],
+                    max_byte_len: U64::new(64),
+                    max_count: U64::new(1),
+                    insertion_method: InsertionMethod::ManualTerminalWorkflow,
+                    external_destination: Nullable::null(),
+                    model_media_capability: false,
+                },
+            },
+            None,
+            None,
+        )
+        .unwrap()
+        .draft;
+    let drafts = state.paired_drafts();
+    drafts.keep_for_test(
+        &paired,
+        session,
+        &net_support::on_the_session(host, session),
+        Some(bound.draft_id),
+        Some(bound.revision),
+    );
+    let root = companion_tauri::open_transfers::kept_in(rig.phone.data.path());
+    let path = std::fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .map(|f| f.path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "draft"))
+        .unwrap();
+    let mut saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["account"], mark);
+    let grant = bound.attachments[0].read_grant.as_ref().unwrap();
+    saved["attachments"] = json!(bound.attachments);
+    saved["attachments"][0]["read_grant"]["host_path"] =
+        json!(kr_protocol::hostinfo::export::withheld(
+            kr_protocol::hostinfo::export::ContentClass::Path,
+            &grant.host_path
+        ));
+    std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+
+    let who = paired.who();
+    assert!(state.holds_transfer(&who, id));
+    assert!(!state.transfers().holds(&who, id));
+    drafts.sweep(paired.clone(), &[], &|| true).await;
+    assert!(state.holds_transfer(&who, id));
+    assert_eq!(rig.control.sent(Method::DraftDiscard), 0);
+    let request = json!({"subject":subject,"sessionId":session,"opening":opening,"mark":mark,
+        "expected":{"draftId":bound.draft_id,"revision":bound.revision,"transferIds":[id]}});
+    let seen = c.call("draft_read", request.clone()).unwrap();
+    assert_eq!(
+        seen,
+        json!({"draftId":bound.draft_id,"revision":bound.revision,
+        "attachments":[{"handle":{"transfer_id":id,"original_file_name":"review.bin","byte_len":"0"}}]})
+    );
+    assert_eq!(&store.read_grant(grant.grant_id).unwrap(), grant);
+    c.call("draft_end", request).unwrap();
+    assert!(!state.holds_transfer(&who, id));
+    assert_eq!(
+        store.read_grant(grant.grant_id).unwrap_err().code(),
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(rig.control.sent(Method::DraftRead), 1);
+    assert_eq!(rig.control.sent(Method::DraftDiscard), 1);
+    assert_eq!(rig.control.sent(Method::AgentDraftAddAttachment), 0);
+    assert_eq!(rig.control.sent(Method::UploadBegin), 0);
+    rig.stop().await;
+    println!(
+        "MEMBER_CLEAR owner=verified sweep=kept review=1 discard=1 grant=revoked phone_uploads=0"
+    );
 }

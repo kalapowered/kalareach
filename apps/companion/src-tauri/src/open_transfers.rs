@@ -3369,6 +3369,41 @@ impl Desk {
             })
     }
 
+    /// Only this account's published entries can prove an interrupted bind.
+    pub(crate) fn review_handles(
+        &self,
+        paired: &Paired,
+        session: SessionId,
+    ) -> HashMap<TransferId, AttachmentHandle> {
+        let mut handles = HashMap::new();
+        let Ok(store) = self.store() else {
+            return handles;
+        };
+        for file in store.all().entries {
+            if !file.is_of(paired)
+                || file.reached != Reached::Published
+                || file.cancel_asked
+                || file.target.environment_id != paired.environment_id
+                || file.target.validate().is_err()
+                || file.session_id.is_some_and(|id| id != session)
+                || file.target.session_id.0 != file.session_id
+            {
+                continue;
+            }
+            if let Some(handle) = file.handle
+                && Some(handle.transfer_id) == file.transfer_id
+                && handle.environment_id == paired.environment_id
+                && handle.session_id.0 == file.session_id
+                && file.byte_len == handle.byte_len.get()
+                && file.file_name == handle.original_file_name
+                && file.digest == handle.content_digest
+            {
+                handles.insert(handle.transfer_id, handle);
+            }
+        }
+        handles
+    }
+
     /// The handle of the published upload `transfer_id` was bound to a draft by `who`: that
     /// account's entry for it ends, in its key's turn, and read again under the turn. Another
     /// account's entry is never removed here.

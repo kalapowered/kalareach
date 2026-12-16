@@ -84,9 +84,9 @@ export const SIGN_IN_AGAIN =
 export const DISCARD_PENDING =
   'the host was asked to end the draft for this session and its answer has not been received: try again later'
 
-/** A host of an earlier build cannot end a draft. */
+/** The host cannot check and clear the displayed file list. */
 export const UPDATE_THE_HOST_TO_END_A_DRAFT =
-  'update the host: it cannot end a draft this device no longer needs'
+  'Update the host to review or clear draft files.'
 
 /** A host that is an earlier build refused a method a file needs. */
 export const EARLIER_HOST =

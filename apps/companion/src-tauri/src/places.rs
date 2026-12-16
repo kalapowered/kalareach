@@ -440,6 +440,10 @@ pub(crate) fn placed_for_test(inner: Arc<dyn ControlTransport>) -> Arc<dyn Contr
 }
 
 impl ControlTransport for Placed {
+    fn supports_draft_clear(&self) -> bool {
+        self.inner.supports_draft_clear()
+    }
+
     fn supports_draft_revision(&self) -> bool {
         self.inner.supports_draft_revision()
     }

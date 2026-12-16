@@ -1433,6 +1433,7 @@ async fn kr_req_23_41_a_draft_the_composer_drops_is_ended_on_the_host() {
     let (phone, _control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(companion, session);
     let first = bind(companion, session, &handed(companion)).expect("the first bind");
 
     companion
@@ -1450,7 +1451,7 @@ async fn kr_req_23_41_a_draft_the_composer_drops_is_ended_on_the_host() {
     adopted.stop().await;
 }
 
-/// KR-REQ-23.41: at each start the drafts whose session the host no longer lists are ended, and a
+/// KR-REQ-23.41: the sweep can release an unused empty draft, and a
 /// draft the host has already ended is harmless to end again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_41_a_start_ends_the_drafts_of_sessions_the_host_no_longer_lists() {
@@ -2291,13 +2292,14 @@ async fn kr_req_23_41_two_binds_at_once_make_one_draft_and_keep_both_files() {
 /// KR-REQ-23.41: the start's sweep ends a draft that no listed session holds on the target the draft
 /// was made on, so the host really holds no draft after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_23_41_the_sweep_ends_a_real_draft_on_its_own_target() {
+async fn kr_req_23_41_the_sweep_preserves_files_until_an_explicit_clear_on_its_own_target() {
     use kr_protocol::transfer::DraftDiscardParams;
 
     let adopted = Adopted::start(1).await;
     let (phone, _control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(companion, session);
     let first = bind(companion, session, &handed(companion)).expect("the first bind");
     let draft_id: kr_protocol::ids::DraftId =
         serde_json::from_value(first["value"]["draftId"].clone()).expect("a draft id");
@@ -2307,7 +2309,19 @@ async fn kr_req_23_41_the_sweep_ends_a_real_draft_on_its_own_target() {
         .state::<companion_tauri::AppState>()
         .paired_drafts();
 
+    let shown = kept(companion, session).await;
+    let original = draft_file(&phone);
+    let actor = kr_transport::listener::device_principal(&paired.device_id);
+    let service = adopted.host.controller().transfer().service();
+    let before = service.draft(&actor, draft_id).unwrap();
     drafts.sweep(paired.clone(), &[], &pairing_in_force).await;
+    assert_eq!(kept(companion, session).await, shown);
+    assert_eq!(draft_file(&phone), original);
+    assert_eq!(service.draft(&actor, draft_id).unwrap(), before);
+    assert_eq!(_control.sent(kr_protocol::method::Method::DraftDiscard), 0);
+    companion
+        .call("draft_end", remove_shown(session, &shown))
+        .unwrap();
     assert_eq!(kept(companion, session).await["made"], false);
     let again = paired
         .session
@@ -2316,7 +2330,11 @@ async fn kr_req_23_41_the_sweep_ends_a_real_draft_on_its_own_target() {
             net_support::on_the_session(&adopted.host, session),
             None,
             &json!({}),
-            &DraftDiscardParams { draft_id },
+            &DraftDiscardParams {
+                draft_id,
+                expected_transfer_ids: Some(kept_transfer_order(&shown)),
+                expected_revision: Some(before.revision),
+            },
             kr_protocol::scalars::DurationMs::new(60_000),
         )
         .await
@@ -2469,7 +2487,11 @@ async fn kr_req_23_41_a_lost_discard_is_answered_by_the_hosts_record() {
             target.clone(),
             None,
             &json!({}),
-            &DraftDiscardParams { draft_id },
+            &DraftDiscardParams {
+                draft_id,
+                expected_transfer_ids: Some(kept_transfer_order(&kept(companion, session).await)),
+                expected_revision: Some(revision),
+            },
             kr_protocol::scalars::DurationMs::new(60_000),
         )
         .await
@@ -2487,6 +2509,7 @@ async fn kr_req_23_41_a_lost_discard_is_answered_by_the_hosts_record() {
     let old = Arc::clone(&paired.session);
     old.transport().close();
     on_another_connection(companion, &old).await;
+    clear_screen(companion, session);
 
     let ended = companion.call(
         "draft_end",
@@ -2513,6 +2536,7 @@ async fn kr_req_23_41_a_stop_during_a_bind_leaves_no_falsely_known_revision() {
     let (phone, control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(companion, session);
     let first = bind(companion, session, &handed(companion)).expect("the first bind");
     assert_eq!(
         kept(companion, session).await["revision"],
@@ -5819,6 +5843,7 @@ async fn kr_req_23_41_an_answered_draft_action_leaves_the_clients_book() {
     let (phone, _control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(companion, session);
     let target = net_support::on_the_session(&adopted.host, session);
     let drafts = companion
         .app
@@ -5888,7 +5913,11 @@ async fn kr_req_23_41_an_answered_draft_action_leaves_the_clients_book() {
             target.clone(),
             None,
             &json!({}),
-            &DraftDiscardParams { draft_id },
+            &DraftDiscardParams {
+                draft_id,
+                expected_transfer_ids: Some(kept_transfer_order(&kept(companion, session).await)),
+                expected_revision: Some(revision),
+            },
             kr_protocol::scalars::DurationMs::new(60_000),
         )
         .await
@@ -7234,10 +7263,8 @@ async fn kr_req_23_41_a_draft_bound_again_after_the_cleanup_collected_it_is_left
         .state::<companion_tauri::AppState>()
         .paired_drafts();
     let paired = paired_of(companion).await;
-    let earlier = Paired {
-        account: Some(AccountMark::from_bytes([1; 32])),
-        ..paired.clone()
-    };
+    // The screen belongs to the current pairing. Only the competing account is synthetic.
+    let earlier = paired.clone();
     let now = Paired {
         account: Some(AccountMark::from_bytes([2; 32])),
         ..paired.clone()
@@ -7248,6 +7275,7 @@ async fn kr_req_23_41_a_draft_bound_again_after_the_cleanup_collected_it_is_left
         .map(|worker| worker.session_id)
         .collect();
     let target = |index: usize| net_support::on_the_session(&adopted.host, sessions[index]);
+    clear_screen(companion, sessions[2]);
     fill_the_hosts_drafts(&adopted, &drafts, &paired, &earlier, &sessions).await;
     let bytes = vec![7_u8; 1000];
     let handle = desk
@@ -7285,14 +7313,10 @@ async fn kr_req_23_41_a_draft_bound_again_after_the_cleanup_collected_it_is_left
     // no answer, and it ended its third session's draft.
     let composed = compose_create(&adopted, &earlier, sessions[1], "bound again").await;
     drafts.keep_create_for_test(&earlier, sessions[1], &target(1), &composed);
-    drafts
-        .end(
-            earlier.clone(),
-            target(2),
-            sessions[2],
-            shown_entry(&drafts, &earlier, sessions[2]),
-        )
-        .await
+    let reviewed = kept(companion, sessions[2]).await;
+    assert!(reviewed["made"] == true && kept_transfer_order(&reviewed).is_empty());
+    companion
+        .call("draft_end", remove_shown(sessions[2], &reviewed))
         .expect("the earlier account ends its draft");
     collected.release();
     let bound = binding.await.expect("the task ran");
@@ -9373,8 +9397,9 @@ async fn kr_req_13_12_a_transfer_is_held_by_the_account_whose_record_names_it() 
     adopted.stop().await;
 }
 
-/// KR-REQ-13.12 (F3): once the last local record of a transfer has ended, whether the draft was sent,
-/// discarded or swept, the account's own call finds no record either.
+/// KR-REQ-13.12 (F3): after send or deliberate Clear no local record remains.
+/// A sweep must keep an unsent attachment. The membership suite also covers
+/// the signed-in account's status across a sweep and an explicit Clear.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_13_12_the_status_is_refused_after_the_last_local_record_ends() {
     use kr_client::services::AccountMark;
@@ -9390,7 +9415,15 @@ async fn kr_req_13_12_the_status_is_refused_after_the_last_local_record_ends() {
         ..paired_of(companion).await
     };
     let session = adopted.workers[0].session_id;
+    clear_screen(companion, session);
     for ending in ["sent", "discarded", "swept"] {
+        // A Clear uses the pairing that owns the screen. Send and sweep retain
+        // the separate account fixture.
+        let one = if ending == "discarded" {
+            paired_of(companion).await
+        } else {
+            one.clone()
+        };
         let handle = published_for(&adopted, &desk, &one).await;
         let id = handle.transfer_id;
         let draft = attached_as(&adopted, &drafts, &one, session, &handle).await;
@@ -9398,21 +9431,29 @@ async fn kr_req_13_12_the_status_is_refused_after_the_last_local_record_ends() {
         assert!(state.holds_transfer(&one.who(), id), "held ({ending})");
         match ending {
             "sent" => applied_for(&drafts, &one, session, draft).await,
-            "discarded" => drafts
-                .end(
-                    one.clone(),
-                    net_support::on_the_session(&adopted.host, session),
-                    session,
-                    shown_entry(&drafts, &one, session),
-                )
-                .await
-                .expect("the draft is discarded"),
-            _ => drafts.sweep(one.clone(), &[], &pairing_in_force).await,
+            "discarded" => {
+                let seen = kept(companion, session).await;
+                assert_eq!(kept_transfer_order(&seen), [id]);
+                companion
+                    .call("draft_end", remove_shown(session, &seen))
+                    .expect("the draft is discarded");
+            }
+            _ => {
+                drafts.sweep(one.clone(), &[], &pairing_in_force).await;
+                assert!(state.holds_transfer(&one.who(), id));
+                assert!(drafts.holds(&one.who(), id));
+                assert_eq!(drafts.kept(&one, session).unwrap().draft_id, Some(draft));
+                continue;
+            }
         }
-        assert!(
-            !state.holds_transfer(&one.who(), id),
-            "no record holds the transfer after the draft was {ending}"
-        );
+        assert!(!desk.holds(&one.who(), id));
+        assert!(!drafts.holds(&one.who(), id));
+        if one.account.is_some() {
+            assert!(
+                !state.holds_transfer(&one.who(), id),
+                "no record holds the transfer after the draft was {ending}"
+            );
+        }
     }
     adopted.stop().await;
 }
@@ -10164,6 +10205,16 @@ fn shown_entry(
 }
 
 // What the person saw before pressing Remove. An unknown revision is distinct from no draft.
+fn clear_screen(c: &Companion, session: kr_protocol::ids::SessionId) {
+    let screen = c
+        .call(
+            "session_open",
+            json!({"sessionId":session,"grantId":null,"opening":"clear-review"}),
+        )
+        .unwrap();
+    assert_eq!(screen["state"], "open");
+}
+
 fn remove_shown(session: kr_protocol::ids::SessionId, shown: &Value) -> Value {
     let ids: Vec<_> = shown["attachments"]
         .as_array()
@@ -10171,7 +10222,7 @@ fn remove_shown(session: kr_protocol::ids::SessionId, shown: &Value) -> Value {
         .iter()
         .map(|row| &row["handle"]["transfer_id"])
         .collect();
-    json!({"subject":on_session(session),"sessionId":session.to_string(),
+    json!({"subject":on_session(session),"sessionId":session.to_string(),"opening":"clear-review",
         "expected":{"draftId":shown["draftId"],"revision":shown["revision"],"transferIds":ids}})
 }
 
@@ -10182,6 +10233,7 @@ async fn exact_remove_contract() {
     let (phone, control) = phone_for(&adopted).await;
     let c = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(c, session);
     bind(c, session, &handed(c)).unwrap();
     bind(c, session, &handed(c)).unwrap();
     let seen = kept(c, session).await;
@@ -10254,6 +10306,7 @@ async fn legacy_remove_contract() {
     let (adopted, phone, previous, expected) = rebound_draft().await;
     let c = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(c, session);
     let (path, b) = draft_file(&phone);
     let mut old: Value = serde_json::from_slice(&b).unwrap();
     old["attachments"] = json!([previous, expected[0], expected[1]]);
@@ -10279,6 +10332,7 @@ async fn serial_remove_contract() {
     let (phone, control) = phone_for(&adopted).await;
     let c = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(c, session);
     bind(c, session, &handed(c)).expect("first file");
     let paired = paired_of(c).await;
     let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
@@ -10294,7 +10348,18 @@ async fn serial_remove_contract() {
     };
     control.until_request_held().await;
     // Poll once while the bind holds the turn. A stale comparison now would see a null revision.
-    let mut removing = Box::pin(drafts.end(paired.clone(), target, session, shown));
+    let state = c.app.state::<companion_tauri::AppState>();
+    let subject = serde_json::from_value(on_session(session)).unwrap();
+    let visit = companion_tauri::paired_drafts::Visit::enter(
+        &state,
+        &subject,
+        session,
+        "clear-review",
+        None,
+    )
+    .await
+    .unwrap();
+    let mut removing = Box::pin(drafts.end(&visit, shown));
     let blocked = poll_fn(|cx| Poll::Ready(removing.as_mut().poll(cx))).await;
     let sent_before = control.sent(Method::DraftDiscard);
     control.release_request();
@@ -10327,6 +10392,7 @@ async fn remove_shown_cannot_discard_the_replacement_draft() {
     let (phone, control) = phone_for(&adopted).await;
     let c = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(c, session);
     let handle = handed(c);
     bind(c, session, &handle).expect("first draft");
     let first = kept(c, session).await;
@@ -10351,6 +10417,7 @@ async fn remove_shown_checks_revision_and_ordered_membership_independently() {
     let (phone, control) = phone_for(&adopted).await;
     let c = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(c, session);
     bind(c, session, &handed(c)).expect("first");
     let old = remove_shown(session, &kept(c, session).await);
     bind(c, session, &handed(c)).expect("second");
@@ -10386,6 +10453,7 @@ async fn stopped_bind_with_files(confirmed: bool) {
     let (phone, control) = phone_for(&adopted).await;
     let c = &phone.companion;
     let session = adopted.workers[0].session_id;
+    clear_screen(c, session);
     if confirmed {
         bind(c, session, &handed(c)).expect("known binding");
     }
@@ -11256,6 +11324,15 @@ mod bind_recovery {
         control.refuse_request(None);
         assert_eq!(control.sent(Method::DraftDiscard), 1);
         assert_eq!(kept(companion, session).await["made"], false);
+        assert_eq!(control.sent(Method::DraftRead), 1);
+        let frame = control.discard_frames.lock().unwrap()[0].clone();
+        let checked: kr_protocol::transfer::DraftDiscardParams = frame.params.to_typed().unwrap();
+        assert_eq!(checked.expected_transfer_ids, Some(vec![]));
+        assert_eq!(
+            checked.expected_revision,
+            Some(kr_protocol::ids::DraftRevision::new(1))
+        );
+        println!("FIRST_UNCERTAIN empty read=1 discard=1 files=0 revision=1");
         bind(companion, session, &pending).expect("first bind can start again");
         assert_eq!(control.sent(Method::DraftCreate), 2);
         adopted.stop().await;
@@ -11422,4 +11499,830 @@ mod bind_recovery {
     async fn quota_confirmed_after_scan() {
         quota(true).await;
     }
+}
+
+mod reviewed_clear {
+    use super::*;
+    use kr_protocol::ids::{DraftRevision, TransferId};
+    use kr_protocol::method::Method;
+    use kr_protocol::transfer::{DraftRecord, DraftUpdateParams};
+    use kr_transfer::TransferError;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Case {
+        Stable,
+        Newer,
+        Unseen,
+    }
+
+    fn membership(record: &DraftRecord) -> Vec<TransferId> {
+        record
+            .attachments
+            .iter()
+            .map(|a| a.handle.transfer_id)
+            .collect()
+    }
+
+    // Paired replies expose each grant with the staging path withheld.
+    // Compare the full original grant separately through the host service.
+    fn device_files(files: &[kr_protocol::transfer::DraftAttachment]) -> Value {
+        use kr_protocol::hostinfo::export::{ContentClass, withheld};
+        let mut device = files.to_vec();
+        for file in &mut device {
+            let grant = file.read_grant.0.as_mut().expect("manual binding");
+            grant.host_path = withheld(ContentClass::Path, &grant.host_path);
+        }
+        json!(device)
+    }
+
+    async fn check(case: Case) {
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let c = &phone.companion;
+        let session = adopted.workers[0].session_id;
+        clear_screen(c, session);
+        let paired = paired_of(c).await;
+        let actor = kr_transport::listener::device_principal(&paired.device_id);
+        let service = adopted.host.controller().transfer().service();
+        let state = c.app.state::<companion_tauri::AppState>();
+        let drafts = state.paired_drafts();
+        let desk = state.transfers();
+        let subject = on_session(session).to_string();
+        let sample = |letter: u8| {
+            let key = kr_ipc::new_uuid().to_string();
+            let name = format!("{}.bin", char::from(letter));
+            let handle = c
+                .call_bytes(
+                    "attachment_upload_bytes",
+                    vec![letter; 64],
+                    &[
+                        ("kr-file-name", &name),
+                        ("kr-transfer-key", &key),
+                        ("kr-subject", &subject),
+                    ],
+                )
+                .unwrap();
+            assert_eq!(handle["session_id"], json!(session));
+            handle
+        };
+        let id =
+            |v: &Value| serde_json::from_value::<TransferId>(v["transfer_id"].clone()).unwrap();
+        let a = sample(b'A');
+        let draft_id = made_draft(&bind(c, session, &a).unwrap());
+        let b = sample(b'B');
+        assert_eq!(made_draft(&bind(c, session, &b).unwrap()), draft_id);
+        let ab = [id(&a), id(&b)];
+        assert_ne!(ab[0], ab[1]);
+        let original = service.draft(&actor, draft_id).unwrap();
+        assert_eq!(original.revision.get(), 3);
+        assert_eq!(membership(&original), ab);
+        let confirmed = kept(c, session).await;
+        assert_eq!(
+            confirmed,
+            json!({"made":true,"draftId":draft_id,"revision":"3",
+                                     "attachments":device_files(&original.attachments)})
+        );
+        assert!(open(c).is_empty());
+
+        let add = Method::AgentDraftAddAttachment;
+        let mut handles = vec![a, b];
+        if case == Case::Unseen {
+            // Hold the real reply after the controller commits C. Stop the native bind
+            // before it can consume that reply or replace the last confirmed files.
+            let third = sample(b'C');
+            assert!(!ab.contains(&id(&third)));
+            let binding = serde_json::from_value(page_bind(session, &third)).unwrap();
+            let target = net_support::on_the_session(&adopted.host, session);
+            let waiting = Arc::clone(&drafts);
+            let context = paired.clone();
+            let release = Arc::new(tokio::sync::Notify::new());
+            *control.next_bind_reply.lock().unwrap() = Some(Arc::clone(&release));
+            let task = tokio::spawn(async move { waiting.bind(context, target, binding).await });
+            control.until_the_host_answers(3, add).await;
+            assert!(control.next_bind_reply.lock().unwrap().is_none());
+            assert!(!task.is_finished());
+            let committed = service.draft(&actor, draft_id).unwrap();
+            assert_eq!(committed.revision.get(), 4);
+            assert_eq!(membership(&committed), [ab[0], ab[1], id(&third)]);
+            task.abort();
+            assert!(task.await.is_err_and(|e| e.is_cancelled()));
+            release.notify_one();
+            desk.restart(paired.clone()).await;
+            assert_eq!(service.draft(&actor, draft_id).unwrap(), committed);
+            handles.push(third);
+        }
+
+        let listed = open(c);
+        let extra = usize::from(case == Case::Unseen);
+        assert_eq!(listed.len(), extra);
+        if extra == 1 {
+            assert_eq!(listed[0]["handle"], handles[2]);
+            assert_eq!(listed[0]["sessionId"], json!(session));
+            assert_eq!(listed[0]["state"], "published");
+        }
+        let shown = kept(c, session).await;
+        let mut expected = confirmed.clone();
+        if case == Case::Unseen {
+            expected["revision"] = Value::Null;
+        }
+        assert_eq!(shown, expected);
+        assert_eq!(kept_transfer_order(&shown), ab);
+        let press = remove_shown(session, &shown);
+        assert_eq!(
+            press["expected"],
+            json!({"draftId":draft_id,"revision":expected["revision"],"transferIds":ab})
+        );
+        let (path, bytes) = draft_file(&phone);
+        let reread = || {
+            let reopened = companion_tauri::paired_drafts::Drafts::default();
+            reopened.keep_at(folder(&phone));
+            json!(reopened.kept(&paired, session).unwrap())
+        };
+        assert_eq!(reread(), shown);
+        if case == Case::Newer {
+            // Change only the host text after the caller captured the reviewed list.
+            service
+                .draft_update(
+                    &actor,
+                    &DraftUpdateParams {
+                        draft_id,
+                        expected_revision: DraftRevision::new(3),
+                        text: "another edit".to_owned(),
+                    },
+                    None,
+                )
+                .unwrap();
+        }
+        let before = service.draft(&actor, draft_id).unwrap();
+        assert_eq!(before.draft_id, draft_id);
+        assert_eq!(before.session_id.0, Some(session));
+        assert_eq!(
+            before.revision.get(),
+            if case == Case::Stable { 3 } else { 4 }
+        );
+        if case == Case::Newer {
+            assert_eq!(before.text, "another edit");
+        }
+        let ids: Vec<_> = handles.iter().map(id).collect();
+        assert_eq!(membership(&before), ids);
+        assert_eq!(shown["attachments"], device_files(&before.attachments[..2]));
+        assert_eq!(kept(c, session).await, shown);
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        let grants = || {
+            before
+                .attachments
+                .iter()
+                .map(|a| {
+                    let grant = a
+                        .read_grant
+                        .as_ref()
+                        .expect("each manual binding has a grant");
+                    assert_eq!(grant.transfer_id, a.handle.transfer_id);
+                    assert_eq!(grant.environment_id, paired.environment_id);
+                    assert_eq!(grant.insertion_method, a.insertion_method);
+                    match service.read_grant(grant.grant_id) {
+                        Ok(live) => {
+                            assert_eq!(&live, grant);
+                            "live"
+                        }
+                        Err(TransferError::PermissionDenied { detail })
+                            if detail.contains("revoked") =>
+                        {
+                            "revoked"
+                        }
+                        Err(e) => panic!("unexpected grant result: {e}"),
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let published = || {
+            for (item, letter) in handles.iter().zip(b'A'..=b'C') {
+                let handle = service.attachment_handle(&actor, id(item)).unwrap();
+                assert_eq!(&json!(handle), item);
+                let name = kr_transfer::StorageName::derive(
+                    handle.transfer_id,
+                    &handle.original_file_name,
+                )
+                .published()
+                .unwrap();
+                let file = service
+                    .staging()
+                    .complete()
+                    .display_path()
+                    .join(name.as_str());
+                assert_eq!(std::fs::read(file).unwrap(), vec![letter; 64]);
+            }
+            assert_eq!(control.sent(Method::UploadBegin), handles.len());
+            assert_eq!(control.sent(add), handles.len());
+            assert_eq!(control.sent(Method::AgentPromptSubmit), 0);
+            assert_eq!(control.sent(Method::AgentPromptQueue), 0);
+            assert_eq!(entries_in(&folder(&phone)), extra);
+            assert_eq!(copies_in(&folder(&phone)), 0);
+            assert_eq!(staged_copies_in(&folder(&phone)), 0);
+        };
+        published();
+        let live = grants();
+        assert_eq!(live, vec!["live"; ids.len()]);
+
+        let result = c.call("draft_end", press.clone());
+        let after = kept(c, session).await;
+        let host = match service.draft(&actor, draft_id) {
+            Ok(record) => Some(record),
+            Err(TransferError::UnknownDraft { draft }) if draft == draft_id.to_string() => None,
+            Err(e) => panic!("unexpected host read: {e}"),
+        };
+        let remaining = grants();
+        let discards = control.sent(Method::DraftDiscard);
+        assert!(discards <= 1);
+        assert_eq!(open(c), listed);
+        assert_eq!(reread(), after);
+        published();
+        let empty = json!({"made":false,"draftId":null,"revision":null,"attachments":[]});
+        let record = match std::fs::read(&path) {
+            Ok(current) => {
+                assert_eq!(current, bytes);
+                "same"
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "absent",
+            Err(e) => panic!("unexpected native read: {e}"),
+        };
+        let names = |members: &[TransferId]| -> String {
+            members
+                .iter()
+                .map(|v| {
+                    let index = ids.iter().position(|id| id == v).expect("known member");
+                    ['A', 'B', 'C'][index]
+                })
+                .collect()
+        };
+        let host_after = host.as_ref().map(membership).unwrap_or_default();
+        let caller_after = kept_transfer_order(&after);
+        let observation = json!({
+            "case": format!("{case:?}"), "reply": if result.is_ok() {"ok"} else {"refused"},
+            "phoneBefore":names(&kept_transfer_order(&shown)), "phoneRevision":shown["revision"],
+            "hostBefore":names(&ids), "hostRevision":before.revision.get(),
+            "phoneAfter":names(&caller_after), "hostAfter":names(&host_after),
+            "grantsBefore":live, "grantsAfter":remaining, "entry":record,
+            "open":if listed.is_empty(){""}else{"C"}, "published":names(&ids), "discards":discards,
+            "phoneUnchanged":after==shown, "hostUnchanged":host.as_ref()==Some(&before),
+            "phoneEmpty":after==empty, "hostAbsent":host.is_none()
+        });
+        println!("G73_CLEAR {observation}");
+        if case == Case::Stable {
+            assert_eq!(result.unwrap(), Value::Null);
+            assert_eq!(discards, 1);
+            assert_eq!(after, empty);
+            assert_eq!(record, "absent");
+            assert!(host.is_none());
+            assert_eq!(remaining, vec!["revoked"; ids.len()]);
+        } else {
+            // Compare the complete records, including the original grants and their order.
+            let preserved = after == shown
+                && record == "same"
+                && host.as_ref() == Some(&before)
+                && caller_after == ab
+                && host_after == ids
+                && remaining == live;
+            assert!(
+                result.is_err() && preserved,
+                "G73_CLEAR_REVIEW_REQUIRED {case:?}"
+            );
+            assert_eq!(result.unwrap_err()["code"], "DRAFT_CONFLICT");
+            assert_eq!(discards, 1);
+            assert_eq!(control.sent(Method::DraftRead), 0);
+            let read = c
+                .call("draft_read", press.clone())
+                .expect("review changed list");
+            let rows: Vec<_> = before
+                .attachments
+                .iter()
+                .map(|item| {
+                    json!({"handle":{
+                        "transfer_id":item.handle.transfer_id,
+                        "original_file_name":item.handle.original_file_name,
+                        "byte_len":item.handle.byte_len
+                    }})
+                })
+                .collect();
+            assert_eq!(
+                read,
+                json!({"draftId":draft_id,"revision":"4","attachments":rows})
+            );
+            assert_eq!(control.sent(Method::DraftRead), 1);
+            assert_eq!(control.sent(Method::DraftDiscard), 1);
+            assert_eq!(kept(c, session).await, shown);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(service.draft(&actor, draft_id).unwrap(), before);
+            assert_eq!(grants(), live);
+            assert_eq!(
+                c.call("draft_end", press).unwrap_err()["code"],
+                "DRAFT_CONFLICT"
+            );
+            assert_eq!(control.sent(Method::DraftDiscard), 1);
+            let reviewed = remove_shown(session, &read);
+            c.call("draft_end", reviewed)
+                .expect("new explicit decision");
+            assert_eq!(control.sent(Method::DraftDiscard), 2);
+            let frames = control.discard_frames.lock().unwrap().clone();
+            assert_eq!(frames.len(), 2);
+            assert_ne!(frames[0].action_id, frames[1].action_id);
+            let conditions: Vec<kr_protocol::transfer::DraftDiscardParams> = frames
+                .iter()
+                .map(|frame| frame.params.to_typed().unwrap())
+                .collect();
+            assert_eq!(
+                conditions[0].expected_transfer_ids.as_deref(),
+                Some(&ab[..])
+            );
+            assert_eq!(
+                conditions[0].expected_revision,
+                if case == Case::Unseen {
+                    None
+                } else {
+                    Some(DraftRevision::new(3))
+                }
+            );
+            assert_eq!(conditions[1].expected_transfer_ids.as_ref(), Some(&ids));
+            assert_eq!(conditions[1].expected_revision, Some(before.revision));
+            assert_eq!(kept(c, session).await, empty);
+            assert!(matches!(
+                service.draft(&actor, draft_id),
+                Err(TransferError::UnknownDraft { .. })
+            ));
+            assert_eq!(grants(), vec!["revoked"; ids.len()]);
+            assert_eq!(open(c), listed);
+            published();
+            println!(
+                "CLEAR_REVIEW {case:?} read=1 old=blocked action=new host=absent grants=revoked bytes=same"
+            );
+        }
+        adopted.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn matching_revision_clears_reviewed_files() {
+        check(Case::Stable).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn newer_revision_keeps_reviewed_files() {
+        check(Case::Newer).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn interrupted_bind_keeps_the_unseen_file() {
+        check(Case::Unseen).await;
+    }
+}
+
+mod clear_authority {
+    use super::*;
+    use kr_protocol::error::ErrorCode;
+    use kr_protocol::ids::ActionId;
+    use kr_protocol::method::Method;
+    use kr_protocol::transfer::{DraftDiscardParams, DraftDiscardResult};
+    use kr_transfer::RetainedOutcome;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn the_actual_link_and_target_must_match_before_either_call() {
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let c = &phone.companion;
+        let session = adopted.workers[0].session_id;
+        clear_screen(c, session);
+        bind(c, session, &handed(c)).unwrap();
+        let before = draft_file(&phone);
+        let press = remove_shown(session, &kept(c, session).await);
+        for command in ["draft_read", "draft_end"] {
+            control.without_clear.store(true, Ordering::SeqCst);
+            let err = c.call(command, press.clone()).unwrap_err();
+            assert_eq!(err["code"], "RESOURCE_UNAVAILABLE");
+            assert_eq!(
+                err["message"],
+                companion_tauri::paired_drafts::UPDATE_THE_HOST
+            );
+            control.without_clear.store(false, Ordering::SeqCst);
+            let mut replaced = press.clone();
+            replaced["opening"] = json!("departed");
+            assert_eq!(
+                c.call(command, replaced).unwrap_err()["code"],
+                "STALE_SESSION"
+            );
+            let mut wrong = press.clone();
+            wrong["subject"]["sessionEpoch"] = json!("2");
+            assert!(c.call(command, wrong).is_err());
+            let mut absent = press.clone();
+            absent.as_object_mut().unwrap().remove("opening");
+            assert!(c.call(command, absent).is_err());
+            assert_eq!(draft_file(&phone), before);
+        }
+        assert_eq!(control.sent(Method::DraftRead), 0);
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        c.call("draft_end", press).unwrap();
+        assert_eq!(control.sent(Method::DraftDiscard), 1);
+        adopted.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn changing_the_opening_while_clear_waits_never_discards() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let c = &phone.companion;
+        let session = adopted.workers[0].session_id;
+        clear_screen(c, session);
+        bind(c, session, &handed(c)).unwrap();
+        let paired = paired_of(c).await;
+        let state = c.app.state::<companion_tauri::AppState>();
+        let drafts = state.paired_drafts();
+        let shown = shown_entry(&drafts, &paired, session);
+        let subject = serde_json::from_value(on_session(session)).unwrap();
+        let visit = companion_tauri::paired_drafts::Visit::enter(
+            &state,
+            &subject,
+            session,
+            "clear-review",
+            None,
+        )
+        .await
+        .unwrap();
+        let owner = paired.who();
+        let before = draft_file(&phone);
+        let mut pending =
+            Box::pin(drafts.send_shown(&owner, session, &shown, std::future::pending()));
+        assert!(
+            poll_fn(|cx| Poll::Ready(pending.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        let mut call = Box::pin(drafts.end(&visit, shown_entry(&drafts, &paired, session)));
+        assert!(
+            poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        c.call(
+            "session_leave",
+            json!({"sessionId":session,"opening":"clear-review"}),
+        )
+        .unwrap();
+        let next = c
+            .call(
+                "session_open",
+                json!({"sessionId":session,"opening":"another","grantId":null}),
+            )
+            .unwrap();
+        assert_eq!(next["state"], "open");
+        drop(pending);
+        let err = tokio::time::timeout(WATCHDOG, call)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::StaleSession);
+        assert_eq!(draft_file(&phone), before);
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        adopted.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn a_committed_first_bind_needs_evidence_under_the_current_account() {
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let c = &phone.companion;
+        let session = adopted.workers[0].session_id;
+        clear_screen(c, session);
+        let paired = paired_of(c).await;
+        let actor = kr_transport::listener::device_principal(&paired.device_id);
+        let service = adopted.host.controller().transfer().service();
+        let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+        let third = handed(c);
+        let binding = serde_json::from_value(page_bind(session, &third)).unwrap();
+        let target = net_support::on_the_session(&adopted.host, session);
+        let waiting = Arc::clone(&drafts);
+        let context = paired.clone();
+        let release = Arc::new(tokio::sync::Notify::new());
+        *control.next_bind_reply.lock().unwrap() = Some(Arc::clone(&release));
+        let task = tokio::spawn(async move { waiting.bind(context, target, binding).await });
+        control
+            .until_the_host_answers(1, Method::AgentDraftAddAttachment)
+            .await;
+        assert!(!task.is_finished());
+        task.abort();
+        assert!(task.await.is_err_and(|e| e.is_cancelled()));
+        release.notify_one();
+        desk_of(c).restart(paired.clone()).await;
+        let seen = kept(c, session).await;
+        let draft_id = serde_json::from_value(seen["draftId"].clone()).unwrap();
+        assert_eq!(
+            seen,
+            json!({"made":true,"draftId":draft_id,"revision":null,"attachments":[]})
+        );
+        let host = service.draft(&actor, draft_id).unwrap();
+        assert_eq!(host.attachments.len(), 1);
+        let item = &host.attachments[0];
+        assert_eq!(json!(item.handle.transfer_id), third["transfer_id"]);
+        let grant = item.read_grant.as_ref().unwrap();
+        let original = draft_file(&phone);
+        let stopped = bind(c, session, &third).unwrap_err();
+        assert_eq!(stopped["code"], "DRAFT_CONFLICT");
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        assert_eq!(control.sent(Method::AgentDraftAddAttachment), 1);
+        assert_eq!(draft_file(&phone), original);
+        let press = remove_shown(session, &seen);
+        assert_eq!(
+            c.call("draft_end", press.clone()).unwrap_err()["code"],
+            "DRAFT_CONFLICT"
+        );
+        let frame = control.discard_frames.lock().unwrap()[0].clone();
+        assert_eq!(
+            frame.params.to_typed::<DraftDiscardParams>().unwrap(),
+            DraftDiscardParams {
+                draft_id,
+                expected_transfer_ids: Some(vec![]),
+                expected_revision: None
+            }
+        );
+        assert_eq!(draft_file(&phone), original);
+        let path = std::fs::read_dir(folder(&phone))
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|v| v == "upload"))
+            .unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let mut wrong: Value = serde_json::from_slice(&bytes).unwrap();
+        wrong["account"] = json!(kr_client::services::AccountMark::from_bytes([73; 32]).to_hex());
+        let foreign = serde_json::to_vec(&wrong).unwrap();
+        std::fs::write(&path, &foreign).unwrap();
+        let denied = c.call("draft_read", press.clone()).unwrap_err();
+        assert_eq!(denied["code"], "DRAFT_CONFLICT");
+        assert!(!denied.to_string().contains(&item.handle.original_file_name));
+        assert!(
+            !denied
+                .to_string()
+                .contains(&item.handle.transfer_id.to_string())
+        );
+        assert_eq!(draft_file(&phone), original);
+        std::fs::write(&path, &bytes).unwrap();
+        let read = c.call("draft_read", press).unwrap();
+        assert_eq!(
+            read,
+            json!({"draftId":draft_id,"revision":host.revision,"attachments":[{"handle":{
+            "transfer_id":item.handle.transfer_id,"original_file_name":item.handle.original_file_name,"byte_len":item.handle.byte_len}}]})
+        );
+        let decision = remove_shown(session, &read);
+        std::fs::write(&path, &foreign).unwrap();
+        assert!(c.call("draft_end", decision.clone()).is_err());
+        assert_eq!(service.draft(&actor, draft_id).unwrap(), host);
+        assert_eq!(&service.read_grant(grant.grant_id).unwrap(), grant);
+        assert_eq!(control.sent(Method::DraftDiscard), 1);
+        std::fs::write(&path, &bytes).unwrap();
+        c.call("draft_end", decision).unwrap();
+        assert_eq!(control.sent(Method::DraftDiscard), 2);
+        assert!(matches!(
+            service.draft(&actor, draft_id),
+            Err(kr_transfer::TransferError::UnknownDraft { .. })
+        ));
+        assert_eq!(
+            service.read_grant(grant.grant_id).unwrap_err().code(),
+            ErrorCode::PermissionDenied
+        );
+        assert_eq!(open(c)[0]["handle"], third);
+        println!(
+            "FIRST_BIND empty=checked unseen=kept foreign=hidden evidence=rechecked reviewed=cleared"
+        );
+        adopted.stop().await;
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Saved {
+        Applied,
+        Refused,
+        Missing,
+    }
+
+    async fn historical(case: Saved) {
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let c = &phone.companion;
+        let session = adopted.workers[0].session_id;
+        let paired = paired_of(c).await;
+        let actor = kr_transport::listener::device_principal(&paired.device_id);
+        let service = adopted.host.controller().transfer().service();
+        let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+        let target = net_support::on_the_session(&adopted.host, session);
+        let draft_id = host_draft(&adopted, &paired, session).await;
+        let old = service.draft(&actor, draft_id).unwrap();
+        let action = ActionId::new(kr_ipc::new_uuid());
+        let legacy = DraftDiscardParams {
+            draft_id,
+            expected_transfer_ids: None,
+            expected_revision: None,
+        };
+        let frame = paired
+            .session
+            .compose(
+                Method::DraftDiscard,
+                action,
+                target.clone(),
+                None,
+                &json!({}),
+                &legacy,
+                kr_protocol::scalars::DurationMs::new(60_000),
+            )
+            .await
+            .unwrap();
+        let original = kr_cbor::to_canonical_vec(frame.request()).unwrap();
+        let digest = kr_protocol::digest::mutation_digest(frame.request(), &actor).unwrap();
+        let answer = match case {
+            Saved::Applied => {
+                // Reconstruct a historical effect with today's checked service. The retained
+                // reply below belongs to the original frame, which is never admitted anew.
+                let applied = service
+                    .draft_discard(
+                        &actor,
+                        &DraftDiscardParams {
+                            draft_id,
+                            expected_transfer_ids: Some(vec![]),
+                            expected_revision: Some(old.revision),
+                        },
+                        None,
+                    )
+                    .unwrap();
+                assert_eq!(applied, DraftDiscardResult { draft_id });
+                Some(RetainedOutcome::Ok(
+                    kr_cbor::to_canonical_vec(&applied).unwrap(),
+                ))
+            }
+            Saved::Refused => Some(RetainedOutcome::Error {
+                code: ErrorCode::DraftConflict,
+                detail: "recorded refusal".to_owned(),
+            }),
+            Saved::Missing => None,
+        };
+        if let Some(outcome) = &answer {
+            assert_eq!(
+                service
+                    .record_action(&actor, action.get(), "draft.discard", digest, outcome)
+                    .unwrap(),
+                None
+            );
+        }
+        drafts.keep_discard_for_test(&paired, session, &target, draft_id, old.revision, &frame);
+        let stored = draft_file(&phone);
+        let saved: Value = serde_json::from_slice(&stored.1).unwrap();
+        let hex = original
+            .iter()
+            .map(|v| format!("{v:02x}"))
+            .collect::<String>();
+        assert_eq!(saved["discard"]["request"], hex);
+        let connection = Arc::clone(&paired.session);
+        connection.transport().close();
+        let replacement = on_another_connection(c, &connection).await;
+        connected(c).await;
+        clear_screen(c, session);
+        let press = remove_shown(session, &kept(c, session).await);
+        control.without_clear.store(true, Ordering::SeqCst);
+        assert_eq!(
+            c.call("draft_read", press.clone()).unwrap_err()["code"],
+            "RESOURCE_UNAVAILABLE"
+        );
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        assert_eq!(draft_file(&phone), stored);
+        control.without_clear.store(false, Ordering::SeqCst);
+        if case == Saved::Missing {
+            assert_eq!(
+                c.call("draft_read", press.clone()).unwrap_err()["code"],
+                "OUTCOME_UNKNOWN"
+            );
+            assert_eq!(draft_file(&phone), stored);
+            assert_eq!(control.sent(Method::DraftRead), 0);
+            drafts.armed_ago_for_test(
+                action,
+                Duration::from_millis(frame.window_valid_for_ms() + 31_000),
+            );
+        }
+        let view = c.call("draft_read", press).unwrap();
+        let frames = control.discard_frames.lock().unwrap().clone();
+        assert_eq!(frames.len(), 1 + usize::from(case == Saved::Missing));
+        for mut sent in frames {
+            assert_eq!(sent.action_id, action);
+            assert_eq!(
+                kr_protocol::digest::mutation_digest(&sent, &actor).unwrap(),
+                digest
+            );
+            // Only the request correlation number is local to the replacement link.
+            sent.request_id = frame.request().request_id;
+            assert_eq!(kr_cbor::to_canonical_vec(&sent).unwrap(), original);
+        }
+        assert_eq!(
+            service
+                .retained_action(&actor, action.get(), "draft.discard", digest)
+                .unwrap(),
+            answer
+        );
+        assert_eq!(draft_actions_in_the_book(&replacement.session).await, 0);
+        if case == Saved::Applied {
+            assert!(view.is_null());
+            assert_eq!(control.sent(Method::DraftRead), 0);
+            assert_eq!(kept(c, session).await["made"], false);
+        } else {
+            assert_eq!(control.sent(Method::DraftRead), 1);
+            assert_eq!(
+                view,
+                json!({"draftId":draft_id,"revision":old.revision,"attachments":[]})
+            );
+            assert_eq!(service.draft(&actor, draft_id).unwrap(), old);
+            assert_eq!(kept(c, session).await["made"], true);
+            assert!(
+                serde_json::from_slice::<Value>(&draft_file(&phone).1).unwrap()["discard"]
+                    .is_null()
+            );
+            assert_eq!(
+                control.sent(Method::DraftDiscard),
+                1 + usize::from(case == Saved::Missing)
+            );
+        }
+        println!("SAVED_CLEAR {case:?} canonical=same issued=original new=0 resolved=true");
+        adopted.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn legacy_applied_is_resolved_under_current_authority() {
+        historical(Saved::Applied).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn legacy_conflict_keeps_the_draft_for_review() {
+        historical(Saved::Refused).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn legacy_without_a_record_is_never_admitted_again() {
+        historical(Saved::Missing).await;
+    }
+}
+
+/// The same transport refusal that can leave a draft empty can also arrive
+/// when a previous first binding is already present at the host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_uncertain_first_bind_cannot_release_a_populated_slot() {
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::ids::DraftRevision;
+    use kr_protocol::method::Method;
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let c = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    let paired = paired_of(c).await;
+    let actor = kr_transport::listener::device_principal(&paired.device_id);
+    let service = adopted.host.controller().transfer().service();
+    let id = host_draft(&adopted, &paired, session).await;
+    let revision = DraftRevision::new(1);
+    let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+    drafts.keep_for_test(
+        &paired,
+        session,
+        &net_support::on_the_session(&adopted.host, session),
+        Some(id),
+        Some(revision),
+    );
+    let pending = handed(c);
+    let params = page_bind(session, &pending);
+    service
+        .draft_add_attachment(
+            &actor,
+            &kr_protocol::transfer::AgentDraftAddAttachmentParams {
+                draft_id: id,
+                expected_revision: revision,
+                transfer_id: serde_json::from_value(pending["transfer_id"].clone()).unwrap(),
+                contribution: serde_json::from_value(params["contribution"].clone()).unwrap(),
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    let before = service.draft(&actor, id).unwrap();
+    assert_eq!(before.attachments.len(), 1);
+    let grant = before.attachments[0].read_grant.as_ref().unwrap();
+    assert_eq!(&service.read_grant(grant.grant_id).unwrap(), grant);
+    control.refuse_request(Some((
+        Method::AgentDraftAddAttachment,
+        ProtocolError::new(ErrorCode::OutcomeUnknown, "changed"),
+    )));
+    let refusal = bind(c, session, &pending).unwrap_err();
+    control.refuse_request(None);
+    assert_eq!(refusal["code"], "DRAFT_CONFLICT");
+    assert_eq!(control.sent(Method::DraftRead), 1);
+    assert_eq!(control.sent(Method::DraftDiscard), 0);
+    assert_eq!(service.draft(&actor, id).unwrap(), before);
+    assert_eq!(&service.read_grant(grant.grant_id).unwrap(), grant);
+    assert_eq!(
+        kept(c, session).await,
+        json!({"made":true,"draftId":id,"revision":null,"attachments":[]})
+    );
+    assert_eq!(open(c)[0]["handle"], pending);
+    adopted.stop().await;
+    println!("FIRST_UNCERTAIN populated read=1 discard=0 grant=live");
 }

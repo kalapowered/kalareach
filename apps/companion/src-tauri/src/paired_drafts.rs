@@ -9,15 +9,17 @@
 //!   sends that request again with `Session::repeat` on the next connection, so the host answers
 //!   from its record. A request the host has no record of is refused for its window; only once that
 //!   window and a margin have passed, on a clock that cannot be stepped, is the action known not to
-//!   have happened, and a new one is made. Until then the entry keeps it and says so.
+//!   have happened. A new Clear always needs another press.
 //! * **One operation at a time for a draft.** Binds, texts, ends, the start's sweep and the prompt
 //!   that uses the draft take a turn for the host, principal and session until their last write.
 //! * **The revision is known or it is not.** It is written as unknown before a bind goes out and as
 //!   the host's answer after it. After a stop a new bind can end an empty entry, but only
-//!   Remove can clear confirmed files. A stale revision for a retry is taken from the
-//!   message and the call goes on.
+//!   an explicit Clear can release confirmed files. The host compares every binding.
 //! * **Another layout is left alone.** An entry of another version is never read or overwritten; the
 //!   operations that would need it say so.
+
+mod clear;
+pub use clear::{Review, Visit};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -49,9 +51,8 @@ use crate::open_transfers::{Paired, Who, host_words};
 /// The format of a draft entry this build writes, recorded in it as `version`.
 pub const DRAFT_VERSION: u32 = 1;
 
-/// What a refused end of a draft by an older host is told as, once the host's own bound is reached.
-pub const UPDATE_THE_HOST: &str =
-    "update the host: it cannot end a draft this device no longer needs";
+/// The host cannot check the files the person reviewed.
+pub const UPDATE_THE_HOST: &str = "Update the host to review or clear draft files.";
 
 /// What a bind is told when the session or the draft this file was for is gone on the host.
 pub const GONE: &str =
@@ -113,7 +114,7 @@ pub fn revision_in(message: &str) -> Option<DraftRevision> {
 
 /// A request kept whole, to be sent again exactly: canonical CBOR as hex, with the window and the
 /// host and actor it was composed for.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct KeptRequest {
     action_id: ActionId,
@@ -177,6 +178,31 @@ impl KeptRequest {
         ))
     }
 
+    fn for_discard(&self, file: &DraftFile) -> Result<ComposedMutation> {
+        let composed = self.composed()?;
+        let request = composed.request();
+        let params: DraftDiscardParams = request.params.to_typed().map_err(|_| mismatch())?;
+        if request.action_id != self.action_id
+            || request.method.as_str() != Method::DraftDiscard.as_str()
+            || request.method_version != kr_protocol::method::MethodVersion::V1
+            || request.grant_id.is_present()
+            || request.target != file.target
+            || request.expected
+                != kr_protocol::envelope::ParamsValue::from_typed(&NoPreconditions {})
+                    .map_err(|_| mismatch())?
+            || Some(params.draft_id) != file.draft_id
+            || hex_of(&kr_cbor::to_canonical_vec(request).map_err(|_| mismatch())?) != self.request
+        {
+            return Err(mismatch());
+        }
+        // Until the last pre-Clear frame expires, an omitted list can be looked up
+        // on a replacement connection only. It never supplies a new request.
+        if params.expected_transfer_ids.is_some() || params.expected_revision.is_some() {
+            params.validate().map_err(|_| mismatch())?;
+        }
+        Ok(composed)
+    }
+
     /// How long an absent record is waited out, from the first time this process sent the request.
     fn bound(&self) -> Duration {
         Duration::from_millis(self.window_valid_for_ms.saturating_add(MARGIN_MS))
@@ -184,7 +210,7 @@ impl KeptRequest {
 }
 
 /// One draft, as the folder keeps it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct DraftFile {
     version: u32,
@@ -336,7 +362,7 @@ pub struct KeptView {
 }
 
 /// The paired draft and ordered bindings shown at the press. Only Remove accepts an unknown revision.
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ShownDraft {
     draft_id: DraftId,
@@ -402,15 +428,14 @@ enum Sent {
 /// What a discard step came to.
 enum Step {
     Ended,
-    Anew,
+    Review,
 }
 
 /// The drafts this device keeps on the hosts it is paired with.
 #[derive(Default)]
 pub struct Drafts {
     root: Mutex<Option<PathBuf>>,
-    /// The hosts, by environment and this device's principal, that refused `draft.discard` by name.
-    discard_refused: Mutex<HashSet<(EnvironmentId, DeviceId)>>,
+    reviews: Mutex<HashMap<Uuid, clear::Reviewed>>,
     /// The turn each draft's operations take.
     turns: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     /// When this process first sent or repeated each kept request.
@@ -466,8 +491,10 @@ fn key_from(
 /// What the host's answer to a `draft.discard` means for the entry kept for the draft.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// The draft is ended, or the host has no such draft, or it was used and is the session's.
-    Done,
+    /// Only unused empty entries can be released after absence.
+    Gone,
+    /// An explicit mismatch always needs another review.
+    Conflict,
     /// The host does not list the method: it is of an earlier build.
     OlderHost,
     /// Anything else: the draft may still stand.
@@ -475,8 +502,10 @@ pub(crate) enum Ended {
 }
 
 fn discard_outcome(error: &ClientError) -> Ended {
-    if gone(error) || error.code() == ErrorCode::DraftConflict {
-        Ended::Done
+    if error.code() == ErrorCode::DraftConflict {
+        Ended::Conflict
+    } else if gone(error) {
+        Ended::Gone
     } else if host_cannot_discard(error) {
         Ended::OlderHost
     } else {
@@ -635,16 +664,13 @@ impl Drafts {
     }
 
     fn remove_by_key(&self, key: Uuid) {
+        self.reviews
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
         if let Ok(path) = self.path(key) {
             let _ = crate::drafts::remove_durably(&path);
         }
-    }
-
-    fn refused_discard(&self, paired: &Paired) -> bool {
-        self.discard_refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&(paired.environment_id, paired.device_id))
     }
 
     /// When this process first sent or repeated `action`.
@@ -849,10 +875,10 @@ impl Drafts {
         }
         if file.discard.is_some() || (file.draft_id.is_some() && file.revision.is_none()) {
             // A stopped bind can leave earlier files that only the person may discard.
-            if !file.attachments.is_empty() {
+            if file.discard.is_some() || !file.attachments.is_empty() {
                 return Err(CommandError::stated(ErrorCode::DraftConflict, REMOVE_FIRST));
             }
-            self.finish_ending(&paired, &mut file).await?;
+            self.finish_empty(&paired, &mut file).await?;
             file = self.fresh(&paired, bind.session_id, &target);
         }
         if file.draft_id.is_none() {
@@ -915,12 +941,19 @@ impl Drafts {
                 Err(error) if error.code() == ErrorCode::DraftConflict => {
                     let said = host_words(&error).map_or_else(|| error.to_string(), str::to_owned);
                     let Some(revision) = revision_in(&said) else {
-                        // The host's words do not carry the revision: the draft is ended.
-                        let _ = self.finish_ending(&paired, &mut file).await;
+                        // A first bind has no confirmed files. The host must also see none.
+                        self.finish_empty(&paired, &mut file).await?;
                         return Err(error.into());
                     };
                     if attempt == 0 {
-                        expected = Some(revision);
+                        let current = clear::authoritative(&paired, &file).await?;
+                        if !current.files.is_empty() || current.revision != revision {
+                            return Err(CommandError::stated(
+                                ErrorCode::DraftConflict,
+                                REMOVE_FIRST,
+                            ));
+                        }
+                        expected = Some(current.revision);
                     } else {
                         file.revision = confirmed;
                         self.write(&paired, &file)?;
@@ -935,8 +968,11 @@ impl Drafts {
                     error @ (ClientError::SubmissionUncertain { .. }
                     | ClientError::OutcomeUnknown { .. }),
                 ) => {
-                    // The answer is lost: the revision stays unknown, so the draft is ended.
-                    let _ = self.finish_ending(&paired, &mut file).await;
+                    if !paired.session.can_write() {
+                        return Err(CommandError::stated(ErrorCode::DraftConflict, REMOVE_FIRST));
+                    }
+                    // An unseen first binding needs explicit review.
+                    self.finish_empty(&paired, &mut file).await?;
                     return Err(error.into());
                 }
                 // Anything else did not change the draft: its revision is the one it was.
@@ -1080,7 +1116,7 @@ impl Drafts {
                         continue;
                     }
                     self.write(paired, file)?;
-                    let flag = self.refused_discard(paired);
+                    let flag = !paired.session.transport().supports_draft_clear();
                     Err(at_the_bound(flag, &error).unwrap_or_else(|| error.into()))
                 }
                 Sent::NeverLeft(error) => {
@@ -1103,7 +1139,7 @@ impl Drafts {
     /// device's, and the file goes with the host's answer. A host of an earlier build, which cannot
     /// discard a draft, frees nothing.
     async fn free_places(&self, paired: &Paired) -> bool {
-        if self.refused_discard(paired) {
+        if !paired.session.transport().supports_draft_clear() {
             return false;
         }
         let Ok(root) = self.root() else {
@@ -1156,10 +1192,14 @@ impl Drafts {
             }
             // The storage is the draft's own account's: `theirs` names it, and carries the
             // connection in force.
-            match self.discard_once(&theirs, &mut file).await {
-                Ok(Step::Ended) if !self.refused_discard(paired) => freed = true,
-                Ok(Step::Ended) => break,
-                _ => {}
+            if file.discard.is_none()
+                && file.revision.is_some()
+                && matches!(
+                    self.discard_once(&theirs, &mut file, None).await,
+                    Ok(Step::Ended)
+                )
+            {
+                freed = true;
             }
         }
         if freed {
@@ -1220,137 +1260,213 @@ impl Drafts {
         }
     }
 
-    /// Ends the draft of the session by `draft.discard`, because the composer dropped its files
-    /// unsent. A draft the host has no record of, or that was used, is dropped from the folder.
-    ///
-    /// # Errors
-    ///
-    /// Returns the host's refusal; a host of an earlier build that cannot end a draft is gone on
-    /// without, and [`UPDATE_THE_HOST`] is told only when its bound on drafts is reached.
-    pub async fn end(
+    /// Automatic recovery may release an empty slot. A pending Clear is resolved
+    /// only by its owner's screen. A stopped bind can already have reached the host.
+    async fn finish_empty(&self, paired: &Paired, file: &mut DraftFile) -> Result<()> {
+        if file.draft_id.is_none()
+            || file.create.is_some()
+            || file.discard.is_some()
+            || !file.attachments.is_empty()
+        {
+            return Err(changed_draft());
+        }
+        match self.discard_once(paired, file, None).await? {
+            Step::Ended => Ok(()),
+            Step::Review => Err(changed_draft()),
+        }
+    }
+
+    fn unchanged(&self, paired: &Paired, file: &DraftFile) -> Result<()> {
+        if self.entry(paired, file.session_id)?.as_ref() != Some(file) {
+            return Err(changed_draft());
+        }
+        Ok(())
+    }
+
+    async fn discard_once(
         &self,
-        paired: Paired,
-        _target: ActionTarget,
-        session_id: SessionId,
-        expected: ShownDraft,
-    ) -> Result<()> {
-        let _turn = self.turn(&paired, session_id).await;
-        let changed = || CommandError::stated(ErrorCode::DraftConflict, CHANGED_BEFORE_REMOVE);
-        let mut file = self.entry(&paired, session_id)?.ok_or_else(changed)?;
-        // Compare the same projection as kept(), including legacy repeated bindings.
-        file.keep_latest();
-        if !expected.matches(&file) {
-            return Err(changed());
-        }
-        self.finish_ending(&paired, &mut file).await
-    }
-
-    /// Asks the host to discard the draft, on the target the draft was made on, with a request kept
-    /// whole until the host answers it. A creation whose answer is not known is resolved first.
-    async fn finish_ending(&self, paired: &Paired, file: &mut DraftFile) -> Result<()> {
-        if file.create.is_some() {
-            self.resolve_create(paired, file).await?;
-        }
-        for _ in 0..2 {
-            if file.draft_id.is_none() {
-                self.remove(paired, file.session_id);
-                return Ok(());
+        paired: &Paired,
+        file: &mut DraftFile,
+        press: Option<(&Visit<'_>, &ShownDraft)>,
+    ) -> Result<Step> {
+        use kr_protocol::transfer::DraftDiscardResult;
+        clear::require_clear(paired)?;
+        let draft_id = file.draft_id.ok_or_else(changed_draft)?;
+        let kept = file.discard.clone();
+        let composed = if let Some(request) = &kept {
+            // Resolution only. The original window, parameters and digest are immutable.
+            if press.is_none() {
+                return Err(CommandError::new(
+                    ErrorCode::OutcomeUnknown,
+                    DISCARD_PENDING,
+                ));
             }
-            if let Step::Ended = self.discard_once(paired, file).await? {
-                return Ok(());
-            }
-        }
-        Err(CommandError::unavailable(DISCARD_PENDING))
-    }
-
-    async fn discard_once(&self, paired: &Paired, file: &mut DraftFile) -> Result<Step> {
-        let Some(draft_id) = file.draft_id else {
-            return Ok(Step::Ended);
+            request.for_discard(file)?
+        } else {
+            let params = match press {
+                Some((_, shown)) => shown.params()?,
+                None if file.attachments.is_empty() => {
+                    let revision = match file.revision {
+                        Some(known) => known,
+                        None => {
+                            // Only the owning account can recover a stopped first bind here.
+                            // Carry the read revision as well as [] across the transaction.
+                            let host = clear::authoritative(paired, file).await?;
+                            if !host.files.is_empty() {
+                                return Err(CommandError::stated(
+                                    ErrorCode::DraftConflict,
+                                    REMOVE_FIRST,
+                                ));
+                            }
+                            host.revision
+                        }
+                    };
+                    DraftDiscardParams {
+                        draft_id,
+                        expected_transfer_ids: Some(Vec::new()),
+                        expected_revision: Some(revision),
+                    }
+                }
+                None => return Err(changed_draft()),
+            };
+            paired
+                .session
+                .compose(
+                    Method::DraftDiscard,
+                    ActionId::new(kr_ipc::new_uuid()),
+                    file.target.clone(),
+                    None,
+                    &NoPreconditions {},
+                    &params,
+                    MUTATION_TTL,
+                )
+                .await?
         };
-        let (composed, kept) = match file.discard.clone() {
-            Some(kept) => (kept.composed()?, Some(kept)),
-            None => {
-                let composed = paired
-                    .session
-                    .compose(
-                        Method::DraftDiscard,
-                        ActionId::new(kr_ipc::new_uuid()),
-                        file.target.clone(),
-                        None,
-                        &NoPreconditions {},
-                        &DraftDiscardParams { draft_id },
-                        MUTATION_TTL,
-                    )
-                    .await?;
-                file.discard = Some(KeptRequest::of(&composed)?);
-                self.write(paired, file)?;
-                (composed, None)
+        if let Some((visit, shown)) = press {
+            visit.current().await?;
+            if kept.is_none() {
+                self.checked_entry(visit, shown, false)?;
             }
+        }
+        self.unchanged(paired, file)?;
+        if kept.is_none() {
+            file.discard = Some(KeptRequest::of(&composed)?);
+            self.write(paired, file)?;
+        }
+        let _screen = if let Some((visit, _)) = press {
+            match visit.check_link() {
+                Ok(screen) => Some(screen),
+                Err(error) => {
+                    if kept.is_none() {
+                        self.unchanged(paired, file)?;
+                        file.discard = None;
+                        self.write(paired, file)?;
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            None
         };
         let action = composed.action_id();
         let armed = self.arm(action);
         let began = Instant::now();
-        let repeating = kept.is_some();
-        let answered = if repeating {
+        let answer = if kept.is_some() {
             paired.session.repeat(&composed).await
         } else {
             paired.session.send(&composed).await
         };
-        match sent_as(answered, repeating) {
-            Sent::Done(_) => {
-                self.remove(paired, file.session_id);
-                paired.session.settle(action).await;
-                Ok(Step::Ended)
-            }
-            Sent::Refused(error) => {
-                paired.session.settle(action).await;
-                match discard_outcome(&error) {
-                    Ended::Done => {
-                        self.remove(paired, file.session_id);
-                        Ok(Step::Ended)
+        let response = match answer {
+            Ok(Answered::Receipt(receipt)) => {
+                use kr_protocol::receipt::ReceiptState;
+                let request = composed.request();
+                let actor = kr_transport::listener::device_principal(&paired.device_id);
+                if receipt.action_id != action
+                    || receipt.actor_id != actor
+                    || receipt.method != request.method
+                    || receipt.method_version != request.method_version
+                    || kr_protocol::digest::mutation_digest(request, &actor).ok()
+                        != Some(receipt.payload_digest)
+                {
+                    return Err(mismatch());
+                }
+                match receipt.state {
+                    ReceiptState::Applied => Ok(Step::Ended),
+                    ReceiptState::Refused | ReceiptState::Rejected => Ok(Step::Review),
+                    _ => {
+                        return Err(CommandError::new(
+                            ErrorCode::OutcomeUnknown,
+                            DISCARD_PENDING,
+                        ));
                     }
-                    // The client goes on without ending drafts, and says so only at the bound.
-                    Ended::OlderHost => {
-                        self.discard_refused
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .insert((paired.environment_id, paired.device_id));
-                        self.remove(paired, file.session_id);
-                        Ok(Step::Ended)
-                    }
-                    Ended::Failed => match kept {
-                        Some(kept)
-                            if error.code() == ErrorCode::PermissionDenied
-                                && began.duration_since(armed) >= kept.bound() =>
-                        {
-                            file.discard = None;
-                            self.write(paired, file)?;
-                            Ok(Step::Anew)
-                        }
-                        Some(_) => Err(CommandError::unavailable(DISCARD_PENDING)),
-                        None => {
-                            // The host decided not to end it: the draft stands, and so does the file.
-                            file.discard = None;
-                            self.write(paired, file)?;
-                            Err(error.into())
-                        }
-                    },
                 }
             }
-            Sent::NeverLeft(error) => {
-                file.discard = None;
-                paired.session.settle(action).await;
-                self.write(paired, file)?;
-                Err(error.into())
-            }
-            Sent::Uncertain(error) if !repeating => Err(error.into()),
-            Sent::Uncertain(_) | Sent::Unresolved => {
-                Err(CommandError::unavailable(DISCARD_PENDING))
-            }
+            other => match sent_as(other, kept.is_some()) {
+                Sent::Done(value) => {
+                    let result: DraftDiscardResult = value.to_typed()?;
+                    if result.draft_id != draft_id {
+                        return Err(mismatch());
+                    }
+                    Ok(Step::Ended)
+                }
+                Sent::Refused(error) => {
+                    match discard_outcome(&error) {
+                        Ended::Conflict => Ok(Step::Review),
+                        Ended::Gone if press.is_none() => Ok(Step::Ended),
+                        Ended::OlderHost => {
+                            if kept.is_some() {
+                                return Err(CommandError::unsupported(UPDATE_THE_HOST));
+                            }
+                            Err(CommandError::unsupported(UPDATE_THE_HOST))
+                        }
+                        _ if kept.is_some()
+                            && (error.code() == ErrorCode::PermissionDenied
+                                || error.code() == ErrorCode::UnsupportedCapability) =>
+                        {
+                            // Another connection cannot admit the old window. Do not make a
+                            // new action, even after the window and margin have elapsed.
+                            if kept
+                                .as_ref()
+                                .is_some_and(|k| began.duration_since(armed) < k.bound())
+                            {
+                                paired.session.settle(action).await;
+                                return Err(CommandError::new(
+                                    ErrorCode::OutcomeUnknown,
+                                    DISCARD_PENDING,
+                                ));
+                            }
+                            Ok(Step::Review)
+                        }
+                        _ => Err(error.into()),
+                    }
+                }
+                Sent::NeverLeft(error) => Err(error.into()),
+                Sent::Uncertain(_) | Sent::Unresolved => {
+                    return Err(CommandError::new(
+                        ErrorCode::OutcomeUnknown,
+                        DISCARD_PENDING,
+                    ));
+                }
+            },
+        };
+        // The answer owns only the exact entry saved with this action.
+        self.unchanged(paired, file)?;
+        if matches!(response, Ok(Step::Ended)) {
+            let key = key_of(paired, file.session_id);
+            crate::drafts::remove_durably(&self.path(key)?).map_err(unkept)?;
+            self.reviews
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&key);
+        } else {
+            file.discard = None;
+            self.write(paired, file)?;
         }
+        paired.session.settle(action).await;
+        response
     }
 
-    /// Reads the sessions the host lists, and ends the drafts of the ones it does not. `in_force`
+    /// Reads the listed sessions and releases only empty slots for unlisted ones. `in_force`
     /// says whether `paired` is still the pairing this device holds with the host.
     pub async fn sweep_after_reach(&self, paired: Paired, in_force: &(dyn Fn() -> bool + Sync)) {
         #[cfg(feature = "testing")]
@@ -1387,10 +1503,8 @@ impl Drafts {
         self.sweep(paired, &ids, in_force).await;
     }
 
-    /// At each reach: the drafts of another principal on this host are dropped, and the drafts of this
-    /// account whose session the host no longer lists are ended on the target they were made on. A
-    /// draft of another account is left alone. A draft the host has already ended is harmless to end
-    /// again.
+    /// An unlisted session can still have confirmed or unseen files. Preserve them.
+    /// Leave pending requests for the account and opening that can resolve them.
     ///
     /// A draft of another device is dropped only while `in_force` says that `paired` is still the
     /// pairing this device holds with the host: a pairing that has been replaced since the reach
@@ -1444,8 +1558,15 @@ impl Drafts {
             }
             let _turn = self.turn(&paired, file.session_id).await;
             // Read again under the turn: another operation may have changed it meanwhile.
-            if let Ok(Some(mut file)) = self.entry(&paired, file.session_id) {
-                let _ = self.finish_ending(&paired, &mut file).await;
+            if in_force()
+                && let Ok(Some(mut file)) = self.entry(&paired, file.session_id)
+                && file.attachments.is_empty()
+                && file.discard.is_none()
+                && file.create.is_none()
+                && file.draft_id.is_some()
+                && file.revision.is_some()
+            {
+                let _ = self.discard_once(&paired, &mut file, None).await;
             }
         }
     }
@@ -1602,8 +1723,7 @@ mod tests {
         )));
     }
 
-    /// KR-REQ-23.41: a host that refuses `draft.discard` by name is read as of an earlier build; a
-    /// draft the host does not know or that was used is read as ended; anything else is not.
+    /// KR-REQ-23.41: a refusal distinguishes a missing draft from a conflict.
     #[test]
     fn a_refusal_of_a_discard_is_read_as_ended_older_or_failed() {
         let older = refused(
@@ -1613,11 +1733,11 @@ mod tests {
         assert_eq!(discard_outcome(&older), Ended::OlderHost);
         assert_eq!(
             discard_outcome(&refused(ErrorCode::InvalidArgument, "no draft 7")),
-            Ended::Done
+            Ended::Gone
         );
         assert_eq!(
             discard_outcome(&refused(ErrorCode::DraftConflict, "the draft was sent")),
-            Ended::Done
+            Ended::Conflict
         );
         assert_eq!(
             discard_outcome(&refused(ErrorCode::PermissionDenied, "not yours")),

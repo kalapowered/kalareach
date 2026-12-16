@@ -1153,6 +1153,7 @@ impl Companion {
                 companion_tauri::commands::uploads_open,
                 companion_tauri::commands::upload_cancel,
                 companion_tauri::commands::draft_end,
+                companion_tauri::commands::draft_read,
                 companion_tauri::commands::draft_set_text,
                 companion_tauri::commands::host_info,
                 companion_tauri::commands::attention_read,
@@ -1770,6 +1771,10 @@ impl WriterHold {
 /// them fail as a host that cannot be reached does, or makes the host refuse them at admission.
 #[derive(Default)]
 pub struct LinkControl {
+    /// Pause delivery after the controller has answered a bind.
+    pub next_bind_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    pub without_clear: std::sync::atomic::AtomicBool,
+    pub discard_frames: Mutex<Vec<kr_protocol::envelope::MutationRequest>>,
     pub setup_writer: OnceLock<WriterHold>,
     pub setup_spends: Mutex<Vec<kr_protocol::ids::ActionId>>,
     pub hide_setup: std::sync::atomic::AtomicBool,
@@ -2625,6 +2630,12 @@ impl LinkControl {
             .or_default()
             .insert(connection);
         if let ControlFrame::Mutation(request) = frame {
+            if method == kr_protocol::method::Method::DraftDiscard.as_str() {
+                self.discard_frames
+                    .lock()
+                    .unwrap()
+                    .push((**request).clone());
+            }
             use kr_protocol::confirmation::{ConfirmationSubject, OwnerConfirmationRequestParams};
             if let Ok(OwnerConfirmationRequestParams {
                 subject: ConfirmationSubject::PluginSetup(plan),
@@ -3338,7 +3349,10 @@ impl Tapped {
     }
 
     /// Counts an answer read from the host, by the method of the request it answers.
-    fn note_answered(&self, response: &kr_protocol::envelope::Response) {
+    fn note_answered(
+        &self,
+        response: &kr_protocol::envelope::Response,
+    ) -> Option<Arc<tokio::sync::Notify>> {
         let method = self
             .asked
             .lock()
@@ -3355,8 +3369,19 @@ impl Tapped {
                     self.control.answer_read(CALL_OVER_ANSWER);
                 }
             }
+            let delay = if method == kr_protocol::method::Method::AgentDraftAddAttachment.as_str() {
+                self.control
+                    .next_bind_reply
+                    .lock()
+                    .expect("bind reply")
+                    .take()
+            } else {
+                None
+            };
             self.control.answer_read(&method);
+            return delay;
         }
+        None
     }
 
     /// Carries `frame` to the host.
@@ -3479,6 +3504,14 @@ impl Tapped {
 }
 
 impl kr_client::transport::ControlTransport for Tapped {
+    fn supports_draft_clear(&self) -> bool {
+        !self
+            .control
+            .without_clear
+            .load(std::sync::atomic::Ordering::SeqCst)
+            && self.inner.supports_draft_clear()
+    }
+
     fn supports_draft_revision(&self) -> bool {
         self.control
             .draft_revision_main_only
@@ -3618,7 +3651,9 @@ impl kr_client::transport::ControlTransport for Tapped {
                 return Ok(Some(refusal));
             }
             if let Some(ControlFrame::Response(response)) = &frame {
-                self.note_answered(response);
+                if let Some(release) = self.note_answered(response) {
+                    release.notified().await;
+                }
             }
             Ok(frame.map(|frame| match frame {
                 ControlFrame::Response(mut response)

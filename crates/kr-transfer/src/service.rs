@@ -36,12 +36,12 @@ use kr_protocol::transfer::{
     AgentDraftAddAttachmentParams, AgentDraftAddAttachmentResult, AttachmentHandle,
     AttachmentPreview, AttachmentReadGrant, ChunkBitmap, ChunkLayout, DOWNLOAD_SNAPSHOT_LIFETIME,
     DraftAttachment, DraftCreateParams, DraftCreateResult, DraftDiscardParams, DraftDiscardResult,
-    DraftRecord, DraftState, DraftUpdateParams, DraftUpdateResult, InsertionMethod, InsertionState,
-    MAX_MEDIA_TYPE_LEN, MAX_ORIGINAL_FILE_NAME_LEN, SessionImage, SessionImagesCursor,
-    SessionImagesResult, UNFINISHED_UPLOAD_LIFETIME, UNUSED_ATTACHMENT_LIFETIME, UploadBeginParams,
-    UploadBeginResult, UploadCancelParams, UploadCancelResult, UploadChunkParams,
-    UploadChunkResult, UploadFinishParams, UploadFinishResult, UploadState, UploadStatusParams,
-    UploadStatusResult,
+    DraftReadParams, DraftReadResult, DraftRecord, DraftState, DraftUpdateParams,
+    DraftUpdateResult, InsertionMethod, InsertionState, MAX_MEDIA_TYPE_LEN,
+    MAX_ORIGINAL_FILE_NAME_LEN, SessionImage, SessionImagesCursor, SessionImagesResult,
+    UNFINISHED_UPLOAD_LIFETIME, UNUSED_ATTACHMENT_LIFETIME, UploadBeginParams, UploadBeginResult,
+    UploadCancelParams, UploadCancelResult, UploadChunkParams, UploadChunkResult,
+    UploadFinishParams, UploadFinishResult, UploadState, UploadStatusParams, UploadStatusResult,
 };
 
 use crate::authority::{AuthorisedDirectory, AuthorisedFile, ObjectPolicy, RelativeName};
@@ -2225,8 +2225,8 @@ impl TransferService {
     /// # Errors
     ///
     /// Returns [`TransferError::UnknownDraft`] for a draft that is gone and for one another
-    /// principal holds, in the same words, [`TransferError::DraftConflict`] for a draft that is in
-    /// use, [`TransferError::WrongEnvironment`] for another environment's, and
+    /// principal holds, in the same words, [`TransferError::DraftConflict`] for changed files,
+    /// a stale revision or a draft in use, [`TransferError::WrongEnvironment`] for another environment's, and
     /// [`TransferError::StoreUnavailable`] when the write fails.
     pub fn draft_discard(
         &self,
@@ -2234,6 +2234,11 @@ impl TransferService {
         params: &DraftDiscardParams,
         action: Option<&Action>,
     ) -> Result<DraftDiscardResult> {
+        if action.is_some_and(|request| &request.actor_id != actor) {
+            return Err(TransferError::UnknownDraft {
+                draft: params.draft_id.to_string(),
+            });
+        }
         let now = self.clock.now_ms();
         let result = DraftDiscardResult {
             draft_id: params.draft_id,
@@ -2253,13 +2258,26 @@ impl TransferService {
         self.check_environment(row.environment_id)?;
         ask_admission(action)?;
         let outcome = commit_admitted(action, || {
-            store.discard_draft(params.draft_id, retained.as_ref())
+            store.discard_draft(&row, params, retained.as_ref())
         })?;
         drop(store);
         match outcome {
             ActionOutcome::AlreadyPerformed => self.retained_result(action),
             ActionOutcome::Committed => Ok(result),
         }
+    }
+
+    /// Reads the owner's draft revision and ordered file list, including expired bindings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::UnknownDraft`] for both a missing draft and another owner's
+    /// draft, or an error if the complete snapshot cannot be read or sent.
+    pub fn draft_read(&self, actor: &ActorId, params: &DraftReadParams) -> Result<DraftReadResult> {
+        let result = self.locked()?.draft_read(actor, params.draft_id)?;
+        self.check_environment(result.environment_id)?;
+        check_result_size(&result, "the draft file list")?;
+        Ok(result)
     }
 
     /// Binds a completed attachment to a draft and records that the adapter was asked.

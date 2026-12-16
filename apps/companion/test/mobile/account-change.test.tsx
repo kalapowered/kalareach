@@ -18,6 +18,7 @@ import { usePairedFiles } from '../../src/mobile/usePairedFiles'
 import type { AccountView } from '../../src/model/account'
 import { startDraft, type DraftAttachment } from '../../src/model/drafts'
 import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
+import { attachContribution } from '../../src/model/manual-paths'
 import { anyFileInput, attachControl } from './attach'
 import { FILES_OF_EARLIER_SIGN_IN_REMOVED, KEPT_FOR_ITS_ACCOUNT, SIGN_IN_AGAIN } from '../../src/model/transfer-words'
 
@@ -622,6 +623,7 @@ describe('the files the device kept for the account in force, after a change of 
     await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
 
     controls.account.set(signedIn('aa'))
+    controls.pairedUploads.keep(SESSION, handleOf('t-kept'))
     expect(await screen.findByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeInTheDocument()
     // What the application keeps for the account is shown again, once.
     await waitFor(() => {
@@ -641,7 +643,6 @@ describe('a submission whose commands wait while the account changes', () => {
   async function composer() {
     const { port, controls } = fakeHost()
     controls.reachAsPhone({ rights: RIGHTS, organisation: true })
-    controls.pairedUploads.keep(SESSION, handleOf('t-kept'))
     const status = vi.spyOn(port, 'accountStatus')
     render(
       <AppProvider port={port} uploadPollMs={10}>
@@ -654,6 +655,7 @@ describe('a submission whose commands wait while the account changes', () => {
     })
     await Promise.all(status.mock.results.map((result) => result.value as Promise<unknown>))
     controls.account.set(signedIn('aa'))
+    controls.pairedUploads.keep(SESSION, handleOf('t-kept'))
     await waitFor(() => {
       expect(status.mock.calls.length).toBeGreaterThanOrEqual(2)
     })
@@ -835,6 +837,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
   /** The hook on a composer that holds a stored card of the transfer `id`, whose list cannot be read at first. */
   function composerWith(id: string) {
     const { port, controls } = fakeHost()
+    controls.account.set(signedIn('aa'))
     controls.reachAsPhone({ rights: RIGHTS, organisation: true })
     const listing = vi.spyOn(port, 'uploadsOpen').mockRejectedValue(new Error('not in contact'))
     const add = vi.spyOn(port, 'draftAddAttachment')
@@ -879,6 +882,8 @@ describe('a stored card, when the list of uploads cannot be read', () => {
 
   async function withBoundFile() {
     const fixture = composerWith('t-bound')
+    await fixture.port.openSession({ sessionId: SESSION, opening: 'before', grantId: null })
+    fixture.app.openings.begin(SESSION, 'before', null, 1)
     const host = fixture.controls.pairedUploads
     host.keep(SESSION, handleOf('t-bound'))
     fixture.listing.mockResolvedValue([])
@@ -921,7 +926,6 @@ describe('a stored card, when the list of uploads cannot be read', () => {
     it(`checks the account and opening after the session lookup with a ${action}`, async () => {
       const { host, key, result, uploads, end, app, name } = await withBoundFile()
       const mark = vi.spyOn(app.account, 'current', 'get').mockReturnValue('aa')
-      app.openings.begin(SESSION, 'before', null, 1)
       name.mockImplementationOnce(async () => {
         if (action === 'new account') mark.mockReturnValue('bb')
         if (action === 'reset') uploads.reset()
@@ -950,7 +954,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
     host.setText(SESSION, 'newer draft')
     await reconcile()
     await act(async () => { previous.remove(key); await tick() })
-    expect(end.mock.calls[0]?.[2]).toEqual({ draftId: shown.draftId, revision: shown.revision, transferIds: ['t-bound'] })
+    expect(end.mock.calls[0]?.[2].expected).toEqual({ draftId: shown.draftId, revision: shown.revision, transferIds: ['t-bound'] })
     expect(host.ended).toEqual([])
     expect(host.textOf(SESSION)).toBe('newer draft')
   })
@@ -967,7 +971,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
       if (difference === 'unknown revision') expected.revision = null
       if (difference === 'extra file') expected.transferIds.push('extra')
       if (difference === 'order') expected.transferIds.reverse()
-      await expect(port.draftEnd({ sessionId: SESSION, sessionEpoch: '1' }, SESSION, expected))
+      await expect(port.draftEnd({ sessionId: SESSION, sessionEpoch: '1' }, SESSION, { opening: 'before', expected }, 'aa'))
         .rejects.toMatchObject({ code: 'DRAFT_CONFLICT' })
       expect(host.ended).toEqual([])
       expect(host.kept(SESSION)).toEqual(shown)
@@ -975,7 +979,9 @@ describe('a stored card, when the list of uploads cannot be read', () => {
   }
 
   it('checks the current busy state even when a bound Remove callback predates the press', async () => {
-    const { controls, listing, uploads, result, rerender, reconcile } = composerWith('t-bound')
+    const { controls, listing, uploads, result, rerender, reconcile, app, port } = composerWith('t-bound')
+    await port.openSession({ sessionId: SESSION, opening: 'before', grantId: null })
+    app.openings.begin(SESSION, 'before', null, 1)
     controls.pairedUploads.keep(SESSION, handleOf('t-bound'))
     listing.mockResolvedValue([])
     await reconcile()
@@ -1136,4 +1142,207 @@ describe('the host the window was last connected to, as the phone follows the co
     expect(screen.queryByText(FILES_OF_EARLIER_SIGN_IN_REMOVED)).toBeNull()
     expect(kept.app?.drafts.draft(SESSION).attachments).toHaveLength(1)
   })
+})
+
+describe('paired account cache', () => {
+  const subject = { sessionId: SESSION, sessionEpoch: '1' }
+  const empty = { made: false, draftId: null, revision: null, attachments: [] }
+  const denied = { code: 'PERMISSION_DENIED', message: SIGN_IN_AGAIN }
+
+  function fixture(organisation = true) {
+    const { port, controls } = fakeHost()
+    controls.reachAsPhone({ rights: RIGHTS, organisation })
+    const select = (mark: string) => controls.account.set(signedIn(mark))
+    select('aa')
+    const upload = (key: string, mark: string) =>
+      port.attachmentUploadBytes({ name: key + '.png', bytes: new Uint8Array([1, 2, 3]) }, subject, key, mark)
+    const publish = (key: string, mark: string) => {
+      const pending = upload(key, mark)
+      controls.pairedUploads.finish(key)
+      return pending
+    }
+    const bind = (handle: AttachmentHandle, mark: string) => port.draftAddAttachment({
+      session_id: SESSION, text: 'pasted ' + handle.original_file_name, transfer_id: handle.transfer_id,
+      contribution: attachContribution(handle)
+    }, subject, mark)
+    const read = async (mark: string) => (await port.draftCreate({
+      environment_id: (await port.connectionState()).environment_id, device_id: null,
+      session_id: SESSION, application_instance_id: null, text: ''
+    }, subject, mark)).value
+    const paste = async (key: string, mark: string) => {
+      const handle = await publish(key, mark)
+      await bind(handle, mark)
+      const { draftId, revision } = controls.pairedUploads.kept(SESSION)
+      if (!draftId || !revision) throw new Error('Missing pasted draft')
+      const expected = { draftId, revision, transferIds: [handle.transfer_id] }
+      return { handle, expected, view: { made: true, draftId, revision, attachments: [{ handle }] } }
+    }
+    return { port, controls, select, upload, publish, paste, bind, read }
+  }
+
+  it('keeps cached and late uploads under their original marks across A B A', async () => {
+    const { port, controls, select, upload, publish } = fixture()
+    const restored = handleOf('earlier-a')
+    controls.pairedUploads.leave([{
+      key: 'restored-a', state: 'published', sessionId: SESSION, fileName: restored.original_file_name,
+      byteLen: 10, acknowledgedChunks: 1, chunks: 1, stage: 'published', handle: restored, said: null
+    }])
+    const cached = await publish('cached-a', 'aa')
+    const earlier = upload('late-a', 'aa')
+    controls.pairedUploads.pause('late-a')
+    expect((await port.uploadsOpen('aa')).map((row) => row.key)).toEqual(['late-a', 'restored-a', 'cached-a'])
+    select('bb')
+    await expect(port.uploadsOpen('aa')).rejects.toMatchObject(denied)
+    await expect(port.uploadsOpen()).rejects.toMatchObject(denied)
+    expect(await port.uploadsOpen('bb')).toEqual([])
+    const current = await publish('cached-b', 'bb')
+    controls.pairedUploads.finish('late-a')
+    const late = await earlier
+    expect((await port.uploadsOpen('bb')).map((row) => row.handle)).toEqual([current])
+    select('aa')
+    expect((await port.uploadsOpen('aa')).map((row) => row.handle)).toEqual([restored, cached, late])
+    await expect(port.uploadCancel('cached-b', 'aa')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' })
+  })
+
+  it('restores only the current draft and its pasted file across A B A', async () => {
+    const { controls, select, paste, read } = fixture()
+    const a = await paste('a', 'aa')
+    expect(await read('aa')).toEqual(a.view)
+    select('bb')
+    expect(await read('bb'), 'B read the draft of A').toEqual(empty)
+    expect(controls.pairedUploads.textOf(SESSION)).toBeNull()
+    const b = await paste('b', 'bb')
+    expect(b.expected.draftId).not.toBe(a.expected.draftId)
+    expect(await read('bb')).toEqual(b.view)
+    select('aa')
+    expect(await read('aa')).toEqual(a.view)
+    expect(controls.pairedUploads.textOf(SESSION)).toBe('pasted a.png')
+    expect(controls.pairedUploads.ended).toEqual([])
+  })
+
+  it('reconciles pasted composer cards against each account without a mocked list', async () => {
+    const { port, controls, select, paste } = fixture()
+    const a = await paste('first', 'aa')
+    select('bb')
+    const b = await paste('second', 'bb')
+    const cards = [a, b].map(({ handle }): DraftAttachment => ({
+      localId: 'pasted-' + handle.transfer_id, transferId: handle.transfer_id, name: handle.original_file_name,
+      byteLen: 3, mediaType: 'image/png', presentedAsImage: true, upload: 'uploaded', acceptedUpstream: false, handle
+    }))
+    const wrapper = ({ children }: { children: ReactNode }) => <AppProvider port={port}>{children}</AppProvider>
+    for (const [mark, own] of [['aa', a], ['bb', b], ['aa', a]] as const) {
+      select(mark)
+      let files: readonly DraftAttachment[] = cards
+      const draft = { ...startDraft('composer', { sessionId: SESSION, applicationInstanceId: null, agentBindingRevision: null }, 1), attachments: cards }
+      const view = renderHook(({ active }: { active: boolean }) => {
+        const app = useApp()
+        usePairedFiles({
+          active, surface: 'ios', busy: false, sessionId: SESSION, draft, nameSession: () => Promise.resolve(subject),
+          removed: { current: new Set<string>() }, changeFiles: (change) => { files = change(files) }
+        })
+        return app
+      }, { wrapper, initialProps: { active: false } })
+      await waitFor(() => expect(view.result.current.account.current).toBe(mark))
+      view.rerender({ active: true })
+      await act(async () => { await view.result.current.uploads.reconcile(SESSION) })
+      expect(files.map((card) => card.handle), 'foreign pasted card survived reconciliation').toEqual([own.handle])
+      expect([...view.result.current.uploads.snapshot().values()].map((row) => row.handle)).toEqual([own.handle])
+      view.unmount()
+    }
+    expect(controls.pairedUploads.ended).toEqual([])
+    expect(controls.submissions).toBe(0)
+  })
+
+  it('rejects a foreign transfer even with the current mark', async () => {
+    const { port, select, publish, bind, read } = fixture()
+    const a = await publish('held', 'aa')
+    select('bb')
+    const refusal: unknown = await bind(a, 'bb').then(() => null, (reason: unknown) => reason)
+    expect(refusal, 'B bound the cached handle of A').toEqual(expect.objectContaining({ code: 'PERMISSION_DENIED' }))
+    expect(await read('bb')).toEqual(empty)
+    select('aa')
+    expect((await port.uploadsOpen('aa')).map((row) => row.handle)).toEqual([a])
+    await bind(a, 'aa')
+    expect(await port.uploadsOpen('aa')).toEqual([])
+  })
+
+  it('keeps device files shared on a plain host', async () => {
+    const { port, select, paste, publish, read } = fixture(false)
+    const a = await paste('first', 'aa')
+    const other = await publish('open', 'aa')
+    select('bb')
+    expect(await read('bb')).toEqual(a.view)
+    expect((await port.uploadsOpen('bb')).map((row) => row.handle)).toEqual([other])
+    const opening = 'shared'
+    await port.openSession({ sessionId: SESSION, opening, grantId: null })
+    await port.draftEnd(subject, SESSION, { opening, expected: a.expected }, 'bb')
+    select('aa')
+    expect(await read('aa')).toEqual(empty)
+  })
+
+  async function promptFor(port: ReturnType<typeof fakeHost>['port'], expected: { draftId: string; revision: string; transferIds: string[] }) {
+    const agent = (await port.sessionAgents(SESSION)).instances.instances.find((item) => item.ended_at === null)
+    if (!agent) throw new Error('Missing scripted agent')
+    const targetId = { session_id: SESSION, application_instance_id: agent.application_instance_id }
+    const { binding } = await port.agentCapabilities({ subject: targetId })
+    const target = { subject: targetId, binding_revision: binding.binding_revision }
+    return { target, draft_id: expected.draftId, expected, text: null }
+  }
+
+  it('applies a delayed answer to the original owner alone', async () => {
+    const { port, controls, select, paste, read } = fixture()
+    const a = await paste('earlier', 'aa')
+    const prompt = await promptFor(port, a.expected)
+    const held = controls.holdMutation()
+    const pending = port.composerSubmit(prompt, undefined, undefined, 'aa')
+    expect(held.count).toBe(1)
+    select('bb')
+    const b = await paste('current', 'bb')
+    held.release()
+    expect((await pending).value).not.toBeNull()
+    expect(await read('bb'), 'late answer removed the current draft').toEqual(b.view)
+    select('aa')
+    expect(await read('aa')).toEqual(empty)
+  })
+
+  for (const operation of ['read', 'upload', 'cancel', 'bind', 'edit', 'clear', 'review', 'send', 'queue'] as const) {
+    it('refuses a stale account mark before ' + operation, async () => {
+      const { port, controls, select, paste, publish, read, upload, bind } = fixture()
+      const a = await paste('original', 'aa')
+      const other = await publish('pending', 'aa')
+      select('bb')
+      const prompt = await promptFor(port, a.expected)
+      const command = () => {
+        switch (operation) {
+          case 'read': return read('aa')
+          case 'upload': {
+            const pending = upload('stale', 'aa')
+            if (controls.pairedUploads.started.some((row) => row.key === 'stale')) controls.pairedUploads.finish('stale')
+            return pending
+          }
+          case 'cancel': return port.uploadCancel('pending', 'aa')
+          case 'bind': return bind(other, 'aa')
+          case 'edit': return port.draftSetText(subject, SESSION, { text: 'stale', expected: a.expected }, 'aa')
+          case 'clear': return port.draftEnd(subject, SESSION, { opening: 'prior', expected: a.expected }, 'aa')
+          case 'review': return port.draftRead(subject, SESSION, { opening: 'prior', expected: a.expected }, 'aa')
+          case 'send': return port.composerSubmit(prompt, undefined, undefined, 'aa')
+          case 'queue': return port.composerQueue(prompt, undefined, 'aa')
+        }
+      }
+      const refusal: unknown = await command().then(() => null, (reason: unknown) => reason)
+      expect(refusal, 'stale mark reached ' + operation).toEqual(expect.objectContaining(denied))
+      expect(await read('bb')).toEqual(empty)
+      expect(await port.uploadsOpen('bb')).toEqual([])
+      select('aa')
+      expect(await read('aa')).toEqual(a.view)
+      expect(controls.pairedUploads.textOf(SESSION)).toBe('pasted original.png')
+      expect((await port.uploadsOpen('aa')).map((row) => row.handle)).toEqual([other])
+      expect(controls.pairedUploads.started).toHaveLength(2)
+      expect(controls.pairedUploads.binds).toHaveLength(1)
+      expect(controls.pairedUploads.cancels).toEqual([])
+      expect(controls.pairedUploads.texts).toEqual([])
+      expect(controls.pairedUploads.ended).toEqual([])
+      expect(controls.submissions).toBe(0)
+    })
+  }
 })

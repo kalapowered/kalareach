@@ -44,6 +44,7 @@ function stubPort(first: AccountView | Promise<AccountView>) {
     uploadsOpen: record('uploadsOpen'),
     uploadCancel: record('uploadCancel'),
     draftEnd: record('draftEnd'),
+    draftRead: record('draftRead'),
     draftSetText: record('draftSetText'),
     composerSubmit: record('composerSubmit'),
     composerQueue: record('composerQueue'),
@@ -63,13 +64,16 @@ describe('the commands that act for an account carry its mark', () => {
     void stamped.uploadsOpen()
     void stamped.uploadCancel('key')
     const shown = { draftId: 'draft', revision: null, transferIds: ['first', 'second'] }
-    void stamped.draftEnd({ sessionId: 's' }, 'session', shown)
+    const press = { opening: 'my-opening', expected: shown }
+    void stamped.draftEnd({ sessionId: 's' }, 'session', press)
+    void stamped.draftRead({ sessionId: 's' }, 'session', press)
     const edit = { text: 'text', expected: { ...shown, revision: '7' } }
     void stamped.draftSetText({ sessionId: 's' }, 'session', edit)
     void stamped.attachmentUploadBytes({ name: 'a', bytes: new Uint8Array() }, {})
     expect(calls.uploadsOpen[0]).toEqual(['aa'])
     expect(calls.uploadCancel[0]).toEqual(['key', 'aa'])
-    expect(calls.draftEnd[0]).toEqual([{ sessionId: 's' }, 'session', shown, 'aa'])
+    expect(calls.draftEnd[0]).toEqual([{ sessionId: 's' }, 'session', press, 'aa'])
+    expect(calls.draftRead[0]).toEqual([{ sessionId: 's' }, 'session', press, 'aa'])
     expect(calls.draftSetText[0]).toEqual([{ sessionId: 's' }, 'session', edit, 'aa'])
     expect(calls.attachmentUploadBytes[0]).toHaveLength(4)
     expect(calls.attachmentUploadBytes[0]?.at(-1)).toBe('aa')

@@ -1342,12 +1342,38 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
             + launch_commands.len()
             // `backup.checkpoint`, which its own case asserts: a paired device reads it.
             + 1
+            // `draft.read` has its own owner and ingress check below.
+            + 1
             // `session.images`, which its own case asserts: a paired device lists a session's
             // images.
             + 1
             + 1,
         "the registry holds the required methods and the named additions"
     );
+}
+
+#[test]
+fn draft_clear_metadata_is_a_read_only_for_the_drafts_own_principal() {
+    let entry = Method::DraftRead.entry();
+    assert_eq!(entry.name, "draft.read");
+    assert_eq!(entry.effect, EffectClass::Read);
+    assert_eq!(entry.group, MethodGroup::DraftsAndMedia);
+    assert_eq!(
+        entry.ingress,
+        &[ActorIngress::LocalIpc, ActorIngress::PairedDevice]
+    );
+    assert_eq!(
+        entry.required_rights,
+        &[RequiredRight::basis(RequiredAuthority::ResourceOwner)]
+    );
+    assert_eq!(
+        entry.resource_selectors,
+        &[kr_protocol::authority::ResourceSelectorKind::Draft]
+    );
+    assert_eq!(entry.history_filter, HistoryFilter::NotApplicable);
+    assert_eq!(entry.freshness, FreshnessRequirement::CurrentAuthority);
+    assert_eq!(entry.idempotency, IdempotencyBehaviour::IdempotentRead);
+    assert_eq!(entry.confirmation, ConfirmationRequirement::None);
 }
 
 /// KR-REQ-23.53: an unlisted method is denied.

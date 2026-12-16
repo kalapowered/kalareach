@@ -60,6 +60,7 @@ pub struct IpcTransport {
     initial_action_window: ActionWindow,
     context: LocalContext,
     supports_draft_revision: bool,
+    supports_draft_clear: bool,
     /// The two halves of the socket, each released as soon as nothing needs it.
     ///
     /// A local connection closes when both halves are dropped; there is nothing to tell a peer
@@ -136,6 +137,8 @@ impl IpcTransport {
             // Only the controller can check the revision when it records the submission.
             supports_draft_revision: acknowledgement.role == LocalRole::Controller
                 && kr_protocol::action::supports_draft_revision(&acknowledgement.capabilities),
+            supports_draft_clear: acknowledgement.role == LocalRole::Controller
+                && kr_protocol::action::supports_draft_clear(&acknowledgement.capabilities),
             context: LocalContext {
                 role: acknowledgement.role,
                 environment_id: acknowledgement.environment_id,
@@ -392,6 +395,10 @@ impl ControlTransport for IpcTransport {
         self.supports_draft_revision
     }
 
+    fn supports_draft_clear(&self) -> bool {
+        self.supports_draft_clear
+    }
+
     fn host_states_placement_reading(&self) -> bool {
         // A local socket carries no hello, so there is no host to state it.
         false
@@ -609,6 +616,7 @@ mod tests {
         let transport = IpcTransport {
             connection_id,
             supports_draft_revision: false,
+            supports_draft_clear: false,
             limits: ReceiveLimits::default(),
             initial_action_window: ActionWindow {
                 action_window_id: kr_protocol::ids::ActionWindowId::new("window-1")

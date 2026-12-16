@@ -13,13 +13,15 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { useApp } from '../app/state'
 import type { Draft, DraftAttachment } from '../model/drafts'
 import type { AttachmentHandle, HostPort, PromptDraft, SessionSubject } from '../host/port'
-import { failureWords } from '../host/port'
+import { failureCode, failureRetry, failureWords } from '../host/port'
+import { checkedReview, type ClearReview } from './model/draft-review'
 import { portUnderMark } from '../host/stamped'
 import { attachContribution } from '../model/manual-paths'
 import type { UploadRow } from '../model/paired-uploads'
 import { boundIdsOf, isReset, keptHandlesOf, lineOf, ResetError } from '../model/paired-uploads'
-import { CHANGED_BEFORE_REMOVE, REMOVE_FIRST, refusalOf, wordsOf } from '../model/transfer-words'
+import { CHANGED_BEFORE_REMOVE, REMOVE_FIRST, UPDATE_THE_HOST_TO_END_A_DRAFT, refusalOf, wordsOf } from '../model/transfer-words'
 import { ask } from './model/call'
+import { useAfterRelease } from './session/use-after-release'
 import { isUnreadable, readHanded } from './model/handover'
 import type { Picked } from './model/media'
 import type { Surface } from './platform'
@@ -82,8 +84,20 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
   return { draftId: view.draftId, revision: view.revision, held, boundIds }
 }
 
+interface Decision extends ClearReview {
+  readonly key: string | null
+  readonly current: () => boolean
+  readonly local: object
+  readonly serial: number
+}
+
 /** What the composer needs of the files it sends over a paired connection. */
 export interface PairedFiles {
+  readonly checking: boolean
+  readonly review: (ClearReview & { readonly serial: number }) | null
+  readonly checkEmpty: () => void
+  readonly confirmClear: () => void
+  readonly dismissReview: () => void
   /** No upload list was available. Only the local stored card can be removed. */
   readonly unlisted: boolean
   readonly interrupted: boolean
@@ -282,7 +296,7 @@ export function usePairedFiles({
       ).catch((failure: unknown) => {
         // Read the unresolved revision before offering Clear. This bind still holds the turn.
         still()
-        if (failureWords(failure) === REMOVE_FIRST) void uploads.reconcile(sessionId)
+        if (failureCode(failure) === 'DRAFT_CONFLICT' || failureWords(failure) === REMOVE_FIRST) void uploads.reconcile(sessionId)
         throw failure
       })
       still()
@@ -472,6 +486,103 @@ export function usePairedFiles({
     [bind, changeFiles, cycle, files, say, sessionId, uploads]
   )
 
+  const [offered, setDecision] = useState<Decision | null>(null)
+  // CommitButton acts on pointerup. Let its tap finish before a new sheet takes focus.
+  const [decision] = useAfterRelease(offered)
+  const [checking, setChecking] = useState(false)
+  const pending = useRef(false)
+  const serial = useRef(0)
+  const live = (choice: Decision) => active && choice.current() && uploads.ready(sessionId)
+  // Keep the sheet over the field until the tap that cleared the draft has finished.
+  // An account change or a replaced opening still withdraws the list immediately.
+  const finishing = offered === null && shown === null
+  const review = decision && live(decision) && (finishing || (offered && decision.local === shown)) ? decision : null
+  if (offered && (!live(offered) || offered.local !== shown)) setDecision(null)
+
+  const actOnDraft = useCallback((key: string | null, action: 'read' | 'remove' | Decision) => {
+    const opening = openings.tokenOf(sessionId)
+    if (!opening || !active || latest.current.busy || pending.current ||
+      cycle !== uploads.cycle || !uploads.ready(sessionId)) return
+    if (typeof action === 'object' && (!action.current() || action.local !== shown)) return
+
+    const row = key === null ? null : uploads.snapshot().get(key)
+    const bound = [...files.map((file) => rows.get(file.localId)), ...found]
+      .filter((file) => file?.phase.kind === 'bound' && file.sessionId === sessionId)
+    const transferIds = bound.flatMap((file) => file?.handle?.transfer_id ? [file.handle.transfer_id] : [])
+    if (
+      !shown || shown.sessionId !== sessionId || shown.cycle !== cycle ||
+      transferIds.length !== bound.length || new Set(transferIds).size !== transferIds.length ||
+      (key === null ? transferIds.length !== 0 : !row?.handle || !transferIds.includes(row.handle.transfer_id))
+    ) {
+      void uploads.reconcile(sessionId)
+      say(CHANGED_BEFORE_REMOVE, 'danger')
+      return
+    }
+    const expected = typeof action === 'object'
+      ? action.expected
+      : { draftId: shown.draftId, revision: shown.revision, transferIds }
+    const mark = account.current
+    const marked = portUnderMark(port, mark)
+    const screen = uploads.promptTurn(sessionId)
+    const current = () => screen.current() && openings.isCurrent(sessionId, opening) && account.current === mark
+    const press = { expected, opening }
+    pending.current = true
+    setChecking(true)
+    if (key !== null) removed.current.add(key)
+    let reading = action === 'read'
+    let next: Decision | null = null
+    void uploads.end(sessionId, key, async () => {
+      if (!current()) throw new ResetError()
+      const subject = await nameSession()
+      if (!current()) throw new ResetError()
+      if (!reading) {
+        try {
+          await marked.draftEnd(subject, sessionId, press)
+          return true
+        } catch (failure) {
+          if (failureCode(failure) !== 'DRAFT_CONFLICT' || failureRetry(failure) === 'outcome_unknown') throw failure
+          if (!current()) throw new ResetError()
+          reading = true
+        }
+      }
+      const result = await marked.draftRead(subject, sessionId, press)
+      if (!current()) throw new ResetError()
+      // Native code can resolve a lost answer while checking this opening's saved draft.
+      if (result === null) return true
+      const list = checkedReview(result, shown.draftId)
+      next = { ...list, current, local: shown, key, serial: ++serial.current }
+      return false
+    }).then((gone) => {
+      if (gone === null) {
+        if (key !== null) removed.current.delete(key)
+        return
+      }
+      for (const each of gone) removed.current.add(each)
+      if (gone.length) changeFiles((items) => items.filter((item) => !gone.includes(item.localId)))
+      if (current()) {
+        setDecision(null)
+        remember(null, null)
+      }
+    }).catch((failure: unknown) => {
+      if (key !== null) removed.current.delete(key)
+      if (isReset(failure) || !current()) return
+      setDecision(null)
+      if (failureCode(failure) === 'DRAFT_CONFLICT') void uploads.reconcile(sessionId)
+      if (failureCode(failure) === 'RESOURCE_UNAVAILABLE' && failureWords(failure) === UPDATE_THE_HOST_TO_END_A_DRAFT) {
+        say(UPDATE_THE_HOST_TO_END_A_DRAFT, 'danger')
+      } else if (reading) {
+        say('Could not check the draft files.', 'danger')
+      } else {
+        say(wordsOf(failure) || (row ? `${row.name} was not removed.` : 'The draft files were not removed.'), 'danger')
+      }
+    }).finally(() => {
+      pending.current = false
+      setChecking(false)
+      // The sheet needs an enabled Back button when it first moves focus.
+      if (next && current()) setDecision(next)
+    })
+  }, [account, active, changeFiles, cycle, files, found, nameSession, openings, port, remember, removed, rows, say, sessionId, shown, uploads])
+
   const remove = useCallback(
     (key: string) => {
       const row = uploads.snapshot().get(key)
@@ -479,54 +590,14 @@ export function usePairedFiles({
       if (!row && !unlisted && !uploads.ready(sessionId) &&
         files.some((file) => file.localId === key && file.upload === 'uploaded')) return
       if (row?.phase.kind === 'bound') {
-        if (latest.current.busy || !uploads.ready(sessionId)) return
-        // Use the rendered order, not a newer list read while the click waits for its turn.
-        const transferIds = [...files.map((file) => rows.get(file.localId)), ...found]
-          .flatMap((file) => file?.phase.kind === 'bound' && file.handle ? [file.handle.transfer_id] : [])
-        if (
-          !shown || shown.sessionId !== sessionId || shown.cycle !== cycle ||
-          !row.handle || !transferIds.includes(row.handle.transfer_id)
-        ) {
-          void uploads.reconcile(sessionId)
-          say(CHANGED_BEFORE_REMOVE, 'danger')
-          return
-        }
-        const expected = { draftId: shown.draftId, revision: shown.revision, transferIds }
-        const mark = account.current
-        const marked = portUnderMark(port, mark)
-        const opening = openings.tokenOf(sessionId)
-        const screen = uploads.promptTurn(sessionId)
-        const current = () => screen.current() && openings.isCurrent(sessionId, opening) && account.current === mark
-        removed.current.add(key)
-        // The host keeps one draft for the session and no way to take one file off it, so the draft
-        // ends and every file bound to it leaves the composer. The end takes its turn after the
-        // binds that were asked for before it, and the files leave the composer only once the draft
-        // is ended: while it cannot be, they stay on the screen, and a failure says so.
-        void uploads
-          .end(sessionId, key, async () => {
-            // A queued Clear belongs to its own screen, including the wait for the session epoch.
-            if (!current()) throw new ResetError()
-            const subject = await nameSession()
-            if (!current()) throw new ResetError()
-            await marked.draftEnd(subject, sessionId, expected)
-          })
-          .then((gone) => {
-            for (const each of gone) removed.current.add(each)
-            changeFiles((current) => current.filter((each) => !gone.includes(each.localId)))
-          })
-          .catch((failure: unknown) => {
-            removed.current.delete(key)
-            if (isReset(failure) || !current()) return
-            if (failureWords(failure) === CHANGED_BEFORE_REMOVE) void uploads.reconcile(sessionId)
-            say(wordsOf(failure) || `${row.name} was not removed.`, 'danger')
-          })
+        actOnDraft(key, 'remove')
         return
       }
       removed.current.add(key)
       uploads.forget(key)
       changeFiles((current) => current.filter((each) => each.localId !== key))
     },
-    [account, changeFiles, cycle, files, found, nameSession, openings, port, removed, rows, say, sessionId, shown, unlisted, uploads]
+    [actOnDraft, changeFiles, cycle, files, removed, rows, sessionId, unlisted, uploads]
   )
 
   // A pending bind can leave a visible list with no known revision. It cannot authorise an edit.
@@ -536,5 +607,11 @@ export function usePairedFiles({
     BigInt(shown.revision) < 18446744073709551615n
     ? { draftId: shown.draftId, revision: shown.revision }
     : null
-  return { rows, found, send, cancel, add, remove, remember, shown: known, interrupted, unlisted }
+  return {
+    rows, found, send, cancel, add, remove, remember, shown: known, interrupted, unlisted, review,
+    checking: checking || offered !== decision,
+    checkEmpty: () => actOnDraft(null, 'read'),
+    confirmClear: () => { if (review && review === offered) actOnDraft(review.key, review) },
+    dismissReview: () => { if (offered) setDecision(null) }
+  }
 }

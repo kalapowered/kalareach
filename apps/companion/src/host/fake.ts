@@ -2076,6 +2076,14 @@ export function fakeHost(
   })
   const promptParams: AgentPromptParams[] = []
   const queuedParams: AgentPromptParams[] = []
+  const uploadOwner = () => {
+    if (!pairedDevice || !organisationHost) return undefined
+    return accountView.state === 'signed_in' ? accountView.mark : null
+  }
+  const checkUploadMark = (mark: string | undefined) => {
+    const owner = uploadOwner()
+    if (owner !== undefined && (mark ?? null) !== owner) refuse('PERMISSION_DENIED', SIGN_IN_AGAIN)
+  }
   const pairedUploads = new FakeUploads(
     (file) => {
       const name = file.name.split(/[\\/]/).pop()?.trim() || 'attachment'
@@ -2095,10 +2103,7 @@ export function fakeHost(
       }
     },
     (failure) => refuse(failure.code, failure.message),
-    () => {
-      if (!pairedDevice || !organisationHost) return undefined
-      return accountView.state === 'signed_in' ? accountView.mark : null
-    }
+    uploadOwner
   )
   const connectionNow = (): ConnectionState =>
     receivedConnection({ ...connectionBody(), revision: connectionRevision })
@@ -2302,13 +2307,11 @@ export function fakeHost(
       return answeredWhenReleased({ ...answer, receipt: null, value: null })
     }
     const draftId = pairedDevice ? params.draft_id : null
-    const session = params.target.subject.session_id
+    const release = draftId === null ? null : pairedUploads.releaseOnApply(params.target.subject.session_id, draftId)
     return answeredWhenReleased(answeredOrReceived(answer)).then((result) => {
       // Like native code, release only the named draft once the application sees it applied.
       const applied = result.value !== null || result.receipt?.state === 'applied'
-      if (applied && !result.answer_lost && draftId !== null && pairedUploads.kept(session).draftId === draftId) {
-        pairedUploads.sent(session)
-      }
+      if (applied && !result.answer_lost) release?.()
       return result
     })
   }
@@ -2997,20 +3000,26 @@ export function fakeHost(
         checkOpening('approvalInspect', params.subject.session_id, opening)
         return records.inspect(params)
       }),
-    composerSubmit: ({ expected, ...params }, opening) => {
+    composerSubmit: ({ expected, ...params }, opening, _supersedes, mark) => {
       requireConnection()
       const session = params.target.subject.session_id
       checkOpening('composerSubmit', session, opening)
-      if (params.draft_id !== null) pairedUploads.checkPrompt(session, params.draft_id, expected)
+      if (params.draft_id !== null) {
+        checkUploadMark(mark)
+        pairedUploads.checkPrompt(session, params.draft_id, expected)
+      }
       submissions += 1
       promptParams.push(params)
       return answerPrompt(params, false)
     },
-    composerQueue: ({ expected, ...params }, opening) => {
+    composerQueue: ({ expected, ...params }, opening, mark) => {
       requireConnection()
       const session = params.target.subject.session_id
       checkOpening('composerQueue', session, opening)
-      if (params.draft_id !== null) pairedUploads.checkPrompt(session, params.draft_id, expected)
+      if (params.draft_id !== null) {
+        checkUploadMark(mark)
+        pairedUploads.checkPrompt(session, params.draft_id, expected)
+      }
       submissions += 1
       queuedParams.push(params)
       return answerPrompt(params, true)
@@ -3061,8 +3070,9 @@ export function fakeHost(
     deviceChannelHoldClear: (request) => Promise.resolve(channelMessages.clearHold(request)),
     deviceDraftsLedgerSetAside: () => Promise.resolve(channelMessages.setAside(drafts)),
 
-    draftCreate: (params, subject) => {
+    draftCreate: (params, subject, mark) => {
       requireConnection()
+      checkUploadMark(mark)
       requireWholeSubject(subject)
       const read = decodeParams<{
         environment_id: string
@@ -3108,8 +3118,9 @@ export function fakeHost(
       hostDrafts.published(handle)
       return Promise.resolve(handle)
     },
-    attachmentUploadBytes: (file, subject, transferKey) => {
+    attachmentUploadBytes: (file, subject, transferKey, mark) => {
       requireConnection()
+      checkUploadMark(mark)
       requireWholeSubject(subject)
       if (pairedDevice) {
         if (handedLength(file) > handedBound(file)) refuse('QUOTA_EXCEEDED', handedBoundWords(file))
@@ -3137,26 +3148,38 @@ export function fakeHost(
     },
     // The application answers both from what it holds, with no connection to the host.
     uploadsOpen: (mark) => {
-      if (organisationHost && accountView.state === 'signed_in' && mark !== accountView.mark) {
-        return refused('PERMISSION_DENIED', SIGN_IN_AGAIN)
-      }
+      checkUploadMark(mark)
       return Promise.resolve(pairedUploads.open())
     },
-    uploadCancel: (transferKey) => pairedUploads.cancel(transferKey),
-    draftEnd: (subject, sessionId, expected) => {
+    uploadCancel: (transferKey, mark) => {
+      checkUploadMark(mark)
+      return pairedUploads.cancel(transferKey)
+    },
+    draftRead: (subject, sessionId, { expected, opening }, mark) => {
       requireConnection()
+      checkUploadMark(mark)
       requireWholeSubject(subject)
+      checkOpening('draftRead', sessionId, opening)
+      return Promise.resolve(pairedUploads.review(sessionId, expected))
+    },
+    draftEnd: (subject, sessionId, { expected, opening }, mark) => {
+      requireConnection()
+      checkUploadMark(mark)
+      requireWholeSubject(subject)
+      checkOpening('draftEnd', sessionId, opening)
       pairedUploads.end(sessionId, expected)
       return Promise.resolve()
     },
-    draftSetText: (subject, sessionId, { text, expected }) => {
+    draftSetText: (subject, sessionId, { text, expected }, mark) => {
       requireConnection()
+      checkUploadMark(mark)
       requireWholeSubject(subject)
       pairedUploads.checkPrompt(sessionId, expected.draftId, expected)
       return Promise.resolve(pairedUploads.setText(sessionId, text))
     },
-    draftAddAttachment: (params, subject) => {
+    draftAddAttachment: (params, subject, mark) => {
       requireConnection()
+      checkUploadMark(mark)
       requireWholeSubject(subject)
       if (pairedDevice) return Promise.resolve(pairedUploads.bind(params as Record<string, unknown>))
       // Native code reads the method's own parameters, the integration's contribution included,

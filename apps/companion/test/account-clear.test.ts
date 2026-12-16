@@ -90,12 +90,12 @@ async function following(options: { organisation: boolean; first?: AccountView }
   }
   const status = vi.spyOn(port, 'accountStatus')
   const mark = new AccountMark()
-  const uploads = new PairedUploads(port, 5)
   const drafts = new DraftBook(port)
   const said: string[] = []
   // The page's screens read and hear the connection through the stamped port, which tells the tracker.
   const host = new ConnectedHost()
   const screens = stampedPort(port, mark.read, host)
+  const uploads = new PairedUploads(screens, 5)
   await screens.onConnection(() => undefined)
   const environment = (await screens.connectionState()).environment_id ?? ''
   const stop = followAccountChange({ port, mark, host, uploads, drafts, say: (text) => said.push(text) })
@@ -159,6 +159,7 @@ describe('the files of an earlier sign-in at a change of the account', () => {
     const { uploads, drafts, port, said, controls, environment } = window
     const discard = vi.spyOn(port, 'deviceDraftDiscard')
     const end = vi.spyOn(port, 'draftEnd')
+    const upload = vi.spyOn(port, 'attachmentUploadBytes')
     const bind = vi.fn(() => Promise.resolve())
     const sent = uploads.send({ key: 'k-1', sessionId: SESSION, subject, file }, bind)
     const failed = sent.catch((failure: unknown) => failure)
@@ -187,6 +188,7 @@ describe('the files of an earlier sign-in at a change of the account', () => {
 
     // The upload the earlier sign-in started ends for the page without a row and without a bind.
     await vi.waitFor(() => expect(controls.pairedUploads.started).toHaveLength(1))
+    expect(upload.mock.calls[0]?.[3]).toBe('aa')
     controls.pairedUploads.finish('k-1')
     expect(await failed).toBeInstanceOf(ResetError)
     expect(bind).not.toHaveBeenCalled()

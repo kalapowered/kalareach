@@ -15914,11 +15914,24 @@
     },
     "DraftDiscardParams": {
       "additionalProperties": false,
-      "description": "Parameters of `draft.discard`.\n\nNo revision is expected: the caller that most needs to end a draft is one that has lost the\nrevision it last saw.",
+      "description": "Parameters of `draft.discard`.",
       "properties": {
         "draft_id": {
           "$ref": "#/$defs/DraftId",
           "description": "The draft to end."
+        },
+        "expected_revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "Compare the exact content revision when the caller knows it."
+        },
+        "expected_transfer_ids": {
+          "description": "A new action always names the files in order, including an empty list.\nKeep omission only until old requests and their retained receipts have expired.",
+          "items": {
+            "$ref": "#/$defs/TransferId"
+          },
+          "maxItems": 4096,
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -16001,6 +16014,105 @@
       "format": "uuid",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
+    },
+    "DraftReadFile": {
+      "additionalProperties": false,
+      "description": "One binding, with the name and size the person can review.",
+      "properties": {
+        "byte_len": {
+          "$ref": "#/$defs/U64",
+          "description": "The size of the uploaded file."
+        },
+        "original_file_name": {
+          "description": "The name supplied with the upload.",
+          "type": "string"
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/TransferId",
+          "description": "Identifies the transfer even when two files share a name."
+        }
+      },
+      "required": [
+        "transfer_id",
+        "original_file_name",
+        "byte_len"
+      ],
+      "type": "object"
+    },
+    "DraftReadParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `draft.read`. Only the draft's principal can read it.",
+      "properties": {
+        "draft_id": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft to review."
+        }
+      },
+      "required": [
+        "draft_id"
+      ],
+      "type": "object"
+    },
+    "DraftReadResult": {
+      "additionalProperties": false,
+      "description": "The metadata of one draft at one revision.",
+      "properties": {
+        "application_instance_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApplicationInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its application, if it names one."
+        },
+        "draft_id": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft the caller owns."
+        },
+        "environment_id": {
+          "$ref": "#/$defs/EnvironmentId",
+          "description": "Its environment."
+        },
+        "files": {
+          "description": "The files in binding order.",
+          "items": {
+            "$ref": "#/$defs/DraftReadFile"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The content revision observed with these bindings."
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its session, if it names one."
+        },
+        "state": {
+          "$ref": "#/$defs/DraftState",
+          "description": "Whether the draft is open, conflicted or orphaned."
+        }
+      },
+      "required": [
+        "draft_id",
+        "environment_id",
+        "session_id",
+        "application_instance_id",
+        "state",
+        "revision",
+        "files"
+      ],
+      "type": "object"
     },
     "DraftRecord": {
       "additionalProperties": false,
@@ -25029,6 +25141,11 @@
         {
           "const": "draft.create",
           "description": "Create a device-owned draft that survives attachment replacement.",
+          "type": "string"
+        },
+        {
+          "const": "draft.read",
+          "description": "Read the target, state, revision and ordered file metadata of the caller's draft.",
           "type": "string"
         },
         {
@@ -49241,6 +49358,12 @@
     },
     "draft_discard_result": {
       "$ref": "#/$defs/DraftDiscardResult"
+    },
+    "draft_read_params": {
+      "$ref": "#/$defs/DraftReadParams"
+    },
+    "draft_read_result": {
+      "$ref": "#/$defs/DraftReadResult"
     },
     "draft_record": {
       "$ref": "#/$defs/DraftRecord"

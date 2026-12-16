@@ -52,7 +52,11 @@ fn discard_naming(
         connection,
         Method::DraftDiscard,
         request_id,
-        &DraftDiscardParams { draft_id },
+        &DraftDiscardParams {
+            draft_id,
+            expected_transfer_ids: Some(vec![]),
+            expected_revision: None,
+        },
         session,
     )
 }
@@ -860,6 +864,8 @@ async fn a_copy_of_an_update_or_a_binding_whose_draft_was_ended_meanwhile_is_ans
             97,
             &DraftDiscardParams {
                 draft_id: bound.draft_id,
+                expected_transfer_ids: Some(vec![handle.transfer_id]),
+                expected_revision: None,
             },
             Some(session),
         ),
@@ -944,6 +950,8 @@ async fn a_copy_of_a_performed_discard_is_withheld_while_a_fence_is_owed() {
         Method::DraftDiscard,
         ParamsValue::from_typed(&DraftDiscardParams {
             draft_id: draft.draft_id,
+            expected_transfer_ids: Some(vec![]),
+            expected_revision: None,
         })
         .expect("encodes"),
     );
@@ -1006,7 +1014,12 @@ async fn the_owner_ends_its_own_draft_at_the_local_door_and_none_of_a_devices() 
             &connection,
             Method::DraftDiscard,
             request_id,
-            ParamsValue::from_typed(&DraftDiscardParams { draft_id }).expect("encodes"),
+            ParamsValue::from_typed(&DraftDiscardParams {
+                draft_id,
+                expected_transfer_ids: Some(vec![]),
+                expected_revision: None,
+            })
+            .expect("encodes"),
         );
         local.action_window_id = window.action_window_id;
         local
@@ -1042,5 +1055,347 @@ async fn the_owner_ends_its_own_draft_at_the_local_door_and_none_of_a_devices() 
         service.draft(&owner, owners.draft_id).is_err(),
         "the owner's draft is gone"
     );
+    world.serving.abort();
+}
+
+fn read_draft_request(draft_id: DraftId) -> kr_protocol::envelope::Request {
+    kr_protocol::envelope::Request {
+        request_id: kr_protocol::ids::RequestId::new(1),
+        method: Method::DraftRead.into(),
+        method_version: kr_protocol::method::MethodVersion::V1,
+        params: ParamsValue::from_typed(&kr_protocol::transfer::DraftReadParams { draft_id })
+            .expect("read parameters"),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct OldDiscard {
+    draft_id: DraftId,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checked_clear_rejects_invalid_first_admissions_without_a_claim() {
+    use super::tests::error_of;
+    use kr_protocol::ids::TransferId;
+
+    let world = fake::fake_worker(None).await;
+    let controller = &world.controller;
+    let service = controller.transfer().service();
+    let (connection, _) = paired_connection(controller, 61, EVERY_RIGHT);
+    let actor = connection.device.principal();
+    let draft = a_draft_for(&world, &actor, None);
+    let id = draft.draft_id;
+    let checked = discard(&world, &connection, 1, id);
+    let partial = DraftDiscardParams {
+        draft_id: id,
+        expected_transfer_ids: None,
+        expected_revision: Some(draft.revision),
+    };
+    let transfer = TransferId::new(kr_ipc::new_uuid());
+    let duplicate = DraftDiscardParams {
+        draft_id: id,
+        expected_transfer_ids: Some(vec![transfer, transfer]),
+        expected_revision: None,
+    };
+
+    for (params, code) in [
+        (
+            ParamsValue::from_typed(&OldDiscard { draft_id: id }).unwrap(),
+            ErrorCode::UnsupportedCapability,
+        ),
+        (
+            ParamsValue::from_typed(&partial).unwrap(),
+            ErrorCode::InvalidArgument,
+        ),
+        (
+            ParamsValue::from_typed(&duplicate).unwrap(),
+            ErrorCode::InvalidArgument,
+        ),
+        (ParamsValue::empty(), ErrorCode::InvalidArgument),
+    ] {
+        let mut request = checked.clone();
+        request.params = params;
+        let reply = connection.mutate(&request).await;
+        assert_eq!(error_of(&reply).code, code, "{reply:?}");
+        let digest = kr_protocol::digest::mutation_digest(&request, &actor).unwrap();
+        let action = request.action_id.get();
+        assert!(
+            service
+                .retained_action(&actor, action, "draft.discard", digest)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            !service
+                .claim_is_open(&actor, action, "draft.discard", digest)
+                .unwrap()
+        );
+        assert_eq!(service.draft(&actor, id).unwrap(), draft);
+    }
+    // Reuse the same identifier to prove none of those requests spent it.
+    let result: DraftDiscardResult = result_of(&connection.mutate(&checked).await);
+    assert_eq!(result.draft_id, id);
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checked_clear_preserves_the_exact_legacy_success_and_refusal() {
+    use super::tests::error_of;
+    use kr_transfer::service::RetainedOutcome;
+
+    let world = fake::fake_worker(None).await;
+    let controller = &world.controller;
+    let service = controller.transfer().service();
+    let (mut connection, _) = paired_connection(controller, 62, EVERY_RIGHT);
+    let actor = connection.device.principal();
+    connection.draft_clear_negotiated = false;
+    for success in [true, false] {
+        let id = if success {
+            DraftId::new(kr_ipc::new_uuid())
+        } else {
+            a_draft_for(&world, &actor, None).draft_id
+        };
+        let request = write_naming(
+            &world,
+            &connection,
+            Method::DraftDiscard,
+            2,
+            &OldDiscard { draft_id: id },
+            None,
+        );
+        let frame = ControlFrame::Mutation(Box::new(request));
+        let bytes = kr_cbor::to_canonical_vec(&frame).expect("original unchecked frame");
+        let ControlFrame::Mutation(original) =
+            kr_cbor::from_canonical_slice::<ControlFrame>(&bytes, &kr_cbor::Limits::DEFAULT)
+                .unwrap()
+        else {
+            panic!("expected a mutation")
+        };
+        let digest = kr_protocol::digest::mutation_digest(&original, &actor).unwrap();
+        let result = DraftDiscardResult { draft_id: id };
+        let retained = if success {
+            RetainedOutcome::Ok(kr_cbor::to_canonical_vec(&result).unwrap())
+        } else {
+            RetainedOutcome::Error {
+                code: ErrorCode::DraftConflict,
+                detail: "previously in use".to_owned(),
+            }
+        };
+        service
+            .record_action(
+                &actor,
+                original.action_id.get(),
+                "draft.discard",
+                digest,
+                &retained,
+            )
+            .unwrap();
+        let answer = connection
+            .answer_now(frame.clone())
+            .await
+            .expect("answered");
+        assert!(
+            answer
+                .asked
+                .as_ref()
+                .is_some_and(super::decision::Asked::is_kept)
+        );
+        if success {
+            assert_eq!(result_of::<DraftDiscardResult>(answer.frame()), result);
+        } else {
+            let refusal = error_of(answer.frame());
+            assert_eq!(refusal.code, ErrorCode::DraftConflict);
+            assert_eq!(refusal.message, "previously in use");
+            assert!(service.draft(&actor, id).is_ok());
+        }
+        assert_eq!(
+            kr_cbor::to_canonical_vec(&ControlFrame::Mutation(original.clone())).unwrap(),
+            bytes
+        );
+        let mut changed = *original;
+        changed.params = discard(&world, &connection, 3, id).params;
+        let conflict = connection.mutate(&changed).await;
+        assert_eq!(
+            error_of(&conflict).code,
+            ErrorCode::IdConflict,
+            "{conflict:?}"
+        );
+    }
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checked_clear_compares_the_latest_files_and_preserves_grants_on_mismatch() {
+    use super::tests::error_of;
+    use kr_protocol::transfer::{DraftReadFile, DraftReadResult};
+
+    let world = fake::fake_worker(None).await;
+    let controller = &world.controller;
+    let service = controller.transfer().service();
+    let (connection, _) = paired_connection(controller, 63, EVERY_RIGHT);
+    let actor = connection.device.principal();
+    let session = Some(world.session_id);
+    let initial = a_draft_for(&world, &actor, session);
+    let id = initial.draft_id;
+    let add = |name: &str| {
+        let file = super::tests::a_published_attachment_for(
+            controller,
+            world.environment_id,
+            &actor,
+            name,
+            session,
+        );
+        service
+            .draft_add_attachment(
+                &actor,
+                &AgentDraftAddAttachmentParams {
+                    draft_id: id,
+                    expected_revision: service.draft(&actor, id).unwrap().revision,
+                    transfer_id: file.transfer_id,
+                    contribution: manual_contribution(&file),
+                },
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let first = add("first.bin");
+    let a = first.attachment.handle.transfer_id;
+    let clear = |n, ids, revision| {
+        write_naming(
+            &world,
+            &connection,
+            Method::DraftDiscard,
+            n,
+            &DraftDiscardParams {
+                draft_id: id,
+                expected_transfer_ids: Some(ids),
+                expected_revision: revision,
+            },
+            session,
+        )
+    };
+    let reviewed = clear(3, vec![a], None);
+    let later = add("later.bin");
+    let b = later.attachment.handle.transfer_id;
+    let revision = later.draft.revision;
+    let snapshot = service.draft(&actor, id).unwrap();
+    let grants: Vec<_> = snapshot
+        .attachments
+        .iter()
+        .map(|item| item.read_grant.as_ref().unwrap().grant_id)
+        .collect();
+    assert_eq!(grants.len(), 2);
+
+    let response = connection.read(&read_draft_request(id)).await;
+    let actual: DraftReadResult = result_of(&response);
+    let expected = DraftReadResult {
+        draft_id: id,
+        environment_id: world.environment_id,
+        session_id: Nullable(session),
+        application_instance_id: Nullable::null(),
+        state: snapshot.state,
+        revision,
+        files: snapshot
+            .attachments
+            .iter()
+            .map(|item| DraftReadFile {
+                transfer_id: item.handle.transfer_id,
+                original_file_name: item.handle.original_file_name.clone(),
+                byte_len: item.handle.byte_len,
+            })
+            .collect(),
+    };
+    assert_eq!(actual, expected);
+    assert_eq!(
+        actual
+            .files
+            .iter()
+            .map(|file| file.transfer_id)
+            .collect::<Vec<_>>(),
+        [a, b]
+    );
+
+    for request in [
+        reviewed.clone(),
+        clear(4, vec![b, a], Some(revision)),
+        clear(5, vec![a, b], Some(first.draft.revision)),
+        clear(6, vec![], None),
+        clear(7, vec![b], Some(revision)),
+    ] {
+        let reply = connection.mutate(&request).await;
+        assert_eq!(error_of(&reply).code, ErrorCode::DraftConflict, "{reply:?}");
+        assert_eq!(service.draft(&actor, id).unwrap(), snapshot);
+        for grant in &grants {
+            assert!(service.read_grant(*grant).is_ok());
+        }
+    }
+
+    let exact = clear(8, vec![a, b], None);
+    let mut changed = exact.clone();
+    changed.action_id = reviewed.action_id;
+    changed.action_window_id = reviewed.action_window_id.clone();
+    let conflict = connection.mutate(&changed).await;
+    assert_eq!(error_of(&conflict).code, ErrorCode::IdConflict);
+    assert_eq!(service.draft(&actor, id).unwrap(), snapshot);
+    let ended: DraftDiscardResult = result_of(&connection.mutate(&exact).await);
+    assert_eq!(ended.draft_id, id);
+    assert!(service.draft(&actor, id).is_err());
+    for grant in grants {
+        assert!(service.read_grant(grant).is_err());
+    }
+    let replay = connection.mutate(&reviewed).await;
+    assert_eq!(
+        error_of(&replay).code,
+        ErrorCode::DraftConflict,
+        "the original mismatch survives deletion"
+    );
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checked_clear_read_requires_the_owner_stored_scope_and_current_authority() {
+    use super::tests::error_of;
+    use kr_protocol::transfer::DraftReadResult;
+
+    let world = fake::fake_worker(None).await;
+    let controller = &world.controller;
+    let (connection, _) = paired_connection(controller, 64, EVERY_RIGHT);
+    let actor = connection.device.principal();
+    let own = a_draft_for(&world, &actor, Some(world.session_id));
+    let foreign = a_draft_for(&world, &the_owner(), Some(world.session_id));
+    let missing = DraftId::new(kr_ipc::new_uuid());
+    let unknown = connection.read(&read_draft_request(missing)).await;
+    let denied = connection.read(&read_draft_request(foreign.draft_id)).await;
+    assert_eq!(
+        refusal_without(&denied, foreign.draft_id),
+        refusal_without(&unknown, missing)
+    );
+    assert_eq!(error_of(&unknown).code, ErrorCode::InvalidArgument);
+    let read = read_draft_request(own.draft_id);
+    let shown: DraftReadResult = result_of(&connection.read(&read).await);
+    assert_eq!(shown.session_id.0, Some(world.session_id));
+    assert!(shown.files.is_empty());
+
+    let (arrived, go) = controller.pause_retained_lookup();
+    let pending = connection.read(&read);
+    tokio::pin!(pending);
+    tokio::select! {
+        stopped = tokio::time::timeout(std::time::Duration::from_secs(30), arrived) => {
+            stopped.expect("read reaches its final check").expect("pause armed");
+        }
+        answer = &mut pending => panic!("read completed before its final check: {answer:?}"),
+    }
+    controller.hold_fence(true);
+    go.send(()).expect("release the read");
+    let withheld = pending.await;
+    controller.hold_fence(false);
+    assert_eq!(error_of(&withheld).code, ErrorCode::OutcomeUnknown);
+    *connection.scope.lock().unwrap() = super::opening::Scope::Session {
+        session_id: SessionId::new(kr_ipc::new_uuid()),
+        grant_id: connection.device.grant.grant_id,
+    };
+    let elsewhere = connection.read(&read).await;
+    assert_eq!(error_of(&elsewhere).code, ErrorCode::InvalidArgument);
     world.serving.abort();
 }

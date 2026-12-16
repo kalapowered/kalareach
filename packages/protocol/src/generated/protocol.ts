@@ -3657,6 +3657,8 @@ export interface KalaReachProtocol {
   draft_create_result?: DraftCreateResult
   draft_discard_params?: DraftDiscardParams
   draft_discard_result?: DraftDiscardResult
+  draft_read_params?: DraftReadParams
+  draft_read_result?: DraftReadResult
   draft_record?: DraftRecord2
   draft_update_params?: DraftUpdateParams
   draft_update_result?: DraftUpdateResult
@@ -16833,15 +16835,23 @@ export interface DraftRecord1 {
 }
 /**
  * Parameters of `draft.discard`.
- *
- * No revision is expected: the caller that most needs to end a draft is one that has lost the
- * revision it last saw.
  */
 export interface DraftDiscardParams {
   /**
    * One durable device-owned draft, independent of an attachment.
    */
   draft_id: string
+  /**
+   * Compare the exact content revision when the caller knows it.
+   */
+  expected_revision?: string
+  /**
+   * A new action always names the files in order, including an empty list.
+   * Keep omission only until old requests and their retained receipts have expired.
+   *
+   * @maxItems 4096
+   */
+  expected_transfer_ids?: TransferId[]
 }
 /**
  * The result of `draft.discard`.
@@ -16853,6 +16863,65 @@ export interface DraftDiscardResult {
    * One durable device-owned draft, independent of an attachment.
    */
   draft_id: string
+}
+/**
+ * Parameters of `draft.read`. Only the draft's principal can read it.
+ */
+export interface DraftReadParams {
+  /**
+   * One durable device-owned draft, independent of an attachment.
+   */
+  draft_id: string
+}
+/**
+ * The metadata of one draft at one revision.
+ */
+export interface DraftReadResult {
+  /**
+   * Its application, if it names one.
+   */
+  application_instance_id: ApplicationInstanceId | null
+  /**
+   * One durable device-owned draft, independent of an attachment.
+   */
+  draft_id: string
+  /**
+   * One installed OS, distribution or container environment and OS user.
+   */
+  environment_id: string
+  /**
+   * The files in binding order.
+   */
+  files: DraftReadFile[]
+  /**
+   * The content revision observed with these bindings.
+   */
+  revision: string
+  /**
+   * Its session, if it names one.
+   */
+  session_id: SessionId | null
+  /**
+   * Whether the draft is open, conflicted or orphaned.
+   */
+  state: 'open' | 'conflicted' | 'orphaned'
+}
+/**
+ * One binding, with the name and size the person can review.
+ */
+export interface DraftReadFile {
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  byte_len: string
+  /**
+   * The name supplied with the upload.
+   */
+  original_file_name: string
+  /**
+   * One upload or download transfer.
+   */
+  transfer_id: string
 }
 /**
  * A durable device-owned draft.
@@ -21808,6 +21877,7 @@ export interface MethodEntry {
     | 'agent.turn.cancel'
     | 'agent.approval.respond'
     | 'draft.create'
+    | 'draft.read'
     | 'draft.update'
     | 'draft.discard'
     | 'agent.draft.add_attachment'
@@ -31545,6 +31615,7 @@ export interface ServiceRequestPayload {
     | 'agent.turn.cancel'
     | 'agent.approval.respond'
     | 'draft.create'
+    | 'draft.read'
     | 'draft.update'
     | 'draft.discard'
     | 'agent.draft.add_attachment'

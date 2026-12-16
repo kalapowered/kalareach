@@ -917,8 +917,11 @@ A draft (`draft.create`) is durable and device-owned, with its own revision. Eve
 revision it expects, and a mismatch is `DRAFT_CONFLICT` that changes nothing. Losing a connection
 removes an attachment's association, not the draft.
 
-A draft that nothing has used is ended with `draft.discard`. It names the draft and no revision, so
-a caller that has lost the revision it last saw can still end it. One transaction deletes the draft,
+The owner can read (`draft.read`) the draft’s identity, target, state, revision and ordered file
+metadata. To discard an unused draft (`draft.discard`), supply its transfer identifiers in order
+(`expected_transfer_ids`), including an empty list for no files. A supplied revision
+(`expected_revision`) must also match.
+One transaction deletes the draft,
 its attachment records and its prompt record, and revokes the read grants of its attachments. Only
 the draft's own principal may end it: another principal's draft and a draft that is gone are refused
 alike, `INVALID_ARGUMENT`. A draft that a prompt named, or that holds an attachment `inserting`,

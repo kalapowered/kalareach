@@ -145,13 +145,13 @@ export function UploadRowView({
           <Button
             tone="quiet"
             style={sizing}
-            aria-label={clear ? `Clear draft files, including ${row.name}` : held ? `Hide this file, ${row.name}` :
+            aria-label={clear ? `Clear draft files, including ${row.name}` : adds ? `Hide this file, ${row.name}` :
               phase === 'bound' ? removeLabel(row.name, others) : `Remove ${row.name}`}
             aria-describedby={clear ? effectId : actions.removeReason}
             disabled={retrying || actions.remove === undefined}
             onClick={actions.remove}
           >
-            {clear ? 'Clear draft files' : held ? 'Hide this file' : 'Remove'}
+            {clear ? 'Clear draft files' : adds ? 'Hide this file' : 'Remove'}
           </Button>
         ) : null}
       </div>

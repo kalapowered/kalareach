@@ -775,6 +775,56 @@ async fn draft_revision_support_belongs_to_the_selected_connection() {
     }
 }
 
+#[tokio::test]
+async fn draft_clear_support_belongs_to_the_selected_connection() {
+    fn omit_clear(side: &mut Side) {
+        let identity = Arc::get_mut(&mut side.identity).expect("only the test holds this identity");
+        identity.capabilities = identity
+            .capabilities
+            .iter()
+            .filter(|name| name.as_str() != kr_protocol::action::DRAFT_CLEAR_CAPABILITY)
+            .cloned()
+            .collect();
+    }
+
+    let mut client = side(2, false).await;
+    let current = side(1, true).await;
+    let mut previous = side(3, true).await;
+    omit_clear(&mut previous);
+    let serving = [
+        spawn_host(
+            &current,
+            client.record,
+            Arc::new(HostScript::default()),
+            None,
+        ),
+        spawn_host(
+            &previous,
+            client.record,
+            Arc::new(HostScript::default()),
+            None,
+        ),
+    ];
+    let first = connect(&client, &current).await;
+    let old_host = connect(&client, &previous).await;
+    assert!(first.transport().supports_draft_clear());
+    assert!(!old_host.transport().supports_draft_clear());
+    assert!(old_host.transport().supports_draft_revision());
+
+    // Another connection of the same two devices offers everything except the new guard.
+    omit_clear(&mut client);
+    let old_client = connect(&client, &current).await;
+    assert!(!old_client.transport().supports_draft_clear());
+    assert!(old_client.transport().supports_draft_revision());
+    assert!(first.transport().supports_draft_clear());
+    for session in [first, old_host, old_client] {
+        session.close();
+    }
+    for task in serving {
+        task.abort();
+    }
+}
+
 /// An endpoint that is closed under a live connection (this device's pool does it when nothing holds
 /// the endpoint) ends a session that reads the connection as a failure: the connection's cause then
 /// is "closed by this side", but the wrapper's own close was not called, so it is no clean end, and
@@ -4610,6 +4660,11 @@ fn spawn_local_host_with_hello(
                 else {
                     return;
                 };
+                if kr_protocol::action::supports_draft_clear(&capabilities) {
+                    assert!(kr_protocol::action::supports_draft_clear(
+                        &hello.capabilities
+                    ));
+                }
                 let connection_id = kr_protocol::ids::ConnectionId::new(Uuid::from_bytes([42; 16]));
                 let acknowledgement = kr_protocol::local::LocalHelloAck {
                     selected_version: kr_protocol::hello::PROTOCOL_VERSION,
@@ -4761,6 +4816,59 @@ async fn draft_revision_support_requires_the_local_controllers_own_acknowledgeme
         let session = Session::start(link.shared()).expect("a session");
         assert_eq!(
             session.transport().supports_draft_revision(),
+            supported,
+            "{role:?} {name:?}"
+        );
+        session.close();
+        serving.abort();
+    }
+}
+
+#[tokio::test]
+async fn draft_clear_support_requires_the_local_controllers_own_acknowledgement() {
+    use kr_protocol::action::DRAFT_CLEAR_CAPABILITY;
+    use kr_protocol::ids::CapabilityId;
+    use kr_protocol::local::LocalRole::{Controller, Rendezvous, Worker};
+
+    for (role, name, supported) in [
+        (Controller, Some(DRAFT_CLEAR_CAPABILITY), true),
+        (Controller, None, false),
+        (
+            Controller,
+            Some(kr_protocol::action::DRAFT_REVISION_CAPABILITY),
+            false,
+        ),
+        (Controller, Some("draft.clear/1"), false),
+        (Worker, Some(DRAFT_CLEAR_CAPABILITY), false),
+        (Rendezvous, Some(DRAFT_CLEAR_CAPABILITY), false),
+    ] {
+        let tree = kr_ipc::testing::TempHost::create();
+        let endpoint = tree
+            .paths()
+            .environment(tree.environment_id())
+            .controller_endpoint()
+            .expect("a controller endpoint");
+        let listener = kr_ipc::endpoint::Listener::bind(&endpoint).expect("a local endpoint");
+        let capabilities = name
+            .into_iter()
+            .map(|value| CapabilityId::new(value).expect("a capability"))
+            .collect();
+        let serving = spawn_local_host_with_hello(
+            listener,
+            Arc::new(HostScript::default()),
+            role,
+            capabilities,
+        );
+        let link = tokio::time::timeout(
+            REACH_DEADLINE,
+            kr_client::ipc::IpcTransport::connect_app(&endpoint, kr_cli_build_id()),
+        )
+        .await
+        .expect("the local hello finished")
+        .expect("a local connection");
+        let session = Session::start(link.shared()).expect("a session");
+        assert_eq!(
+            session.transport().supports_draft_clear(),
             supported,
             "{role:?} {name:?}"
         );

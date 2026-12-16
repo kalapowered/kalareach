@@ -188,6 +188,19 @@ pub fn supports_draft_revision(
         .any(|capability| capability.as_str() == DRAFT_REVISION_CAPABILITY)
 }
 
+/// This link supports owner-only draft reads and checked discard.
+pub const DRAFT_CLEAR_CAPABILITY: &str = "draft.clear";
+
+/// Whether this link states support for checked draft discard.
+#[must_use]
+pub fn supports_draft_clear(
+    capabilities: &crate::scalars::CanonicalSet<crate::ids::CapabilityId>,
+) -> bool {
+    capabilities
+        .iter()
+        .any(|capability| capability.as_str() == DRAFT_CLEAR_CAPABILITY)
+}
+
 /// Reads only the draft revision. The caller decides when the key is required or forbidden.
 ///
 /// # Errors
@@ -1103,6 +1116,56 @@ mod tests {
             action_window_id: ActionWindowId::new("window-1".to_owned()).expect("a valid window"),
             requested_ttl_ms: DurationMs::new(120_000),
             params,
+        }
+    }
+
+    #[test]
+    fn draft_clear_preserves_the_original_request_but_requires_an_explicit_order_now() {
+        use crate::digest::mutation_digest;
+        use crate::ids::{DraftId, DraftRevision, TransferId};
+        use crate::transfer::DraftDiscardParams;
+        let draft_id = DraftId::new(Uuid::from_bytes([1; 16]));
+        let actor = ActorId::new("device:phone").expect("a principal");
+        let old =
+            ParamsValue::from_typed(&std::collections::BTreeMap::from([("draft_id", draft_id)]))
+                .expect("old discard");
+        let decoded = old
+            .to_typed::<DraftDiscardParams>()
+            .expect("retained request");
+        assert_eq!(decoded.expected_transfer_ids, None);
+        assert_eq!(decoded.expected_revision, None);
+        assert!(decoded.validate().is_err());
+        let fresh = ParamsValue::from_typed(&decoded).expect("same parameters");
+        assert_eq!(
+            kr_cbor::encode(old.as_value()),
+            kr_cbor::encode(fresh.as_value())
+        );
+        let request = mutation(Method::DraftDiscard, old);
+        let legacy = mutation_digest(&request, &actor).expect("old digest");
+        let mut next = mutation(Method::DraftDiscard, fresh);
+        assert_eq!(mutation_digest(&next, &actor), Ok(legacy));
+        let a = TransferId::new(Uuid::from_bytes([2; 16]));
+        let b = TransferId::new(Uuid::from_bytes([3; 16]));
+        let mut digests = std::collections::BTreeSet::new();
+        for (ids, revision) in [
+            (vec![], None),
+            (vec![a, b], None),
+            (vec![b, a], None),
+            (vec![a, b], Some(DraftRevision::new(1))),
+            (vec![a, b], Some(DraftRevision::new(2))),
+        ] {
+            let shown = DraftDiscardParams {
+                draft_id,
+                expected_transfer_ids: Some(ids),
+                expected_revision: revision,
+            };
+            shown.validate().expect("distinct files");
+            next.params = ParamsValue::from_typed(&shown).expect("parameters");
+            assert_eq!(next.params.to_typed(), Ok(shown));
+            let digest = mutation_digest(&next, &actor).expect("covered");
+            assert_ne!(digest, legacy);
+            assert!(digests.insert(digest));
+            assert_eq!(subject_digest(&next), subject_digest(&request));
         }
     }
 

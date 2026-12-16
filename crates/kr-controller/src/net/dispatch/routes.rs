@@ -121,11 +121,8 @@ pub(super) enum DeviceRead {
     /// `transfer.streams`: the stream kinds this host takes from a paired device. The answer is
     /// the list the listener is configured with, and reads nothing from the store.
     Transfer,
-    /// `upload.status`: the chunks and the state of one of this device's own uploads, decided over
-    /// the session the stored upload is bound to, or under the pairing grant for an upload that is
-    /// bound to none ([`RemoteConnection::upload_session`]). The answer is a read of recorded state,
-    /// so it goes through the end check a recorded answer is owed.
-    UploadStatus,
+    /// Read the caller's upload or draft under the grant for its stored session.
+    StoredTransfer,
     /// `session.images`: the images the prompts of one session carried, from the transfer service's
     /// record of those prompts, for a device whose decision over that session holds
     /// `session.view` and `files.read` and whose grant's history reaches attachments. A page is
@@ -194,7 +191,7 @@ impl DeviceRead {
             Method::SessionDescribe => Self::Description,
             Method::SessionOpen => Self::Opening,
             Method::TransferStreams => Self::Transfer,
-            Method::UploadStatus => Self::UploadStatus,
+            Method::UploadStatus | Method::DraftRead => Self::StoredTransfer,
             Method::SessionImages => Self::SessionImages,
             Method::DownloadBegin | Method::DownloadChunk => Self::Refused(Unserved::Transfer),
             Method::SessionGlance => Self::Glance,
@@ -443,11 +440,13 @@ impl RemoteConnection {
         // An `action.read` that names an action only is decided over the session the action was
         // performed on, so what the decision carries at the write boundary is the authority over
         // that session.
-        // An `upload.status` names an upload and no session: it is decided over the session the
-        // stored upload is bound to, so a device that holds `files.upload` over that session alone
-        // reads it, and an upload that is no one's of this device's is unknown.
-        let named = if entry.method == Method::UploadStatus {
-            match self.upload_session(request).await {
+        if entry.method == Method::DraftRead && !self.draft_clear_negotiated {
+            return failure(request.request_id, crate::transfer::clear_unsupported());
+        }
+        // Neither read names a session. Resolve it from the actor's own record, never
+        // from a session supplied by the caller or from a failed lookup.
+        let named = if matches!(entry.method, Method::UploadStatus | Method::DraftRead) {
+            match self.transfer_session(request).await {
                 Ok(named) => named,
                 Err(error) => return failure(request.request_id, error),
             }
@@ -760,7 +759,7 @@ impl RemoteConnection {
                 })
                 .map_err(|error| crate::error::ControllerError::InvalidArgument(error.to_string())),
             ),
-            DeviceRead::UploadStatus => {
+            DeviceRead::StoredTransfer => {
                 let answer = self
                     .controller
                     .transfer
@@ -781,7 +780,7 @@ impl RemoteConnection {
                 // is not shown under that decision: the device reads it again and is decided over
                 // the session it is bound to now.
                 let rebound = !self
-                    .upload_session(request)
+                    .transfer_session(request)
                     .await
                     .is_ok_and(|now| now == named);
                 match held {
@@ -1122,6 +1121,9 @@ impl RemoteConnection {
                 }
             }
             Err(RouteRefusal::Conflict(error)) => return Err(error),
+        }
+        if entry.method == Method::DraftDiscard {
+            crate::transfer::check_discard(&mutation.params, self.draft_clear_negotiated)?;
         }
         if stamped.is_none() {
             crate::transfer::without_draft(mutation)?;
@@ -2276,23 +2278,13 @@ impl RemoteConnection {
         }
     }
 
-    /// The session an `upload.status` is decided over: the one the stored upload is bound to, and
-    /// none for an upload that is bound to none, which is asked under the pairing grant.
-    ///
-    /// The upload is looked up under this device's own principal, so another principal's upload and
-    /// one that does not exist are the same unknown answer, and a failed look is never a read that
-    /// names no session.
-    async fn upload_session(
+    async fn transfer_session(
         &self,
         request: &Request,
     ) -> std::result::Result<Option<kr_protocol::ids::SessionId>, ProtocolError> {
-        let params: kr_protocol::transfer::UploadStatusParams = request
-            .params
-            .to_typed()
-            .map_err(|error| ProtocolError::new(ErrorCode::InvalidArgument, error.to_string()))?;
         self.controller
             .transfer
-            .stored_session(&self.device.principal(), params.transfer_id)
+            .stored_session(&self.device.principal(), request)
             .await
     }
 

@@ -412,14 +412,14 @@ const EXCEPTIONS: [Exception; 84] = [
         file: "paired_drafts.rs",
         function: "bind",
         needle: COMPARED,
-        lines: 1,
+        lines: 2,
         reason: "the host's conflict on a file added to a draft, answered on a connection that is open; it decides nothing about a connection that was not opened",
     },
     Exception {
         file: "paired_drafts.rs",
         function: "discard_once",
         needle: COMPARED,
-        lines: 1,
+        lines: 2,
         reason: "the host's refusal of a repeated discard of a draft, answered on a connection that is open; it decides nothing about a connection that was not opened",
     },
     Exception {
