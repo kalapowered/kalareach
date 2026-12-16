@@ -1053,6 +1053,27 @@
   }
 }
 
+/* Above a keyboard, let Chat's own pane scroll instead of putting its first
+   visible command behind the sticky tabs. Keep the existing control sizes. */
+.m-session[data-pane='semantic'][data-keyboard]:has(.m-palette-commands, .m-starts) {
+  --view-floor: 0px;
+  row-gap: 0;
+}
+
+.m-session[data-pane='semantic'][data-keyboard]:has(.m-palette-commands, .m-starts) > .ms-body > .ms-switch {
+  padding-block-end: 0;
+}
+
+/* A wrapped composer can leave less than one target. Keep one command
+   reachable and let the keyboard lift move the whole composer into view. */
+.m-session[data-pane='semantic'][data-keyboard]:has(.m-palette-commands) {
+  --body-room: calc(var(--switch-room) + var(--target) + var(--gap-1));
+}
+
+.m-main:has(> .m-session[data-pane='semantic'][data-keyboard] .m-palette-commands) {
+  overflow-y: auto;
+}
+
 .m-session[data-pane='semantic'] > .ms-body {
   /* The least height the body keeps, which the notices stack reads to know what it may take. */
   min-block-size: var(--switch-room);

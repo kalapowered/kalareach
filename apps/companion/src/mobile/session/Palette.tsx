@@ -43,6 +43,35 @@ function keepCommandFocus(row: HTMLLIElement | null) {
   }
 }
 
+// A browser can centre the whole description and leave the command above the pane.
+// Reveal the label after native focus navigation finishes.
+function revealChoice(button: HTMLButtonElement) {
+  if (!button.matches(':focus-visible')) return
+  requestAnimationFrame(() => {
+    const pane = button.closest<HTMLElement>('.m-pane')
+    const session = pane?.closest('.m-session[data-keyboard]')
+    if (!pane || !session || document.activeElement !== button || session.querySelector(':active')) return
+    const main = pane.closest<HTMLElement>('.m-main')
+    const start = main?.getBoundingClientRect().top ?? 0
+    const end = window.visualViewport?.height ?? window.innerHeight
+    const composer = session.querySelector('.ms-composer-line')
+    // WebKit can scroll the outer page on Tab. Recover only the part of the
+    // composer it put below the keyboard, leaving a full target in Chat.
+    if (main && composer && main.scrollHeight > main.clientHeight) {
+      const hidden = composer.getBoundingClientRect().bottom - end
+      const room = pane.getBoundingClientRect().bottom - start - parseFloat(getComputedStyle(button).minHeight) - 8
+      if (hidden > 0.5 && room > 0) main.scrollTop += Math.min(hidden, room)
+    }
+    const frame = pane.getBoundingClientRect()
+    const tabs = session.querySelector('.ms-switch')?.getBoundingClientRect().bottom ?? 0
+    const top = Math.max(frame.top, tabs, start) + 4
+    const bottom = Math.min(frame.bottom, end) - 4
+    const box = button.getBoundingClientRect()
+    if (box.top < top || box.height > bottom - top) pane.scrollTop += box.top - top
+    else if (box.bottom > bottom) pane.scrollTop += box.bottom - bottom
+  })
+}
+
 /** The palette, or the line that stands for it, or nothing. */
 export function Palette({
   state,
@@ -142,6 +171,7 @@ export function Palette({
                 {state.act ? (
                   <CommitButton
                     data-command={command.name}
+                    onFocus={event => revealChoice(event.currentTarget)}
                     guard={entries}
                     // A tap switches panes on release. Keep the later mouse event off the terminal.
                     onPointerDownCapture={(event) => {
@@ -193,6 +223,7 @@ export function Palette({
               <CommitButton
                 key={offer.plugin_id}
                 data-offer={offer.plugin_id}
+                onFocus={event => revealChoice(event.currentTarget)}
                 disabled={!lit}
                 guard={guard}
                 // The release replaces this button. Its compatibility mousedown would focus the new pane.
