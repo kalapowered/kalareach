@@ -1026,6 +1026,44 @@ test.describe('Android terminal switch state', () => {
         await expect(take).not.toBeChecked()
         await expect.poll(() => inputs(page)).toEqual(['take', 'key', 'key', 'release'])
       })
+    } else {
+      test('interrupts an unmarked ' + code + ' hold from the Android switch before the next field press', async ({ page }) => {
+        const take = await open(page)
+        const field = page.getByLabel('Type to the program')
+        const ctrl = page.locator('.ms-key[data-key="ctrl"]')
+        const sent = () => page.evaluate(() =>
+          window.krTestHost?.terminalViews.at(-1)?.inputs.map((input) =>
+            input.kind === 'key' ? [input.key, input.event, input.control] : input.kind
+          )
+        )
+        await take.tap()
+        await expect(take).toBeChecked()
+        await ctrl.tap()
+        await expect(ctrl).toHaveAttribute('data-latch', 'once')
+        await take.focus()
+        await expect(take).toBeFocused()
+        await page.keyboard.down(press)
+        await expect(take).toBeChecked()
+        expect(await sent()).toEqual(['take'])
+        await page.getByTestId('mobile-terminal').tap()
+        await expect(field).toBeFocused()
+        await unmarkedDown(page)
+        await page.keyboard.up(press)
+        await afterTasks(page)
+        const interrupted = await sent()
+        const latch = await ctrl.getAttribute('data-latch')
+        await expect(take).toBeChecked()
+        await expect(field).toBeFocused()
+        await page.keyboard.press(press)
+        await afterTasks(page)
+        const fresh = await sent()
+        await expect(ctrl).toHaveAttribute('data-latch', 'off')
+        expect({ interrupted, latch, fresh }).toEqual({
+          interrupted: ['take'],
+          latch: 'once',
+          fresh: ['take', [key, 'press', true], [key, 'release', true]]
+        })
+      })
     }
 
     test(`sends an unmarked ${code} repeat only for an uninterrupted field press`, async ({ page }) => {

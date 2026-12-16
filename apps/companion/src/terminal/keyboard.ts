@@ -120,18 +120,24 @@ interface Pressed {
 // A null entry is a switch press or an interrupted field press. Neither can type before release.
 type Presses = Map<string, Pressed | null>
 
+function hasPhysicalCode(code: string): boolean {
+  return code !== '' && code !== 'Unidentified'
+}
+
 /** Watch the switch even while the program field is absent between takes. */
 function watchSwitch(id: string, presses: Presses, field: RefObject<HTMLTextAreaElement | null>): () => void {
   const down = (event: KeyboardEvent) => {
     if (!(event.target instanceof HTMLButtonElement) || event.target.id !== id) return
-    if (event.key !== ' ' && event.key !== 'Enter') return
     const reading = readingOf(event)
-    if (ownedByInputMethod(reading) || reading.code === 'Unidentified') return
-    const identity = identityOf(reading)
-    if (!presses.has(identity)) {
-      if (presses.size < MOST_PRESSES) presses.set(identity, null)
-      if (!event.repeat) return
+    if (ownedByInputMethod(reading)) return
+    // A tap can move any held key to the field. Only Space and Enter activate the switch.
+    let repeat = reading.repeat
+    if (hasPhysicalCode(reading.code)) {
+      const identity = identityOf(reading)
+      if (presses.has(identity)) repeat = true
+      else if (presses.size < MOST_PRESSES) presses.set(identity, null)
     }
+    if (!repeat || (reading.key !== ' ' && reading.key !== 'Enter')) return
     event.preventDefault()
     event.stopPropagation()
   }
@@ -276,8 +282,7 @@ function attach(
     const latched = pressed?.latched ?? latest.current.latched?.() ?? NOTHING_LATCHED
     const key: TypedKey = { ...typed, control: typed.control || latched.control, alt: typed.alt || latched.alt }
     if (!repeat && (presses.size < MOST_PRESSES || presses.has(identity))) {
-      const androidHardware = latest.current.androidSwitchId !== null &&
-        reading.code !== '' && reading.code !== 'Unidentified'
+      const androidHardware = latest.current.androidSwitchId !== null && hasPhysicalCode(reading.code)
       presses.set(identity, { take, key, latched, androidHardware })
     }
     send({ kind: 'key', event: repeat ? 'repeat' : 'press', ...key })

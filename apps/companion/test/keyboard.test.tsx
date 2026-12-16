@@ -225,6 +225,71 @@ describe('Android hardware keys with unmarked repeats', () => {
     ])
   })
 
+  it('leaves ordinary switch keys alone and keeps each hold out of the field until release', () => {
+    const record = recorder()
+    render(<Harness record={record} latching android />)
+    const button = screen.getByRole('button', { name: 'Before' })
+    const other = screen.getByRole('button', { name: 'After' })
+    const x = { key: 'x', code: 'KeyX' }
+    const back = { key: 'Backspace', code: 'Backspace' }
+    const arrow = { key: 'ArrowUp', code: 'ArrowUp' }
+    record.latch = { control: true, alt: false }
+    button.focus()
+    for (const init of [x, back, arrow]) {
+      expect(fireEvent.keyDown(button, init)).toBe(true)
+      expect(fireEvent.keyDown(button, init)).toBe(true)
+      expect(fireEvent.keyDown(button, { ...init, repeat: true })).toBe(true)
+    }
+    field().focus()
+    for (const init of [x, back, arrow]) {
+      expect(fireEvent.keyDown(field(), init)).toBe(false)
+      expect(fireEvent.keyDown(field(), { ...init, repeat: true })).toBe(false)
+    }
+    expect(record.sent).toEqual([])
+    expect(record.taken).toBe(0)
+    fireEvent.keyUp(field(), back)
+    fireEvent.keyDown(field(), back)
+    fireEvent.keyUp(field(), back)
+    fireEvent.keyDown(field(), x)
+    fireEvent.keyDown(field(), arrow)
+    expect(record.sent).toEqual([
+      key('Backspace', 'press', { control: true }), key('Backspace', 'release', { control: true })
+    ])
+    expect(record.taken).toBe(1)
+    other.focus()
+    fireEvent.keyUp(other, x)
+    fireEvent.keyUp(other, arrow)
+    field().focus()
+    fireEvent.keyDown(field(), x)
+    fireEvent.keyUp(field(), x)
+    fireEvent.keyDown(field(), arrow)
+    fireEvent.keyUp(field(), arrow)
+    expect(record.sent.slice(2)).toEqual([
+      key('x', 'press'), key('x', 'release'), key('ArrowUp', 'press'), key('ArrowUp', 'release')
+    ])
+  })
+
+  it('does not infer a hold from an unknown switch code or an input method', () => {
+    const record = recorder()
+    render(<Harness record={record} android />)
+    const button = screen.getByRole('button', { name: 'Before' })
+    for (const init of [
+      { key: 'Enter', code: '' },
+      { key: 'Enter', code: 'Unidentified' },
+      { key: 'x', code: 'KeyX', isComposing: true },
+      { key: 'Backspace', code: 'Backspace', keyCode: 229 }
+    ]) {
+      button.focus()
+      expect(fireEvent.keyDown(button, init)).toBe(true)
+      field().focus()
+      const next = { key: init.key, code: init.code }
+      fireEvent.keyDown(field(), next)
+      fireEvent.keyUp(field(), next)
+      expect(record.sent.slice(-2)).toEqual([key(init.key, 'press'), key(init.key, 'release')])
+    }
+    expect(record.sent).toHaveLength(8)
+  })
+
   it('does not carry a held key into the next take or back from another control', () => {
     const record = recorder()
     render(<Harness record={record} android />)
