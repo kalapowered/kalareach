@@ -231,10 +231,19 @@ export function Offers({ surface }: { readonly surface: Surface }): ReactNode {
     }
   }, [view, desk, port, book, say])
 
-  const fallback = () =>
-    head.current?.querySelector<HTMLElement>('[data-offer]') ??
-    head.current?.querySelector<HTMLElement>('[data-attempt]') ??
-    document.getElementById('main')
+  const fallback = () => {
+    const first = head.current?.querySelector<HTMLElement>('[data-offer]') ??
+      head.current?.querySelector<HTMLElement>('[data-attempt]')
+    if (!first) return document.getElementById('main')
+    // A removed row can leave the first invitation far above the part being read.
+    const area = first.closest<HTMLElement>('.m-main')
+    if (area) {
+      const row = first.getBoundingClientRect()
+      const frame = area.getBoundingClientRect()
+      if (row.top < frame.top || row.bottom > frame.bottom) return area
+    }
+    return first
+  }
   useKeepFocus(head, fallback)
 
   /** Closes the card of `offer` and no other: another may have been opened while this was sent. */

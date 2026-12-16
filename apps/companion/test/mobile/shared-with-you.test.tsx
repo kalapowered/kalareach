@@ -14,7 +14,7 @@
 
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost, type FakeHostControls } from '../../src/host/fake'
@@ -257,6 +257,9 @@ describe('an invitation at the head of the inbox (KR-REQ-18.13)', () => {
       })
     })
     const row = await screen.findByRole('button', { name: new RegExp(INVITATION) })
+    // The sheet restores focus only to a visible opener. jsdom supplies no layout.
+    vi.spyOn(screen.getByRole('main'), 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 61, 375, 458))
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(16, 118, 343, 90))
     await userEvent.click(row)
     const accept = await screen.findByTestId('accept-offer')
     // The issuer withdraws it after the phone read its list. The phone was shown it, so the
@@ -275,6 +278,9 @@ describe('an invitation at the head of the inbox (KR-REQ-18.13)', () => {
       expect(screen.queryByTestId('sheet')).toBeNull()
     })
     expect(screen.getByRole('button', { name: new RegExp(INVITATION) })).toBeInTheDocument()
+    await waitFor(() => expect(row).toHaveFocus())
+    // The acceptance takes the invitation's place in the visible list.
+    vi.spyOn(attempt, 'getBoundingClientRect').mockReturnValue(new DOMRect(16, 118, 343, 148))
     release()
     // The list that says the invitation is gone arrives: the row goes, and focus is on the row for
     // the acceptance, which is what the person is dealing with.

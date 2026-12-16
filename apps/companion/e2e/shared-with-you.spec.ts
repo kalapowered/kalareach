@@ -1422,4 +1422,30 @@ test.describe('Focus after a viewer invitation', () => {
       await expect(count === 1 ? main : rows.first()).toBeFocused()
     })
   }
+
+  for (const openCard of [true, false]) {
+    const context = openCard ? 'the open invitation' : 'a different focused row'
+    test('keeps the inbox in place when the host removes ' + context, async ({ page }) => {
+      const { rows, original, main, close, before } = await viewInvitation(page, 12)
+      expect(before).toBeGreaterThan(100)
+      let removed = original
+      if (!openCard) {
+        await close.tap()
+        await cardGone(page)
+        const next = rows.nth(7)
+        await next.focus()
+        await expect(next).toBeFocused()
+        removed = (await next.getAttribute('data-offer'))!
+        expect(removed).not.toBe(original)
+      }
+      await page.evaluate(id => window.krTestHost!.sharing.withdrawOffer(id), removed)
+      await readAgain(page)
+      await expect(rows).toHaveCount(11)
+      await cardGone(page)
+      await expect(main).toBeFocused()
+      await expect(rows.first()).not.toBeInViewport()
+      await expect(rows.nth(5)).toBeInViewport({ ratio: 1 })
+      expect(await main.evaluate(n => n.scrollTop)).toBe(before)
+    })
+  }
 })
