@@ -1333,3 +1333,93 @@ test.describe('a share that arrives while the sessions are scrolled', () => {
     ).toBeLessThanOrEqual(1)
   })
 })
+
+test.describe('Focus after a viewer invitation', () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 568 }, serviceWorkers: 'block' })
+
+  async function viewInvitation(page: Page, count: number) {
+    await open(page, 'ios', 'attention', async (loaded) => {
+      await loaded.evaluate((total) => {
+        const host = window.krTestHost
+        if (!host || '__TAURI_INTERNALS__' in window) throw new Error('Expected the scripted host')
+        for (let i = 0; i < total; i++) host.sharing.offer({ session: String(i + 3) })
+        host.reachAsPhone({ host: 'Studio', rights: ['session.view'] })
+      }, count)
+    })
+    const main = page.locator('.m-main')
+    const rows = page.getByTestId('offers').locator('button[data-offer]')
+    await expect(rows).toHaveCount(count)
+    const opener = rows.nth(Math.floor(count / 2))
+    await opener.evaluate(async (row) => {
+      await document.fonts.ready
+      row.scrollIntoView({ block: 'center', behavior: 'instant' })
+    })
+    await opener.focus()
+    const before = await main.evaluate(n => n.scrollTop)
+    const original = await opener.getAttribute('data-offer')
+    if (!original) throw new Error('Missing invitation')
+    // On iOS the tap can focus main before the row receives its click.
+    await opener.evaluate(row => {
+      row.addEventListener('click', () => row.closest('main')?.focus({ preventScroll: true }), { once: true })
+    })
+    await opener.tap()
+    await cardAtRest(page)
+    const close = page.getByRole('button', { name: 'Close invitation', exact: true })
+    await expect(close).toBeFocused()
+    return { main, rows, close, original, before }
+  }
+
+  test.afterEach(async ({ page }) => {
+    expect(await page.evaluate(() => window.krTestHost!.sharing.sent())).toEqual({
+      invite: 0, redeem: 0, revoke: 0, transfer: 0
+    })
+  })
+
+  test('returns to the tapped invitation without moving the list', async ({ page }) => {
+    const { main, close, original, before } = await viewInvitation(page, 12)
+    expect(before).toBeGreaterThan(100)
+    await close.tap()
+    await cardGone(page)
+    const same = page.locator('[data-offer="' + original + '"]')
+    await expect(same).toBeFocused()
+    await expect(same).toBeInViewport({ ratio: 1 })
+    expect(await main.evaluate(n => n.scrollTop)).toBe(before)
+  })
+
+  test('keeps focus in the inbox when the opener has scrolled out of view', async ({ page }) => {
+    const { main, close, before } = await viewInvitation(page, 12)
+    expect(before).toBeGreaterThan(100)
+    await main.evaluate(n => { n.scrollTop = 0 })
+    await close.tap()
+    await cardGone(page)
+    await expect(main).toBeFocused()
+    expect(await main.evaluate(n => n.scrollTop)).toBe(0)
+  })
+
+  test('preserves a deliberate focus move while the card leaves', async ({ page }) => {
+    const { close, rows } = await viewInvitation(page, 3)
+    const chosen = rows.first()
+    await chosen.evaluate(row => {
+      const watcher = new MutationObserver(() => {
+        if (row.closest('[inert]') || !document.querySelector('.sheet[data-presentation="leaving"]')) return
+        watcher.disconnect()
+        row.focus({ preventScroll: true })
+      })
+      watcher.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['inert', 'data-presentation'] })
+    })
+    await close.tap()
+    await cardGone(page)
+    await expect(chosen).toBeFocused()
+  })
+
+  for (const count of [1, 3]) {
+    test('uses the remaining focus target when the host removes one of ' + String(count), async ({ page }) => {
+      const { rows, original, main } = await viewInvitation(page, count)
+      await page.evaluate(id => window.krTestHost!.sharing.withdrawOffer(id), original)
+      await readAgain(page)
+      await expect(rows).toHaveCount(count - 1)
+      await cardGone(page)
+      await expect(count === 1 ? main : rows.first()).toBeFocused()
+    })
+  }
+})

@@ -157,6 +157,8 @@ export function Offers({ surface }: { readonly surface: Surface }): ReactNode {
   const target = minimumTarget(surface)
   const head = useRef<HTMLDivElement | null>(null)
   const pill = useRef<HTMLButtonElement | null>(null)
+  const opener = useRef<HTMLButtonElement | null>(null)
+  const inbox = useRef<HTMLElement | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [accepting, setAccepting] = useState<string | null>(null)
   const [unseen, setUnseen] = useState(0)
@@ -229,13 +231,11 @@ export function Offers({ surface }: { readonly surface: Surface }): ReactNode {
     }
   }, [view, desk, port, book, say])
 
-  useKeepFocus(
-    head,
-    () =>
-      head.current?.querySelector<HTMLElement>('[data-offer]') ??
-      head.current?.querySelector<HTMLElement>('[data-attempt]') ??
-      document.getElementById('main')
-  )
+  const fallback = () =>
+    head.current?.querySelector<HTMLElement>('[data-offer]') ??
+    head.current?.querySelector<HTMLElement>('[data-attempt]') ??
+    document.getElementById('main')
+  useKeepFocus(head, fallback)
 
   /** Closes the card of `offer` and no other: another may have been opened while this was sent. */
   const closeCardOf = (offer: ShareOffer) => {
@@ -372,7 +372,10 @@ export function Offers({ surface }: { readonly surface: Surface }): ReactNode {
                       data-tone="warning"
                       data-offer={offer.invitation_id}
                       style={{ minBlockSize: target }}
-                      onClick={() => {
+                      onClick={(event) => {
+                        // A tap in WKWebView can move focus to the inbox before the click.
+                        opener.current = event.currentTarget
+                        inbox.current = event.currentTarget.closest<HTMLElement>('.m-main')
                         setOpen(offer.invitation_id)
                       }}
                     >
@@ -485,6 +488,9 @@ export function Offers({ surface }: { readonly surface: Surface }): ReactNode {
         open={opened !== null}
         title={opened === null ? '' : offerTitle(host, opened)}
         closeLabel="Close invitation"
+        returnTo={opener}
+        returnWithin={inbox}
+        focusWhenGone={() => opener.current?.isConnected ? inbox.current : fallback()}
         onClose={() => {
           setOpen(null)
         }}
