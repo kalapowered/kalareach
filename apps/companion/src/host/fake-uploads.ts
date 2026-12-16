@@ -364,6 +364,7 @@ export class FakeUploads {
     this.#submitted.set(draft, saved)
     return (applied) => {
       if (drafts.get(sessionId) !== draft || this.#matching(draft) !== saved) return
+      if (drafts === this.#drafts && this.kept(sessionId).discardPending) return
       if (applied) drafts.delete(sessionId)
       else this.#submitted.delete(draft)
     }
@@ -372,6 +373,7 @@ export class FakeUploads {
   settlePrompt(sessionId: string, actionId: string, applied: boolean): void {
     const draft = this.#drafts.get(sessionId)
     if (!draft || this.#matching(draft)?.actionId !== actionId) return
+    if (this.kept(sessionId).discardPending) return
     if (applied) this.#drafts.delete(sessionId)
     else this.#submitted.delete(draft)
   }

@@ -86,7 +86,7 @@ export interface Submission {
   readonly holdId?: string
   /**
    * What a conversation draws of this send, for the phone's stream: identifiers and flags, never words.
-   * Written once where the row is made and never changed after. No decision about the send reads it.
+   * The files flag also identifies a paired send before a restart restores any upload rows.
    */
   readonly shown?: {
     /** The last row of the host's log when the person pressed Send, or null where it held none. */
@@ -286,6 +286,7 @@ function isOlder(revision: string | undefined, held: string | undefined): boolea
  * `accepted` does not lift the hold on sending it again.
  */
 export function applyReceipt(submission: Submission, receipt: Receipt): Submission {
+  if (submission.actionId !== null && submission.actionId !== receipt.action_id) return submission
   if (isFinal(submission.state)) return submission
   if (isOlder(receipt.revision, submission.revision)) return submission
   const next = settled(submission, receipt)

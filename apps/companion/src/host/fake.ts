@@ -2325,12 +2325,12 @@ export function fakeHost(
     }
     if (lost && draftId === null) return answeredWhenReleased({ ...answer, value: null, receipt: null })
     const method = queued ? 'agent.prompt.queue' : 'agent.prompt.submit'
-    if (pending && action !== null) {
-      receivedActions.set(action, { session, method, state: lost ? 'unknown' : 'received' })
+    if (action !== null) {
+      receivedActions.set(action, { session, method, state: lost ? 'unknown' : pending ? 'received' : 'applied' })
     }
-    const reply = !pending ? answer : {
-      ...answer, receipt: lost || action === null ? null : receipt(action, 'received', method), action_id: action, value: null
-    }
+    const reply = action === null ? answer : pending
+      ? { ...answer, receipt: lost ? null : receipt(action, 'received', method), action_id: action, value: null }
+      : { ...answer, receipt: receipt(action, 'applied', method), action_id: action }
     return answeredWhenReleased(reply).then((result) => {
       const state = answeredState(result)
       if (!result.answer_lost && state === 'applied') finish?.(true)

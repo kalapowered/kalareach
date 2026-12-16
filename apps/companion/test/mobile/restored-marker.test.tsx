@@ -1,0 +1,112 @@
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, it, vi } from 'vitest'
+import { AppProvider } from '../../src/app/state'
+import { fakeHost } from '../../src/host/fake'
+import { MobileApp } from '../../src/mobile/MobileApp'
+import { openRow } from './open-row'
+
+const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+const NOTE = 'Check this report.'
+const UNCONFIRMED = 'The earlier prompt is unconfirmed. Sending again could run it twice.'
+const PENDING = 'The host is still processing the earlier prompt.'
+
+afterEach(cleanup)
+
+const field = () => screen.getByRole('textbox', { name: 'Message this session' })
+const send = () => screen.getByRole('button', { name: 'Send' })
+const retry = () => screen.queryByTestId('composer-send-anyway')
+const again = () => screen.getByRole('button', { name: 'Check again' })
+
+async function restart() {
+  const { controls, port } = fakeHost()
+  controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
+  const person = userEvent.setup()
+  const mount = async () => {
+    render(<AppProvider port={port} uploadPollMs={10}><MobileApp surface="ios" storage={null} /></AppProvider>)
+    await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
+    await openRow(person)
+  }
+  controls.pairedUploads.keep(SESSION, {
+    transfer_id: '8a7b6c50-22bb-4c3d-8e4f-000000000801', environment_id: '3f1a2c40-11aa-4b2c-9d3e-000000000001',
+    original_file_name: 'report.pdf', byte_len: '1024', content_digest: 'a'.repeat(43), session_id: SESSION,
+    declared_media_type: 'application/pdf', presented_as_image: false, preview: null,
+    published_at_ms: '1', expires_at_ms: '4102444800000', submitted: false
+  })
+  controls.leaveNextSendUnconfirmed()
+  const submit = vi.spyOn(port, 'composerSubmit')
+  const original = port.actionRead.bind(port)
+  const read = vi.spyOn(port, 'actionRead')
+  await mount()
+  await waitFor(() => expect(screen.queryByTestId('upload-line')?.textContent).toBe('Added to this draft'), { timeout: 1800 })
+  await person.type(field(), NOTE)
+  await person.click(send())
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+  const id = controls.pairedUploads.kept(SESSION).submittedActionId
+  if (!id) throw new Error('Expected an action ID')
+  await waitFor(() => expect(controls.drafts.all().map(d => d.text)).toContain(NOTE), { timeout: 1800 })
+  cleanup()
+  return { controls, original, person, mount, id, read, submit }
+}
+
+for (const state of ['failed', 'received', 'accepted', 'dispatching', 'unknown'] as const) {
+  it(`keeps a restored prompt visible after a read returns ${state} until a later check`, async () => {
+    const { controls, person, mount, read, id } = await restart()
+    if (state === 'failed') read.mockRejectedValueOnce(new Error('Unavailable'))
+    else controls.readReceiptsAs(state)
+    await mount()
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+    expect(read.mock.calls.at(-1)?.[0]).toEqual({ session_id: SESSION, action_id: id })
+    const alert = screen.queryByText(state === 'unknown' || state === 'failed' ? UNCONFIRMED : PENDING)
+    expect({ visible: !!alert, disabled: send().hasAttribute('disabled') }).toEqual({ visible: true, disabled: true })
+    expect(alert).toHaveAttribute('role', 'status')
+    expect(send()).toBeDisabled()
+    expect(Boolean(retry())).toBe(state === 'unknown')
+    await person.type(field(), ' More')
+    expect(field()).toHaveValue(NOTE + ' More')
+    controls.readReceiptsAs('applied')
+    await person.click(again())
+    await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull())
+    expect(alert).not.toBeInTheDocument()
+    expect(field()).toHaveValue(NOTE + ' More')
+    expect(controls.submissions).toBe(1)
+    expect(controls.pairedUploads.ended).toEqual([])
+  }, 20000)
+}
+
+it('quotes the recovered unknown prompt only after an explicit later press', async () => {
+  const { controls, person, mount, submit, read, id } = await restart()
+  await mount()
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 1800 })
+  expect(Boolean(screen.queryByText(UNCONFIRMED))).toBe(true)
+  expect(send()).toBeDisabled()
+  controls.leaveNextSendUnconfirmed()
+  await person.click(await screen.findByTestId('composer-send-anyway'))
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(2))
+  expect(submit.mock.calls[1]?.[2]).toEqual({ action_id: id, revision: '1' })
+  const newer = controls.pairedUploads.kept(SESSION).submittedActionId
+  expect(newer).toBeTruthy()
+  expect(newer).not.toBe(id)
+  expect(controls.submissions).toBe(2)
+}, 20000)
+
+it('does not send a restored prompt after a read returns another action', async () => {
+  const { controls, person, mount, read, original, id } = await restart()
+  await mount()
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 1800 })
+  expect(Boolean(screen.queryByText(UNCONFIRMED))).toBe(true)
+  read.mockImplementationOnce(async (...args) => {
+    const reply = await original(...args)
+    return { ...reply, receipt: { ...reply.receipt, action_id: '8a7b6c50-22bb-4c3d-8e4f-000000000999' } }
+  })
+  await person.click(await screen.findByTestId('composer-send-anyway'))
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(3), { timeout: 1800 })
+  expect(controls.submissions).toBe(1)
+  expect(controls.pairedUploads.kept(SESSION).submittedActionId).toBe(id)
+  expect(send()).toBeDisabled()
+  expect(field()).toHaveValue(NOTE)
+  controls.readReceiptsAs('applied')
+  act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull())
+  expect(controls.submissions).toBe(1)
+}, 20000)

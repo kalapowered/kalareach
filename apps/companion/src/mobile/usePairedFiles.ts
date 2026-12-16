@@ -104,6 +104,7 @@ interface Saved {
   readonly discardUnknown: boolean
   readonly submittedActionId: string | null
   readonly heldAfterDelivery: boolean
+  readonly newerReview: boolean
 }
 
 function needsClearCheck(saved: Saved) {
@@ -111,7 +112,7 @@ function needsClearCheck(saved: Saved) {
 }
 
 function needsCheck(saved: Saved) {
-  return saved.heldAfterDelivery || needsClearCheck(saved)
+  return saved.heldAfterDelivery || saved.newerReview || needsClearCheck(saved)
 }
 
 interface Decision extends ClearReview {
@@ -194,7 +195,7 @@ export function usePairedFiles({
         return needsCheck(prior) ? prior : { ...prior, revision, submittedActionId: null }
       }
       return { sessionId, cycle, draftId, revision, discardPending: false, discardUnknown: false,
-        submittedActionId: null, heldAfterDelivery: false }
+        submittedActionId: null, heldAfterDelivery: false, newerReview: false }
     })
   }, [sessionId, cycle])
 
@@ -234,6 +235,8 @@ export function usePairedFiles({
         const applied = submittedActionId !== null && latest.current.alreadyApplied(submittedActionId)
         setShown((prior) => draftId === null ? null : {
           sessionId, cycle, draftId, revision, discardPending, discardUnknown, submittedActionId,
+          newerReview: prior?.newerReview === true && prior.sessionId === sessionId &&
+            prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision,
           heldAfterDelivery: applied || (prior?.heldAfterDelivery === true && prior.sessionId === sessionId &&
             prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision &&
             prior.submittedActionId === submittedActionId)
@@ -658,17 +661,23 @@ export function usePairedFiles({
       if (!current()) throw new ResetError()
       if (result === null) return true
       const list = checkedReview(result, shown.draftId)
-      const local = recovery ? await refresh() : shown
+      let local = recovery ? await refresh() : shown
       if (recovery && local.discardPending) throw new Error(CHANGED_BEFORE_REMOVE)
       if (recovery && !local.heldAfterDelivery) {
         const sameFiles = list.files.length === transferIds.length && list.files.every((file, i) => file.key === transferIds[i])
         if (!sameFiles && shown.revision === list.expected.revision) throw new Error(CHANGED_BEFORE_REMOVE)
         if (local.revision !== null && local.revision === list.expected.revision && sameFiles) {
-          setShown(local)
+          setShown({ ...local, newerReview: false })
           setDecision(null)
           return false
         }
-        if (local.revision !== null) throw new Error(CHANGED_BEFORE_REMOVE)
+        if (local.revision !== null) {
+          // A definite refusal can leave the phone's older revision untouched.
+          if (local.discardUnknown || BigInt(list.expected.revision) <= BigInt(local.revision)) {
+            throw new Error(CHANGED_BEFORE_REMOVE)
+          }
+          local = { ...local, newerReview: true }
+        }
       }
       if (recovery) setShown(local)
       // A refused Clear can return exactly the list the person just reviewed.

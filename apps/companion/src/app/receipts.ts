@@ -95,6 +95,7 @@ export function useReceiptReads({
             )
             // What the host said is kept as it was read, whatever the submission makes of it: a later
             // prompt quotes the revision the person was shown, and that is the newest one read.
+            if (record.receipt.action_id !== each.actionId) continue
             receiptReads.note(record.receipt)
             // Only a record that says more than the submission does is taken, so that a read of the
             // same answer again changes nothing.
