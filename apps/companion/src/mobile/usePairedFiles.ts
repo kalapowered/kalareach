@@ -588,12 +588,40 @@ export function usePairedFiles({
   const [checking, setChecking] = useState(false)
   const pending = useRef(false)
   const serial = useRef(0)
-  const live = (choice: Decision) => active && choice.current() && uploads.ready(sessionId)
-  // Keep the sheet over the field until the tap that cleared the draft has finished.
-  // An account change or a replaced opening still withdraws the list immediately.
-  const finishing = offered === null && shown === null
+  // Personal hosts keep their uploads across account changes, so a change
+  // of account need not cause a render. Withdraw the old decision on that event.
+  const [withdrawn, withdraw] = useState(0)
+  useEffect(() => {
+    if (!decision) return
+    const changes = account.changes
+    let watching = true
+    const stop = port.onAccount(() => {
+      if (watching && account.changes !== changes) withdraw(decision.serial)
+    }).catch(() => undefined)
+    return () => {
+      watching = false
+      void stop.then((off) => off?.())
+    }
+  }, [account, decision, port])
+  const live = (choice: Decision) =>
+    choice.serial !== withdrawn && active && choice.current() && uploads.ready(sessionId)
+  // The same tap can return a refusal before its click. Keep only that review
+  // over the field, and only while its refreshed record is still current.
+  const [refused, setRefused] = useState<{ choice: Decision; local: Saved } | null>(null)
+  const finishing = offered === null && (shown === null ||
+    (refused !== null && refused.choice === decision && refused.local === shown))
   const review = decision && live(decision) && (finishing || (offered && decision.local === shown)) ? decision : null
   if (offered && (!live(offered) || offered.local !== shown)) setDecision(null)
+
+  // Drop the review as it leaves. Only its serial reaches the page announcer.
+  const [notice, setNotice] = useState(0)
+  if (refused && !review) {
+    setRefused(null)
+    if (!offered && shown === refused.local && live(refused.choice)) setNotice(refused.choice.serial)
+  }
+  useEffect(() => {
+    if (notice !== 0) say('Clear failed. The files are still on this draft.', 'danger')
+  }, [notice, say])
 
   const actOnDraft = useCallback((key: string | null, action: 'read' | 'remove' | Decision) => {
     const opening = openings.tokenOf(sessionId)
@@ -698,11 +726,11 @@ export function usePairedFiles({
       }
       if (recovery) setShown(local)
       // A refused Clear can return exactly the list the person just reviewed.
-      if (typeof action === 'object' && local.heldAfterDelivery && expected.revision === list.expected.revision &&
+      if (typeof action === 'object' && expected.revision === list.expected.revision &&
         expected.transferIds.length === list.files.length &&
         list.files.every((file, index) => file.key === expected.transferIds[index])) {
         setDecision(null)
-        say('Clear failed. The files are still on this draft.', 'danger')
+        setRefused({ choice: action, local })
         return false
       }
       next = { ...list, current, local, key, serial: ++serial.current }
