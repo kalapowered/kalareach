@@ -844,9 +844,10 @@ export interface FakeHostControls {
    * Changes what the host answers to a session creation: `applied` makes the session; `refused` is a
    * receipt that refuses and says why; `unknown` is an answer that settles nothing; `window_failed`
    * makes the session and says that its terminal window did not open; `held` makes it only when
-   * `answerHeldCreates` is called. Every creation is recorded, whatever the answer.
+   * `answerHeldCreates` is called. `different_folder` reports a different start path. Every
+   * creation records the original request.
    */
-  withCreateAnswer(answer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held'): void
+  withCreateAnswer(answer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held' | 'different_folder'): void
   /** Makes the sessions of the held creations and answers them, as a host that was slow would. */
   answerHeldCreates(): void
   /** A held request returns a final result when released. */
@@ -1647,7 +1648,7 @@ export function fakeHost(
   // The sessions created here, after the ones the host starts with, and what each creation asked.
   const created: SessionSummaryOf[] = []
   const sessionCreates: SessionCreateParams[] = []
-  let createAnswer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held' = 'applied'
+  let createAnswer: 'applied' | 'refused' | 'unknown' | 'window_failed' | 'held' | 'different_folder' = 'applied'
   const heldCreates: (() => void)[] = []
   let closeAnswer: 'closing' | 'closed' | 'held' = 'closed'
   const heldCloses: (() => void)[] = []
@@ -2756,7 +2757,8 @@ export function fakeHost(
         return Promise.resolve({ receipt: null, action_id: nextActionId(), value: null })
       }
       const make = (): Settled<SessionCreateResult> => {
-        const summary = createdSession(params, created.length, stockShell)
+        const start = createAnswer === 'different_folder' ? { ...params, cwd: '/home/Studio member' } : params
+        const summary = createdSession(start, created.length, stockShell)
         created.push(summary)
         records.startShell(summary.session_id)
         const result: SessionCreateResult = {

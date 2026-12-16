@@ -213,6 +213,28 @@
   white-space: nowrap;
 }
 
+/* When the start path differs, keep the warning whole. The control can move below it. */
+.ms-banners:not([data-open]) .ms-banners-notices:has(.ms-start-folder:not([data-rest])) {
+  flex-wrap: wrap;
+}
+
+.ms-banners:not([data-open]) .ms-banners-list:has(> .ms-start-folder:not([data-rest])) {
+  flex-basis: max-content;
+}
+
+.ms-banners:not([data-open]) .ms-start-folder > .spacer {
+  max-block-size: none;
+  line-height: 1.25;
+}
+
+.ms-banners:not([data-open]) .ms-start-folder > .spacer > strong {
+  white-space: normal;
+}
+
+.ms-banners:not([data-open]) .ms-start-folder > .spacer > span {
+  display: none;
+}
+
 .ms-banners-toggle {
   flex: 0 0 auto;
   margin-inline-start: auto;

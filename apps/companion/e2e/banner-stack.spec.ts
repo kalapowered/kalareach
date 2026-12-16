@@ -1395,3 +1395,74 @@ test('the session notice leaves the banner controls clear when the stack opens',
   await expect(toast).toHaveCount(0)
   await expect(dismiss).toBeVisible()
 })
+
+test.describe('a different start folder with an earlier notice', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce', viewport: { width: 320, height: 480 } })
+
+  for (const surface of ['ios', 'android'] as const) {
+    test(`shows the full start folder warning and its disclosure at maximum text on ${surface}`, async ({ page }) => {
+      await seedNotices(page, LARGEST)
+      await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+      await page.waitForSelector('.m-shell')
+      await page.evaluate(() => {
+        const host = window.krTestHost
+        if (!host) throw new Error('Missing scripted host')
+        host.reachAsPhone({ host: 'Studio', rights: ['session.view', 'session.create'] })
+        host.withDefaultShell('managed', 'default')
+        host.withCreateAnswer('different_folder')
+      })
+      await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Sessions' }).tap()
+      await expect(page.getByTestId('session-number')).toHaveCount(3)
+      await page.getByTestId('new-session-control').tap()
+      const sheet = page.getByRole('dialog', { name: 'New session' })
+      await expect(sheet).toHaveAttribute('data-presentation', 'here')
+      await expect(sheet.getByRole('radio', { name: 'notes' })).toBeChecked()
+      await sheet.getByRole('button', { name: 'Start', exact: true }).tap()
+
+      const notice = page.getByTestId('start-folder-notice')
+      const title = notice.locator('strong')
+      await expect(page.getByRole('tab', { name: 'Chat', selected: true })).toBeInViewport()
+      await expect(page.locator('.ms-banners-toggle')).toHaveText('1 more')
+      await expect(title).toHaveText('Different start folder')
+      await page.evaluate(async () => { await document.fonts.ready })
+      await expect(title).toBeVisible()
+      const fit = await title.evaluate((node) => {
+        const stack = node.closest('.ms-banners')?.getBoundingClientRect()
+        const text = node.firstChild
+        if (!stack || !(text instanceof Text)) throw new Error('Missing notice title')
+        const box = node.getBoundingClientRect()
+        const range = document.createRange()
+        let outside = node.scrollWidth - node.clientWidth
+        let covered = 0
+        for (let index = 0; index < text.length; index += 1) {
+          if (text.data[index] === ' ') continue
+          range.setStart(text, index)
+          range.setEnd(text, index + 1)
+          const letter = range.getBoundingClientRect()
+          outside = Math.max(outside, box.left - letter.left, letter.right - box.right,
+            stack.top - letter.top, letter.bottom - stack.bottom)
+          const hit = document.elementFromPoint(letter.left + letter.width / 2, letter.top + letter.height / 2)
+          if (!node.contains(hit)) covered += 1
+        }
+        return { outside, covered }
+      })
+      expect(fit.outside).toBeLessThanOrEqual(1)
+      expect(fit.covered).toBe(0)
+      const toggle = await toggleOf(page)
+      expect(toggle.outside).toBeLessThanOrEqual(1)
+      expect(toggle.hit).toBe(true)
+      expect(toggle.height).toBeGreaterThanOrEqual(toggle.target)
+
+      await openStack(page)
+      await expect(notice.locator('bdi')).toHaveText('/home/Studio member')
+      await expect(restartNotice(page)).toBeVisible()
+      const dismiss = notice.getByRole('button', { name: 'Dismiss' })
+      await dismiss.focus()
+      await page.keyboard.press('Enter')
+      await expect(notice).toHaveCount(0)
+      await expect(restartNotice(page)).toBeVisible()
+      await expect(page.locator('.m-pane')).toBeFocused()
+      expect(await page.evaluate(() => window.krTestHost?.sessionCreates.map((m) => m.cwd))).toEqual(['/Users/rs/work/notes'])
+    })
+  }
+})

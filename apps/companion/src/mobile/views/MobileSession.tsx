@@ -239,10 +239,13 @@ function StartFolderNotice({ path, onDismiss }: { readonly path: string; readonl
   const detail = 'The computer reported this path.'
   useAnnounced(`${title}. ${detail} ${path}`)
   return (
-    <div className="banner warning" data-testid="start-folder-notice">
+    <div className="banner warning ms-start-folder" data-testid="start-folder-notice">
       <div className="spacer">
-        <strong>{title}</strong> {detail}{' '}
-        <bdi dir="ltr" style={{ whiteSpace: 'pre-wrap' }}><TechnicalWord text={path} /></bdi>
+        <strong>{title}</strong>
+        <span>
+          {' '}{detail}{' '}
+          <bdi dir="ltr" style={{ whiteSpace: 'pre-wrap' }}><TechnicalWord text={path} /></bdi>
+        </span>
       </div>
       <Button onClick={onDismiss}>Dismiss</Button>
     </div>
