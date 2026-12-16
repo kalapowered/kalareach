@@ -402,39 +402,39 @@ async fn another_process_observes_the_lock_only_at_publication() {
             Err(error) => panic!("{error:?}"),
         };
         println!("\npeer {} {} {busy}", lock.dev(), lock.ino());
-        return;
+    } else {
+        let (root, state, _host, file) = setup();
+        let store = state.paired_drafts();
+        let paired = state.paired().await.unwrap();
+        store.write_main(&paired, None, &file).unwrap();
+        let path = store.path(key_of_file(&file)).unwrap();
+        let lock_path = root.path().join("paired-drafts.lock");
+        let lock = fs::File::open(&lock_path).unwrap();
+        let initial = lock.metadata().unwrap().ino();
+        let before = fs::read(&path).unwrap();
+        let after = same_view(&file);
+        let staged = Release(store.staged.get_or_init(Default::default));
+        let allowed = Release(store.permitted.get_or_init(Default::default));
+        let worker = std::thread::spawn({
+            let drafts = Arc::clone(&store);
+            let next = after.clone();
+            move || drafts.replace_exact(&file, &next, || true)
+        });
+        staged.0.until_passed(1).await;
+        probe(root.path(), false);
+        drop(staged);
+        allowed.0.until_passed(1).await;
+        assert_eq!(fs::read(&path).unwrap(), before);
+        probe(root.path(), true);
+        drop(allowed);
+        worker.join().unwrap().unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            serde_json::to_vec(&after).unwrap()
+        );
+        assert_eq!(fs::metadata(&lock_path).unwrap().ino(), initial);
+        probe(root.path(), false);
     }
-    let (root, state, _host, file) = setup();
-    let store = state.paired_drafts();
-    let paired = state.paired().await.unwrap();
-    store.write_main(&paired, None, &file).unwrap();
-    let path = store.path(key_of_file(&file)).unwrap();
-    let lock_path = root.path().join("paired-drafts.lock");
-    let lock = fs::File::open(&lock_path).unwrap();
-    let initial = lock.metadata().unwrap().ino();
-    let before = fs::read(&path).unwrap();
-    let after = same_view(&file);
-    let staged = Release(store.staged.get_or_init(Default::default));
-    let allowed = Release(store.permitted.get_or_init(Default::default));
-    let worker = std::thread::spawn({
-        let drafts = Arc::clone(&store);
-        let next = after.clone();
-        move || drafts.replace_exact(&file, &next, || true)
-    });
-    staged.0.until_passed(1).await;
-    probe(root.path(), false);
-    drop(staged);
-    allowed.0.until_passed(1).await;
-    assert_eq!(fs::read(&path).unwrap(), before);
-    probe(root.path(), true);
-    drop(allowed);
-    worker.join().unwrap().unwrap();
-    assert_eq!(
-        fs::read(&path).unwrap(),
-        serde_json::to_vec(&after).unwrap()
-    );
-    assert_eq!(fs::metadata(&lock_path).unwrap().ino(), initial);
-    probe(root.path(), false);
 }
 
 mod same_revision;
