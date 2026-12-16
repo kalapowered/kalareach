@@ -16,9 +16,9 @@ pub const NARROWER: &[Narrower] = &[
         root: "the envelope a worker checks",
         recorded: "670be1d3a4a028b44f5f5fbc5c7cb20eeed1398c6fef1ef521d2fffa69934143",
         digest: "5056aa8b73bcc549a5ee33af494310015c60b1acdc75cafbf2ca9de811358e0d",
-        refuses: "An envelope that names no application instance for agent.prompt.submit, agent.prompt.queue, agent.turn.steer, agent.turn.cancel, agent.approval.respond or plugin.action.invoke; an envelope that names another binding revision than the parameters name; and an envelope that names the instance and no binding revision, which is the retained release's own refusal by the target's own check (`ActionTarget::validate`), repeated by the comparison the entry's root makes and reached by no envelope that passes that check.",
+        refuses: "An envelope that names no application instance for agent.prompt.submit, agent.prompt.queue, agent.turn.steer, agent.turn.cancel, agent.approval.respond or plugin.action.invoke; an envelope that names another binding revision than the parameters name; and an envelope that names the instance and no binding revision, which is the retained release's own refusal by the target's own check (`ActionTarget::validate`), repeated by the comparison the entry's root makes and reached by no envelope that passes that check. Outside this root, `WorkerService::check_draft_route` requires a controller request with an unexpired deadline and `expected.draft_revision` for a fresh Submit or Queue that names a draft. No other mutation may include an `expected.draft_revision`. `DraftRevision` is the type of the counter in `MutationPreconditions::parse`. `Broker::admit_prompt` requires both a draft ID and a draft revision or neither. An authorized retry can recover a prior receipt that predates the key.",
         rest: "The root differs from the retained release's `WorkerService::check_envelope` by the refusal of an envelope with no instance and by the comparison of the envelope's binding revision with the parameters' (which, for an envelope that names the instance and no revision, repeats the refusal that the retained release's `ActionTarget::validate` already makes), the binding and the comment that go with them, and its call of `params_application_target`, which replaces `params_application_instance`; nothing else. Run `git log -p -L '/    fn check_envelope(/,/^    }$/:crates/kr-worker/src/service.rs' packages/v0.78.0+e03f8dd17f5c..HEAD` to see the function's diff against the retained release.",
-        registry: "The six methods' rows in `crates/kr-protocol/src/method.rs` decide `selects_an_instance` through `ResourceSelectorKind::ApplicationInstance`; no digest holds them. When the six rows lose it, a bare envelope takes `None => {}` and is admitted, and an envelope that names an instance reaches the branch that serves the session itself, so every case of `crates/kr-worker/tests/agent_service.rs` that sends one of the six fails (74 of the program's 77 at this checkout), among them the two that assert the refusals, `kr_req_23_30_an_envelope_that_names_no_instance_or_another_revision_is_refused_before_admission` and `kr_req_23_30_a_retry_of_an_uncertain_action_cannot_leave_its_subject_by_its_envelope`. The case of the third refusal, `kr_req_23_30_an_envelope_that_names_the_instance_and_no_revision_is_refused_before_admission`, stays green, because the target's own check refuses that envelope first.",
+        registry: "The six methods' rows in `crates/kr-protocol/src/method.rs` decide `selects_an_instance` through `ResourceSelectorKind::ApplicationInstance`; no digest holds them. When the six rows lose it, a bare envelope takes `None => {}` and is admitted, and an envelope that names an instance reaches the branch that serves the session itself, so every case of `crates/kr-worker/tests/agent_service.rs` that sends one of the six fails (the original entry at 0bb628172c61 reports 74 of 77), among them the two that assert the refusals, `kr_req_23_30_an_envelope_that_names_no_instance_or_another_revision_is_refused_before_admission` and `kr_req_23_30_a_retry_of_an_uncertain_action_cannot_leave_its_subject_by_its_envelope`. The case of the third refusal, `kr_req_23_30_an_envelope_that_names_the_instance_and_no_revision_is_refused_before_admission`, stays green, because the target's own check refuses that envelope first.",
         unreached: "Clients outside this repository; phone builds of releases that the history of tags does not hold; a later daemon that retains this level and sends what a later release builds; and the receiver crates `kr_protocol` and `kr_worker`, which decode and check what they are sent and send none of the six. The compiler's reading reports the client crates only: it does not read `kr_controller`, so no check finds a new sender of the six in the daemon, and only the digests of the daemon items the rows list hold it.",
         searched: &[
             "git grep -n -w -E 'Method::(AgentPromptSubmit|AgentPromptQueue|AgentTurnSteer|AgentTurnCancel|AgentApprovalRespond|PluginActionInvoke)' -- crates apps ':!crates/kr-protocol/retained' ':!*/tests/*'",
@@ -48,7 +48,7 @@ pub const NARROWER: &[Narrower] = &[
         senders: &[
             Sender {
                 class: "the companion",
-                sends: "Each of the six commands of the companion's host builds the envelope's target from the application instance and the binding revision its parameters carry (`WorkerLinks::mutate` calls `link.target(Some(instance), Some(binding))`; the releases 0.49.0 to 0.71.0 build the target there with `Nullable::some` of both instead), so the envelope names both as the parameters do; a prompt that names a draft builds its target the same way (`send_draft_prompt`); the items between a command and `WorkerLinks::mutate` that choose the target passed with the parameters are listed too (`macro:agent_mutate_command`, `macro:agent_prompt_command`, `send_prompt`, `WorkerLinks::submit`), and the carriers of `kr_client` pass the target on as given. The page sets `resource_id` of the plugin action in `model/agent.ts`, audited apart.",
+                sends: "All six commands take the application instance and the revision of the binding from their parameters. `WorkerLinks::mutate` passes both to `Link::target`. Between versions 0.49.0 and 0.71.0, both were `Nullable::some`. `Link::target` is called directly in `send_prompt` before `WorkerLinks::submit` for a paired draft. `send_draft_prompt` builds the same fields on the checked controller connection for a local draft. The companion checks `draft.revision` on the link it uses for a named draft. The confirmed revision of the content is sent. No draft revision is provided for inline prompts. The target is preserved by the client library. The page sets `resource_id` in `model/agent.ts`, which is audited separately.",
                 evidence: Evidence::Builds {
                     items: &[
                         Item {
@@ -111,7 +111,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "send_prompt",
-                            now: "a2a5c3761dfcd6d3d288e45fad5c3bb653f85a87b5f35466f91c2bad77c2558f",
+                            now: "cb5d82ef713a65caec20c8567d36dacd041b9e914e6be648730385bc39f2966e",
                             across: &[
                                 (
                                     "absent",
@@ -130,7 +130,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "send_draft_prompt",
-                            now: "9fcd39084a7888940c8ff84bf9a5f93e2f372546d465c429d36adbf5e9ad6df3",
+                            now: "cd6a5d8adf3c3c591a836821669acced1a3a5c49b5511e2f17ac87cc8a9228ee",
                             across: &[
                                 (
                                     "absent",
@@ -172,7 +172,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "NAMED_COMMANDS",
-                            now: "77cde24f03b064ca028be9a2b5189b3e665c800234c38fe46c9c0d88034c1d4d",
+                            now: "c31cefa8199e5e99fa7ca0b78e5e9325bc36a546eb4ca2ecd6ba6722b8046a96",
                             across: &[
                                 (
                                     "absent",
@@ -307,7 +307,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "agent_prompt_submit",
-                            now: "88d2ff596c595aa0efad292a1c92271cbc0c9a6e306bb6f29fb7a93d3cccf260",
+                            now: "30c28187f862554c9a37c995c105b9936d645baff575142b869a8aa29feba179",
                             across: &[
                                 (
                                     "absent",
@@ -334,7 +334,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "agent_prompt_queue",
-                            now: "5b3e9669e09ad77a5f9e10aa89eaa38df354932481e23cc402a7638a5352300e",
+                            now: "cce70201e03fe2138f7602e4c2dd6b449ddd6cd1353b1455eb820f8c3a32ca84",
                             across: &[
                                 (
                                     "absent",
@@ -579,7 +579,7 @@ pub const NARROWER: &[Narrower] = &[
             },
             Sender {
                 class: "a device's mutation relayed by the daemon",
-                sends: "When the daemon forwards one of these six methods, it copies the device's mutation without changing its parameters or target. It constructs no application target and changes neither the application instance nor the binding revision. It acts on them only for a prompt that names a draft: it refuses a draft written for another instance or revision than the parameters name.",
+                sends: "The call `RemoteConnection::forwarded_mutation` copies the target, arguments and conditions for a call from the phone. After receipt lookup, a fresh prompt that names a draft requires `draft.revision` on both the phone and worker links. The controller-side call validates the draft's instance, binding and content revision before saving the submission. The version of the phone on `packages/v0.78.0+e03f8dd17f5c` can send a draft ID without the content revision in a new call. This version of the controller rejects that fresh request. A previous version of the controller at the same protocol level can record it before a newer version of the worker rejects it.",
                 evidence: Evidence::Relays {
                     items: &[
                         Item {
@@ -639,7 +639,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "RemoteConnection::forwarded_mutation",
-                            now: "de4500ed93b4641b1cb22bd163ed5486a34b55bc31a987b0d5bc35f35393fce6",
+                            now: "81ea764391d91e70c3ad340a0648de41e6c9d15e684ea2e3f7de0b949b5d8c7e",
                             across: &[],
                         },
                     ],
@@ -647,7 +647,7 @@ pub const NARROWER: &[Narrower] = &[
             },
             Sender {
                 class: "the daemon's local prompt route",
-                sends: "The daemon's route for a prompt a caller at this machine made forwards the caller's envelope and does not replace it (`Controller::local_prompt`): the worker sees the instance and the revision the caller named.",
+                sends: "Calls to `Controller::local_prompt` retain both the caller's instance and binding revision. `Controller::prompt_over_the_link` first requests a receipt with a zero deadline for a named draft. In this case, the request can be rejected by an older worker, without the request ever having been registered by the controller. Fresh admission requires the worker to state `draft.revision` on that link. The controller checks the caller's draft revision when it records the submission and forwards the original mutation.",
                 evidence: Evidence::Relays {
                     items: &[
                         Item {
@@ -696,7 +696,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "Controller::prompt_over_the_link",
-                            now: "9a155f1a66654ccc0c384d8ad8565e0cb362c1c277b34ec6f2afec98db9f48dd",
+                            now: "31f3e41effb152d13a00ed931f7de21518c2ed073bd6b01f4d3eb57b9c9e979d",
                             across: &[],
                         },
                     ],
@@ -893,7 +893,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_protocol_gen",
                 name: "described_in",
                 kinds: &[SightKind::Names],
-                now: "b1863f1b712dfd1ece281e6bd3b85ec7f5faae14530eb45180395ab722d7225b",
+                now: "c2c38b4089f5ba513a1aed5c24b26bf0f1347fb31d25468b1b8e39eb4c683e7f",
                 why: "Gives, for each method, the section of a guide that describes it and that the method index links to; it names the methods and builds no request.",
             },
             Account {
@@ -1182,6 +1182,41 @@ pub const NARROWER: &[Narrower] = &[
                 kinds: &[SightKind::Target],
                 now: "fb1d86805b3bfeb77cb525fad29bbd6636fa07113c01f0f90128502d7390cb30",
                 why: "The question sender checks the host before it sends a saved answer. Uploads use file transfers. The terminal queues commands or forwards frames, as do the transport wrappers and test doubles. None constructs a request for the six methods.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "DraftFile::consistent",
+                kinds: &[SightKind::Target],
+                now: "68ba3bfa4e401795d65cf5fa249948194c2efa422788db03b89398d2e3351404",
+                why: "Checks the saved target against the draft's environment and session and validates the attachment bindings. It builds no request.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Drafts::set_text",
+                kinds: &[SightKind::Target],
+                now: "e83e3ef3eca361228523c67d317a32eeef514457af20c0c8f0435e86235d557c",
+                why: "Checks the target's environment and session against the pairing and the requested session. It passes the target unchanged to `DraftUpdate` at the revision the user saw. It sets no application instance and sends none of the six methods.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Desk::review_handles",
+                kinds: &[SightKind::Target],
+                now: "0be8a57d03f954694ae80fccfd54c528da4514eef3fb0e41df6c26f9500648ba",
+                why: "Checks the environment and session of published transfers before showing their metadata to the current account. It sends no request.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "KeptRequest::for_discard",
+                kinds: &[SightKind::Request],
+                now: "8eaf25cdcf6ced8db356a18123ea42b71d877d66b119ab624c727982b62e7842",
+                why: "Verifies the saved `DraftDiscard` request, its target and its canonical bytes before a repeat. It creates no new request.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Drafts::discard_once",
+                kinds: &[SightKind::Request],
+                now: "de6639f3ec4d1e82f40b7694f1e36c2c42697e487eadcc48b602fdc0d84a0a07",
+                why: "Sends a checked `DraftDiscard` or repeats the saved request to recover its outcome. It checks the receipt against the original request and sends none of the six methods.",
             },
             Account {
                 krate: "companion_tauri",
