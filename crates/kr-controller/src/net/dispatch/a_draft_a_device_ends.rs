@@ -1647,3 +1647,82 @@ async fn a_discard_keeps_its_arrival_after_the_wait_ends_until_the_write_finishe
     assert!(!active());
     world.serving.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_discard_that_expires_after_claim_allows_review_but_cannot_run_again() {
+    use super::tests::error_of;
+    use crate::service::net::arrivals::request_of;
+    use kr_protocol::transfer::{DraftReadCondition, DraftReadParams, DraftReadResult};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let (clock, wall, clocks) = crate::service::net::tests::manual_clocks();
+    let world = fake::silent_world_open_on(clocks).await;
+    let controller = &world.controller;
+    let service = controller.transfer().service();
+    let (connection, _) = paired_connection(controller, 79, EVERY_RIGHT);
+    let actor = connection.device.principal();
+    let (initial, file) = a_draft_with_a_file(&world, &actor);
+    let id = initial.draft_id;
+    let draft = service.draft(&actor, id).unwrap();
+    let mut read = read_draft_request(id);
+    let shown: DraftReadResult = result_of(&connection.read(&read).await);
+    assert_eq!(shown.revision, draft.revision);
+    assert_eq!(shown.files.len(), 1);
+    assert_eq!(shown.files[0].transfer_id, file);
+    let request = write_naming(
+        &world,
+        &connection,
+        Method::DraftDiscard,
+        2,
+        &DraftDiscardParams {
+            draft_id: id,
+            expected_transfer_ids: Some(vec![file]),
+            expected_revision: Some(draft.revision),
+        },
+        Some(world.session_id),
+    );
+    let key = request_of(&actor, &request).unwrap();
+    let active = || controller.arrivals().another_carries(&key, None);
+    let (arrived, release) = controller.transfer().pause_after_the_outer_check();
+    let original = connection.mutate(&request);
+    tokio::pin!(original);
+    until_it_stops(arrived, &mut original).await;
+    assert!(active());
+    assert!(
+        controller
+            .devices()
+            .holds_controller_route(&actor, key.1, key.2)
+            .unwrap()
+    );
+
+    // Expire the accepted deadline before the first commit, within the same action window.
+    let elapsed = request.requested_ttl_ms.get() + 1;
+    clock.advance(Duration::from_millis(elapsed));
+    wall.fetch_add(elapsed, Ordering::SeqCst);
+    release.send(()).unwrap();
+    let answer = tokio::time::timeout(WAIT_BOUND, original).await.unwrap();
+    assert_eq!(error_of(&answer).code, ErrorCode::PermissionDenied);
+    assert!(!active());
+
+    read.params = ParamsValue::from_typed(&DraftReadParams {
+        draft_id: id,
+        after_discard: Some(DraftReadCondition {
+            action_id: key.1,
+            payload_digest: key.2,
+        }),
+    })
+    .unwrap();
+    let review: DraftReadResult = result_of(&connection.read(&read).await);
+    assert_eq!(review, shown);
+    let repeat = connection.mutate(&request).await;
+    assert_eq!(error_of(&repeat).code, ErrorCode::OutcomeUnknown);
+    assert_eq!(service.draft(&actor, id).unwrap(), draft);
+    assert!(
+        service
+            .retained_action(&actor, key.1.get(), "draft.discard", key.2)
+            .unwrap()
+            .is_none()
+    );
+    world.serving.abort();
+}
