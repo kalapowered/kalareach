@@ -64,6 +64,11 @@ the new prompt to the worker for execution. In the case that the connection to t
 or the worker rejects the prompt, the files are still attached to the session since the host has
 already committed the new record.
 
+Neither the present duplex connection nor the current channel accepts a prompt that names a
+draft. The prompt may be recorded on the host and its files retained before that refusal.
+Neither connection delivers the files or the prompt to the agent this way. The draft may not be
+discarded once the host records the prompt.
+
 When the daemon receives a prompt naming a draft, it first checks the caller’s authority and
 looks for a retained receipt. In the case of a local client, it queries the worker with an
 admission deadline of zero, so that the worker can consult its own records without starting an
@@ -884,6 +889,11 @@ through `draft.update`) is to **Send** or **Queue**, it must include the content
 user was viewing, and it will fail if there is a conflict. If the response to the edit is not
 received, the content revision is set to unknown.
 
+A revision conflict can leave the file list unchanged. While the revision is unknown, **Send**
+and **Queue** cannot use the draft. With **Check draft files** the host is requested to supply
+the attachment list for the owner to check, even if the files are already displayed. The reply
+contains no text and cannot confirm an edit.
+
 Before the unsent draft is submitted, it is compared to the stored unsent draft including the
 unsent draft identifier, the content revision returned by the edit, and the same file transfer
 identifiers in the same order, and while the submit is in progress, other updates to that unsent
@@ -898,9 +908,29 @@ request the current list of files on the draft. The phone must verify the user a
 session before displaying the list for a new decision to clear the draft files. The list does not
 replace the saved attachments or authorise a prompt.
 
-When the phone has not received the response to a discard request, it keeps the original request.
-To find out what happened, the phone may repeat that request unchanged. The phone does not start
-a new discard automatically.
+If there is no response to `draft.discard`, the phone retains the exact request with the
+original action window. Reopening the session does not repeat the request. When the owner
+selects **Check draft files**, the host is asked for the original response on another
+connection to the same host as the same principal. If the discard is confirmed, the matching
+entry is removed. A discard conflict allows an ordinary owner read.
+
+If the original lookup returns `OUTCOME_UNKNOWN`, the phone can request a conditional
+`draft.read` only if the full action window plus an additional 30 seconds had elapsed when the
+lookup began. The interval is measured from the first send or lookup since the app was started.
+Waiting alone cannot settle the discard.
+
+The phone revalidates the target, the session opening and the account. The transfer IDs, file
+names and sizes are validated against the phone’s upload records for that account or the stored
+attachments. All stored attachments must be present. The stored pending request is retained if
+the draft is not present or the phone cannot validate the response.
+
+After a successful conditional check, the stored attachment bindings are kept. The stored
+pending request is replaced with the original action digest and ID in `lastUnknownDiscard`. The
+result is indeterminate and the stored draft is only usable if the previous revision was
+already known and both the sequence of transfer IDs and the revision match. Otherwise the
+revision remains unknown and the validated file list is displayed for the owner to check. The
+button for Clear needs to be pressed again. The validated sequence of transfer IDs and revision
+are used for the new request to discard the draft.
 
 A draft entry this device cannot read, because another release wrote it or because it is damaged, is
 a failed read and not an absent draft: `draft_create` refuses it, and the page keeps that session's
@@ -942,6 +972,12 @@ draft identifier, target, state, and revision. It returns the transfer identifie
 name, and file size in bytes for all attachments, ordered by binding. It does not return the
 draft body, file data, file previews, host paths, or the read grants.
 
+An ordinary `draft.read` provides no information about an earlier discard. The original action
+is referenced by `after_discard` for recovery on a paired connection. The host must confirm
+that the discard can no longer commit. The host does not return the file list if there is a
+matching entry in the transfer journal for the original action. The caller can then look up the
+original result.
+
 To discard an unused draft, submit the transfer identifiers of all of the file attachments
 exactly once, in binding order in the `expected_transfer_ids` field. If there are no file
 attachments, submit an empty list. A supplied revision (`expected_revision`) must also match.
@@ -955,8 +991,9 @@ records show what the agent was offered or took: such a draft is kept. Attachmen
 commits no outbox row; the action's own record and its retained answer are its trace. The call
 changes no upload: the bytes, their quota charge,
 the session an upload was bound to and its expiry stay as they are, and only `upload.cancel` of an
-upload still receiving releases bytes. The same action asked again is answered from its record, and a
-new action for a draft that is gone is refused as unknown, which a caller reads as already ended.
+upload still receiving releases bytes. An authorised caller can look up the original stored
+response by resending the same request to discard the draft. A draft not being present does not
+indicate the previous discard request result.
 
 The `draft.create`, `draft.update`, and `agent.draft.add_attachment` actions return the draft
 text, bound attachments, and any previews. That reply has to fit the frame that carries it, so

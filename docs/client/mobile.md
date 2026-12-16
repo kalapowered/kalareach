@@ -239,9 +239,16 @@ resume and offers Cancel, one whose reservation was never answered says that, if
 it keeps the place for up to 24 hours and then releases it, and one that was published and not added shows
 **Add to draft**.
 
-**The draft.** If you attach the first file to the session, the host will create a draft for the session, and
-**Send** and **Queue** will use the text in the draft. If no files are attached, the text will be
-sent in **Send** and **Queue**.
+**The draft.** If you attach the first file to the session, the host will create a draft for the session.
+**Added to this draft** means the file has been attached to the session draft on the host.
+**Send** names the session draft. **Queue** names the session draft. These prompts are not
+accepted by the current agent connections. On rejection, the agent will not receive the text or
+files.
+
+To send only text, use **Remove** or **Clear draft files** on an unsent session draft. Select
+**Hide this file** on the remaining uploads that offer it. When a prompt has been recorded on
+the host, the session draft is retained in the rejection case. To send the text to the same
+agent, use a different session without any files.
 
 When you **Send** or **Queue**, your phone will check the draft ID, content revision and transfer
 IDs in the order of the files shown. The phone will save the text (`draft_set_text`) against that
@@ -249,8 +256,14 @@ revision, then revalidate the files. If any of those actions indicate a conflict
 (`DRAFT_CONFLICT`), **Send** or **Queue** will fail. Your phone will only update the file list if
 you are still in the session on the same account. Your phone will compare the validated list of
 files, and if the files or their order have changed, it will show you the **Check files** view.
-Look at the list of file names and sizes. Once you're happy, close the **Check files** view and
-press **Send** or **Queue** again. No prompt is sent when the **Check files** view is closed.
+Look at the list of file names and sizes. Select **Back to draft** to return to the message
+composer.
+No prompt is sent when the **Check files** view is closed.
+
+A selection of **Send** or **Queue** can be rejected due to a conflicting revision, even when
+the files and their ordering have not changed. If **Check draft files** is available for
+selection, tap it to query the file list on the host. This query does not occur when the
+session is reopened.
 
 The **Remove** button on a bound file removes the entire unsent draft (`draft_end`) on the host
 and removes all the attached files from the composer. The phone will check that the draft ID,
@@ -262,8 +275,21 @@ file was added, the **Remove** button can be replaced with **Clear draft files**
 cannot confirm the first binding and shows no bound files, use the **Check draft files** option
 to check the current list of draft files on the host. This does not start a new discard.
 
-If the host is able to indicate that a change has occurred, the phone stops. If the phone is able
-to check the current list of files, it starts the **Review draft files** step. Check the file
+If **Remove** or **Clear draft files** is selected and the reply is not received, the phone
+shows **Clear is pending.** The draft cannot be sent or enqueued and no additional files can be
+attached, though text can still be entered. Connect to the same host and select
+**Check draft files** on the same session, even if there are no files. If Clear is not
+confirmed, you can check again later. The check never starts another Clear.
+
+In case the session draft was cleared (and confirmed by the host), the attached files will no
+longer appear in the composer and your text will be preserved. Other uploads can remain. If the
+same revision and same files and order are confirmed by the phone, then the session draft can
+be reused. The phone may still display **An earlier Clear is unconfirmed.** It has only
+verified the current file list. It will not know what happened to the previous Clear.
+
+When Clear is rejected on the host due to a revision conflict, the phone queries the current
+file list. Even if only the revision was different, the phone can show **Review draft files**.
+Returning to the draft while the revision is unknown leaves **Send** and **Queue** unavailable. Check the file
 names and sizes. Select the **Clear draft files** button to clear the list of files from the
 current draft or the **Back to draft** button to leave them as they are. If the list changes
 again, review the new list and select **Clear draft files** again to clear it. If the host is

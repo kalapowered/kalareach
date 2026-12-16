@@ -3803,9 +3803,10 @@ only an upload the same device holds to a draft the same device made. A draft wr
 is written only by a request that names that session. A `draft.create` that labels the draft with
 another device's identity is refused `PERMISSION_DENIED`: the label is this device's or none. The
 admission is asked again inside the service's own lock, so a registration withdrawn after the
-door's check writes nothing and is refused as withdrawn. A repeat of a draft write on a replacement
-connection is answered from the service's record, under the check any recorded answer is owed: a
-device that may not read the session's receipts is told `OUTCOME_UNKNOWN`.
+door's check writes nothing and is refused as withdrawn. The device may read the stored
+response for a draft write request on a subsequent connection. The host checks the device’s
+current permissions. If the device is not currently permitted to read receipts in the session,
+`OUTCOME_UNKNOWN` is returned.
 
 A device holds at most 64 open drafts: its drafts that no prompt has sent, whose session has not
 closed and whose files the agent has not all taken. A draft that has at least one attachment, every
@@ -3912,13 +3913,35 @@ targets such a session, or holds an upload of one, is kept too. Attachments `rec
 go with the draft: the agent was given nothing from them. It never
 changes an upload: the bytes, their quota charge, the session an upload was bound to and its expiry
 stay as they are, and only `upload.cancel` of an upload still receiving frees bytes. It is an
-ordinary action write. The same action asked again, on the same connection or a replacement, is
-answered from the record and ends nothing twice; a new action for a draft that is gone is refused as
-unknown, which a client reads as already ended; and a repeat asked while this host owes a fence it
+ordinary action write.
+
+Only the original request which claimed the route for a paired `draft.discard` can perform the
+discard operation, but it may perform it after a timeout or lost connection. The original
+response may be read with an exact retransmission of the discard request on the same or a
+subsequent connection, subject to the current permissions of the caller. If the route was
+claimed, but no response is available, then an exact retransmission of the discard request
+returns `OUTCOME_UNKNOWN`. A retransmission of a discard request cannot perform a second
+discard request. If no draft is found, it does not indicate that the discard request completed
+successfully.
+
+A repeat asked while this host owes a fence it
 could not raise is told `OUTCOME_UNKNOWN`, as every recorded answer is. The person at this machine
 ends the owner's own drafts the same way and cannot end a device's. If a host does not support
 `draft.discard`, it refuses the method by name. If the host is an older version that only
 supports a draft ID, then it rejects the extra parameters in a checked request.
+
+If a paired device specifies `after_discard` in `draft.read`, the daemon verifies that the
+principal of the device matches the principal for the original controller route, along with the
+action ID and payload digest. If that route cannot be verified or the discard can still commit,
+`OUTCOME_UNKNOWN` is returned. The daemon verifies that the device is currently permitted to
+access the session recorded on the draft. The registration and session are verified again
+before the list is returned.
+
+The transfer service examines its journal and reads the owner’s draft while the same lock is
+held. If a tentative or finalized record for the same action and principal is found, that
+record takes precedence over the conditional read request. The conditional read request returns
+`OUTCOME_UNKNOWN` and no list of files. The caller may use an unchanged retransmission of the
+discard request to read the original response.
 
 What a device is told of a failure passes one rule, applied where this host's words leave it for a
 device: the write boundary of an authorised connection, the refusal of a connection that is not

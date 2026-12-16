@@ -365,6 +365,16 @@ The new `draft.discard` request requires the full list of transfer IDs (in bindi
 sent as `params.expected_transfer_ids` (an empty draft is represented by `[]`), and, if known,
 the content revision number as `params.expected_revision`.
 
+A regular `draft.read` uses only `params.draft_id`. To check an interrupted discard, the paired
+device also supplies `params.after_discard`. This object takes exactly two fields. `action_id`
+should be the one from the corresponding `draft.discard` operation. `payload_digest` should be
+the canonical request digest for the mutation, for the principal the device is registered to.
+Passing an explicit `null` will cause a reader error.
+
+Both operations use `draft.clear` and return the same draft metadata. The conditional variant
+is only available on a paired connection, and a successful conditional read confirms that the
+original discard can no longer commit. It does not indicate whether it committed or not.
+
 An opaque value renders to JSON for diagnostics only. Byte strings become base64url and integers
 become decimal strings, so nothing loses precision, but reading that JSON back cannot tell which
 strings were byte strings or integers. The section 23 example shows small integers as JSON numbers;
