@@ -862,6 +862,12 @@
   background: var(--line);
 }
 
+/* The file cards and short chat normally let the page scroll. In WKWebView that
+   clips the fixed review at the top of the page, hiding the title and Back. */
+:root[data-surface='ios'] .m-main:has(> .m-session > .sheet-layer > .sheet [data-prompt-review]) {
+  overflow-y: hidden;
+}
+
 /* Android shortens the window. WebKit keeps the window and covers its lower edge. */
 .m-session .sheet:has(.ms-new-message) {
   --message-room: var(--visible-height, 100dvh);

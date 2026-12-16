@@ -2964,6 +2964,12 @@ export function MobileSession({
     <div
       className="m-session"
       ref={sessionRef}
+      // WebKit can focus the session behind the sheet just before a tap becomes a click.
+      onMouseDownCapture={surface === 'ios' && showingEarlier ? (event) => {
+        const node = event.target
+        if (event.button === 0 && node instanceof Element && !node.closest('textarea, input, [contenteditable]') &&
+          node.closest('.sheet-layer')?.querySelector('[data-prompt-review]')) event.preventDefault()
+      } : undefined}
       data-pane={pane}
       data-keyboard={keyboardUp ? '' : undefined}
       // The low-room state: the session holds fewer lines of the composer field's text than the style file's room says.
@@ -2999,7 +3005,7 @@ export function MobileSession({
         returnTo={lineRef}
         onClose={() => setEarlierReview(null)}
       >
-        <p>The earlier prompt may still run. Check the session before sending another message.</p>
+        <p data-prompt-review="">The earlier prompt may still run. Check the session before sending another message.</p>
         <p>Your note and files stay on this draft.</p>
         {different === null || !writing ? (
           <CommitButton style={{ minBlockSize: target }} disabled={!writeAllowed} guard={startWriting}
