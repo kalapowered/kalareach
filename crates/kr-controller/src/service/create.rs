@@ -1676,24 +1676,24 @@ pub(super) fn made_for_a_node(actor: &ActorId) -> bool {
     actor.as_str().starts_with("workflow:")
 }
 
-impl Controller {
-    /// Lists the session of a worker that has just reported itself, when its root is a shell.
-    ///
-    /// This is the one place that lists a session, so every create that makes a session lists it
-    /// whether its worker reported before the create stopped waiting, after it gave up, or while the
-    /// same create was asked again. The folder is the one the recorded create asked for. The list
-    /// changes memory only: it writes nothing here.
-    pub(super) fn list_a_reported_session(&self, reservation: &crate::registry::Reservation) {
-        if made_for_a_node(&reservation.actor_id) {
-            return;
-        }
-        let create = reservation
-            .create_intent
-            .as_deref()
-            .and_then(|recorded| recorded_create(recorded).ok());
-        let requested = create
-            .as_ref()
-            .and_then(|create| create.cwd.as_ref().map(String::as_str));
-        self.restore.created(reservation.session_id, requested);
+/// List a shell when its worker reports, even if its creator stopped waiting.
+pub(super) fn list_a_reported_session(
+    restore: &crate::restore::Restore,
+    reservation: &crate::registry::Reservation,
+    create: &SessionCreateParams,
+    ready: &WorkerReady,
+) {
+    if made_for_a_node(&reservation.actor_id) {
+        return;
     }
+    // Only the worker knows which default it used. Keep an explicit request as supplied.
+    let folder = create.cwd.as_ref().map(String::as_str).or_else(|| {
+        let session = &ready.session;
+        (ready.session_id == reservation.session_id
+            && session.session_id == reservation.session_id
+            && session.display_number == reservation.display_number
+            && session.environment_id == create.environment_id)
+            .then_some(session.cwd.as_str())
+    });
+    restore.created(reservation.session_id, folder);
 }

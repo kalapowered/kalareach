@@ -29,7 +29,7 @@ use crate::error::{ControllerError, Result};
 use crate::registry::{LaunchPhase, WorkerRecord};
 
 use super::Controller;
-use super::create::{qualified_package, recorded_create};
+use super::create::{list_a_reported_session, qualified_package, recorded_create};
 use super::workers::WORKER_EXCHANGE;
 
 #[cfg(feature = "testing")]
@@ -608,13 +608,12 @@ impl Controller {
                  has no recorded execution context",
             )
         })?;
-        let profile = recorded_create(recorded)
-            .map_err(|error| {
-                ControllerError::registry(format!(
-                    "the recorded create request cannot be read: {error}"
-                ))
-            })?
-            .worker_profile;
+        let create = recorded_create(recorded).map_err(|error| {
+            ControllerError::registry(format!(
+                "the recorded create request cannot be read: {error}"
+            ))
+        })?;
+        let profile = create.worker_profile;
         let record = WorkerRecord {
             session_id: reservation.session_id,
             display_number: reservation.display_number,
@@ -634,7 +633,7 @@ impl Controller {
         // to know which desktop each worker belongs to.
         registry.record_worker(reservation_id, &record, &ready.session.desktop)?;
         drop(registry);
-        self.list_a_reported_session(&reservation);
+        list_a_reported_session(&self.restore, &reservation, &create, ready);
 
         let descriptor = WorkerDescriptor {
             session_id: reservation.session_id,

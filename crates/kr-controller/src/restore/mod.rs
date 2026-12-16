@@ -458,16 +458,12 @@ impl Restore {
 
     /// A session has been made and its worker has reported itself, and its root is a shell.
     ///
-    /// `requested` is the folder the create asked for: none means the worker's own default, the
-    /// root folder. The entry is on the list when this returns; its folder follows from a thread of
-    /// the list's own.
-    pub fn created(&self, session_id: SessionId, requested: Option<&str>) {
-        let requested = requested.unwrap_or("/");
-        // Until a look that answers in time says more, the entry holds the path that the create
-        // asked for, with no volume and no number. That form means: the folder that the session
-        // was asked to start in, which this host could not check.
-        let asked = record::path_is_kept(requested).then(|| Folder {
-            path: requested.to_owned(),
+    /// Keep the requested folder or the default the worker reported. An unknown folder
+    /// leaves the session listed without a path. The folder check runs on its own thread.
+    pub fn created(&self, session_id: SessionId, start: Option<&str>) {
+        let start = start.filter(|path| record::path_is_kept(path));
+        let asked = start.map(|path| Folder {
+            path: path.to_owned(),
             volume: None,
             file_id: None,
         });
@@ -509,16 +505,16 @@ impl Restore {
             }
             self.shared.snapshot(&mut inner);
         }
-        if !record::path_is_kept(requested) {
+        let Some(path) = start else {
             return;
-        }
+        };
         let Some(place) = self.threads.take() else {
             self.shared.lock().unread.insert(session_id);
             return;
         };
         let (shared, probe) = (Arc::clone(&self.shared), Arc::clone(&self.probe));
         let (path, began, bound) = (
-            requested.to_owned(),
+            path.to_owned(),
             self.shared.clock.boot_ms(),
             self.read_bound_ms,
         );
@@ -531,7 +527,7 @@ impl Restore {
                 let _place = place;
                 let look = probe.look(std::path::Path::new(&path));
                 // A look that answers late, or that could not read the path, leaves the entry
-                // with the path that was asked for.
+                // with its original path.
                 if shared.clock.boot_ms() <= began.saturating_add(bound)
                     && let Some(folder) = found_folder(&look)
                 {

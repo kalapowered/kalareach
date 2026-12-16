@@ -382,7 +382,7 @@ fn a_created_session_is_listed_with_the_folder_it_started_in() {
 
     restore.created(session(1), Some("/work"));
     restore.created(session(1), Some("/work"));
-    restore.created(session(2), None);
+    restore.created(session(2), Some("/"));
     restore.created(session(3), Some("relative/dir"));
     settled(&restore);
 
@@ -392,7 +392,7 @@ fn a_created_session_is_listed_with_the_folder_it_started_in() {
     assert_eq!(
         listed[1].folder,
         Some(saved("/", VOLUME_A, 2)),
-        "no folder asked for is the root folder, where the worker starts"
+        "a known root folder is kept"
     );
     assert_eq!(
         listed[2].folder, None,

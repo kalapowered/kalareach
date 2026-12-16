@@ -4633,3 +4633,201 @@ fn a_managed_create_waits_for_the_workers_reason_for_as_long_as_the_worker_takes
     );
     assert_eq!(worker_wait(ShellMode::NativeCompat), RENDEZVOUS_TIMEOUT);
 }
+
+mod reported_start_folder {
+    use std::path::Path;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
+    use kr_protocol::ids::{ActorId, EnvironmentId, SessionId};
+    use kr_protocol::scalars::{Digest256, Nullable, TimestampMs, Uuid};
+    use kr_protocol::session::{DisplayNumber, SessionCreateParams};
+    use kr_protocol::worker::{ReservationId, WorkerReady};
+
+    use super::super::a_close_a_worker_never_answers::read_result;
+    use super::super::create::{list_a_reported_session, recorded_create};
+    use super::create_params;
+    use crate::registry::{LaunchPhase, Reservation};
+    use crate::restore::{Folder, Look, MAX_PATH_BYTES, Probe, Restore, Seams};
+
+    const HOME: &str = "/home/a folder";
+    const NAMED: &str = "/work/elsewhere";
+    const VOLUME: &str = "5c1f0a52-9b1e-4a77-8d2f-0c3d5e6f7a81";
+
+    #[derive(Default)]
+    struct Folders(Mutex<Vec<String>>);
+
+    impl Probe for Folders {
+        fn look(&self, path: &Path) -> Look {
+            let text = path.to_str().expect("fixture path");
+            self.0.lock().expect("paths").push(text.to_owned());
+            let id = match text {
+                "/" => 2,
+                HOME => 41,
+                NAMED => 79,
+                _ => return Look::Missing,
+            };
+            Look::Present {
+                real: path.to_owned(),
+                device: 5,
+                volume: Some(VOLUME.to_owned()),
+                file_id: Some(id),
+            }
+        }
+
+        fn mounted(&self, _: &str) -> Option<bool> {
+            panic!("no mount check during a create")
+        }
+    }
+
+    fn fixture(
+        path: Option<&str>,
+        reported: &str,
+    ) -> (Reservation, SessionCreateParams, WorkerReady) {
+        let id = SessionId::new(Uuid::from_bytes([19; 16]));
+        let process = ProcessStartIdentity::new(5, ProcessStartSource::LinuxProcStat, 100);
+        let mut session = read_result(id).session;
+        session.cwd = reported.to_owned();
+        session.root_process = Nullable::some(process.clone());
+        let mut create = create_params(session.environment_id);
+        create.cwd = Nullable(path.map(str::to_owned));
+        create.shell_mode = session.shell_mode;
+        let bytes = kr_cbor::to_canonical_vec(&create).expect("record the request");
+        let request = recorded_create(&bytes).expect("read the request");
+        let reservation = Reservation {
+            reservation_id: ReservationId::new(Uuid::from_bytes([1; 16])),
+            actor_id: ActorId::new("local:test").expect("a fixture actor"),
+            create_token: Uuid::from_bytes([2; 16]),
+            payload_digest: Digest256::from_bytes([3; 32]),
+            create_intent: Some(bytes),
+            session_id: id,
+            display_number: session.display_number,
+            phase: LaunchPhase::Live,
+            launcher_identity: None,
+            claimed_key: None,
+            created_at_ms: TimestampMs::new(1_000),
+        };
+        let ready = WorkerReady {
+            session_id: id,
+            endpoint: "/fixture/worker".to_owned(),
+            root_process: process,
+            shell_path: session.shell_path.clone(),
+            dimensions: session.dimensions,
+            session: Box::new(session),
+            gateway_peer_check: None,
+            start_chain: None,
+        };
+        (reservation, request, ready)
+    }
+
+    fn saved(path: &str, id: u64) -> Folder {
+        Folder {
+            path: path.to_owned(),
+            volume: Some(VOLUME.to_owned()),
+            file_id: Some(id),
+        }
+    }
+
+    async fn check(
+        data: &(Reservation, SessionCreateParams, WorkerReady),
+        expected: Option<Folder>,
+    ) {
+        let (reservation, request, ready) = data;
+        let scratch = tempfile::tempdir().expect("new list");
+        let path = scratch.path().join("restore");
+        let folders = Arc::new(Folders::default());
+        let open = || {
+            Restore::open(
+                path.clone(),
+                Seams {
+                    root: false,
+                    probe: folders.clone(),
+                    ..Seams::system()
+                },
+            )
+        };
+        let list = open();
+        list_a_reported_session(&list, reservation, request, ready);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while list.live_threads() != 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            list.settled().await;
+        })
+        .await
+        .expect("the folder and list write finish");
+        let rows = list.entries();
+        let workflow = reservation.actor_id.as_str().starts_with("workflow:");
+        assert_eq!(rows.len(), usize::from(!workflow));
+        if let Some(row) = rows.first() {
+            assert_eq!(row.session_id, reservation.session_id);
+            assert_eq!(row.folder, expected);
+        }
+        let paths: Vec<_> = expected.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(*folders.0.lock().expect("recorded paths"), paths);
+        drop(list);
+        let reopened = open();
+        assert_eq!(reopened.notice(), None);
+        assert_eq!(reopened.entries(), rows);
+        // A worker report cannot rewrite an older saved entry on a later visit.
+        if !workflow {
+            let mut later = ready.clone();
+            later.session.cwd = "/changed".to_owned();
+            list_a_reported_session(&reopened, reservation, request, &later);
+            assert_eq!(reopened.entries(), rows);
+            assert_eq!(*folders.0.lock().expect("unchanged paths"), paths);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_omitted_folder_uses_the_reported_home() {
+        check(&fixture(None, HOME), Some(saved(HOME, 41))).await;
+    }
+
+    #[tokio::test]
+    async fn an_omitted_folder_can_still_start_at_the_root() {
+        check(&fixture(None, "/"), Some(saved("/", 2))).await;
+    }
+
+    #[tokio::test]
+    async fn an_explicit_folder_stays_explicit() {
+        check(&fixture(Some(NAMED), HOME), Some(saved(NAMED, 79))).await;
+        check(&fixture(Some("/"), HOME), Some(saved("/", 2))).await;
+    }
+
+    #[tokio::test]
+    async fn an_unusable_path_does_not_turn_into_a_different_folder() {
+        let long = format!("/{}", "a".repeat(MAX_PATH_BYTES));
+        for path in ["", "relative", "/bad\nname", long.as_str()] {
+            check(&fixture(None, path), None).await;
+            check(&fixture(Some(path), HOME), None).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn another_sessions_report_supplies_no_default() {
+        let other = SessionId::new(Uuid::from_bytes([44; 16]));
+        let mut outer = fixture(None, HOME);
+        outer.2.session_id = other;
+        check(&outer, None).await;
+        let mut inner = fixture(None, HOME);
+        inner.2.session.session_id = other;
+        check(&inner, None).await;
+        let mut number = fixture(None, HOME);
+        number.2.session.display_number = DisplayNumber::new(2);
+        check(&number, None).await;
+        let mut environment = fixture(None, HOME);
+        environment.2.session.environment_id = EnvironmentId::new(Uuid::from_bytes([8; 16]));
+        check(&environment, None).await;
+    }
+
+    #[tokio::test]
+    async fn a_workflow_does_not_enter_the_list() {
+        for request in [None, Some(NAMED)] {
+            let mut data = fixture(request, HOME);
+            data.0.actor_id = ActorId::new("workflow:test").expect("a fixture principal");
+            check(&data, None).await;
+        }
+    }
+}
