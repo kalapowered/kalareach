@@ -656,3 +656,65 @@ test("the sheet of an approval is the same with the keyboard's measure set", asy
   expect(raised.rows, 'its rows are as they were').toBeCloseTo(resting.rows, 0)
   expect(raised.answers, 'its answers are as they were').toEqual(resting.answers)
 })
+
+test.describe('Focus after a question', () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 568 } })
+
+  for (const removed of [false, true]) {
+    test(removed ? 'keeps the inbox in place after the question leaves' : 'returns to the tapped Review control', async ({ page }) => {
+      await page.goto('/harness.html?surface=ios&tab=attention')
+      const main = page.locator('.m-main')
+      const reviews = page.getByTestId('needs-you-list').locator('[data-review]')
+      await page.getByTestId('needs-you-list').waitFor()
+      const key = await page.evaluate((session) => {
+        const host = window.krTestHost
+        if (!host || '__TAURI_INTERNALS__' in window) throw new Error('Expected the scripted host')
+        const { records } = host
+        const question = records.attentionItem('attention.pending_input')
+        records.raiseNotices(session, 17)
+        for (let i = 0; i < 18; i++) {
+          const item = records.attentionItem('attention.application_notice')
+          const time = String(Number(question.last_seen_ms) + (i < 9 ? 1 : -1) * (i + 1) * 100)
+          Object.assign(item, {
+            rule: 'attention.input_idle_reminder', source: 'questions', trusted: true,
+            first_seen_ms: time, last_seen_ms: time, session_id: session
+          })
+        }
+        return question.key
+      }, SESSION_MAIN)
+      await readNow(page)
+      await expect(reviews).toHaveCount(20)
+      const opener = page.locator(`[data-review][data-attention="${key}"]`)
+      await opener.evaluate(async (button, missing) => {
+        await document.fonts.ready
+        button.scrollIntoView({ block: 'center', behavior: 'instant' })
+        // A tap in WKWebView can give focus to main before the click.
+        if (!missing) {
+          button.addEventListener('click', () => button.closest('main')?.focus({ preventScroll: true }), { once: true })
+        }
+      }, removed)
+      await expect(opener).toBeInViewport({ ratio: 1 })
+      await opener.tap()
+      const close = page.getByRole('button', { name: 'Close item', exact: true })
+      await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here')
+      await expect(page.getByTestId('question')).toBeVisible()
+      await expect(close).toBeFocused()
+      if (removed) {
+        await page.evaluate(() => {
+          const question = window.krTestHost!.records.attentionItem('attention.pending_input')
+          Object.assign(question, { acknowledged: true })
+        })
+        await readNow(page)
+        await expect(opener).toHaveCount(0)
+      }
+      await expect(reviews.first()).not.toBeInViewport()
+      const before = await main.evaluate((el) => el.scrollTop)
+      expect(before).toBeGreaterThan(100)
+      await close.tap()
+      await expect(page.getByTestId('sheet')).toHaveCount(0)
+      await expect(removed ? main : opener).toBeFocused()
+      expect(await main.evaluate((el) => el.scrollTop)).toBe(before)
+      expect(await page.evaluate(() => window.krTestHost!.questions.sent.length)).toBe(0)
+    })
+  }
+})

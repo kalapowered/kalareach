@@ -300,13 +300,17 @@ export function AnswerSheet({
   onAnswered,
   onOpenSession,
   onOpenTerminal,
+  returnTo,
+  returnWithin,
   focusWhenGone
 }: {
   readonly facts: CardFacts | null
   /** The window's locks: they outlive this sheet and the place that draws it. */
   readonly book: LockBook
   readonly onClose: () => void
-  /** Where the focus goes as the sheet closes when the card that opened it has left the list. */
+  readonly returnTo: RefObject<HTMLElement | null>
+  readonly returnWithin: RefObject<HTMLElement | null>
+  /** Where focus goes when the original Review is unavailable. */
   readonly focusWhenGone?: () => HTMLElement | null
   /** Called once an answer has been taken, so the list can be read again. */
   readonly onAnswered: () => void
@@ -390,6 +394,8 @@ export function AnswerSheet({
       // own would be squeezed over one or the other where the text is largest, so it is drawn first in
       // the body, which scrolls, and covers nothing.
       messageAt="body"
+      returnTo={returnTo}
+      returnWithin={returnWithin}
       focusWhenGone={focusWhenGone}
       onClose={onClose}
       footer={

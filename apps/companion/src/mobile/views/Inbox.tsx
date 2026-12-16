@@ -356,15 +356,22 @@ export function Inbox({
   const closeSheet = useCallback(() => {
     setOpen(null)
   }, [])
-  // When the card that opened the sheet has left the list, the focus goes to a stable place of it: the
-  // first card that waits, or the heading of the place.
+  const opener = useRef<HTMLButtonElement | null>(null)
+  const inbox = useRef<HTMLElement | null>(null)
+  const reviewed = useRef<HTMLLIElement | null>(null)
   const focusWhenGone = useCallback((): HTMLElement | null => {
-    const root = content.current
-    return (
-      root?.querySelector<HTMLElement>('[data-testid="needs-you-list"] [data-review]') ??
-      root?.querySelector<HTMLElement>('.m-filter[aria-pressed="true"]') ??
-      null
-    )
+    const area = inbox.current
+    if (opener.current?.isConnected) return area
+    // The same item can change between a card and a compact line while the sheet is open.
+    const item = reviewed.current
+    const first = item?.isConnected
+      ? item.querySelector<HTMLElement>('[data-review]')
+      : content.current?.querySelector<HTMLElement>('[data-testid="needs-you-list"] [data-review]') ??
+        content.current?.querySelector<HTMLElement>('.m-filter[aria-pressed="true"]')
+    if (!first || !area) return area
+    const row = first.getBoundingClientRect()
+    const frame = area.getBoundingClientRect()
+    return row.top < frame.top || row.bottom > frame.bottom ? area : first
   }, [])
   const answered = useCallback(() => {
     again()
@@ -398,12 +405,18 @@ export function Inbox({
     [port, say, seeOthersAgain]
   )
   const choose = useCallback(
-    (entry: HostedRow) => {
+    (entry: HostedRow, button: HTMLButtonElement) => {
+      const row = button.closest('li')
+      const area = button.closest<HTMLElement>('.m-main')
       void (async () => {
         const visit = await takeIntoUse(entry)
         if (visit === null) return
-        if (entry.row.actionable) setOpen(entry)
-        else if (entry.row.item.session_id) onOpenSession({ sessionId: entry.row.item.session_id, ...visit })
+        if (entry.row.actionable) {
+          opener.current = button
+          reviewed.current = row
+          inbox.current = area
+          setOpen(entry)
+        } else if (entry.row.item.session_id) onOpenSession({ sessionId: entry.row.item.session_id, ...visit })
       })()
     },
     [takeIntoUse, onOpenSession]
@@ -503,8 +516,8 @@ export function Inbox({
         <ul className="nu-stack" data-testid="needs-you-list">
           {waiting.map((entry, index) => {
             const facts = factsOf(entry)
-            const review = () => {
-              choose(entry)
+            const review = (button: HTMLButtonElement) => {
+              choose(entry, button)
             }
             // The first waiting item is the next thing to do: it is always a card, and its action is
             // the one strong control of the place.
@@ -542,7 +555,7 @@ export function Inbox({
               )
             }
             return (
-              <li key={`${entry.host.reference ?? 'in-use'}:${entry.row.item.key}`}>
+              <li key={JSON.stringify([entry.host.reference, facts.computerKey, entry.row.item.key, entry.row.item.session_id])}>
                 {decisions >= COMPACT_FROM && !first ? (
                   <NeedsYouLine facts={facts} minTarget={target} onReview={review} />
                 ) : (
@@ -650,8 +663,8 @@ export function Inbox({
                   data-host={entry.host.name}
                   style={{ minBlockSize: target }}
                   aria-label={`${entry.row.announcement} ${where.text}.`}
-                  onClick={() => {
-                    choose(entry)
+                  onClick={(event) => {
+                    choose(entry, event.currentTarget)
                   }}
                 >
                   <span className="m-row-head">
@@ -685,6 +698,8 @@ export function Inbox({
       <AnswerSheet
         facts={open === null ? null : factsOf(open)}
         book={book}
+        returnTo={opener}
+        returnWithin={inbox}
         focusWhenGone={focusWhenGone}
         onClose={closeSheet}
         onAnswered={answered}

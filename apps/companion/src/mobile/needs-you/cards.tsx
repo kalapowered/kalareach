@@ -61,7 +61,7 @@ export function NeedsYouCard({
   readonly minTarget: number
   /** Whether this is the first card of the place, whose control is filled. */
   readonly primary: boolean
-  readonly onReview: () => void
+  readonly onReview: (button: HTMLButtonElement) => void
 }): ReactNode {
   return (
     // A tap anywhere on the card is Review. The keyboard and a screen reader use the control.
@@ -69,7 +69,9 @@ export function NeedsYouCard({
       className="nu-card"
       data-testid="needs-you-card"
       onClick={(event) => {
-        if (!(event.target instanceof Element) || event.target.closest('button') === null) onReview()
+        if (event.target instanceof Element && event.target.closest('button')) return
+        const button = event.currentTarget.querySelector<HTMLButtonElement>('[data-review]')
+        if (button) onReview(button)
       }}
       {...marks(facts)}
     >
@@ -87,7 +89,7 @@ export function NeedsYouCard({
         data-review=""
         style={{ minBlockSize: minTarget }}
         aria-label={`Review. ${facts.entry.row.announcement} ${facts.where}.`}
-        onClick={onReview}
+        onClick={(event) => onReview(event.currentTarget)}
       >
         Review
       </button>
@@ -103,7 +105,7 @@ export function NeedsYouLine({
 }: {
   readonly facts: CardFacts
   readonly minTarget: number
-  readonly onReview: () => void
+  readonly onReview: (button: HTMLButtonElement) => void
 }): ReactNode {
   return (
     <button
@@ -113,7 +115,7 @@ export function NeedsYouLine({
       data-review=""
       style={{ minBlockSize: minTarget }}
       aria-label={`Review. ${facts.entry.row.announcement} ${facts.where}.`}
-      onClick={onReview}
+      onClick={(event) => onReview(event.currentTarget)}
       {...marks(facts)}
     >
       <span className="nu-line-title">
