@@ -335,6 +335,12 @@
   scroll-padding-block-end: var(--gap-6);
 }
 
+/* WKWebView clips a fixed sheet to a scrolling list even when taps reach the whole sheet.
+   Hold the list until the last frame of the sheet's exit. */
+:root[data-surface='ios'] .m-main:has(.sheet-layer) {
+  overflow-y: hidden;
+}
+
 /* The session's layout is fixed to the place and moves for no message: it takes no room at its end,
    and the message rests above its composer instead (`.m-shell > .toast`, below). */
 .m-main:has(> .m-session) {

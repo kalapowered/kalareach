@@ -708,3 +708,101 @@ test.describe('New session focus', () => {
     })
   }
 })
+
+test.describe('Start over a long session list', () => {
+  test.use({ hasTouch: true, viewport: { width: 375, height: 568 }, serviceWorkers: 'block' })
+
+  test('paints Start through the tab bar on iOS', async ({ page, browserName }) => {
+    await page.goto('/harness.html?surface=ios&tab=attention&sessions=38')
+    await page.waitForSelector('.m-shell')
+    await page.evaluate(() => {
+      const host = window.krTestHost!
+      const rights = host.connectionHistory().at(-1)?.rights
+      if (!rights || '__TAURI_INTERNALS__' in window) throw new Error('Expected the scripted host')
+      host.reachAsPhone({ host: 'Studio', rights })
+      host.withDefaultShell('managed', 'default')
+    })
+    await page.getByRole('button', { name: 'Sessions', exact: true }).tap()
+    const opener = page.getByRole('button', { name: 'New session', exact: true })
+    const bar = page.locator('.m-tabbar')
+    const sheet = page.getByRole('dialog', { name: 'New session' })
+    const start = sheet.getByRole('button', { name: 'Start', exact: true })
+    const open = async () => {
+      await opener.tap()
+      await atRest(page)
+      await expect(sheet.getByRole('button', { name: 'Close new session' })).toBeFocused()
+      await expect(sheet.getByRole('radio', { name: 'project-38', exact: true })).toBeChecked()
+      await expect(bar).toHaveAttribute('inert', '')
+      await expect(start).toBeEnabled()
+      await expect(main).toHaveCSS('overflow-y', 'hidden')
+      expect(await main.evaluate(n => n.scrollTop)).toBe(8)
+    }
+    const main = page.locator('.m-main')
+    await expect.poll(() => main.evaluate(n => n.scrollHeight > n.clientHeight)).toBe(true)
+    await expect(main).toHaveCSS('overflow-y', 'auto')
+    await main.evaluate(n => { n.scrollTop = 8 })
+    await open()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('sheet')).toHaveCount(0)
+    await expect(opener).toBeFocused()
+    await expect(main).toHaveCSS('overflow-y', 'auto')
+    expect(await main.evaluate(n => n.scrollTop)).toBe(8)
+    await expect(bar).not.toHaveAttribute('inert', '')
+    await open()
+
+    // WKWebView can deliver a tap to a button that its scroller clips out of the picture.
+    const box = await start.evaluate(async (node) => {
+      await document.fonts.ready
+      const r = node.getBoundingClientRect()
+      const bar = document.querySelector('.m-tabbar')!.getBoundingClientRect()
+      return { x: r.x, y: r.y, w: r.width, h: r.height, bar: bar.top, colour: getComputedStyle(node).backgroundColor }
+    })
+    expect(Math.min(box.w, box.h)).toBeGreaterThanOrEqual(TARGET.ios)
+    expect(box.y + box.h).toBeLessThanOrEqual(568)
+    expect(box.y + box.h / 2).toBeGreaterThan(box.bar)
+    const png = await page.screenshot({
+      path: screenshotPath('long-list-start-' + browserName),
+      clip: { x: Math.ceil(box.x), y: Math.ceil(box.y), width: Math.floor(box.w) - 1, height: Math.floor(box.h) - 1 },
+      scale: 'css'
+    }) as unknown as Uint8Array
+    const missing = await page.evaluate(async ({ bytes, colour }) => {
+      const image = new Image()
+      image.src = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
+      try {
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        const ctx = canvas.getContext('2d')
+        if (!ctx) throw new Error('No canvas for the screenshot')
+        ctx.fillStyle = colour
+        ctx.fillRect(0, 0, 1, 1)
+        const expected = ctx.getImageData(0, 0, 1, 1).data
+        ctx.drawImage(image, 0, 0)
+        const pixels = ctx.getImageData(0, 0, image.width, image.height).data
+        // Leave the border and the rounded corners out. Every row has solid paint beside the label.
+        const absent: number[] = []
+        for (let y = 3; y < image.height - 3; y++) {
+          let matching = 0
+          for (let x = 0; x < image.width; x++) {
+            const offset = (y * image.width + x) * 4
+            if (expected.every((v, i) => Math.abs(v - pixels[offset + i]) <= 3)) matching++
+          }
+          if (matching < image.width / 4) absent.push(y)
+        }
+        return absent
+      } finally {
+        URL.revokeObjectURL(image.src)
+      }
+    }, { bytes: Array.from(png), colour: box.colour })
+    expect(missing, 'Start has visible paint on every interior row').toEqual([])
+    await aboveInset(start, 0)
+    await page.touchscreen.tap(box.x + box.w / 2, box.y + box.h / 2)
+    await expect(page.getByRole('tab', { name: 'Chat', selected: true })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1 })).toHaveAccessibleName('Session 42')
+    expect(await page.evaluate(() => {
+      const host = window.krTestHost!
+      return [host.sessionCreates.length, host.standings.opens.length, host.launches.length, host.terminalViews.length]
+    })).toEqual([1, 1, 0, 0])
+  })
+})
