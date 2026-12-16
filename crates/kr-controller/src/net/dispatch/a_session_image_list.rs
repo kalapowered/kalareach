@@ -189,6 +189,7 @@ impl Fixture {
             .record_prompt(
                 &self.uploader,
                 draft.draft_id,
+                draft.revision,
                 session_id,
                 Self::application(),
                 AgentBindingRevision::new(1),

@@ -2997,16 +2997,20 @@ export function fakeHost(
         checkOpening('approvalInspect', params.subject.session_id, opening)
         return records.inspect(params)
       }),
-    composerSubmit: (params, opening) => {
+    composerSubmit: ({ expected, ...params }, opening) => {
       requireConnection()
-      checkOpening('composerSubmit', params.target.subject.session_id, opening)
+      const session = params.target.subject.session_id
+      checkOpening('composerSubmit', session, opening)
+      if (params.draft_id !== null) pairedUploads.checkPrompt(session, params.draft_id, expected)
       submissions += 1
       promptParams.push(params)
       return answerPrompt(params, false)
     },
-    composerQueue: (params, opening) => {
+    composerQueue: ({ expected, ...params }, opening) => {
       requireConnection()
-      checkOpening('composerQueue', params.target.subject.session_id, opening)
+      const session = params.target.subject.session_id
+      checkOpening('composerQueue', session, opening)
+      if (params.draft_id !== null) pairedUploads.checkPrompt(session, params.draft_id, expected)
       submissions += 1
       queuedParams.push(params)
       return answerPrompt(params, true)
@@ -3145,9 +3149,10 @@ export function fakeHost(
       pairedUploads.end(sessionId, expected)
       return Promise.resolve()
     },
-    draftSetText: (subject, sessionId, text) => {
+    draftSetText: (subject, sessionId, { text, expected }) => {
       requireConnection()
       requireWholeSubject(subject)
+      pairedUploads.checkPrompt(sessionId, expected.draftId, expected)
       return Promise.resolve(pairedUploads.setText(sessionId, text))
     },
     draftAddAttachment: (params, subject) => {

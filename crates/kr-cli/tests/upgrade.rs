@@ -7699,6 +7699,7 @@ async fn a_rollback_keeps_a_draft_written_for_an_application_and_its_binding_rev
     // record left where it was.
     let again = store.record_prompt(
         written,
+        kept.revision,
         session,
         application,
         AgentBindingRevision::new(7),
@@ -7711,6 +7712,7 @@ async fn a_rollback_keeps_a_draft_written_for_an_application_and_its_binding_rev
     let refused = store
         .record_prompt(
             written,
+            kept.revision,
             session,
             application,
             AgentBindingRevision::new(8),

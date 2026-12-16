@@ -52,7 +52,7 @@ import { AttachmentThumb } from '../../components/AttachmentThumb'
 import { UploadRowView, type UploadActions } from '../components/upload-row'
 import { readKeptDraft, usePairedFiles, type PairedFiles } from '../usePairedFiles'
 import { needsDraftClear, type UploadRow } from '../../model/paired-uploads'
-import { SIGN_IN_AGAIN } from '../../model/transfer-words'
+import { CHANGED_BEFORE_REMOVE, DRAFT_GONE_FOR_TEXT, NO_DRAFT, SIGN_IN_AGAIN } from '../../model/transfer-words'
 import {
   approvalNoticeFor,
   phoneAttachOffer,
@@ -77,6 +77,7 @@ import {
   failureWords,
   watch,
   type LaunchSurfaceReading,
+  type PromptDraft,
   type SessionSubject
 } from '../../host/port'
 import {
@@ -252,13 +253,29 @@ function StartFolderNotice({ path, onDismiss }: { readonly path: string; readonl
   )
 }
 
-const FILES_CHANGED = 'The files changed. Check the draft and try again.'
+// Other conflicts can name a superseded receipt. Leave those and uncertain outcomes to the receipt reader.
+function draftChanged(failure: unknown): boolean {
+  const code = failureCode(failure)
+  if (code !== 'DRAFT_CONFLICT' || leavesOutcomeUnknown({ code, retry: failureRetry(failure) })) return false
+  const words = failureWords(failure)
+  return words === CHANGED_BEFORE_REMOVE || words === NO_DRAFT || words === 'the draft changed after it was confirmed'
+}
+
+function boundFiles(
+  sessionId: string,
+  files: readonly DraftAttachment[],
+  rows: ReadonlyMap<string, UploadRow>,
+  found: readonly UploadRow[]
+): UploadRow[] {
+  return [...files.map((file) => rows.get(file.localId)), ...found]
+    .filter((row): row is UploadRow => row?.sessionId === sessionId && row.phase.kind === 'bound')
+}
 
 function ReviewFiles({ files }: { readonly files: readonly UploadRow[] }): ReactNode {
-  useAnnounced(FILES_CHANGED)
+  useAnnounced(CHANGED_BEFORE_REMOVE)
   return (
     <div className="ms-file-review" style={{ overflowWrap: 'anywhere' }}>
-      <p>{FILES_CHANGED}</p>
+      <p>{CHANGED_BEFORE_REMOVE}</p>
       {files.length === 0 ? <p>No files are attached.</p> : (
         <ol aria-label="Files on this draft" style={{ paddingInlineStart: 0 }}>
           {files.map((file, index) => (
@@ -803,10 +820,13 @@ export function MobileSession({
   const holdsDraft =
     paired &&
     [...pairedFiles.rows.values()].some((row) => row.sessionId === sessionId && row.phase.kind === 'bound')
-  const recovering = holdsDraft && [...pairedFiles.rows.values()].some(
+  // A complete list can still have no revision after a lost answer. It can be cleared, never sent.
+  const interrupted = holdsDraft && filesShown && pairedFiles.interrupted
+  const recovering = interrupted || (holdsDraft && [...pairedFiles.rows.values()].some(
     (row) => row.sessionId === sessionId && needsDraftClear(row.phase)
-  )
-  const heldForFiles = holdsDraft && !filesShown
+  ))
+  const storedFiles = paired && draft.attachments.some((file) => file.upload === 'uploaded' && file.handle !== null)
+  const heldForFiles = (holdsDraft && pairedFiles.shown === null) || ((holdsDraft || storedFiles) && !filesShown)
   // A review belongs to this opening and account. Keep no copy of the file names.
   const [review, setReview] = useState<{ current: () => boolean } | null>(null)
   const reviewing = review !== null && review.current() && filesShown && connected === true && paired &&
@@ -1411,15 +1431,17 @@ export function MobileSession({
       const prompts = action === 'submit' || action === 'queue'
       // The file cards are drawn in composer order, followed by the uploads found on this device.
       const shown = prompts && paired
-        ? [...draft.attachments.map((file) => pairedFiles.rows.get(file.localId)), ...pairedFiles.found]
-            .filter((row): row is UploadRow => row?.sessionId === sessionId && row.phase.kind === 'bound')
+        ? boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)
         : []
       const pairedDraft = shown.length > 0
       if (pairedDraft && !uploads.ready(sessionId)) return
       if (prompts && paired && !pairedDraft && [...uploads.snapshot().values()].some(
         (row) => row.sessionId === sessionId && row.phase.kind === 'bound'
       )) return
-      const filesAtPress = shown.map((row) => row.handle?.transfer_id)
+      const filesAtPress = shown.flatMap((row) => row.handle?.transfer_id ? [row.handle.transfer_id] : [])
+      const expected = pairedFiles.shown && filesAtPress.length === shown.length && new Set(filesAtPress).size === shown.length
+        ? { ...pairedFiles.shown, transferIds: filesAtPress }
+        : null
       const fileTurn = pairedDraft ? uploads.promptTurn(sessionId) : null
       // Text that goes inline is held to what one prompt carries, as the desktop holds it: it is
       // kept where it is, and the person is told. A prompt that names the draft the device keeps
@@ -1512,7 +1534,6 @@ export function MobileSession({
       const marked = portUnderMark(port, mark)
       const current = () => stillHere() && account.current === mark && fileTurn?.current() === true
       let readWarning: string | null = null
-      let changedFiles = false
       const submit = async () => {
         // A prompt is sent only once the stored draft is this window's to send: another window
         // that holds the same draft claims it first, and the other one sends nothing.
@@ -1530,23 +1551,34 @@ export function MobileSession({
         const target = { subject: subjectOf(sessionId, instance), binding_revision: revision }
         // The live-screen callback must send without waiting. Check the opening again there
         // because a drag can hold the dispatch after the draft read.
-        const dispatch = (draftId: string | null) => atLive(async () => {
+        const dispatch = (confirmed: PromptDraft | null) => atLive(async () => {
           if (retry && (account.current !== mark || uploads.cycle !== retry.cycle)) throw new Error(SIGN_IN_AGAIN)
           if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
           if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
-          if (draftId !== null && !current()) return null
-          const body = { draft_id: draftId, text: draftId === null ? text : null }
+          if (confirmed !== null && !current()) return null
+          const body = confirmed === null
+            ? { draft_id: null, text }
+            : { draft_id: confirmed.draftId, text: null, expected: confirmed }
           if (action === 'queue') return await marked.composerQueue({ target, ...body }, opening)
           return await marked.composerSubmit({ target, ...body }, opening, quote ?? undefined)
         })
         if (fileTurn === null) return await dispatch(null)
 
-        // A native bind can finish after the window read the files. An edit can already have
-        // changed the text. The host still admits an ID without a content revision.
-        if (!stillHere()) return null
+        // A native edit must start at the displayed revision and advance it exactly once.
+        if (!stillHere() || expected === null) return null
         const subject = await nameSession()
         if (!stillHere()) return null
-        const updated = await marked.draftSetText(subject, sessionId, text)
+        let updated
+        try {
+          updated = await marked.draftSetText(subject, sessionId, { text, expected })
+        } catch (failure) {
+          // Only the edit was attempted. A lost reply invalidates the revision, and a missing
+          // draft invalidates its file list. Neither leaves a prompt to supersede.
+          const code = failureCode(failure) ?? ''
+          if (leavesOutcomeUnknown({ code, retry: failureRetry(failure) }) ||
+            (code === 'PERMISSION_DENIED' && failureWords(failure) === DRAFT_GONE_FOR_TEXT)) return null
+          throw failure
+        }
         let confirmed
         try {
           confirmed = await readKeptDraft(marked, sessionId, subject)
@@ -1554,26 +1586,30 @@ export function MobileSession({
           readWarning = failureMessage(failure)
           return null
         }
-        changedFiles = confirmed.held.length !== filesAtPress.length ||
-          confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
         if (
           !current() || !uploads.ready(sessionId) ||
-          confirmed.draftId === null || confirmed.revision === null ||
+          updated.draftId !== expected.draftId || updated.text !== text ||
+          updated.revision !== String(BigInt(expected.revision) + 1n) ||
           confirmed.draftId !== updated.draftId || confirmed.revision !== updated.revision ||
-          updated.text !== text || changedFiles
+          confirmed.held.length !== filesAtPress.length ||
+          confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
         ) return null
         rememberDraft(updated.draftId, updated.revision)
-        return await dispatch(updated.draftId)
+        return await dispatch({ ...expected, revision: updated.revision })
       }
       ask(async () => {
         if (fileTurn === null) return await submit()
         // Reserve this session before the stored claim waits. A reopened screen can
         // reconcile its files only after the book has the refused claim back.
         const result = await fileTurn.run(async () => {
-          const answer = await submit()
-          if (answer !== null) return answer
+          try {
+            const answer = await submit()
+            if (answer !== null) return answer
+          } catch (failure) {
+            if (!draftChanged(failure)) throw failure
+          }
 
-          // No prompt left the device. Return the claim before changing the files. Otherwise
+          // Return the claim before reconciling a refused or withheld prompt. Otherwise
           // the book keeps the old file list and its text as a separate draft.
           lifecycle.setSubmissions((entries) => entries.filter((entry) => entry.localId !== submission.localId))
           if (sending !== null && !ended.done) {
@@ -1596,11 +1632,15 @@ export function MobileSession({
         if (stillHere()) {
           const warning = account.current === mark ? readWarning : SIGN_IN_AGAIN
           if (warning !== null) say(warning, 'danger')
-          else if (changedFiles && current() && uploads.ready(sessionId)) setReview({ current })
-          else say(FILES_CHANGED, {
-            tone: 'danger',
-            held: { result: 'Check files', file: '' }
-          })
+          else if (current()) {
+            const files = book.draft(sessionId).attachments
+            const found = uploads.found(sessionId, new Set(files.map((file) => file.localId)))
+            const now = boundFiles(sessionId, files, uploads.snapshot(), found)
+            const changed = now.length !== filesAtPress.length ||
+              now.some((row, index) => row.handle?.transfer_id !== filesAtPress[index])
+            if (uploads.ready(sessionId) && changed) setReview({ current })
+            else say('Check the draft and try again.', 'danger')
+          }
         }
         return null
       })
@@ -1704,6 +1744,7 @@ export function MobileSession({
       paired,
       pairedFiles.rows,
       pairedFiles.found,
+      pairedFiles.shown,
       rememberDraft,
       uploads,
       nameSession,
@@ -1921,13 +1962,18 @@ export function MobileSession({
       const phase = pairedFiles.rows.get(file.localId)?.phase
       return phase?.kind === 'bound' || (phase?.kind === 'kept' && needsDraftClear(phase))
     })
-  const draftReason = recoveryBlocked
+  const blockedReason = recoveryBlocked
     ? canExplainRecovery
       ? recovering
         ? 'To send text only, choose Clear draft files. Then choose Hide this file for each remaining upload.'
         : 'To send text only, choose Hide this file for each remaining upload.'
       : 'Files still block text-only messages.'
     : notSubmittableBecause(draft, carriesFiles, connected !== false)
+  const draftReason = heldForFiles && !recoveryBlocked
+    ? interrupted
+      ? 'The last change is unconfirmed. Reopen this session to check, or choose Clear draft files to start over.'
+      : 'Reopen this session to check the draft files.'
+    : blockedReason
   const hints: readonly string[] = over
     ? ['Nothing more can be sent to this session from here.']
     : waiting.length > 0
@@ -2106,7 +2152,7 @@ export function MobileSession({
   )
   // Queueing a prompt behind the turn that is running is held back as sending one is. It is shown
   // only where the agent and the host allow it.
-  const sharedReason = recoveryBlocked && ownIndex >= 0 ? whyIds[ownIndex] : undefined
+  const sharedReason = (recoveryBlocked || heldForFiles) && ownIndex >= 0 ? whyIds[ownIndex] : undefined
   const queueAction: SendAction | null = offers.queue.offered
     ? {
         id: queueId,
@@ -2126,7 +2172,7 @@ export function MobileSession({
   const steerNote =
     offers.steer.offered && steerCarriesFiles ? (
       <p className={sharedReason ? 'visually-hidden' : 'm-hint'} id={steerNoteId}>
-        {recoveryBlocked ? 'A steer carries text only.' : 'A steer carries text only. Remove the files on this draft to steer with it.'}
+        {recoveryBlocked || heldForFiles ? 'A steer carries text only.' : 'A steer carries text only. Remove the files on this draft to steer with it.'}
       </p>
     ) : null
   // A turn number can recur under another opening, agent or binding.
@@ -2402,7 +2448,7 @@ export function MobileSession({
                   key={attachment.localId}
                   row={row}
                   attachment={attachment}
-                  actions={actionsFor(pairedFiles, row, filesShown && !busy)}
+                  actions={actionsFor(pairedFiles, row, filesShown && !busy, heldForFiles ? sharedReason : undefined)}
                   target={target}
                   recovering={recovering}
                   others={boundOthers(pairedFiles.rows, sessionId, attachment.localId)}
@@ -2437,7 +2483,7 @@ export function MobileSession({
               key={row.key}
               row={row}
               attachment={null}
-              actions={actionsFor(pairedFiles, row, filesShown && !busy)}
+              actions={actionsFor(pairedFiles, row, filesShown && !busy, heldForFiles ? sharedReason : undefined)}
               target={target}
               recovering={recovering}
               others={0}
@@ -2568,10 +2614,7 @@ export function MobileSession({
         onClose={() => setReview(null)}
       >
         {reviewing ? (
-          <ReviewFiles
-            files={[...draft.attachments.map((file) => pairedFiles.rows.get(file.localId)), ...pairedFiles.found]
-              .filter((row): row is UploadRow => row?.sessionId === sessionId && row.phase.kind === 'bound')}
-          />
+          <ReviewFiles files={boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)} />
         ) : null}
       </Sheet>
       <div className="ms-notices">
@@ -3167,12 +3210,14 @@ function boundOthers(rows: ReadonlyMap<string, UploadRow>, sessionId: string, ke
 }
 
 /** What a person can do to the file a row stands for. */
-function actionsFor(files: PairedFiles, row: UploadRow, canChange: boolean): UploadActions {
+function actionsFor(files: PairedFiles, row: UploadRow, canChange: boolean, reason: string | undefined): UploadActions {
+  const needsRead = row.phase.kind === 'bound' || (row.phase.kind === 'checking' && !files.unlisted)
   return {
     cancel: () => {
       files.cancel(row.key)
     },
-    remove: row.phase.kind === 'bound' && !canChange ? undefined : () => files.remove(row.key),
+    remove: needsRead && !canChange ? undefined : () => files.remove(row.key),
+    removeReason: needsRead && !canChange ? reason : undefined,
     add: canChange ? () => files.add(row) : undefined
   }
 }

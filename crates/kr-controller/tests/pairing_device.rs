@@ -1288,6 +1288,7 @@ impl Run {
                 .record_prompt(
                     &actor,
                     draft.draft_id,
+                    draft.revision,
                     session_id,
                     application,
                     AgentBindingRevision::new(1),

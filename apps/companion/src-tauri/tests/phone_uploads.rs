@@ -1225,7 +1225,8 @@ async fn kr_req_23_41_a_conflicting_earlier_copy_does_not_establish_ownership() 
     std::fs::write(&path, &legacy).unwrap();
     let read = try_kept(&phone.companion, session).await;
     let held = drafts.holds(&paired.who(), id);
-    let edit = set_text(&phone.companion, session, "review");
+    let shown = json!({"draftId":old["draftId"], "revision":old["revision"], "transferIds":[expected[0]["handle"]["transfer_id"], expected[1]["handle"]["transfer_id"]]});
+    let edit = set_shown_text(&phone.companion, session, "review", &shown);
     let after = std::fs::read(&path).unwrap();
     adopted.stop().await;
     assert!(read.is_err(), "accepted a contradictory rebind");
@@ -1483,12 +1484,41 @@ fn set_text(
     session: kr_protocol::ids::SessionId,
     text: &str,
 ) -> Result<Value, Value> {
+    let expected = current_shown(companion, session)?;
+    set_shown_text(companion, session, text, &expected)
+}
+
+fn current_shown(
+    companion: &Companion,
+    session: kr_protocol::ids::SessionId,
+) -> Result<Value, Value> {
+    let environment = companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .environment_id()
+        .unwrap();
+    let read = companion.call(
+        "draft_create",
+        json!({
+            "subject":on_session(session),
+            "params":{"environment_id":environment, "device_id":null, "session_id":session,
+                      "application_instance_id":null, "text":""}
+        }),
+    )?;
+    Ok(remove_shown(session, &read["value"])["expected"].clone())
+}
+
+fn set_shown_text(
+    companion: &Companion,
+    session: kr_protocol::ids::SessionId,
+    text: &str,
+    expected: &Value,
+) -> Result<Value, Value> {
     companion.call(
         "draft_set_text",
         json!({
-            "subject": on_session(session),
-            "sessionId": session.to_string(),
-            "text": text,
+            "subject":on_session(session), "sessionId":session.to_string(),
+            "text":text, "expected":expected,
         }),
     )
 }
@@ -1515,16 +1545,15 @@ async fn kr_req_23_41_the_text_reaches_the_draft_at_the_kept_revision() {
     adopted.stop().await;
 }
 
-/// KR-REQ-23.41: a text update at a stale revision takes the revision from the host's words and
-/// goes on once, and the draft is neither ended nor made again.
+/// KR-REQ-23.41: the press cannot adopt a revision from the host's conflict message.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_23_41_a_stale_revision_of_a_text_update_is_taken_from_the_message() {
+async fn kr_req_23_41_a_stale_text_update_does_not_rebase_the_press() {
     use kr_protocol::ids::{DraftId, DraftRevision};
     use kr_protocol::method::Method;
     use kr_protocol::transfer::{DraftUpdateParams, DraftUpdateResult};
 
     let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
+    let (phone, control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
     let first = bind(companion, session, &handed(companion)).expect("the first bind");
@@ -1553,11 +1582,24 @@ async fn kr_req_23_41_a_stale_revision_of_a_text_update_is_taken_from_the_messag
         .to_typed()
         .expect("a result");
 
-    let set = set_text(companion, session, "mine").expect("the update goes on");
-    assert_eq!(set["draftId"], first["value"]["draftId"], "{set}");
-    assert_eq!(set["revision"], "4", "{set}");
-    assert_eq!(set["text"], "mine", "{set}");
-    assert_eq!(kept(companion, session).await["revision"], "4");
+    let before = draft_file(&phone);
+    let updates = control.sent(Method::DraftUpdate);
+    let refusal = set_text(companion, session, "mine").expect_err("the press was stale");
+    assert_eq!(refusal["code"], "DRAFT_CONFLICT");
+    assert_eq!(control.sent(Method::DraftUpdate), updates + 1);
+    assert_eq!(control.sent(Method::DraftDiscard), 0);
+    assert_eq!(draft_file(&phone), before);
+    assert_eq!(kept(companion, session).await["revision"], "2");
+    let actor = kr_transport::listener::device_principal(&paired.device_id);
+    let current = adopted
+        .host
+        .controller()
+        .transfer()
+        .service()
+        .draft(&actor, draft_id)
+        .unwrap();
+    assert_eq!(current.revision.get(), 3);
+    assert_eq!(current.text, "moved");
     adopted.stop().await;
 }
 
@@ -1570,7 +1612,10 @@ async fn kr_req_23_41_a_text_with_no_kept_draft_is_refused_in_words() {
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
 
-    let refused = set_text(companion, session, "words").expect_err("there is no draft to set");
+    let removed = json!({"draftId":kr_ipc::new_uuid(),"revision":"1","transferIds":[]});
+    let refused = set_shown_text(companion, session, "words", &removed)
+        .expect_err("there is no draft to set");
+    assert_eq!(refused["code"], "DRAFT_CONFLICT");
     assert_eq!(
         refused["message"],
         companion_tauri::paired_drafts::NO_DRAFT,
@@ -2661,11 +2706,11 @@ async fn kr_req_23_41_a_draft_prompt_to_a_live_agent_ends_the_kept_draft_only_wh
             )
             .expect("the session opens");
     }
-    let prompt_for = |at: usize, draft_id| {
+    let prompt_for = |at: usize, draft_id, expected: Value| {
         companion.call(
             "agent_prompt_submit",
             json!({
-                "params": draft_prompt(sessions[at], instances[at], draft_id),
+                "params": draft_prompt(sessions[at], instances[at], draft_id), "expected":expected,
                 "opening": "screen",
             }),
         )
@@ -2673,7 +2718,7 @@ async fn kr_req_23_41_a_draft_prompt_to_a_live_agent_ends_the_kept_draft_only_wh
 
     // An outcome nobody can establish: the agent has the prompt and nothing says it was applied.
     let unknown = made_draft(&bind(companion, sessions[0], &handed(companion)).expect("a bind"));
-    let answer = prompt_for(0, unknown);
+    let answer = prompt_for(0, unknown, current_shown(companion, sessions[0]).unwrap());
     assert!(
         answer.is_ok(),
         "an outcome nobody can establish is an answer: {answer:?}"
@@ -2686,7 +2731,8 @@ async fn kr_req_23_41_a_draft_prompt_to_a_live_agent_ends_the_kept_draft_only_wh
 
     // A prompt the host applied for the kept draft ends what is kept of it.
     let used = made_draft(&bind(companion, sessions[1], &handed(companion)).expect("a bind"));
-    prompt_for(1, used).expect("the prompt is applied");
+    prompt_for(1, used, current_shown(companion, sessions[1]).unwrap())
+        .expect("the prompt is applied");
     assert_eq!(taken[0].prompts().len(), 1, "the agent has the prompt");
     assert_eq!(
         kept(companion, sessions[1]).await["made"],
@@ -2697,6 +2743,7 @@ async fn kr_req_23_41_a_draft_prompt_to_a_live_agent_ends_the_kept_draft_only_wh
     // A prompt for another draft than the one kept leaves the entry: the host applies it for the
     // draft it names, and the entry is for a later draft.
     let named = made_draft(&bind(companion, sessions[2], &handed(companion)).expect("a bind"));
+    let pressed = current_shown(companion, sessions[2]).unwrap();
     let later = kr_protocol::ids::DraftId::new(kr_ipc::new_uuid());
     companion
         .app
@@ -2709,8 +2756,9 @@ async fn kr_req_23_41_a_draft_prompt_to_a_live_agent_ends_the_kept_draft_only_wh
             Some(later),
             Some(kr_protocol::ids::DraftRevision::new(1)),
         );
-    prompt_for(2, named).expect("the prompt is applied");
-    assert_eq!(taken[1].prompts().len(), 1);
+    let refusal = prompt_for(2, named, pressed).expect_err("replacement draft");
+    assert_eq!(refusal["code"], "DRAFT_CONFLICT");
+    assert!(taken[1].prompts().is_empty());
     let entry = kept(companion, sessions[2]).await;
     assert_eq!(entry["draftId"], later.to_string(), "{entry}");
     held.release();
@@ -9056,6 +9104,7 @@ async fn kr_req_23_41_a_prompt_applied_after_the_main_connection_ended_ends_the_
     let draft = made_draft(&bind(companion, session, &handed(companion)).expect("a bind"));
     set_text(companion, session, "the text").expect("the text reaches the draft");
     assert_eq!(drafts_in(&folder(&phone)), 1, "the draft is kept");
+    let pressed = current_shown(companion, session).unwrap();
     // The main connection ends and stays down; the session's own link is up.
     let main = paired_of(companion).await;
     control.hold();
@@ -9070,7 +9119,7 @@ async fn kr_req_23_41_a_prompt_applied_after_the_main_connection_ended_ends_the_
         .call(
             "agent_prompt_submit",
             json!({
-                "params": draft_prompt(session, instance, draft),
+                "params": draft_prompt(session, instance, draft), "expected":pressed,
                 "opening": "screen",
             }),
         )
@@ -9083,6 +9132,29 @@ async fn kr_req_23_41_a_prompt_applied_after_the_main_connection_ended_ends_the_
     );
     control.stop_holding();
     adopted.stop().await;
+}
+
+async fn applied_for(
+    drafts: &companion_tauri::paired_drafts::Drafts,
+    paired: &Paired,
+    session: kr_protocol::ids::SessionId,
+    id: kr_protocol::ids::DraftId,
+) {
+    let view = json!(drafts.kept(paired, session).unwrap());
+    let mut expected = remove_shown(session, &view)["expected"].clone();
+    expected["draftId"] = json!(id);
+    let shown = serde_json::from_value(expected).unwrap();
+    let answer = drafts
+        .send_shown(&paired.who(), session, &shown, async {
+            Ok(companion_tauri::commands::Settled {
+                receipt: None,
+                action_id: None,
+                value: Some(json!({})),
+                answer_lost: false,
+            })
+        })
+        .await;
+    assert_eq!(answer.is_ok(), view["draftId"] == json!(id));
 }
 
 /// The draft entries `drafts` keeps for `session`, as a person of each account would see them.
@@ -9119,12 +9191,12 @@ async fn kr_req_23_41_a_sent_prompt_ends_the_entry_of_its_own_draft_only() {
         Some(kr_protocol::ids::DraftRevision::new(1)),
     );
     let other = kr_protocol::ids::DraftId::new(kr_ipc::new_uuid());
-    drafts.sent(&paired.who(), session, other).await;
+    applied_for(&drafts, &paired, session, other).await;
     assert!(
         draft_made(&drafts, &paired, session),
         "the entry of another draft stays"
     );
-    drafts.sent(&paired.who(), session, kept_for).await;
+    applied_for(&drafts, &paired, session, kept_for).await;
     assert!(
         !draft_made(&drafts, &paired, session),
         "the entry of the draft the prompt named ends"
@@ -9170,13 +9242,13 @@ async fn kr_req_23_41_a_sent_prompt_ends_the_entry_of_the_account_it_was_made_un
     }
     // The second account names the first's draft: its own entry is another draft, and the first's
     // is another account's.
-    drafts.sent(&two.who(), session, first).await;
+    applied_for(&drafts, &two, session, first).await;
     assert!(
         draft_made(&drafts, &one, session),
         "another account's entry stays"
     );
     assert!(draft_made(&drafts, &two, session));
-    drafts.sent(&one.who(), session, first).await;
+    applied_for(&drafts, &one, session, first).await;
     assert!(
         !draft_made(&drafts, &one, session),
         "the entry of the account the prompt was made under ends"
@@ -9322,7 +9394,7 @@ async fn kr_req_13_12_the_status_is_refused_after_the_last_local_record_ends() {
         desk.bound(&one.who(), id).await;
         assert!(state.holds_transfer(&one.who(), id), "held ({ending})");
         match ending {
-            "sent" => drafts.sent(&one.who(), session, draft).await,
+            "sent" => applied_for(&drafts, &one, session, draft).await,
             "discarded" => drafts
                 .end(
                     one.clone(),
@@ -10216,4 +10288,643 @@ async fn remove_shown_is_required_after_a_stopped_bind_with_confirmed_files() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn remove_shown_is_not_required_when_no_file_was_confirmed() {
     stopped_bind_with_files(false).await;
+}
+
+fn kept_transfer_order(view: &Value) -> Vec<kr_protocol::ids::TransferId> {
+    view["attachments"]
+        .as_array()
+        .expect("kept files")
+        .iter()
+        .map(|file| serde_json::from_value(file["handle"]["transfer_id"].clone()).expect("file id"))
+        .collect()
+}
+
+/// Observe membership at the answer and after a later bind. The second read cannot
+/// establish what the first prompt carried.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn one_phone_adds_one_file_after_its_previous_prompt_answers() {
+    use kr_protocol::ids::TransferId;
+
+    for unknown in [false, true] {
+        let adopted = Adopted::start(1).await;
+        let (phone, _control) = phone_for(&adopted).await;
+        let companion = &phone.companion;
+        let paired = paired_of(companion).await;
+        let actor = kr_transport::listener::device_principal(&paired.device_id);
+        let service = adopted.host.controller().transfer().service();
+        let held = Arc::new(net_support::worker::HeldUpstream::default());
+        let taken = Arc::new(net_support::worker::Upstream::default());
+        let instance = if unknown {
+            adopted.workers[0].register_agent_on(Arc::clone(&held) as _)
+        } else {
+            adopted.workers[0].register_agent_on(Arc::clone(&taken) as _)
+        };
+        let session = adopted.workers[0].session_id;
+        companion
+            .call(
+                "session_open",
+                json!({"sessionId":session.to_string(),"grantId":null,"opening":"screen"}),
+            )
+            .expect("the session opens");
+        let a = handed(companion);
+        let a_id: TransferId = serde_json::from_value(a["transfer_id"].clone()).unwrap();
+        let first = made_draft(&bind(companion, session, &a).expect("first bind"));
+        let edit = set_text(companion, session, "review").expect("text");
+        let confirmed = kept(companion, session).await;
+        assert_eq!(confirmed["draftId"], first.to_string());
+        assert_eq!(edit["draftId"], confirmed["draftId"]);
+        assert_eq!(edit["revision"], confirmed["revision"]);
+        assert_eq!(kept_transfer_order(&confirmed), [a_id]);
+        let result = companion
+            .call(
+                "agent_prompt_submit",
+                json!({
+                    "params": draft_prompt(session, instance, first), "opening": "screen",
+                    "expected":remove_shown(session, &confirmed)["expected"]
+                }),
+            )
+            .expect("the worker responds");
+        assert_eq!(result["answer_lost"], false);
+        assert!(result["receipt"]["state"].is_null());
+        assert_eq!(
+            !result["value"].is_null() || result["receipt"]["state"] == "applied",
+            !unknown
+        );
+        let current = kept(companion, session).await;
+        assert_eq!(current["made"], unknown);
+        if unknown {
+            assert_eq!(current["draftId"], first.to_string());
+            assert_eq!(kept_transfer_order(&current), [a_id]);
+        } else {
+            assert!(kept_transfer_order(&current).is_empty());
+        }
+        let at_answer = service.draft(&actor, first).expect("first host draft");
+        assert_eq!(at_answer.attachments.len(), 1);
+        assert_eq!(at_answer.attachments[0].handle.transfer_id, a_id);
+        assert!(at_answer.attachments[0].handle.submitted);
+        let before = service
+            .insertion_submission(&actor, session, first)
+            .expect("draft was recorded");
+        assert_eq!(before.facts.bindings.len(), 1);
+        assert_eq!(before.facts.bindings[0].transfer_id, a_id);
+        let b = companion
+            .call_bytes(
+                "attachment_upload_bytes",
+                vec![8_u8; 47],
+                &[("kr-file-name", "later.bin")],
+            )
+            .expect("second upload");
+        let b_id: TransferId = serde_json::from_value(b["transfer_id"].clone()).unwrap();
+        assert_ne!(a_id, b_id);
+        let second = made_draft(&bind(companion, session, &b).expect("second bind"));
+        let original = service.draft(&actor, first).expect("original draft");
+        let later = service.draft(&actor, second).expect("later draft");
+        let latest = service
+            .insertion_submission(&actor, session, first)
+            .expect("same submitted draft");
+        let after = kept(companion, session).await;
+        let expected_first = if unknown {
+            vec![a_id, b_id]
+        } else {
+            vec![a_id]
+        };
+        let expected_later = if unknown {
+            vec![a_id, b_id]
+        } else {
+            vec![b_id]
+        };
+        assert_eq!(first == second, unknown);
+        assert_eq!(
+            original
+                .attachments
+                .iter()
+                .map(|a| a.handle.transfer_id)
+                .collect::<Vec<_>>(),
+            expected_first
+        );
+        assert_eq!(
+            latest
+                .facts
+                .bindings
+                .iter()
+                .map(|a| a.transfer_id)
+                .collect::<Vec<_>>(),
+            expected_first
+        );
+        assert_eq!(
+            later
+                .attachments
+                .iter()
+                .map(|a| a.handle.transfer_id)
+                .collect::<Vec<_>>(),
+            expected_later
+        );
+        let selected = later.attachments.last().expect("B");
+        assert_eq!(selected.handle.submitted, unknown);
+        assert_eq!(after["draftId"], second.to_string());
+        let shown = kept_transfer_order(&after);
+        assert_eq!(shown.len(), later.attachments.len());
+        assert_eq!(held.prompts().len() + taken.prompts().len(), 1);
+        held.release();
+        adopted.stop().await;
+        println!(
+            "NATIVE_ORDER unknown={unknown} same_draft={} first_at_answer=1 first_after={} later={} retained={} prompts=1 order_matches={}",
+            first == second,
+            expected_first.len(),
+            expected_later.len(),
+            selected.handle.submitted,
+            shown == expected_later
+        );
+        assert_eq!(
+            shown, expected_later,
+            "native order changed after the later bind"
+        );
+    }
+}
+
+/// Poll the actual text update while the second bind is held before transport.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_native_text_update_waits_for_an_outstanding_bind() {
+    use kr_protocol::ids::TransferId;
+    use kr_protocol::method::Method;
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let c = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    let paired = paired_of(c).await;
+    let actor = kr_transport::listener::device_principal(&paired.device_id);
+    let target = net_support::on_the_session(&adopted.host, session);
+    let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+    let a = handed(c);
+    let first = bind(c, session, &a).expect("first binding");
+    let id = made_draft(&first);
+    let b = handed(c);
+    let a_id: TransferId = serde_json::from_value(a["transfer_id"].clone()).unwrap();
+    let b_id: TransferId = serde_json::from_value(b["transfer_id"].clone()).unwrap();
+    assert_ne!(a_id, b_id);
+    assert_eq!(first["value"]["revision"], "2");
+    let pressed = shown_entry(&drafts, &paired, session);
+    let request = serde_json::from_value(page_bind(session, &b)).unwrap();
+    control.hold_next_request(Method::AgentDraftAddAttachment);
+    let binding = {
+        let drafts = Arc::clone(&drafts);
+        let paired = paired.clone();
+        let target = target.clone();
+        tokio::spawn(async move { drafts.bind(paired, target, request).await })
+    };
+    control.until_request_held().await;
+    let mut edit = Box::pin(drafts.set_text(
+        paired.clone(),
+        target,
+        session,
+        "after both".to_owned(),
+        pressed,
+    ));
+    let first_poll = poll_fn(|cx| Poll::Ready(edit.as_mut().poll(cx))).await;
+    let pending = first_poll.is_pending();
+    let held = control.request_is_held() && !binding.is_finished();
+    let shown = drafts.kept(&paired, session).unwrap();
+    let service = adopted.host.controller().transfer().service();
+    let before = service.draft(&actor, id).unwrap();
+    let updates = control.sent(Method::DraftUpdate);
+    control.release_request();
+    let bound = tokio::time::timeout(WATCHDOG, binding)
+        .await
+        .expect("bind finished")
+        .expect("bind task")
+        .expect("second binding");
+    assert!(held);
+    assert_eq!(updates, 0);
+    assert_eq!(shown.draft_id, Some(id));
+    assert!(shown.revision.is_none());
+    assert_eq!(shown.attachments.len(), 1);
+    assert_eq!(shown.attachments[0].handle.transfer_id, a_id);
+    assert_eq!(before.revision.get(), 2);
+    assert_eq!(before.attachments.len(), 1);
+    assert_eq!(before.attachments[0].handle.transfer_id, a_id);
+    assert_eq!(bound.draft_id, id);
+    assert_eq!(bound.attachment.handle.transfer_id, b_id);
+    assert_eq!(bound.revision.get(), 3);
+    let answer = match first_poll {
+        Poll::Ready(answer) => answer,
+        Poll::Pending => tokio::time::timeout(WATCHDOG, edit)
+            .await
+            .expect("edit finished"),
+    };
+    assert!(pending, "native text update returned before the held bind");
+    assert_eq!(
+        answer.unwrap_err().code,
+        kr_protocol::error::ErrorCode::DraftConflict
+    );
+    assert_eq!(
+        control.sent(Method::DraftUpdate),
+        0,
+        "the first press did not authorise B"
+    );
+    let refreshed = shown_entry(&drafts, &paired, session);
+    let edited = drafts
+        .set_text(
+            paired,
+            net_support::on_the_session(&adopted.host, session),
+            session,
+            "after both".to_owned(),
+            refreshed,
+        )
+        .await
+        .expect("a new press after review");
+    let stored = service.draft(&actor, id).unwrap();
+    let view = kept(c, session).await;
+    let count = control.sent(Method::DraftUpdate);
+    assert_eq!(control.sent(Method::AgentDraftAddAttachment), 2);
+    adopted.stop().await;
+    println!(
+        "NATIVE_WAIT held=true pending={pending} updates_held={updates} initial=2 bound=3 updates_after={count} final={}",
+        stored.revision.get()
+    );
+    assert_eq!(count, 1);
+    assert_eq!(edited.draft_id, id);
+    assert_eq!(edited.text, "after both");
+    assert_eq!(edited.revision.get(), 4);
+    assert_eq!(stored.text, edited.text);
+    assert_eq!(stored.revision, edited.revision);
+    assert_eq!(
+        stored
+            .attachments
+            .iter()
+            .map(|a| a.handle.transfer_id)
+            .collect::<Vec<_>>(),
+        [a_id, b_id]
+    );
+    assert_eq!(view["draftId"], id.to_string());
+    assert_eq!(view["revision"], "4");
+    assert_eq!(kept_transfer_order(&view), [a_id, b_id]);
+}
+
+#[cfg(unix)]
+mod draft_revision {
+    use super::*;
+    use kr_protocol::ids::{DraftRevision, TransferId};
+    use kr_protocol::method::Method;
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Order {
+        Stable,
+        Before,
+        Waiting,
+        Other,
+        HostBind,
+        HostText,
+        Unsupported,
+        Lost,
+    }
+
+    async fn check(queue: bool, order: Order) {
+        use kr_protocol::broker::{
+            InstanceCapabilityIdentity, InstanceCapabilityRecord, InstanceCapabilityState,
+            InstanceEvidenceSource, InstanceInvalidation,
+        };
+        use kr_protocol::ids::{AgentTurnId, CapabilityId, CapabilityRevision};
+        let adopted = Adopted::start(if order == Order::Other { 2 } else { 1 }).await;
+        let worker = &adopted.workers[0];
+        let session = worker.session_id;
+        let upstream = Arc::new(net_support::worker::Upstream::default());
+        let instance = worker.register_agent(Arc::clone(&upstream));
+        let (command, method) = if queue {
+            let broker = worker.service.broker();
+            broker
+                .record_capability(InstanceCapabilityRecord {
+                    capability_id: CapabilityId::new("agent.prompt.queue").unwrap(),
+                    capability_version: "1".to_owned(),
+                    application_instance_id: instance,
+                    identity: InstanceCapabilityIdentity::default(),
+                    revision: CapabilityRevision::new(1),
+                    state: InstanceCapabilityState::QualifiedAvailable,
+                    source: InstanceEvidenceSource::HostProbe,
+                    invalidated_by: [InstanceInvalidation::BindingChanged].into_iter().collect(),
+                    disabled_reason: Nullable::null(),
+                    observed_at: TimestampMs::new(1),
+                })
+                .unwrap();
+            broker
+                .set_turn(instance, Some(AgentTurnId::new("turn-1").unwrap()))
+                .unwrap();
+            ("agent_prompt_queue", Method::AgentPromptQueue)
+        } else {
+            ("agent_prompt_submit", Method::AgentPromptSubmit)
+        };
+        let (phone, control) = phone_for(&adopted).await;
+        let c = &phone.companion;
+        let paired = paired_of(c).await;
+        let actor = kr_transport::listener::device_principal(&paired.device_id);
+        let service = adopted.host.controller().transfer().service();
+        let open_screen = |name: &str| {
+            let value = c
+                .call(
+                    "session_open",
+                    json!({"sessionId":session,"grantId":null,"opening":name}),
+                )
+                .unwrap();
+            assert_eq!(value["state"], "open");
+        };
+        open_screen("earlier");
+        let a = handed(c);
+        let b = c
+            .call_bytes(
+                "attachment_upload_bytes",
+                vec![8_u8; 80],
+                &[("kr-file-name", "other.bin")],
+            )
+            .unwrap();
+        let a_id: TransferId = serde_json::from_value(a["transfer_id"].clone()).unwrap();
+        let b_id: TransferId = serde_json::from_value(b["transfer_id"].clone()).unwrap();
+        assert_ne!(a_id, b_id);
+        let id = made_draft(&bind(c, session, &a).unwrap());
+        c.call(
+            "session_leave",
+            json!({"sessionId":session,"opening":"earlier"}),
+        )
+        .unwrap();
+        open_screen("current");
+        let pressed = current_shown(c, session).unwrap();
+        assert_eq!(
+            pressed,
+            json!({"draftId":id, "revision":"2", "transferIds":[a_id]})
+        );
+        let updated = set_shown_text(c, session, "confirmed", &pressed).unwrap();
+        assert_eq!(updated["draftId"], pressed["draftId"]);
+        assert_eq!(updated["revision"], "3");
+        let expected = json!({"draftId":updated["draftId"],"revision":updated["revision"],"transferIds":pressed["transferIds"]});
+        assert_eq!(current_shown(c, session).unwrap(), expected);
+        let body = json!({"params":draft_prompt(session, instance, id), "opening":"current","expected":expected});
+        let submitted = |file| service.attachment_handle(&actor, file).unwrap().submitted;
+        let initial = draft_file(&phone).1;
+        assert!(!submitted(a_id) && !submitted(b_id));
+
+        if order == Order::Before {
+            // B completed after the press. Check each field again with both files present.
+            let later = bind(c, session, &b).unwrap();
+            assert_eq!(made_draft(&later), id);
+            let shown = current_shown(c, session).unwrap();
+            assert_eq!(
+                shown,
+                json!({"draftId":id,"revision":"4","transferIds":[a_id,b_id]})
+            );
+            let before = draft_file(&phone).1;
+            let mut changed_id = shown.clone();
+            changed_id["draftId"] = json!(kr_ipc::new_uuid());
+            let mut changed_revision = shown.clone();
+            changed_revision["revision"] = json!("3");
+            let mut unknown = shown.clone();
+            unknown["revision"] = Value::Null;
+            let mut reduced = shown.clone();
+            reduced["transferIds"] = json!([a_id]);
+            let mut reversed = shown.clone();
+            reversed["transferIds"] = json!([b_id, a_id]);
+            let mut replaced = shown.clone();
+            replaced["transferIds"] = json!([a_id, kr_ipc::new_uuid()]);
+            let updates = control.sent(Method::DraftUpdate);
+            for stale in [
+                expected,
+                changed_id,
+                changed_revision,
+                unknown,
+                reduced,
+                reversed,
+                replaced,
+            ] {
+                let mut request = body.clone();
+                request["expected"] = stale.clone();
+                assert_eq!(
+                    c.call(command, request).unwrap_err()["code"],
+                    "DRAFT_CONFLICT"
+                );
+                assert_eq!(
+                    set_shown_text(c, session, "unconfirmed", &stale).unwrap_err()["code"],
+                    "DRAFT_CONFLICT"
+                );
+            }
+            let mut missing = body.clone();
+            missing.as_object_mut().unwrap().remove("expected");
+            assert_eq!(
+                c.call(command, missing).unwrap_err()["code"],
+                "DRAFT_CONFLICT"
+            );
+            assert_eq!(control.sent(Method::DraftUpdate), updates);
+            assert_eq!(control.sent(method), 0);
+            assert!(upstream.prompts().is_empty());
+            assert!(!submitted(a_id) && !submitted(b_id));
+            assert_eq!(draft_file(&phone).1, before);
+            let host = service.draft(&actor, id).unwrap();
+            assert_eq!(host.text, "confirmed");
+            assert_eq!(host.revision.get(), 4);
+        } else if order == Order::Unsupported {
+            control
+                .draft_revision_main_only
+                .set(paired.session.transport().connection_id())
+                .unwrap();
+            assert!(paired.session.transport().supports_draft_revision());
+            let refusal = c.call(command, body).unwrap_err();
+            assert_eq!(refusal["code"], "RESOURCE_UNAVAILABLE");
+            assert_eq!(control.sent(method), 0);
+            assert_eq!(draft_file(&phone).1, initial);
+            assert!(!submitted(a_id) && !submitted(b_id));
+            assert!(upstream.prompts().is_empty());
+        } else if order == Order::Lost {
+            control.lose_only_the_answer_after(0, method);
+            let reply = c.call(command, body).unwrap();
+            assert_eq!(reply["answer_lost"], true);
+            assert!(reply["value"].is_null() && reply["receipt"].is_null());
+            assert!(reply["action_id"].is_string());
+            assert_eq!(
+                control.sent_actions(method),
+                [reply["action_id"].as_str().unwrap().to_owned()]
+            );
+            assert_eq!(draft_file(&phone).1, initial);
+            let kept_after_loss = companion_tauri::paired_drafts::Drafts::default();
+            kept_after_loss.keep_at(folder(&phone));
+            let view = kept_after_loss.kept(&paired, session).unwrap();
+            assert_eq!(view.draft_id, Some(id));
+            assert_eq!(view.revision, Some(DraftRevision::new(3)));
+            assert_eq!(view.attachments.len(), 1);
+            assert_eq!(view.attachments[0].handle.transfer_id, a_id);
+        } else {
+            control.hold_next_request(method);
+            let sender = c.start_call(command, body);
+            control.until_request_held().await;
+            let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+            let target = net_support::on_the_session(&adopted.host, session);
+            let params: companion_tauri::paired_drafts::Bind =
+                serde_json::from_value(page_bind(session, &b)).unwrap();
+            let mut late = Box::pin(drafts.bind(paired.clone(), target, params.clone()));
+            match order {
+                Order::Waiting => {
+                    let first = poll_fn(|cx| Poll::Ready(late.as_mut().poll(cx))).await;
+                    assert!(first.is_pending());
+                    assert_eq!(control.sent(Method::AgentDraftAddAttachment), 1);
+                    assert_eq!(draft_file(&phone).1, initial);
+                }
+                Order::Other => {
+                    let other = adopted.workers[1].session_id;
+                    let later = bind(c, other, &b).unwrap();
+                    assert_ne!(made_draft(&later), id);
+                    assert_eq!(kept_transfer_order(&kept(c, other).await), [b_id]);
+                }
+                Order::HostBind => {
+                    service
+                        .draft_add_attachment(
+                            &actor,
+                            &kr_protocol::transfer::AgentDraftAddAttachmentParams {
+                                draft_id: id,
+                                expected_revision: DraftRevision::new(3),
+                                transfer_id: b_id,
+                                contribution: params.contribution,
+                            },
+                            None,
+                            None,
+                        )
+                        .unwrap();
+                }
+                Order::HostText => {
+                    service
+                        .draft_update(
+                            &actor,
+                            &kr_protocol::transfer::DraftUpdateParams {
+                                draft_id: id,
+                                expected_revision: DraftRevision::new(3),
+                                text: "other editor".to_owned(),
+                            },
+                            None,
+                        )
+                        .unwrap();
+                }
+                Order::Stable => {}
+                _ => unreachable!(),
+            }
+            let racing = matches!(order, Order::HostText | Order::HostBind);
+            let before = service.draft(&actor, id).unwrap();
+            assert_eq!(before.revision.get(), if racing { 4 } else { 3 });
+            assert!(control.request_is_held() && !sender.is_finished());
+            assert!(!submitted(a_id) && !submitted(b_id));
+            assert!(upstream.prompts().is_empty());
+            control.release_request();
+            let result = tokio::time::timeout(WATCHDOG, sender)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(control.sent(method), 1);
+            if racing {
+                assert_eq!(result.unwrap_err()["code"], "DRAFT_CONFLICT");
+                assert!(!submitted(a_id) && !submitted(b_id));
+                assert_eq!(service.draft(&actor, id).unwrap(), before);
+                assert_eq!(draft_file(&phone).1, initial);
+                assert!(upstream.prompts().is_empty());
+            } else {
+                let applied = result.unwrap();
+                assert_eq!(applied["answer_lost"], false);
+                assert!(applied["value"].is_object());
+                assert_eq!(upstream.prompts().len(), 1);
+                assert!(submitted(a_id) && !submitted(b_id));
+                assert_eq!(kept(c, session).await["made"], false);
+                if order == Order::Waiting {
+                    let rebound = tokio::time::timeout(WATCHDOG, late).await.unwrap().unwrap();
+                    assert_ne!(rebound.draft_id, id);
+                    assert_eq!(rebound.revision.get(), 2);
+                    assert_eq!(kept_transfer_order(&kept(c, session).await), [b_id]);
+                    assert!(!submitted(b_id));
+                }
+            }
+        }
+        println!(
+            "DRAFT_REVISION {command} {order:?} sent={} edit={} prompts={}",
+            control.sent(method),
+            control.sent(Method::DraftUpdate),
+            upstream.prompts().len()
+        );
+        adopted.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_stable() {
+        check(false, Order::Stable).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_before() {
+        check(false, Order::Before).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_waiting() {
+        check(false, Order::Waiting).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_other() {
+        check(false, Order::Other).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_host_bind() {
+        check(false, Order::HostBind).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_host_text() {
+        check(false, Order::HostText).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_unsupported() {
+        check(false, Order::Unsupported).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_lost() {
+        check(false, Order::Lost).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_stable() {
+        check(true, Order::Stable).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_before() {
+        check(true, Order::Before).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_waiting() {
+        check(true, Order::Waiting).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_other() {
+        check(true, Order::Other).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_host_bind() {
+        check(true, Order::HostBind).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_host_text() {
+        check(true, Order::HostText).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_unsupported() {
+        check(true, Order::Unsupported).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_lost() {
+        check(true, Order::Lost).await;
+    }
 }

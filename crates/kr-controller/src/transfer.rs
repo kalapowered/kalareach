@@ -1075,8 +1075,7 @@ impl TransferModule {
     /// It runs before the prompt is forwarded to the session's worker, so that nothing the worker
     /// does or fails to do afterwards decides whether a file this host was asked to hand to a
     /// session is kept. A draft is sent to one session, so a repeat of the prompt adds nothing to the
-    /// journal. A draft this actor does not hold has no attachments for this host to retain, so
-    /// naming one is not a failure.
+    /// journal. The actor must hold the draft at the revision confirmed for this prompt.
     ///
     /// The record is a write, so it is made under the admission the prompt arrived under, asked
     /// where the service takes its own lock and again around the commit: a prompt whose deadline
@@ -1084,8 +1083,8 @@ impl TransferModule {
     ///
     /// # Errors
     ///
-    /// Returns the refusal the service decided, other than for a draft it does not hold: among
-    /// them a draft that is for another session, or holds an attachment that belongs to one, a
+    /// The service refuses an unknown draft, a changed draft, a draft that belongs to another
+    /// session, a draft with a file that belongs to another session, a
     /// draft written for another application, or under another binding revision of it, than the
     /// prompt's (`DRAFT_CONFLICT`), a session that
     /// has ended (`SESSION_CLOSED`), and an admission that no longer stands.
@@ -1093,6 +1092,7 @@ impl TransferModule {
         &self,
         actor_id: &ActorId,
         prompted: PromptedDraft,
+        expected_revision: kr_protocol::ids::DraftRevision,
         session_id: SessionId,
         privacy_generation: u64,
         admission: Arc<TransferAdmission>,
@@ -1110,13 +1110,17 @@ impl TransferModule {
             match service.record_prompt(
                 &actor,
                 prompted.draft_id,
+                expected_revision,
                 session_id,
                 prompted.application_instance_id,
                 prompted.binding_revision,
                 privacy_generation,
                 &admission,
             ) {
-                Err(kr_transfer::TransferError::UnknownDraft { .. }) => Ok(0),
+                Err(kr_transfer::TransferError::UnknownDraft { .. }) => Err(ProtocolError::new(
+                    ErrorCode::InvalidArgument,
+                    "the draft is unavailable",
+                )),
                 other => Ok(other?),
             }
         })
@@ -2317,6 +2321,45 @@ pub(crate) fn prompted_draft(mutation: &MutationRequest) -> Option<PromptedDraft
         application_instance_id: params.target.subject.application_instance_id,
         binding_revision: params.target.binding_revision,
     })
+}
+
+/// A receipt answers a repeat before a first admission needs this check.
+pub(crate) fn confirmed_revision(
+    mutation: &MutationRequest,
+    supported: bool,
+) -> Answer<kr_protocol::ids::DraftRevision> {
+    let params: kr_protocol::agent::AgentPromptParams = typed(&mutation.params)?;
+    params
+        .validate()
+        .map_err(|reason| ProtocolError::new(ErrorCode::InvalidArgument, reason))?;
+    let revision = kr_protocol::action::expected_draft_revision(&mutation.expected)
+        .map_err(|_| ProtocolError::new(ErrorCode::InvalidArgument, "invalid draft revision"))?
+        .ok_or_else(|| {
+            ProtocolError::new(
+                ErrorCode::InvalidArgument,
+                "a prompt that names a draft needs its revision",
+            )
+        })?;
+    if !supported {
+        return Err(ProtocolError::new(
+            ErrorCode::UnsupportedCapability,
+            "this connection cannot confirm a draft revision",
+        ));
+    }
+    Ok(revision)
+}
+
+/// Only prompts that name a draft can use its revision.
+pub(crate) fn without_draft(mutation: &MutationRequest) -> Answer<()> {
+    if matches!(mutation.expected.as_value(), kr_cbor::CanonicalValue::Map(map)
+        if map.get(kr_protocol::action::DRAFT_REVISION_KEY).is_some())
+    {
+        return Err(ProtocolError::new(
+            ErrorCode::InvalidArgument,
+            "a draft revision requires a prompt that names a draft",
+        ));
+    }
+    Ok(())
 }
 
 /// Returns the stored object a transfer mutation acts on, where it names one.

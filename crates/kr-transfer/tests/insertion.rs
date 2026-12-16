@@ -208,6 +208,7 @@ fn a_worker_reads_the_facts_of_a_draft_and_never_its_text_or_the_names_of_its_fi
         .record_prompt(
             &harness.actor,
             created.draft_id,
+            facts.revision,
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -762,6 +763,7 @@ fn a_draft_with_an_offer_in_flight_is_neither_sent_nor_rebound() {
         .record_prompt(
             &harness.actor,
             created.draft_id,
+            claim.facts.revision,
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -798,6 +800,7 @@ fn a_draft_with_an_offer_in_flight_is_neither_sent_nor_rebound() {
         .record_prompt(
             &harness.actor,
             created.draft_id,
+            read(&harness, created.draft_id).revision,
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1136,6 +1139,7 @@ fn a_claim_is_refused_for_a_draft_that_is_not_the_workers_and_for_a_file_that_is
         .record_prompt(
             &harness.actor,
             sent.draft_id,
+            sent.revision,
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1312,6 +1316,7 @@ fn a_draft_only_sent_to_a_session_that_ends_has_its_offer_failed_and_stays_open(
         .record_prompt(
             &harness.actor,
             sent.draft_id,
+            sent.revision,
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1542,6 +1547,7 @@ fn sent_draft(
         .record_prompt(
             &harness.actor,
             draft.draft_id,
+            draft.revision,
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1985,6 +1991,7 @@ fn a_claim_at_the_submission_is_refused_for_the_count_the_binding_the_file_and_a
         .record_prompt(
             &harness.actor,
             stale.draft_id,
+            stale.revision,
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -2167,6 +2174,7 @@ fn a_draft_that_names_no_session_is_not_served_to_the_session_a_prompt_sent_it_t
         .record_prompt(
             &harness.actor,
             loose.draft_id,
+            loose.revision,
             session(),
             crate::support::an_application(),
             crate::support::a_binding(),

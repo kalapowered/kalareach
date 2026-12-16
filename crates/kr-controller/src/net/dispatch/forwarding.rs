@@ -625,6 +625,17 @@ impl RemoteConnection {
         };
         #[cfg(feature = "testing")]
         self.controller.after_the_link.wait().await;
+        // The receipt lookup is complete. Check both ends of this link before claiming the route.
+        let confirmed = stamped
+            .map(|(prompted, generation)| {
+                crate::transfer::confirmed_revision(
+                    mutation,
+                    self.draft_revision_negotiated
+                        && proxy.states(kr_protocol::action::DRAFT_REVISION_CAPABILITY),
+                )
+                .map(|revision| (prompted, revision, generation))
+            })
+            .transpose()?;
         // Whether the worker serves the lane is known once its link is, and what is refused for a
         // worker without it is refused before the route is claimed.
         let serves_lane = self.inputs.serves_lane(&proxy);
@@ -697,13 +708,14 @@ impl RemoteConnection {
         // The record is made under the admission this prompt arrived under, asked again where the
         // transfer service writes: a deadline that passed or a registration that was withdrawn
         // while the prompt waited for its worker's link records nothing and sends nothing.
-        if let Some((prompted, generation)) = stamped
+        if let Some((prompted, revision, generation)) = confirmed
             && let Err(error) = self
                 .controller
                 .transfer
                 .record_submission(
                     &self.device.principal(),
                     prompted,
+                    revision,
                     session_id,
                     generation,
                     crate::transfer::TransferAdmission::new(

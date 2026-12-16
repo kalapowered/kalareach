@@ -241,6 +241,12 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
         false
     }
 
+    /// Whether this connection reaches a controller that checks the draft revision.
+    /// Check the link that will carry the prompt before submitting a draft.
+    fn supports_draft_revision(&self) -> bool {
+        false
+    }
+
     /// Ends the connection.
     fn close(&self);
 
@@ -289,6 +295,7 @@ pub struct NetworkTransport {
     /// Whether the host selected the capability that says it writes the placement reading.
     host_states_placement_reading: bool,
     supports_plugin_setup: bool,
+    supports_draft_revision: bool,
 }
 
 crate::debug_fields!(NetworkTransport { connection_id });
@@ -346,6 +353,9 @@ impl NetworkTransport {
                 host: format!("host:{}", host_record.device_id),
                 actor: format!("device:{}", identity.device_id),
             },
+            supports_draft_revision: kr_protocol::action::supports_draft_revision(
+                &authorised.selection.capabilities,
+            ),
             supports_plugin_setup: authorised
                 .selection
                 .capabilities
@@ -527,6 +537,10 @@ impl ControlTransport for NetworkTransport {
 
     fn supports_plugin_setup(&self) -> bool {
         self.supports_plugin_setup
+    }
+
+    fn supports_draft_revision(&self) -> bool {
+        self.supports_draft_revision
     }
 
     fn host_states_placement_reading(&self) -> bool {

@@ -765,6 +765,7 @@ fn the_record_of_a_prompt_the_host_refuses_inside_the_lock_leaves_the_draft_unse
         let recorded = harness.service.record_prompt(
             &harness.actor,
             draft.draft_id,
+            draft.revision,
             session_id,
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -783,6 +784,7 @@ fn the_record_of_a_prompt_the_host_refuses_inside_the_lock_leaves_the_draft_unse
         .record_prompt(
             &harness.actor,
             draft.draft_id,
+            draft.revision,
             session_id,
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -811,6 +813,7 @@ fn ending_a_draft_the_host_refuses_inside_the_lock_deletes_nothing_and_says_noth
             .record_prompt(
                 &harness.actor,
                 sent.draft_id,
+                sent.revision,
                 session_id,
                 crate::support::an_application(),
                 crate::support::a_binding(),
@@ -843,6 +846,7 @@ fn ending_a_draft_the_host_refuses_inside_the_lock_deletes_nothing_and_says_noth
         .record_prompt(
             &harness.actor,
             sent.draft_id,
+            sent.revision,
             session_id,
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1044,4 +1048,32 @@ fn a_repeat_answered_from_its_record_asks_the_host_nothing() {
         0,
         "the host was asked nothing"
     );
+}
+
+#[test]
+fn admission_refusal_still_precedes_a_stale_content_revision() {
+    let session_id = SessionId::new(Uuid::from_bytes([9; 16]));
+    for refuses in REFUSALS {
+        let harness = Harness::create();
+        let draft = a_draft_holding_an_attachment(&harness);
+        let host = Host::new(refuses);
+        let recorded = harness.service.record_prompt(
+            &harness.actor,
+            draft.draft_id,
+            DraftRevision::new(draft.revision.get() + 1),
+            session_id,
+            support::an_application(),
+            support::a_binding(),
+            0,
+            &Admission::new(Arc::clone(&host) as Arc<dyn AdmissionHook>),
+        );
+        assert_not_admitted(recorded, refuses, &host);
+        assert_eq!(
+            harness
+                .service
+                .draft(&harness.actor, draft.draft_id)
+                .expect("draft"),
+            draft
+        );
+    }
 }

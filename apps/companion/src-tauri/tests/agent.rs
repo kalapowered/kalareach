@@ -1124,12 +1124,35 @@ impl Draft {
     /// answer that has the daemon record the draft and send the prompt, and answers the prompt.
     async fn drives(&mut self, command: &'static str, n: u8) -> Driven {
         let (instance, revision) = own(n);
+        let actor = kr_protocol::sharing::local_actor(u64::from(kr_ipc::paths::current_uid()));
+        let draft = self
+            ._controller
+            .transfer()
+            .service()
+            .draft_create(
+                &actor,
+                &kr_protocol::transfer::DraftCreateParams {
+                    environment_id: self.worker.descriptor.environment_id,
+                    device_id: Nullable::null(),
+                    session_id: Nullable::some(self.worker.session_id),
+                    application_instance_id: Nullable::null(),
+                    text: "review".to_owned(),
+                },
+                None,
+                None,
+                None,
+            )
+            .expect("a real draft for the local caller")
+            .draft;
         let params = json!({
             "target": target(&self.worker, instance, revision),
-            "draft_id": "55555555-5555-4555-8555-555555555555",
+            "draft_id": draft.draft_id,
             "text": null
         });
-        let mut asked = self.page.call(command, json!({ "params": params }));
+        let expected = json!({"draftId":draft.draft_id,"revision":draft.revision,"transferIds":[]});
+        let mut asked = self
+            .page
+            .call(command, json!({ "params": params, "expected":expected }));
         let mut link = match self.worker.reached_by(&mut asked).await {
             Ok(link) => link,
             Err(ended) => return Driven::Ended(ended),
@@ -1141,6 +1164,17 @@ impl Draft {
             Reached::Call(call) => *call,
             ended => return Driven::Ended(ended),
         };
+        for call in [&probe, &live] {
+            assert_eq!(
+                kr_protocol::action::expected_draft_revision(call.expected.as_ref().unwrap())
+                    .unwrap(),
+                Some(draft.revision)
+            );
+            assert_eq!(
+                call.params::<AgentPromptParams>().draft_id.0,
+                Some(draft.draft_id)
+            );
+        }
         link.answer(&live, &mutated()).await;
         let settled = answered(asked).await;
         self.worker

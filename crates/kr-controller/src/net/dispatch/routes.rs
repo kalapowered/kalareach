@@ -1123,6 +1123,9 @@ impl RemoteConnection {
             }
             Err(RouteRefusal::Conflict(error)) => return Err(error),
         }
+        if stamped.is_none() {
+            crate::transfer::without_draft(mutation)?;
+        }
         let accepted = {
             let authority = self.check_envelope(mutation, entry, &decided)?;
             match self.accept_in_window(mutation, received_at, authority) {

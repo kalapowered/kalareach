@@ -1288,7 +1288,7 @@ fn a_submitted_attachment_follows_its_sessions_retention() {
             )
             .expect("creates the draft")
             .draft;
-        harness
+        let bound = harness
             .service
             .draft_add_attachment(
                 &harness.actor,
@@ -1307,6 +1307,7 @@ fn a_submitted_attachment_follows_its_sessions_retention() {
             .record_prompt(
                 &harness.actor,
                 draft.draft_id,
+                bound.draft.revision,
                 session_id,
                 crate::support::an_application(),
                 crate::support::a_binding(),
@@ -1398,7 +1399,13 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
                 None,
                 None,
             )
-            .map(|bound| (handle.transfer_id, bound.attachment.handle))
+            .map(|bound| {
+                (
+                    handle.transfer_id,
+                    bound.attachment.handle,
+                    bound.draft.revision,
+                )
+            })
     };
     let held = |transfer_id: TransferId| {
         let handle = harness
@@ -1408,7 +1415,7 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
         (handle.submitted, handle.session_id)
     };
 
-    let (first, _) = bind("first.bin", None).expect("binds the first attachment");
+    let (first, _, first_revision) = bind("first.bin", None).expect("binds the first attachment");
     assert_eq!(held(first), (false, Nullable::null()));
     assert_eq!(
         harness
@@ -1416,6 +1423,7 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
             .record_prompt(
                 &harness.actor,
                 draft.draft_id,
+                first_revision,
                 session_id,
                 crate::support::an_application(),
                 crate::support::a_binding(),
@@ -1429,7 +1437,8 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
 
     // An attachment bound after the draft was sent is held by the session, in the reply that binds
     // it and afterwards.
-    let (second, bound) = bind("second.bin", None).expect("binds the second attachment");
+    let (second, bound, second_revision) =
+        bind("second.bin", None).expect("binds the second attachment");
     assert!(bound.submitted);
     assert_eq!(bound.session_id, Nullable::some(session_id));
     assert_eq!(held(second), (true, Nullable::some(session_id)));
@@ -1446,6 +1455,7 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
             .record_prompt(
                 &harness.actor,
                 draft.draft_id,
+                second_revision,
                 session_id,
                 crate::support::an_application(),
                 crate::support::a_binding(),
@@ -1460,6 +1470,7 @@ fn a_draft_sent_to_a_session_holds_the_attachments_it_gets_afterwards() {
         .record_prompt(
             &harness.actor,
             draft.draft_id,
+            second_revision,
             other,
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1514,7 +1525,7 @@ fn an_attachment_that_belongs_to_another_session_is_not_taken_by_a_prompt_to_a_s
         )
         .expect("creates the draft")
         .draft;
-    harness
+    let bound = harness
         .service
         .draft_add_attachment(
             &harness.actor,
@@ -1534,6 +1545,7 @@ fn an_attachment_that_belongs_to_another_session_is_not_taken_by_a_prompt_to_a_s
         .record_prompt(
             &harness.actor,
             draft.draft_id,
+            bound.draft.revision,
             other,
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1557,6 +1569,7 @@ fn an_attachment_that_belongs_to_another_session_is_not_taken_by_a_prompt_to_a_s
             .record_prompt(
                 &harness.actor,
                 draft.draft_id,
+                bound.draft.revision,
                 owner,
                 crate::support::an_application(),
                 crate::support::a_binding(),
@@ -1630,7 +1643,7 @@ fn a_session_retention_that_ends_early_expires_what_was_submitted_to_it() {
         )
         .expect("creates the draft")
         .draft;
-    harness
+    let bound = harness
         .service
         .draft_add_attachment(
             &harness.actor,
@@ -1649,6 +1662,7 @@ fn a_session_retention_that_ends_early_expires_what_was_submitted_to_it() {
         .record_prompt(
             &harness.actor,
             draft.draft_id,
+            bound.draft.revision,
             session_id,
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -3093,7 +3107,9 @@ fn an_attachment_a_noted_session_names_outlasts_a_later_submission_to_another_se
                 None,
                 None,
             )
-            .expect("binds the attachment");
+            .expect("binds the attachment")
+            .draft
+            .revision
     };
     let there = |transfer_id: TransferId| {
         harness
@@ -3115,12 +3131,13 @@ fn an_attachment_a_noted_session_names_outlasts_a_later_submission_to_another_se
         .expect("notes the session");
     // The shared attachment is bound to a draft for another session, which is then sent.
     let later_draft = draft_for(Some(later));
-    bind(&later_draft, &shared);
+    let latest = bind(&later_draft, &shared);
     harness
         .service
         .record_prompt(
             &harness.actor,
             later_draft.draft_id,
+            latest,
             later,
             crate::support::an_application(),
             crate::support::a_binding(),

@@ -2899,13 +2899,14 @@ impl TransferService {
     /// and an attachment bound to it afterwards is the session's too, so recording the draft again
     /// is safe and adds nothing to the journal; it writes the markers of the files the draft holds
     /// then, and a file that has none gets its first marker from the next record that names it.
+    /// The draft must still be at the content revision the caller confirmed.
     /// Returns how many attachments the draft holds.
     ///
     /// # Errors
     ///
     /// Returns [`TransferError::UnknownDraft`] when the draft is not this actor's,
     /// [`TransferError::NotAdmitted`] when the admission the prompt arrived under no longer stands
-    /// where the record is made, [`TransferError::DraftConflict`] when the draft was written for
+    /// where the record is made, [`TransferError::DraftConflict`] for a stale content revision or a draft written for
     /// another application than `application_instance_id`, the one the prompt is for, or under
     /// another binding revision of it than `binding_revision`, the one the prompt names, and what
     /// [`Store::record_prompt`] returns otherwise.
@@ -2919,6 +2920,7 @@ impl TransferService {
         &self,
         actor: &ActorId,
         draft_id: DraftId,
+        expected_revision: DraftRevision,
         session_id: SessionId,
         application_instance_id: ApplicationInstanceId,
         binding_revision: AgentBindingRevision,
@@ -2936,6 +2938,7 @@ impl TransferService {
         let (attachments, carried) = admission.commit(|| {
             store.record_prompt(
                 draft_id,
+                expected_revision,
                 session_id,
                 application_instance_id,
                 binding_revision,

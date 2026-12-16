@@ -1731,7 +1731,8 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`TransferError::DraftConflict`] for a draft written for another application or under
+    /// Returns [`TransferError::UnknownDraft`] if the draft is gone,
+    /// [`TransferError::DraftConflict`] for stale content, a draft written for another application or under
     /// another binding revision of it, and for one whose attachment is being offered to the agent,
     /// [`TransferError::InvalidArgument`] for each other refusal above,
     /// [`TransferError::SessionEnded`] when the session has ended, and
@@ -1739,6 +1740,7 @@ impl Store {
     pub fn record_prompt(
         &mut self,
         draft_id: DraftId,
+        expected_revision: DraftRevision,
         session_id: SessionId,
         application_instance_id: ApplicationInstanceId,
         binding_revision: AgentBindingRevision,
@@ -1860,6 +1862,24 @@ impl Store {
                             .to_owned()
                     }
                 },
+            });
+        }
+        // The earlier read identifies the target. Read the mutable revision in the
+        // transaction that selected the attachments, before recording any of them.
+        let revision = transaction
+            .query_row(
+                "SELECT revision FROM drafts WHERE draft_id = ?1",
+                params![uuid_sql(draft_id.get())],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(TransferError::store)?
+            .ok_or_else(|| TransferError::UnknownDraft {
+                draft: draft_id.to_string(),
+            })?;
+        if u64::try_from(revision).ok() != Some(expected_revision.get()) {
+            return Err(TransferError::DraftConflict {
+                detail: "the draft changed after it was confirmed".to_owned(),
             });
         }
         transaction
@@ -4529,6 +4549,7 @@ mod tests {
         let prompt = |store: &mut Store, draft: u8, revision: u64| {
             store.record_prompt(
                 DraftId::new(Uuid::from_bytes([draft; 16])),
+                DraftRevision::new(1),
                 session,
                 application,
                 AgentBindingRevision::new(revision),
@@ -4693,6 +4714,7 @@ mod tests {
             let prompt = |store: &mut Store, revision: u64| {
                 store.record_prompt(
                     draft_id,
+                    kept.revision,
                     session,
                     application,
                     AgentBindingRevision::new(revision),

@@ -96,8 +96,8 @@ impl UpstreamRequest {
 pub enum UpstreamBody {
     /// A prompt, by the draft it lives in or the text it carries.
     Prompt {
-        /// The draft, when the prompt is one.
-        draft_id: Option<kr_protocol::ids::DraftId>,
+        /// The draft and the confirmed revision. A reader must refuse a different revision.
+        draft: Option<(kr_protocol::ids::DraftId, kr_protocol::ids::DraftRevision)>,
         /// The text, when the prompt travels inline.
         text: Option<String>,
         /// Who sent it, as the host verified it.
@@ -1790,15 +1790,26 @@ impl Broker {
     /// # Errors
     ///
     /// Returns [`BrokerError::InvalidArgument`] when the call names neither a draft nor text, or
-    /// both, and whatever the admission refuses.
+    /// both, or gives a revision without a draft or a draft without a revision. Also returns
+    /// whatever the admission refuses.
     pub fn admit_prompt(
         &self,
         caller: &Caller,
         params: &AgentPromptParams,
+        draft_revision: Option<kr_protocol::ids::DraftRevision>,
         queued: bool,
         now: TimestampMs,
     ) -> Result<MutationAdmission> {
         params.validate().map_err(BrokerError::invalid)?;
+        let draft = match (params.draft_id.as_ref().copied(), draft_revision) {
+            (Some(id), Some(revision)) => Some((id, revision)),
+            (None, None) => None,
+            _ => {
+                return Err(BrokerError::invalid(
+                    "the draft and its revision must be given together",
+                ));
+            }
+        };
         let (capability, operation) = if queued {
             ("agent.prompt.queue", RichOperation::PromptQueue)
         } else {
@@ -1811,7 +1822,7 @@ impl Broker {
             operation,
             None,
             UpstreamBody::Prompt {
-                draft_id: params.draft_id.as_ref().copied(),
+                draft,
                 text: params.text.as_ref().map(|text| text.as_str().to_owned()),
                 sender: crate::broker::channel_prompt::PromptSender::of(caller),
                 attachments: Vec::new(),
@@ -1884,10 +1895,11 @@ impl Broker {
         &self,
         caller: &Caller,
         params: &AgentPromptParams,
+        draft_revision: Option<kr_protocol::ids::DraftRevision>,
         queued: bool,
         now: TimestampMs,
     ) -> Result<AgentMutationResult> {
-        let admitted = self.admit_prompt(caller, params, queued, now)?;
+        let admitted = self.admit_prompt(caller, params, draft_revision, queued, now)?;
         self.dispatch_mutation(&admitted, now)?.settled().await
     }
 

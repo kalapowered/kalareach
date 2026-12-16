@@ -349,6 +349,12 @@ impl ScriptedWorker {
         let (held, holding) = tokio::sync::mpsc::unbounded_channel();
         let endpoint_text = endpoint.as_text();
         let mut stated_capabilities = CanonicalSet::new();
+        if recorded {
+            stated_capabilities.insert(
+                kr_protocol::ids::CapabilityId::new(kr_protocol::action::DRAFT_REVISION_CAPABILITY)
+                    .unwrap(),
+            );
+        }
         if states_launch_surface {
             stated_capabilities.insert(
                 kr_protocol::ids::CapabilityId::new(kr_protocol::local::SHELL_LAUNCH_SURFACE_READ)

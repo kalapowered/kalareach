@@ -180,6 +180,7 @@ fn transfer_insertion_and_submission_are_three_separate_actions() {
             .record_prompt(
                 &harness.actor,
                 created.draft_id,
+                bound.draft.revision,
                 created.session_id.0.expect("a session"),
                 crate::support::an_application(),
                 crate::support::a_binding(),
@@ -988,6 +989,7 @@ fn ending_a_session_fails_only_the_insertions_its_agent_never_confirmed() {
         .record_prompt(
             &harness.actor,
             other.draft_id,
+            other.revision,
             session,
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1367,6 +1369,7 @@ fn ending_a_session_fails_an_insertion_by_its_draft_when_its_upload_names_no_ses
         .record_prompt(
             &harness.actor,
             sent.draft_id,
+            sent.revision,
             sent_session,
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -1588,6 +1591,7 @@ fn a_draft_for_another_application_is_a_conflict_and_a_wrong_session_keeps_its_o
         harness.service.record_prompt(
             &harness.actor,
             draft.draft_id,
+            draft.revision,
             session,
             application,
             crate::support::a_binding(),
@@ -1647,6 +1651,7 @@ fn kr_req_12_06_a_draft_keeps_the_binding_revision_it_was_written_under() {
         harness.service.record_prompt(
             &harness.actor,
             draft.draft_id,
+            draft.revision,
             session,
             support::an_application(),
             AgentBindingRevision::new(revision),
@@ -1955,6 +1960,7 @@ fn kr_req_12_06_a_journal_of_an_earlier_build_with_a_session_still_active_refuse
         .record_prompt(
             &actor,
             old_draft,
+            DraftRevision::new(1),
             earlier_session,
             support::an_application(),
             AgentBindingRevision::new(1),
@@ -2121,6 +2127,7 @@ fn a_draft_a_prompt_has_sent_stops_counting_against_the_bound() {
             .record_prompt(
                 &device,
                 first.draft_id,
+                first.revision,
                 session,
                 crate::support::an_application(),
                 crate::support::a_binding(),
@@ -2217,6 +2224,7 @@ fn a_repeat_of_the_create_that_took_the_last_place_is_answered_from_its_record()
         .record_prompt(
             &device,
             made.draft.draft_id,
+            made.draft.revision,
             SessionId::new(Uuid::from_bytes([7; 16])),
             crate::support::an_application(),
             crate::support::a_binding(),
@@ -2442,6 +2450,7 @@ fn a_draft_in_use_is_refused_and_nothing_is_deleted() {
                     .record_prompt(
                         &harness.actor,
                         created.draft_id,
+                        read.revision,
                         session,
                         support::an_application(),
                         crate::support::a_binding(),

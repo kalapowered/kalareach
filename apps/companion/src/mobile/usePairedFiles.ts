@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 
 import { useApp } from '../app/state'
 import type { Draft, DraftAttachment } from '../model/drafts'
-import type { AttachmentHandle, HostPort, SessionSubject } from '../host/port'
+import type { AttachmentHandle, HostPort, PromptDraft, SessionSubject } from '../host/port'
 import { failureWords } from '../host/port'
 import { portUnderMark } from '../host/stamped'
 import { attachContribution } from '../model/manual-paths'
@@ -84,6 +84,10 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
 
 /** What the composer needs of the files it sends over a paired connection. */
 export interface PairedFiles {
+  /** No upload list was available. Only the local stored card can be removed. */
+  readonly unlisted: boolean
+  readonly interrupted: boolean
+  readonly shown: Pick<PromptDraft, 'draftId' | 'revision'> | null
   /** A confirmed edit can leave the files on the composer with a newer revision. */
   readonly remember: (draftId: string, revision: string) => void
   /** The row of each file by its key, including the ones a restart found. */
@@ -126,6 +130,7 @@ export function usePairedFiles({
   // The cycle moves when the files of an earlier sign-in were cleared: the application is read again.
   const cycle = useSyncExternalStore(uploads.subscribe, () => uploads.cycle)
   const files = draft.attachments
+  const [unlisted, setUnlisted] = useState(false)
   const [shown, setShown] = useState<{
     sessionId: string
     cycle: number
@@ -154,12 +159,17 @@ export function usePairedFiles({
   // draft or not. The session is not ready until its kept draft has been read and shown.
   useEffect(() => {
     if (!active) return
+    let attached = true
     const detach = uploads.attach(sessionId, {
       read: async () => {
         // The listing decides which cards the application still knows. A session whose list cannot be
         // read is not reconciled: its stored cards are neither offered nor dropped until a later read.
+        if (attached) setUnlisted(false)
         const listed = await uploads.restore()
-        if (listed === null) throw new Error('')
+        if (listed === null) {
+          if (attached) setUnlisted(true)
+          throw new Error('')
+        }
         const subject = await latest.current.nameSession()
         return { listed, ...(await readKeptDraft(port, sessionId, subject)) }
       },
@@ -241,7 +251,10 @@ export function usePairedFiles({
       }
     })
     void uploads.reconcile(sessionId)
-    return detach
+    return () => {
+      attached = false
+      detach()
+    }
   }, [active, sessionId, uploads, port, cycle, remember])
 
   /**
@@ -455,6 +468,8 @@ export function usePairedFiles({
     (key: string) => {
       const row = uploads.snapshot().get(key)
       if (cycle !== uploads.cycle || row?.phase.kind !== rows.get(key)?.phase.kind) return
+      if (!row && !unlisted && !uploads.ready(sessionId) &&
+        files.some((file) => file.localId === key && file.upload === 'uploaded')) return
       if (row?.phase.kind === 'bound') {
         if (latest.current.busy || !uploads.ready(sessionId)) return
         // Use the rendered order, not a newer list read while the click waits for its turn.
@@ -498,8 +513,15 @@ export function usePairedFiles({
       uploads.forget(key)
       changeFiles((current) => current.filter((each) => each.localId !== key))
     },
-    [account, changeFiles, cycle, files, found, nameSession, port, removed, rows, say, sessionId, shown, uploads]
+    [account, changeFiles, cycle, files, found, nameSession, port, removed, rows, say, sessionId, shown, unlisted, uploads]
   )
 
-  return { rows, found, send, cancel, add, remove, remember }
+  // A pending bind can leave a visible list with no known revision. It cannot authorise an edit.
+  const visible = shown?.sessionId === sessionId && shown.cycle === cycle && shown.draftId.trim() !== ''
+  const interrupted = visible && shown.revision === null
+  const known = visible && shown.revision !== null && /^(0|[1-9]\d{0,19})$/.test(shown.revision) &&
+    BigInt(shown.revision) < 18446744073709551615n
+    ? { draftId: shown.draftId, revision: shown.revision }
+    : null
+  return { rows, found, send, cancel, add, remove, remember, shown: known, interrupted, unlisted }
 }

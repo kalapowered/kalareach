@@ -1940,14 +1940,20 @@ async fn kr_req_12_08_each_operation_encodes_as_the_method_its_table_names_with_
     // A prompt is submitted while no turn runs, because one submitted over a running turn would
     // not be a queued one; the turn then starts, and the rest act on it.
     broker
-        .agent_prompt(&caller, &prompt("hello"), false, TimestampMs::new(2))
+        .agent_prompt(&caller, &prompt("hello"), None, false, TimestampMs::new(2))
         .await
         .expect("the prompt is applied");
     broker
         .set_turn(instance(), Some(turn.clone()))
         .expect("a turn is running");
     broker
-        .agent_prompt(&caller, &prompt("and then this"), true, TimestampMs::new(3))
+        .agent_prompt(
+            &caller,
+            &prompt("and then this"),
+            None,
+            true,
+            TimestampMs::new(3),
+        )
         .await
         .expect("the queued prompt is applied");
     broker
@@ -2316,6 +2322,7 @@ async fn kr_req_12_12_an_operation_larger_than_the_connection_carries_is_refused
                     kr_protocol::agent::PromptText::new("x".repeat(600)).expect("valid"),
                 ),
             },
+            None,
             false,
             TimestampMs::new(2),
         )
@@ -2560,6 +2567,7 @@ async fn kr_req_12_13_traffic_in_both_directions_keeps_identifiers_that_look_ali
                 draft_id: Nullable::null(),
                 text: Nullable::some(kr_protocol::agent::PromptText::new("hello").expect("valid")),
             },
+            None,
             false,
             TimestampMs::new(5),
         )
@@ -5260,6 +5268,7 @@ async fn kr_req_11_32_an_acknowledgement_is_correlated_behind_a_blocked_client_b
                 draft_id: Nullable::null(),
                 text: Nullable::some(kr_protocol::agent::PromptText::new("hello").expect("valid")),
             },
+            None,
             false,
             TimestampMs::new(3),
         )
@@ -5428,6 +5437,7 @@ async fn kr_req_11_30_an_unclassified_client_request_suspends_rich_mutations_bef
                 draft_id: Nullable::null(),
                 text: Nullable::some(kr_protocol::agent::PromptText::new("hello").expect("valid")),
             },
+            None,
             false,
             TimestampMs::new(3),
         )

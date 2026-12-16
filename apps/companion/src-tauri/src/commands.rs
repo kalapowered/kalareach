@@ -941,11 +941,11 @@ pub struct Supersedes {
     revision: kr_protocol::scalars::U64,
 }
 
-/// A prompt's subject preconditions: the quote of an earlier result, or nothing.
-///
-/// The keys are the host's own, and a prompt that quotes nothing carries neither: the host refuses
-/// one key without the other, and refuses a key that says nothing.
-struct PromptPreconditions<'a>(Option<&'a Supersedes>);
+/// Only a named draft carries a content revision. An explicit supersession still carries both keys.
+struct PromptPreconditions<'a> {
+    supersedes: Option<&'a Supersedes>,
+    draft_revision: Option<kr_protocol::ids::DraftRevision>,
+}
 
 impl Serialize for PromptPreconditions<'_> {
     fn serialize<S: serde::Serializer>(
@@ -954,8 +954,13 @@ impl Serialize for PromptPreconditions<'_> {
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap as _;
 
-        let mut map = serializer.serialize_map(Some(if self.0.is_some() { 2 } else { 0 }))?;
-        if let Some(quote) = self.0 {
+        let count = usize::from(self.draft_revision.is_some())
+            + if self.supersedes.is_some() { 2 } else { 0 };
+        let mut map = serializer.serialize_map(Some(count))?;
+        if let Some(revision) = self.draft_revision {
+            map.serialize_entry(kr_protocol::action::DRAFT_REVISION_KEY, &revision)?;
+        }
+        if let Some(quote) = self.supersedes {
             map.serialize_entry(kr_protocol::action::SUPERSEDES_ACTION_KEY, &quote.action_id)?;
             map.serialize_entry(
                 kr_protocol::action::SUPERSEDES_REVISION_KEY,
@@ -1310,78 +1315,142 @@ macro_rules! agent_mutate_command {
     };
 }
 
-/// Sends one prompt to a session's agent.
-///
-/// A prompt that carries its text goes to the session's own worker, as every agent call does. A
-/// prompt that names a draft goes through the host's control daemon instead, which holds the draft
-/// and its attachments: the daemon records that the draft is sent to the session before it passes
-/// the prompt to the worker, so what was submitted follows the session's retention. The worker
-/// serves a prompt that names a draft to nothing else. Over a host this device is paired with, the
-/// prompt goes on the session's own link, the one connection of that host that serves a worker.
-///
-/// `supersedes` is the explicit later request that follows an outcome nobody could establish: the
-/// prompt names the earlier action and the revision of its record the person was shown.
+struct PromptPress {
+    opening: Option<String>,
+    mark: Option<String>,
+    supersedes: Option<Supersedes>,
+    expected: Option<crate::paired_drafts::ShownDraft>,
+}
+
+fn require_draft_revision(session: &kr_client::Session) -> Result<()> {
+    if !session.transport().supports_draft_revision() {
+        return Err(CommandError::unsupported(
+            "Update the host before sending a draft.",
+        ));
+    }
+    Ok(())
+}
+
+/// Inline prompts keep their existing envelope. A paired draft uses the worker link
+/// of this visit, even if the main connection ended after the edit.
 async fn send_prompt(
     state: &AppState,
     links: &crate::agent::WorkerLinks,
     params: Value,
-    opening: Option<&str>,
     method: Method,
-    supersedes: Option<&Supersedes>,
-    mark: Option<&str>,
+    press: PromptPress,
 ) -> Result<Settled> {
+    use crate::paired_drafts::changed_draft;
+    use kr_client::pairing::checkpoint::PairingId;
+
     let typed: kr_protocol::agent::AgentPromptParams = decode(params)?;
     typed.validate().map_err(CommandError::invalid)?;
     let target = typed.target;
-    let expected = PromptPreconditions(supersedes);
-    if typed.draft_id.is_present() {
-        // The account the prompt was made under is read once, before it is sent: the record of the
-        // draft it used is ended for that account, whatever the sign-in has become since. It needs
-        // no connection: a main connection that ends before the prompt is answered still lets the
-        // draft end. A mark that is not the account's is refused here, at the command's entry; a
-        // host that cannot be reached is not (the prompt goes on the session's own link).
-        let who = if state.paired_context()?.is_some() {
-            Some(state.paired_who_for(mark).await?)
-        } else {
-            None
-        };
-        let settled = if state.paired_context()?.is_some() {
-            // A host this device is paired with serves a route to a worker only on a connection
-            // scoped to the session, and refuses it on the connection the application keeps for the
-            // host. The prompt goes on the session's own link, as a prompt that carries its text does.
-            submitted(
-                links
-                    .mutate(state, opening, target, method, &expected, &typed)
-                    .await?,
-            )?
-        } else {
-            send_draft_prompt(state, method, &typed, &expected).await?
-        };
-        // A prompt that names the draft records the send on the host, which frees the draft's place:
-        // the draft is the session's now, and what this device kept of it ends. Only a result, or a
-        // receipt that says the prompt was applied, says so; a refusal or an answer that cannot be
-        // established leaves the draft where it is.
-        let applied = settled.value.is_some()
-            || settled.receipt.as_ref().is_some_and(|receipt| {
-                receipt.state == kr_protocol::receipt::ReceiptState::Applied
-            });
-        if applied
-            && !settled.answer_lost
-            && let Some(draft_id) = typed.draft_id.0
-            && let Some(who) = &who
-        {
-            state
-                .paired_drafts()
-                .sent(who, typed.target.subject.session_id, draft_id)
-                .await;
+    let session_id = target.subject.session_id;
+    let opening = press.opening.as_deref();
+    let mark = press.mark.as_deref();
+    let mut expected = PromptPreconditions {
+        supersedes: press.supersedes.as_ref(),
+        draft_revision: None,
+    };
+    let Some(draft_id) = typed.draft_id.0 else {
+        if press.expected.is_some() {
+            return Err(CommandError::invalid(
+                "An inline prompt cannot name a draft revision.",
+            ));
         }
-        return Ok(settled);
+        return submitted(
+            links
+                .mutate(state, opening, target, method, &expected, &typed)
+                .await?,
+        );
+    };
+
+    let generation = state.paired_links().generation();
+    let Some(context) = state.paired_context()? else {
+        let connection = state.connection()?;
+        if !matches!(connection.standing(), crate::connection::Standing::Owner) {
+            return Err(changed_draft());
+        }
+        require_draft_revision(&connection.session())?;
+        let shown = press.expected.as_ref().ok_or_else(changed_draft)?;
+        expected.draft_revision = Some(shown.revision_for(draft_id)?);
+        return send_draft_prompt(&connection, method, &typed, &expected).await;
+    };
+    let pairing = PairingId::of(&context.host);
+    let mut who = state.paired_who_for(mark).await?;
+    let shown = press.expected.as_ref().ok_or_else(changed_draft)?;
+    expected.draft_revision = Some(shown.revision_for(draft_id)?);
+    if who.device_id != pairing.device_id {
+        return Err(changed_draft());
     }
-    submitted(
-        links
-            .mutate(state, opening, target, method, &expected, &typed)
-            .await?,
-    )
+    // An offline main link has no environment. Resolve it from the actual opening,
+    // then release that lease before waiting for earlier draft operations.
+    let environment = match who.environment_id {
+        Some(id) => id,
+        None => {
+            state
+                .paired_links()
+                .opened_link(
+                    session_id,
+                    opening.ok_or_else(CommandError::not_connected)?,
+                    &pairing,
+                )?
+                .ids
+                .environment_id
+        }
+    };
+    who.environment_id = Some(environment);
+    state
+        .paired_drafts()
+        .send_shown(&who, session_id, shown, async {
+            // Waiting for the turn may have outlived the account, pairing or opening.
+            let current = state.paired_who_for(mark).await?;
+            if current.device_id != who.device_id
+                || current.account != who.account
+                || current.environment_id.is_some_and(|id| id != environment)
+                || state.paired_links().generation() != generation
+                || state
+                    .paired_context()?
+                    .is_none_or(|now| PairingId::of(&now.host) != pairing)
+            {
+                return Err(changed_draft());
+            }
+            let link = match opening {
+                Some(name) => state
+                    .paired_links()
+                    .opened_link(session_id, name, &pairing)?,
+                None => {
+                    state
+                        .paired_links()
+                        .ambient_link(
+                            &crate::standing::Dial::new(context.device, context.host),
+                            session_id,
+                            generation,
+                        )
+                        .await?
+                }
+            };
+            if link.ids.environment_id != environment || link.ids.session_id != session_id {
+                return Err(changed_draft());
+            }
+            require_draft_revision(&link.session)?;
+            let envelope = link.target(
+                Some(target.subject.application_instance_id),
+                Some(target.binding_revision),
+            );
+            envelope
+                .validate()
+                .map_err(|error| CommandError::invalid(error.to_string()))?;
+            let answer = links
+                .submit(link.link(), method, envelope, &expected, &typed)
+                .await;
+            if answer.as_ref().is_err_and(crate::agent::ends_the_link) {
+                links.forget(state, session_id, link.link());
+            }
+            submitted(answer)
+        })
+        .await
 }
 
 /// Submits a prompt to the bound agent: a draft or inline text, and never both.
@@ -1396,15 +1465,19 @@ pub async fn agent_prompt_submit(
     opening: Option<String>,
     supersedes: Option<Supersedes>,
     mark: Option<String>,
+    expected: Option<crate::paired_drafts::ShownDraft>,
 ) -> Result<Settled> {
     send_prompt(
         &state,
         &links,
         params,
-        opening.as_deref(),
         Method::AgentPromptSubmit,
-        supersedes.as_ref(),
-        mark.as_deref(),
+        PromptPress {
+            opening,
+            mark,
+            supersedes,
+            expected,
+        },
     )
     .await
 }
@@ -1419,15 +1492,19 @@ pub async fn agent_prompt_queue(
     params: Value,
     opening: Option<String>,
     mark: Option<String>,
+    expected: Option<crate::paired_drafts::ShownDraft>,
 ) -> Result<Settled> {
     send_prompt(
         &state,
         &links,
         params,
-        opening.as_deref(),
         Method::AgentPromptQueue,
-        None,
-        mark.as_deref(),
+        PromptPress {
+            opening,
+            mark,
+            supersedes: None,
+            expected,
+        },
     )
     .await
 }
@@ -1448,12 +1525,12 @@ fn not_on_a_paired_host(state: &AppState, what: &str) -> Result<()> {
 /// The envelope's target is built here from the session the daemon reports and the instance and
 /// revision the parameters name, so the two cannot disagree.
 async fn send_draft_prompt(
-    state: &AppState,
+    connection: &crate::connection::Connection,
     method: Method,
     params: &kr_protocol::agent::AgentPromptParams,
     expected: &PromptPreconditions<'_>,
 ) -> Result<Settled> {
-    let session = state.session()?;
+    let session = connection.session();
     let session_id = params.target.subject.session_id;
     let read: kr_protocol::session::SessionReadResult = session
         .read(
@@ -1462,7 +1539,7 @@ async fn send_draft_prompt(
         )
         .await?;
     let target = kr_protocol::envelope::ActionTarget {
-        environment_id: state.environment_id()?,
+        environment_id: connection.environment_id(),
         session_id: kr_protocol::scalars::Nullable::some(session_id),
         session_epoch: kr_protocol::scalars::Nullable::some(read.session.session_epoch),
         application_instance_id: kr_protocol::scalars::Nullable::some(
@@ -2175,16 +2252,19 @@ pub async fn draft_set_text(
     session_id: String,
     text: String,
     mark: Option<String>,
+    expected: Option<crate::paired_drafts::ShownDraft>,
 ) -> Result<Value> {
     let session_id = session_id
         .parse()
         .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
     let paired = state.paired_for(mark.as_deref()).await?;
+    let expected = expected.ok_or_else(crate::paired_drafts::changed_draft)?;
+    require_draft_revision(&paired.session)?;
     let target = subject.target(paired.environment_id)?;
     encode(
         &state
             .paired_drafts()
-            .set_text(paired, target, session_id, text)
+            .set_text(paired, target, session_id, text, expected)
             .await?,
     )
 }
@@ -7021,4 +7101,89 @@ pub async fn settings_conflict_resolve(
     keep: crate::settings::Keep,
 ) -> Result<crate::settings::SettingsView> {
     state.settings()?.resolve_conflict(keep).await
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod draft_revision_tests {
+    use super::*;
+    use kr_protocol::envelope::ParamsValue;
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::ids::{ActionId, DraftRevision};
+    use kr_protocol::scalars::{U64, Uuid};
+
+    #[test]
+    fn inline_bytes_stay_identical_and_supersession_keeps_both_revisions() {
+        #[derive(Serialize)]
+        struct Earlier {
+            supersedes_action_id: ActionId,
+            supersedes_revision: U64,
+        }
+
+        let quote = Supersedes {
+            action_id: ActionId::new(Uuid::from_bytes([9; 16])),
+            revision: U64::new(11),
+        };
+        let mut expected = PromptPreconditions {
+            supersedes: None,
+            draft_revision: None,
+        };
+        assert_eq!(
+            kr_cbor::to_canonical_vec(&expected).unwrap(),
+            kr_cbor::to_canonical_vec(&NoPreconditions {}).unwrap()
+        );
+        expected.supersedes = Some(&quote);
+        let earlier = Earlier {
+            supersedes_action_id: quote.action_id,
+            supersedes_revision: quote.revision,
+        };
+        assert_eq!(
+            kr_cbor::to_canonical_vec(&expected).unwrap(),
+            kr_cbor::to_canonical_vec(&earlier).unwrap()
+        );
+        for supersedes in [None, Some(&quote)] {
+            expected.supersedes = supersedes;
+            expected.draft_revision = Some(DraftRevision::new(37));
+            let wire = ParamsValue::from_typed(&expected).unwrap();
+            assert_eq!(
+                kr_protocol::action::expected_draft_revision(&wire).unwrap(),
+                expected.draft_revision
+            );
+            let json = serde_json::to_value(&expected).unwrap();
+            assert_eq!(json["draft_revision"], "37");
+            if supersedes.is_some() {
+                assert_eq!(json["supersedes_action_id"], quote.action_id.to_string());
+                assert_eq!(json["supersedes_revision"], "11");
+                assert_eq!(json.as_object().unwrap().len(), 3);
+            } else {
+                assert_eq!(json.as_object().unwrap().len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn lost_answer_and_unknown_outcome_retain_the_action_and_differ_on_loss() {
+        let action_id = ActionId::new(Uuid::from_bytes([10; 16]));
+        let lost = submitted(Err(kr_client::ClientError::SubmissionUncertain {
+            action_id,
+        }))
+        .unwrap();
+        let unknown = submitted(Err(kr_client::ClientError::OutcomeUnknown {
+            action_id,
+            error: ProtocolError::new(ErrorCode::OutcomeUnknown, "fixture"),
+        }))
+        .unwrap();
+        assert!(lost.answer_lost && !unknown.answer_lost);
+        for answer in [lost, unknown] {
+            assert_eq!(answer.action_id, Some(action_id.to_string()));
+            assert!(answer.receipt.is_none() && answer.value.is_none());
+        }
+        assert!(submitted(Err(kr_client::ClientError::ConnectionEnded)).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unadvertised_link_cannot_confirm_a_draft() {
+        let (connection, _, _) = crate::contact::tests::connection_of_an_account(11);
+        let reason = require_draft_revision(&connection.session()).unwrap_err();
+        assert_eq!(reason.code, ErrorCode::ResourceUnavailable);
+    }
 }

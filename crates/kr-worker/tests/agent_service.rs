@@ -1112,6 +1112,7 @@ async fn kr_req_14_11_a_prompt_naming_a_draft_is_refused_on_the_workers_own_sock
     // The same prompt from the control daemon is decided on its merits, which here is that this
     // worker has no upstream to send it to.
     let mut daemon = daemon(&host).await;
+    forwarded.expected = revision_precondition(7);
     let error = forward_as_device(&mut daemon, &forwarded, &[])
         .await
         .expect_err("a worker with no upstream refuses the prompt");
@@ -1145,6 +1146,7 @@ async fn kr_req_12_06_a_prompt_naming_a_draft_is_held_to_the_instances_binding()
         let client = cli(&host).await;
         let mut daemon = daemon(&host).await;
         let mut mutation = prompt_mutation(&client, &host, 31);
+        mutation.expected = revision_precondition(7);
         mutation.params = ParamsValue::from_typed(&AgentPromptParams {
             target: AgentMutationTarget {
                 subject: subject(host.session_id, instance()),
@@ -3484,7 +3486,7 @@ async fn kr_req_12_09_a_prompt_admitted_on_the_connection_records_a_typed_word()
         text: Nullable::some(PromptText::new("run the checks").expect("valid")),
     };
     let admitted = broker
-        .admit_prompt(&caller, &params, false, TimestampMs::new(5))
+        .admit_prompt(&caller, &params, None, false, TimestampMs::new(5))
         .expect("the connection's transport admits the prompt");
     assert_eq!(
         admitted.provenance(),
@@ -6686,7 +6688,7 @@ async fn an_answer_is_not_inserted_into_the_thread_the_agent_selected_after_aski
         (
             sent_to,
             UpstreamBody::Prompt {
-                draft_id,
+                draft,
                 text,
                 sender,
                 attachments,
@@ -6697,7 +6699,7 @@ async fn an_answer_is_not_inserted_into_the_thread_the_agent_selected_after_aski
         panic!("the person's prompt is the one request the new thread was sent: {carried:?}");
     };
     assert_eq!(sent_to.as_ref(), Some(&thread));
-    assert_eq!(*draft_id, None);
+    assert_eq!(*draft, None);
     assert_eq!(text.as_deref(), Some(PROMPT));
     assert!(attachments.is_empty(), "this prompt carries no file");
     // The sender is what the host verified of the local caller: its operating-system identity,
@@ -8802,7 +8804,7 @@ async fn kr_req_12_26_a_prompt_to_a_typed_rpc_upstream_needs_no_sender_identity(
         text: Nullable::some(PromptText::new("run the checks").expect("valid")),
     };
     let admitted = broker
-        .admit_prompt(&caller, &params, false, TimestampMs::new(5))
+        .admit_prompt(&caller, &params, None, false, TimestampMs::new(5))
         .expect("a typed upstream admits it");
     assert_eq!(
         admitted.provenance(),
@@ -9330,5 +9332,494 @@ async fn kr_req_02_08_a_request_that_names_a_right_a_grant_and_a_decision_grants
         ),
         "after the answer too, the binding's grants, trust, actions and written records are as \
          they were"
+    );
+}
+
+fn revision_precondition(revision: u64) -> ParamsValue {
+    ParamsValue::from_typed(&std::collections::BTreeMap::from([(
+        kr_protocol::action::DRAFT_REVISION_KEY,
+        kr_protocol::ids::DraftRevision::new(revision),
+    )]))
+    .expect("a draft revision")
+}
+
+fn named_prompt(client: &LocalClient, host: &Host, method: Method, id: DraftId) -> MutationRequest {
+    let mut mutation = prompt_mutation(client, host, 46);
+    mutation.method = method.into();
+    mutation.params = ParamsValue::from_typed(&AgentPromptParams {
+        target: AgentMutationTarget {
+            subject: subject(host.session_id, instance()),
+            binding_revision: AgentBindingRevision::new(1),
+        },
+        draft_id: Nullable::some(id),
+        text: Nullable::null(),
+    })
+    .expect("a named prompt");
+    mutation
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_states_draft_revision_support_on_the_link_that_will_carry_the_prompt() {
+    let host = host().await;
+    let current = daemon(&host).await;
+    let stated = |link: &BoundLink| {
+        kr_protocol::action::supports_draft_revision(&link.acknowledgement().capabilities)
+    };
+    assert!(stated(&current), "the worker states revision support");
+    host.service
+        .withhold_capability(kr_protocol::action::DRAFT_REVISION_CAPABILITY);
+    let older = BoundLink::connect(&host.endpoint, build())
+        .await
+        .expect("another link");
+    assert!(!stated(&older));
+    assert!(stated(&current));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_fresh_prompt_methods_require_the_revision_before_dispatch() {
+    let host = host().await;
+    let upstream = Arc::new(RecordingUpstream::default());
+    register(
+        &host,
+        Some(Arc::clone(&upstream) as Arc<dyn UpstreamDispatch>),
+    );
+    let client = cli(&host).await;
+    let mut daemon = daemon(&host).await;
+    for method in [Method::AgentPromptSubmit, Method::AgentPromptQueue] {
+        let mutation = named_prompt(&client, &host, method, DraftId::new(kr_ipc::new_uuid()));
+        let answer = forward_as_device(&mut daemon, &mutation, &[]).await;
+        assert_eq!(
+            answer.err().map(|error| error.code),
+            Some(ErrorCode::InvalidArgument),
+            "a new draft prompt requires the revision"
+        );
+    }
+    assert!(upstream.carried().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_draft_revision_must_be_typed_and_belongs_only_to_a_named_prompt() {
+    let host = host().await;
+    let upstream = Arc::new(RecordingUpstream::default());
+    register(
+        &host,
+        Some(Arc::clone(&upstream) as Arc<dyn UpstreamDispatch>),
+    );
+    let mut client = cli(&host).await;
+    let mut daemon = daemon(&host).await;
+    let id = DraftId::new(kr_ipc::new_uuid());
+    for value in [
+        kr_cbor::CanonicalValue::Null,
+        kr_cbor::CanonicalValue::text("7"),
+        kr_cbor::CanonicalValue::integer(-1).expect("negative"),
+    ] {
+        let mut mutation = named_prompt(&client, &host, Method::AgentPromptSubmit, id);
+        let mut map = kr_cbor::CanonicalMap::new();
+        map.insert(kr_protocol::action::DRAFT_REVISION_KEY.to_owned(), value)
+            .expect("one key");
+        mutation.expected = ParamsValue::new(kr_cbor::CanonicalValue::Map(map));
+        let error = forward_as_device(&mut daemon, &mutation, &[])
+            .await
+            .expect_err("malformed");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+    }
+    let mut inline = prompt_mutation(&client, &host, 47);
+    inline.expected = revision_precondition(7);
+    let mut cancel = prompt_mutation(&client, &host, 48);
+    cancel.expected = revision_precondition(7);
+    cancel.method = Method::AgentTurnCancel.into();
+    cancel.params = ParamsValue::from_typed(&kr_protocol::agent::AgentCancelParams {
+        target: AgentMutationTarget {
+            subject: subject(host.session_id, instance()),
+            binding_revision: AgentBindingRevision::new(1),
+        },
+        turn_id: kr_protocol::ids::AgentTurnId::new("turn-1").expect("a turn"),
+    })
+    .expect("a cancellation");
+    for mutation in [inline, cancel] {
+        let error = forward_as_device(&mut daemon, &mutation, &[])
+            .await
+            .expect_err("no draft");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+    }
+    let mut direct = named_prompt(&client, &host, Method::AgentPromptSubmit, id);
+    direct.expected = revision_precondition(7);
+    let Outcome::Error(error) = send(&mut client, direct).await else {
+        panic!("a revision cannot authorise the direct route");
+    };
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert!(upstream.carried().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forwarded_submit_and_queue_carry_the_confirmed_revision_once_each() {
+    let host = host().await;
+    let upstream = Arc::new(RecordingUpstream::default());
+    register(
+        &host,
+        Some(Arc::clone(&upstream) as Arc<dyn UpstreamDispatch>),
+    );
+    host.service
+        .broker()
+        .record_capability(kr_protocol::broker::InstanceCapabilityRecord {
+            capability_id: capability("agent.prompt.queue"),
+            capability_version: "1".to_owned(),
+            application_instance_id: instance(),
+            identity: kr_protocol::broker::InstanceCapabilityIdentity::default(),
+            revision: CapabilityRevision::new(1),
+            state: kr_protocol::broker::InstanceCapabilityState::QualifiedAvailable,
+            source: kr_protocol::broker::InstanceEvidenceSource::HostProbe,
+            invalidated_by: [kr_protocol::broker::InstanceInvalidation::BindingChanged]
+                .into_iter()
+                .collect(),
+            disabled_reason: Nullable::null(),
+            observed_at: TimestampMs::new(1),
+        })
+        .expect("the fixture can queue a prompt");
+    let client = cli(&host).await;
+    let mut daemon = daemon(&host).await;
+    let id = DraftId::new(kr_ipc::new_uuid());
+    for (method, revision) in [
+        (Method::AgentPromptSubmit, 0),
+        (Method::AgentPromptQueue, 43),
+    ] {
+        let mut mutation = named_prompt(&client, &host, method, id);
+        mutation.expected = revision_precondition(revision);
+        let sent = forward_as_device(&mut daemon, &mutation, &[])
+            .await
+            .expect("a confirmed revision reaches the broker");
+        let replay = forward_as_device(&mut daemon, &mutation, &[])
+            .await
+            .expect("the same request has a result");
+        assert_eq!(replay, sent);
+        let receipt = receipt_of_the_device(&mut daemon, mutation.action_id).await;
+        assert_eq!(
+            receipt.payload_digest,
+            kr_protocol::digest::mutation_digest(&mutation, &a_test_phone().actor_id)
+                .expect("a digest")
+        );
+        mutation.expected = revision_precondition(revision + 1);
+        let conflict = forward_as_device(&mut daemon, &mutation, &[])
+            .await
+            .expect_err("a different revision changes the payload");
+        assert_eq!(conflict.code, ErrorCode::IdConflict);
+    }
+    let carried = upstream.carried();
+    assert_eq!(carried.len(), 2);
+    for ((_, body), revision) in carried.iter().zip([0, 43]) {
+        let kr_worker::broker::UpstreamBody::Prompt {
+            draft,
+            text,
+            attachments,
+            ..
+        } = body
+        else {
+            panic!("the upstream received a different operation");
+        };
+        assert_eq!(
+            *draft,
+            Some((id, kr_protocol::ids::DraftRevision::new(revision)))
+        );
+        assert_eq!(*text, None);
+        assert!(attachments.is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_zero_lifetime_probe_answers_from_a_receipt_before_it_checks_the_revision() {
+    let host = host().await;
+    register(&host, None);
+    let client = cli(&host).await;
+    let mut daemon = daemon(&host).await;
+    let owner = kr_protocol::actor::ActorEnvelope {
+        actor_id: kr_protocol::ids::ActorId::new("local:a-test-owner").expect("an actor"),
+        ingress: kr_protocol::actor::ActorIngress::LocalIpc,
+        device_id: Nullable::null(),
+        grant_id: Nullable::null(),
+        grant_revision: Nullable::null(),
+        controller_generation: ControllerGeneration::new(1),
+        connection_id: kr_protocol::ids::ConnectionId::new(Uuid::from_bytes([6; 16])),
+    };
+    let mut checked = named_prompt(
+        &client,
+        &host,
+        Method::AgentPromptSubmit,
+        DraftId::new(kr_ipc::new_uuid()),
+    );
+    let mut forward = async |mutation: &MutationRequest, lifetime_ms: u64| {
+        let deadline = if lifetime_ms == 0 {
+            0
+        } else {
+            kr_ipc::clock::boot_elapsed_ms() + lifetime_ms
+        };
+        daemon
+            .forward(
+                mutation,
+                &owner,
+                &kr_protocol::scalars::CanonicalSet::new(),
+                kr_protocol::scalars::U64::new(deadline),
+                None,
+            )
+            .await
+            .expect("the worker answers")
+    };
+    assert_eq!(
+        forward(&checked, 0).await.expect_err("no old receipt").code,
+        ErrorCode::PermissionDenied
+    );
+    checked.expected = revision_precondition(65);
+    assert_eq!(
+        forward(&checked, 0).await.expect_err("no receipt").code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        forward(&checked, 30_000)
+            .await
+            .expect_err("no upstream")
+            .code,
+        ErrorCode::UnsupportedCapability,
+        "the draft reached the broker"
+    );
+    let held = forward(&checked, 0)
+        .await
+        .expect("the rejection has a receipt");
+    let receipt: kr_protocol::receipt::ReceiptResponse = held.to_typed().expect("a receipt");
+    assert_eq!(receipt.receipt.action_id, checked.action_id);
+    assert_eq!(receipt.receipt.state, ReceiptState::Rejected);
+    assert_eq!(
+        forward(&checked, 30_000).await.expect("an exact replay"),
+        held
+    );
+    checked.expected = revision_precondition(66);
+    assert_eq!(
+        forward(&checked, 0)
+            .await
+            .expect_err("a changed revision")
+            .code,
+        ErrorCode::IdConflict
+    );
+    checked.expected = ParamsValue::empty();
+    assert_eq!(
+        forward(&checked, 0)
+            .await
+            .expect_err("a missing revision")
+            .code,
+        ErrorCode::IdConflict
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_prompt_from_before_the_revision_key_keeps_its_original_receipt() {
+    let host = host().await;
+    let upstream = Arc::new(RecordingUpstream::default());
+    register(
+        &host,
+        Some(Arc::clone(&upstream) as Arc<dyn UpstreamDispatch>),
+    );
+    let client = cli(&host).await;
+    let mut daemon = daemon(&host).await;
+    let mut old = named_prompt(
+        &client,
+        &host,
+        Method::AgentPromptSubmit,
+        DraftId::new(kr_ipc::new_uuid()),
+    );
+    let actor = a_test_phone().actor_id;
+    let digest = kr_protocol::digest::mutation_digest(&old, &actor).expect("original digest");
+    {
+        let mut journal =
+            kr_worker::journal::Journal::open_existing(&host.journal_path).expect("journal");
+        journal
+            .accept(&kr_worker::journal::Submission {
+                actor_id: actor.clone(),
+                action_id: old.action_id,
+                method: old.method.clone(),
+                method_version: old.method_version,
+                payload_digest: digest,
+                subject_digest: kr_protocol::action::subject_digest(&old)
+                    .expect("original subject"),
+                intent: kr_cbor::to_canonical_vec(&old).expect("old intent"),
+                accepted_deadline_ms: None,
+                now_ms: kr_ipc::now_ms(),
+            })
+            .expect("a receipt from the previous build");
+        journal
+            .reject(
+                actor,
+                old.action_id,
+                kr_protocol::receipt::RejectionReason::AdmissionFailed,
+                None,
+                kr_ipc::now_ms(),
+            )
+            .expect("a retained rejection");
+    }
+    let held = forward_as_device(&mut daemon, &old, &[])
+        .await
+        .expect("an old receipt");
+    let receipt: kr_protocol::receipt::ReceiptResponse = held.to_typed().expect("a receipt");
+    assert_eq!(receipt.receipt.action_id, old.action_id);
+    assert_eq!(receipt.receipt.payload_digest, digest);
+    assert_eq!(receipt.receipt.state, ReceiptState::Rejected);
+    old.expected = revision_precondition(5);
+    assert_eq!(
+        forward_as_device(&mut daemon, &old, &[])
+            .await
+            .expect_err("a different payload")
+            .code,
+        ErrorCode::IdConflict
+    );
+    assert!(upstream.carried().is_empty());
+}
+
+#[test]
+fn a_prompt_revision_leaves_the_supersession_pair_intact() {
+    use kr_protocol::action::{DRAFT_REVISION_KEY, SUPERSEDES_ACTION_KEY, SUPERSEDES_REVISION_KEY};
+    let action = ActionId::new(kr_ipc::new_uuid());
+    let mut map = kr_cbor::CanonicalMap::new();
+    map.insert(
+        DRAFT_REVISION_KEY.to_owned(),
+        kr_cbor::CanonicalValue::integer(71).expect("revision"),
+    )
+    .expect("first key");
+    map.insert(
+        SUPERSEDES_ACTION_KEY.to_owned(),
+        kr_cbor::to_canonical_value(&action).expect("action"),
+    )
+    .expect("second key");
+    let incomplete = ParamsValue::new(kr_cbor::CanonicalValue::Map(map.clone()));
+    assert!(kr_worker::service::MutationPreconditions::parse(&incomplete).is_err());
+    map.insert(
+        SUPERSEDES_REVISION_KEY.to_owned(),
+        kr_cbor::CanonicalValue::integer(3).expect("revision"),
+    )
+    .expect("third key");
+    let parsed = kr_worker::service::MutationPreconditions::parse(&ParamsValue::new(
+        kr_cbor::CanonicalValue::Map(map),
+    ))
+    .expect("revision and supersession");
+    let supersedes = parsed.supersedes.expect("a supersession");
+    assert_eq!(supersedes.action_id, action);
+    assert_eq!(supersedes.revision, 3);
+    assert_eq!(
+        parsed.draft_revision,
+        Some(kr_protocol::ids::DraftRevision::new(71))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_draft_revision_cannot_replace_an_unknown_prompt_without_its_shown_receipt() {
+    use kr_protocol::action::{DRAFT_REVISION_KEY, SUPERSEDES_ACTION_KEY, SUPERSEDES_REVISION_KEY};
+    let host = host().await;
+    let (_unanswered, waiting) = tokio::sync::oneshot::channel();
+    let upstream = Arc::new(WaitingUpstream {
+        release: std::sync::Mutex::new(Some(waiting)),
+        carried: std::sync::atomic::AtomicUsize::new(0),
+    });
+    register(
+        &host,
+        Some(Arc::clone(&upstream) as Arc<dyn UpstreamDispatch>),
+    );
+    let client = cli(&host).await;
+    let mut daemon = daemon(&host).await;
+    let id = DraftId::new(kr_ipc::new_uuid());
+    let prompt = || named_prompt(&client, &host, Method::AgentPromptSubmit, id);
+    let mut first = prompt();
+    first.expected = revision_precondition(23);
+    let lost = forward_as_device(&mut daemon, &first, &[])
+        .await
+        .expect_err("the upstream never answered");
+    assert_eq!(lost.code, ErrorCode::OutcomeUnknown);
+    let mut next = prompt();
+    assert_ne!(first.action_id, next.action_id);
+    next.expected = revision_precondition(24);
+    assert_eq!(
+        kr_protocol::action::subject_digest(&first).expect("first subject"),
+        kr_protocol::action::subject_digest(&next).expect("same subject")
+    );
+    assert_eq!(
+        forward_as_device(&mut daemon, &next, &[])
+            .await
+            .expect_err("no receipt quoted")
+            .code,
+        ErrorCode::DraftConflict
+    );
+
+    let shown = receipt_of_the_device(&mut daemon, first.action_id).await;
+    assert_eq!(shown.state, ReceiptState::Unknown);
+    let quote = |receipt_revision: u64, with_draft: bool| {
+        let mut expected = kr_cbor::CanonicalMap::new();
+        expected
+            .insert(
+                SUPERSEDES_ACTION_KEY.to_owned(),
+                kr_cbor::to_canonical_value(&first.action_id).expect("the first action"),
+            )
+            .expect("action key");
+        expected
+            .insert(
+                SUPERSEDES_REVISION_KEY.to_owned(),
+                kr_cbor::CanonicalValue::integer(i128::from(receipt_revision))
+                    .expect("a receipt revision"),
+            )
+            .expect("receipt key");
+        if with_draft {
+            expected
+                .insert(
+                    DRAFT_REVISION_KEY.to_owned(),
+                    kr_cbor::CanonicalValue::integer(24).expect("the draft revision"),
+                )
+                .expect("draft key");
+        }
+        ParamsValue::new(kr_cbor::CanonicalValue::Map(expected))
+    };
+    let mut missing = prompt();
+    missing.expected = quote(shown.revision.get(), false);
+    assert_eq!(
+        forward_as_device(&mut daemon, &missing, &[])
+            .await
+            .expect_err("no draft revision")
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    let mut stale = prompt();
+    stale.expected = quote(shown.revision.get() + 1, true);
+    assert_eq!(
+        forward_as_device(&mut daemon, &stale, &[])
+            .await
+            .expect_err("wrong receipt revision")
+            .code,
+        ErrorCode::DraftConflict
+    );
+    assert_eq!(
+        upstream.carried.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+
+    let mut confirmed = prompt();
+    confirmed.expected = quote(shown.revision.get(), true);
+    assert_ne!(first.action_id, confirmed.action_id);
+    let sent = forward_as_device(&mut daemon, &confirmed, &[])
+        .await
+        .expect("both revisions are present");
+    assert_eq!(
+        forward_as_device(&mut daemon, &confirmed, &[])
+            .await
+            .expect("the same result"),
+        sent
+    );
+    assert_eq!(
+        receipt_of_the_device(&mut daemon, confirmed.action_id)
+            .await
+            .state,
+        ReceiptState::Applied
+    );
+    assert_eq!(
+        receipt_of_the_device(&mut daemon, first.action_id)
+            .await
+            .state,
+        ReceiptState::Unknown
+    );
+    assert_eq!(
+        upstream.carried.load(std::sync::atomic::Ordering::SeqCst),
+        2
     );
 }

@@ -540,7 +540,7 @@ async fn kr_req_11_36_a_typed_prompt_is_the_request_the_connectors_table_spells(
     let (result, sent) = tokio::join!(
         async {
             broker
-                .agent_prompt(&World::owner_caller(), &params, false, NOW)
+                .agent_prompt(&World::owner_caller(), &params, None, false, NOW)
                 .await
         },
         world.served(r#""result":{"turn":{"id":"turn-7"}}"#),
@@ -638,7 +638,7 @@ async fn kr_req_12_12_an_operation_the_table_does_not_spell_or_cannot_fill_write
     // The table spells no queue, so the capability map says so and the call is refused.
     let queued = world
         .broker
-        .agent_prompt(&caller, &world.prompt("later"), true, NOW)
+        .agent_prompt(&caller, &world.prompt("later"), None, true, NOW)
         .await
         .expect_err("a queue is not declared");
     assert!(
@@ -658,7 +658,13 @@ async fn kr_req_12_12_an_operation_the_table_does_not_spell_or_cannot_fill_write
     ));
     let drafted = world
         .broker
-        .agent_prompt(&caller, &named, false, NOW)
+        .agent_prompt(
+            &caller,
+            &named,
+            Some(kr_protocol::ids::DraftRevision::new(7)),
+            false,
+            NOW,
+        )
         .await
         .expect_err("a draft's content is not carried");
     assert!(
@@ -686,7 +692,7 @@ async fn kr_req_12_12_an_operation_the_table_does_not_spell_or_cannot_fill_write
         .await;
     let over = world
         .broker
-        .agent_prompt(&caller, &world.prompt("again"), false, NOW)
+        .agent_prompt(&caller, &world.prompt("again"), None, false, NOW)
         .await
         .expect_err("a turn is running");
     assert!(
@@ -2497,7 +2503,7 @@ async fn kr_req_12_04_a_mutation_admitted_before_a_turn_began_or_ended_is_stoppe
     // A prompt admitted while no turn ran, and a turn that started before it was taken.
     let admitted = world
         .broker
-        .admit_prompt(&caller, &world.prompt("hello"), false, NOW)
+        .admit_prompt(&caller, &world.prompt("hello"), None, false, NOW)
         .expect("a prompt is admitted while no turn runs");
     world
         .server_says(&turn_event("turn/started", "thread-1", "turn-7"))
@@ -2935,7 +2941,7 @@ async fn replay_recording(recording: &str) {
                 let broker = Arc::clone(&world.broker);
                 let call = tokio::spawn(async move {
                     broker
-                        .agent_prompt(&World::owner_caller(), &params, false, NOW)
+                        .agent_prompt(&World::owner_caller(), &params, None, false, NOW)
                         .await
                 });
                 let sent = server_read_within(&mut world, &at).await;
@@ -3287,14 +3293,16 @@ async fn kr_req_12_06_a_new_conversation_stays_bound_when_the_old_one_is_left_an
 
 /// What a device's prompt meets: the thread the request that carries it names, or the refusal.
 async fn device_prompt(world: &mut World) -> Result<String, String> {
-    let admitted =
-        match world
-            .broker
-            .admit_prompt(&World::owner_caller(), &world.prompt("hello"), false, NOW)
-        {
-            Ok(admitted) => admitted,
-            Err(refused) => return Err(refused.to_string()),
-        };
+    let admitted = match world.broker.admit_prompt(
+        &World::owner_caller(),
+        &world.prompt("hello"),
+        None,
+        false,
+        NOW,
+    ) {
+        Ok(admitted) => admitted,
+        Err(refused) => return Err(refused.to_string()),
+    };
     let taken = world
         .broker
         .take_mutation(&admitted)
@@ -3903,7 +3911,7 @@ async fn kr_req_11_17_a_mutation_admitted_before_an_image_refusal_is_stopped_at_
     world.terminal_selects("thread-1").await;
     let admitted = world
         .broker
-        .admit_prompt(&caller, &world.prompt("hello"), false, NOW)
+        .admit_prompt(&caller, &world.prompt("hello"), None, false, NOW)
         .expect("a prompt is admitted");
     world
         .broker
@@ -3931,7 +3939,13 @@ async fn kr_req_11_17_an_upstream_mutation_admitted_after_an_image_refusal_is_re
         .image_refused(instance(), "the program is another one");
     let refused = world
         .broker
-        .admit_prompt(&World::owner_caller(), &world.prompt("hello"), false, NOW)
+        .admit_prompt(
+            &World::owner_caller(),
+            &world.prompt("hello"),
+            None,
+            false,
+            NOW,
+        )
         .expect_err("a prompt whose capability was withdrawn is refused at its admission");
     assert_eq!(
         refused.code(),

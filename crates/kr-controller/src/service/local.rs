@@ -1083,7 +1083,16 @@ impl Controller {
                 pid: Nullable(peer.pid.map(|pid| U64::new(u64::from(pid)))),
             },
             action_window,
-            capabilities: CanonicalSet::new(),
+            capabilities: if role == LocalRole::Controller {
+                [kr_protocol::ids::CapabilityId::new(
+                    kr_protocol::action::DRAFT_REVISION_CAPABILITY,
+                )
+                .expect("a fixed capability name")]
+                .into_iter()
+                .collect()
+            } else {
+                CanonicalSet::new()
+            },
             max_receive: ReceiveLimits::default(),
             build: Some(kr_protocol::local::LocalBuild::this(self.build_id.clone())),
         })

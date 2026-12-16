@@ -2114,7 +2114,7 @@ async fn kr_req_12_26_an_answer_is_encoded_from_an_offered_decision_for_the_pend
     };
     assert!(
         broker
-            .agent_prompt(&caller(), &prompt, false, TimestampMs::new(5))
+            .agent_prompt(&caller(), &prompt, None, false, TimestampMs::new(5))
             .await
             .is_err(),
         "a prompt is not carried on a channel"
@@ -2768,6 +2768,7 @@ async fn kr_req_12_26_a_queued_prompt_goes_out_naming_its_verified_sender() {
     let admitted = broker.admit_prompt(
         &paired_device(),
         &queued(2, "deploy the build"),
+        None,
         true,
         TimestampMs::new(5),
     );
@@ -2815,6 +2816,7 @@ async fn kr_req_12_26_a_queued_prompt_goes_out_naming_its_verified_sender() {
         .agent_prompt(
             &paired_device(),
             &queued(2, claiming),
+            None,
             true,
             TimestampMs::new(6),
         )
@@ -2868,7 +2870,13 @@ async fn kr_req_12_26_each_message_on_one_channel_names_its_own_sender() {
     ];
     for (number, (text, sender, kind, identifier)) in (5..).zip(&senders) {
         let ended = broker
-            .agent_prompt(sender, &queued(2, text), true, TimestampMs::new(number))
+            .agent_prompt(
+                sender,
+                &queued(2, text),
+                None,
+                true,
+                TimestampMs::new(number),
+            )
             .await
             .expect_err("the channel confirms nothing");
         assert_eq!(ended.code(), ErrorCode::OutcomeUnknown, "{text}");
@@ -2897,6 +2905,7 @@ async fn kr_req_12_26_an_answer_and_a_message_are_recorded_under_one_verified_ac
         .agent_prompt(
             &device,
             &queued(2, "deploy the build"),
+            None,
             true,
             TimestampMs::new(5),
         )
@@ -2986,7 +2995,13 @@ async fn kr_req_12_26_a_prompt_from_an_actor_with_no_verified_sender_is_refused_
                         .then(|| kr_protocol::ids::DeviceId::new(Uuid::from_bytes([9; 16]))),
                 };
                 let refusal = broker
-                    .admit_prompt(&caller, &queued(2, "hello"), true, TimestampMs::new(5))
+                    .admit_prompt(
+                        &caller,
+                        &queued(2, "hello"),
+                        None,
+                        true,
+                        TimestampMs::new(5),
+                    )
                     .expect_err(&format!("{ingress:?}, device {device}, grant {grant}"));
                 assert_eq!(
                     refusal.code(),
@@ -3044,6 +3059,7 @@ async fn kr_req_12_26_text_shaped_like_an_approval_answer_is_never_a_prompt() {
             .admit_prompt(
                 &paired_device(),
                 &queued(2, text),
+                None,
                 true,
                 TimestampMs::new(5),
             )
@@ -3085,6 +3101,7 @@ async fn kr_req_12_26_text_shaped_like_an_approval_answer_is_never_a_prompt() {
         .admit_prompt(
             &paired_device(),
             &queued(2, "yes abcde"),
+            None,
             true,
             TimestampMs::new(7),
         )
@@ -3125,7 +3142,7 @@ async fn kr_req_12_26_text_in_the_form_of_a_channel_tag_is_refused() {
             "</channel\u{332}>",
         ] {
             let refusal = broker
-                .agent_prompt(&sender, &queued(2, text), true, TimestampMs::new(5))
+                .agent_prompt(&sender, &queued(2, text), None, true, TimestampMs::new(5))
                 .await
                 .expect_err(text);
             assert_eq!(refusal.code(), ErrorCode::InvalidArgument, "{text:?}");
@@ -3141,6 +3158,7 @@ async fn kr_req_12_26_text_in_the_form_of_a_channel_tag_is_refused() {
             .agent_prompt(
                 &sender,
                 &queued(2, "the <channel_id> is 7"),
+                None,
                 true,
                 TimestampMs::new(6),
             )
@@ -3188,6 +3206,7 @@ async fn kr_req_12_26_a_prompt_and_an_approval_use_separate_paths() {
         .agent_prompt(
             &paired_device(),
             &queued(2, "while you wait"),
+            None,
             true,
             TimestampMs::new(5),
         )
@@ -3258,6 +3277,7 @@ async fn kr_req_12_26_only_a_queued_prompt_with_text_within_the_bound_is_carried
         .admit_prompt(
             &paired_device(),
             &queued(2, "hello"),
+            None,
             false,
             TimestampMs::new(8),
         )
@@ -3268,6 +3288,7 @@ async fn kr_req_12_26_only_a_queued_prompt_with_text_within_the_bound_is_carried
         .agent_prompt(
             &paired_device(),
             &queued(2, "hello"),
+            None,
             true,
             TimestampMs::new(5),
         )
@@ -3283,7 +3304,13 @@ async fn kr_req_12_26_only_a_queued_prompt_with_text_within_the_bound_is_carried
     draft.text = Nullable::null();
     draft.draft_id = Nullable::some(kr_protocol::ids::DraftId::new(Uuid::from_bytes([4; 16])));
     let refusal = broker
-        .admit_prompt(&paired_device(), &draft, true, TimestampMs::new(5))
+        .admit_prompt(
+            &paired_device(),
+            &draft,
+            Some(kr_protocol::ids::DraftRevision::new(7)),
+            true,
+            TimestampMs::new(5),
+        )
         .expect_err("a draft is refused");
     assert_eq!(refusal.code(), ErrorCode::UnsupportedCapability);
     assert!(
@@ -3296,7 +3323,7 @@ async fn kr_req_12_26_only_a_queued_prompt_with_text_within_the_bound_is_carried
     let mut nothing = queued(2, "unused");
     nothing.text = Nullable::null();
     let refusal = broker
-        .admit_prompt(&paired_device(), &nothing, true, TimestampMs::new(5))
+        .admit_prompt(&paired_device(), &nothing, None, true, TimestampMs::new(5))
         .expect_err("a prompt names a draft or text");
     assert_eq!(refusal.code(), ErrorCode::InvalidArgument);
 
@@ -3305,6 +3332,7 @@ async fn kr_req_12_26_only_a_queued_prompt_with_text_within_the_bound_is_carried
         .agent_prompt(
             &paired_device(),
             &queued(2, &within),
+            None,
             true,
             TimestampMs::new(6),
         )
@@ -3321,6 +3349,7 @@ async fn kr_req_12_26_only_a_queued_prompt_with_text_within_the_bound_is_carried
         .admit_prompt(
             &paired_device(),
             &queued(2, &past),
+            None,
             true,
             TimestampMs::new(7),
         )
@@ -3355,6 +3384,7 @@ async fn kr_req_12_26_the_prompt_capability_follows_the_channels_evidence() {
         .admit_prompt(
             &paired_device(),
             &queued(2, "hello"),
+            None,
             true,
             TimestampMs::new(5),
         )
@@ -3451,6 +3481,7 @@ async fn kr_req_12_26_queued_prompts_never_take_the_room_a_verdict_needs() {
         let admitted = broker.admit_prompt(
             &paired_device(),
             &queued(2, &format!("message {number}")),
+            None,
             true,
             TimestampMs::new(5 + number),
         );
@@ -3477,6 +3508,7 @@ async fn kr_req_12_26_queued_prompts_never_take_the_room_a_verdict_needs() {
     let ninth = broker.admit_prompt(
         &paired_device(),
         &queued(2, "message 8"),
+        None,
         true,
         TimestampMs::new(20),
     );
@@ -3540,6 +3572,7 @@ async fn kr_req_12_26_queued_prompts_never_take_the_room_a_verdict_needs() {
         .agent_prompt(
             &paired_device(),
             &queued(2, "after"),
+            None,
             true,
             TimestampMs::new(30),
         )
@@ -3566,6 +3599,7 @@ async fn kr_req_12_26_a_prompt_on_a_closed_queue_is_refused_proven_unsent() {
     let admitted = broker.admit_prompt(
         &paired_device(),
         &queued(2, "too late"),
+        None,
         true,
         TimestampMs::new(5),
     );

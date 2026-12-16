@@ -5927,6 +5927,7 @@ impl WorkerService {
                     kr_protocol::local::SHELL_LAUNCH_SURFACE_READ,
                     kr_protocol::local::INPUT_LANE,
                     kr_protocol::local::UNKNOWN_REVOCATION,
+                    kr_protocol::action::DRAFT_REVISION_CAPABILITY,
                 ]
                 .into_iter()
                 .filter_map(|capability| kr_protocol::ids::CapabilityId::new(capability).ok()),
@@ -9216,20 +9217,45 @@ impl WorkerService {
         state: &ConnectionState,
         mutation: &MutationRequest,
         method: Method,
+        freshness: Freshness,
     ) -> Result<()> {
-        if !matches!(method, Method::AgentPromptSubmit | Method::AgentPromptQueue)
-            || state.facts.client_kind == LocalClientKind::Controller
+        let named = if matches!(method, Method::AgentPromptSubmit | Method::AgentPromptQueue) {
+            // A zero-lifetime forward only asks for the result of an earlier attempt.
+            // Older receipts can predate the revision key.
+            if matches!(freshness, Freshness::Vouched(None)) {
+                return Err(WorkerError::WindowExpired {
+                    detail: "the worker has no receipt for this prompt and no time to admit it"
+                        .to_owned(),
+                });
+            }
+            let params: kr_protocol::agent::AgentPromptParams = parse(&mutation.params)?;
+            params.draft_id.is_present()
+        } else {
+            false
+        };
+        if named
+            && (state.facts.client_kind != LocalClientKind::Controller
+                || !matches!(freshness, Freshness::Vouched(Some(_))))
         {
-            return Ok(());
-        }
-        let params: kr_protocol::agent::AgentPromptParams = parse(&mutation.params)?;
-        if params.draft_id.is_present() {
             return Err(WorkerError::PermissionDenied {
                 detail: "a prompt that names a draft is sent through the control daemon, which \
                          records where the draft's attachments go before the prompt reaches this \
                          session"
                     .to_owned(),
             });
+        }
+        // The controller checks the revision in the transaction that records the draft.
+        // The worker keeps that revision with the request and cannot read the draft here.
+        if named
+            != mutation
+                .expected
+                .as_value()
+                .as_map()
+                .is_some_and(|map| map.get(kr_protocol::action::DRAFT_REVISION_KEY).is_some())
+        {
+            return Err(WorkerError::InvalidArgument(
+                "a draft revision is required exactly when a prompt names a draft".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -9552,7 +9578,7 @@ impl WorkerService {
             let session = self.runtime.session();
             first.envelope(&session, mutation, entry, caller)?;
         }
-        Self::check_draft_route(state, mutation, method)?;
+        Self::check_draft_route(state, mutation, method, freshness)?;
         // What this mutation asks for, as distinct from the identifier it asks under. It is what
         // decides whether a fresh identifier would be taking an uncertain outcome's place.
         let subject = kr_protocol::action::subject_digest(&digested)
@@ -11256,6 +11282,7 @@ impl WorkerService {
                 let admitted = self.broker.admit_prompt(
                     &Self::broker_caller(caller),
                     &params,
+                    MutationPreconditions::parse(&mutation.expected)?.draft_revision,
                     method == Method::AgentPromptQueue,
                     kr_ipc::now_ms(),
                 )?;
@@ -14114,6 +14141,8 @@ pub enum Freshness {
 /// implement is a refusal, not a field that quietly has no effect.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MutationPreconditions {
+    /// The content revision the controller checked for a prompt that names a draft.
+    pub draft_revision: Option<kr_protocol::ids::DraftRevision>,
     /// The lifecycle state the session must be in.
     pub session_state: Option<kr_protocol::session::SessionState>,
     /// The geometry epoch the session must be at.
@@ -14133,7 +14162,8 @@ pub struct MutationPreconditions {
 
 impl MutationPreconditions {
     /// The keys a precondition map may carry.
-    pub const KEYS: [&'static str; 6] = [
+    pub const KEYS: [&'static str; 7] = [
+        kr_protocol::action::DRAFT_REVISION_KEY,
         "geometry_epoch",
         "input_lease_epoch",
         "output_cursor",
@@ -14164,6 +14194,11 @@ impl MutationPreconditions {
                 )));
             }
             match key.as_str() {
+                kr_protocol::action::DRAFT_REVISION_KEY => {
+                    preconditions.draft_revision =
+                        kr_protocol::action::expected_draft_revision(expected)
+                            .map_err(|error| WorkerError::InvalidArgument(error.to_string()))?;
+                }
                 "session_state" => {
                     preconditions.session_state = Some(decode_precondition(key, value)?);
                 }
@@ -16884,7 +16919,7 @@ mod tests {
             thread_id: None,
             turn_id: None,
             body: crate::broker::UpstreamBody::Prompt {
-                draft_id: None,
+                draft: None,
                 text: Some("hello".to_owned()),
                 sender: crate::broker::channel_prompt::PromptSender {
                     actor_id: kr_protocol::ids::ActorId::new("local:501").expect("an actor"),

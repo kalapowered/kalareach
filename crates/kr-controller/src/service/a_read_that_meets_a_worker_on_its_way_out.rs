@@ -94,6 +94,7 @@ pub(super) struct Scripted {
     receipts_only: std::sync::Mutex<BTreeMap<ActionId, (Method, ProtocolError)>>,
     /// Whether it accepts a prompt submission, as a worker whose agent takes the prompt does.
     accepts_prompts: AtomicBool,
+    draft_revision: AtomicBool,
     /// Where it holds the next prompt submission it is forwarded, once a test has set one.
     holding_a_prompt: std::sync::Mutex<Option<End>>,
     /// Where it holds the next prompt it is forwarded with no lifetime, the one that asks whether
@@ -242,6 +243,7 @@ impl Scripted {
             forwarded_with_history: std::sync::Mutex::new(Vec::new()),
             receipts_only: std::sync::Mutex::new(BTreeMap::new()),
             accepts_prompts: AtomicBool::new(false),
+            draft_revision: AtomicBool::new(true),
             holding_a_prompt: std::sync::Mutex::new(None),
             holding_a_probe: std::sync::Mutex::new(None),
             holding_a_close: std::sync::Mutex::new(None),
@@ -537,14 +539,23 @@ impl Scripted {
         self.accepts_prompts.store(accepting, Ordering::Release);
     }
 
+    pub(super) fn withhold_draft_revision(&self) {
+        self.draft_revision.store(false, Ordering::Release);
+    }
+
     /// What this worker states about itself in its answer to a hello.
     fn stated(&self) -> kr_protocol::scalars::CanonicalSet<kr_protocol::ids::CapabilityId> {
         [
+            kr_protocol::action::DRAFT_REVISION_CAPABILITY,
             kr_protocol::local::FORWARDED_HISTORY_SCOPE,
             kr_protocol::local::FORWARDED_QUESTION_SCOPE,
             kr_protocol::local::FORWARDED_RESULT_SCOPE,
         ]
         .into_iter()
+        .filter(|name| {
+            *name != kr_protocol::action::DRAFT_REVISION_CAPABILITY
+                || self.draft_revision.load(Ordering::Acquire)
+        })
         .map(|capability| {
             kr_protocol::ids::CapabilityId::new(capability).expect("a capability identifier")
         })
@@ -784,7 +795,43 @@ impl Scripted {
     /// How this worker answers `action.read`: the receipt of a close it kept an answer to, with
     /// that answer, and otherwise a refusal. Where the read carries a history scope, the text of a
     /// failure a receipt records is withheld, as a worker holds a retained answer to the scope.
-    fn receipt(&self, request: &Request, scoped: bool) -> ControlFrame {
+    fn receipt(
+        &self,
+        request: &Request,
+        scoped: bool,
+        actor: &kr_protocol::ids::ActorId,
+    ) -> ControlFrame {
+        // A paired retry asks action.read for the same prompt a local retry probes.
+        if let Ok(params) = request
+            .params
+            .to_typed::<kr_protocol::receipt::ActionReadParams>()
+            && let Some((digest, None)) = self
+                .prompt_receipts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&(actor.clone(), params.action_id))
+                .cloned()
+            && let Some(method) = self
+                .forwarded()
+                .iter()
+                .find(|item| {
+                    item.actor.actor_id == *actor && item.mutation.action_id == params.action_id
+                })
+                .and_then(|item| item.mutation.method.method())
+        {
+            let mut receipt = self.receipt_of(params.action_id, method, None);
+            receipt.actor_id = actor.clone();
+            receipt.payload_digest = digest;
+            return respond(
+                request.request_id,
+                &kr_protocol::receipt::ActionReadResult {
+                    receipt,
+                    result: Nullable::some(
+                        ParamsValue::from_typed(&Self::accepted_prompt()).expect("encodes"),
+                    ),
+                },
+            );
+        }
         if let Some(params) = request
             .params
             .to_typed::<kr_protocol::receipt::ActionReadParams>()
@@ -1279,7 +1326,11 @@ fn serve_scripted(
                         (None, ControlFrame::ForwardedRead(forwarded))
                             if forwarded.request.method == Method::ActionRead.into() =>
                         {
-                            vec![script.receipt(&forwarded.request, forwarded.history.is_some())]
+                            vec![script.receipt(
+                                &forwarded.request,
+                                forwarded.history.is_some(),
+                                &forwarded.actor.actor_id,
+                            )]
                         }
                         // It installs a revision it is told of, with nothing to fence, as a
                         // device's link to it asks it to.

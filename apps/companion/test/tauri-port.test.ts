@@ -185,6 +185,38 @@ describe('the desktop port and the published methods', () => {
   }
   const target = { subject, binding_revision: '3' }
 
+  it('keeps content revision, supersession and account separate from the prompt parameters', async () => {
+    const port = tauriPort()
+    const draftId = '8a7b6c50-22bb-4c3d-8e4f-000000000401'
+    const shown = { draftId, revision: '9007199254740992', transferIds: ['second', 'first'] }
+    const expected = { ...shown, revision: '9007199254740993' }
+    const supersedes = { action_id: '8a7b6c50-22bb-4c3d-8e4f-000000000501', revision: '7' }
+    const opening = 'open'
+    const mark = 'aa'
+    const session = { sessionId: SESSION }
+    const params = { target, draft_id: draftId, text: null }
+    const text = 'Read these'
+    await port.draftSetText(session, SESSION, { text, expected: shown }, mark)
+    await port.composerSubmit({ ...params, expected }, opening, supersedes, mark)
+    await port.composerQueue({ ...params, expected }, opening, mark)
+    expect(shell.invoked).toStrictEqual([
+      { command: 'draft_set_text', args: { subject: session, sessionId: SESSION, text, expected: shown, mark } },
+      { command: 'agent_prompt_submit', args: { params, opening, supersedes, mark, expected } },
+      { command: 'agent_prompt_queue', args: { params, opening, mark, expected } }
+    ])
+  })
+
+  it('omits the content guard for inline text', async () => {
+    const port = tauriPort()
+    const params = { target, text: 'inline', draft_id: null }
+    await port.composerSubmit(params)
+    await port.composerQueue(params)
+    for (const call of shell.invoked) {
+      expect(call.args).not.toHaveProperty('expected')
+      expect(call.args).toMatchObject({ params })
+    }
+  })
+
   it("sends each of the agent's calls to its own command, with the protocol's own parameters", async () => {
     const port = tauriPort()
     const prompt = { target, text: 'Summarise the diff', draft_id: null }

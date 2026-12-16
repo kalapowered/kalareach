@@ -538,10 +538,10 @@ export function tauriPort(): HostPort {
     agentTerminalCommands: (params, opening) => readIn<unknown>('agent_terminal_commands', params, opening),
     sessionImages: (params, opening) => readIn('session_images', params, opening),
     approvalInspect: (params, opening) => readIn('agent_approval_inspect', params, opening),
-    composerSubmit: (params, opening, supersedes, mark) =>
-      call('agent_prompt_submit', { params, opening, supersedes, mark }),
-    composerQueue: (params, opening, mark) =>
-      call('agent_prompt_queue', { params, opening, mark }),
+    composerSubmit: ({ expected, ...params }, opening, supersedes, mark) =>
+      call('agent_prompt_submit', { params, opening, supersedes, mark, ...(expected && { expected }) }),
+    composerQueue: ({ expected, ...params }, opening, mark) =>
+      call('agent_prompt_queue', { params, opening, mark, ...(expected && { expected }) }),
     composerSteer: (params, opening) => call('agent_turn_steer', { params, opening }),
     composerInterrupt: (params, opening) => call('agent_turn_cancel', { params, opening }),
     approvalRespond: (params, opening) => call('agent_approval_respond', { params, opening }),
@@ -589,8 +589,8 @@ export function tauriPort(): HostPort {
     uploadsOpen: (mark) => call('uploads_open', { mark }),
     uploadCancel: (transferKey, mark) => call('upload_cancel', { transferKey, mark }),
     draftEnd: (subject, sessionId, expected, mark) => call('draft_end', { subject, sessionId, expected, mark }),
-    draftSetText: (subject, sessionId, text, mark) =>
-      call('draft_set_text', { subject, sessionId, text, mark }),
+    draftSetText: (subject, sessionId, { text, expected }, mark) =>
+      call('draft_set_text', { subject, sessionId, text, expected, mark }),
 
     historyPage: (params, opening) => readIn('history_page', params, opening),
     actionRead: (params, opening) => readIn('action_read', params, opening),

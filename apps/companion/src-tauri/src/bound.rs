@@ -215,6 +215,10 @@ impl Drop for BoundTransport {
 }
 
 impl ControlTransport for BoundTransport {
+    fn supports_draft_revision(&self) -> bool {
+        self.binding.inner.supports_draft_revision()
+    }
+
     fn supports_plugin_setup(&self) -> bool {
         self.binding.inner.supports_plugin_setup()
     }

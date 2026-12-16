@@ -20,7 +20,7 @@
 //!   operations that would need it say so.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -220,18 +220,50 @@ fn same_file(a: &AttachmentHandle, b: &AttachmentHandle) -> bool {
         && a.preview == b.preview
 }
 
+fn matches_binding(item: &DraftAttachment, environment: EnvironmentId, session: SessionId) -> bool {
+    let handle = &item.handle;
+    handle.environment_id == environment
+        && handle.session_id.0 == Some(session)
+        && item.read_grant.as_ref().is_none_or(|grant| {
+            grant.transfer_id == handle.transfer_id
+                && grant.environment_id == environment
+                && grant.insertion_method == item.insertion_method
+        })
+}
+
 impl DraftFile {
-    // Older versions of Drafts::bind appended a rebind. Remove this check and keep_latest
-    // once this app can no longer open entries from those versions. A read changes only
-    // the view. The next confirmed bind or edit replaces the old list on disk.
-    fn consistent_copies(&self) -> bool {
+    fn belongs_to(&self, who: &Who) -> bool {
+        self.device_id == who.device_id
+            && who
+                .environment_id
+                .is_none_or(|id| id == self.environment_id)
+            && self.account == who.account.map(AccountMark::to_hex)
+    }
+
+    fn consistent(&self) -> bool {
+        if self.version != DRAFT_VERSION
+            || self.target.validate().is_err()
+            || self.target.environment_id != self.environment_id
+            || self
+                .target
+                .session_id
+                .0
+                .is_some_and(|id| id != self.session_id)
+            || (self.draft_id.is_none() && !self.attachments.is_empty())
+            || self.account.as_deref().is_some_and(|text| {
+                AccountMark::from_hex(text).is_none_or(|mark| mark.to_hex() != text)
+            })
+        {
+            return false;
+        }
         let mut seen = HashMap::new();
         for item in &self.attachments {
+            if !matches_binding(item, self.environment_id, self.session_id) {
+                return false;
+            }
             let file = &item.handle;
             if let Some(previous) = seen.insert(file.transfer_id, file)
-                && (!same_file(previous, file)
-                    || file.environment_id != self.environment_id
-                    || file.session_id.0 != Some(self.session_id))
+                && !same_file(previous, file)
             {
                 return false;
             }
@@ -239,6 +271,8 @@ impl DraftFile {
         true
     }
 
+    // Older writers appended a rebind. Keep all copies on disk until a confirmed bind or edit.
+    // Retire this projection when this app can no longer open those entries.
     fn keep_latest(&mut self) {
         let mut seen = HashSet::new();
         self.attachments.reverse();
@@ -301,13 +335,45 @@ pub struct KeptView {
     pub attachments: Vec<DraftAttachment>,
 }
 
-/// The paired draft and ordered bindings shown when the person pressed Remove.
+/// The paired draft and ordered bindings shown at the press. Only Remove accepts an unknown revision.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ShownDraft {
     draft_id: DraftId,
     revision: Nullable<DraftRevision>,
     transfer_ids: Vec<TransferId>,
+}
+
+impl ShownDraft {
+    pub(crate) fn revision_for(&self, draft_id: DraftId) -> Result<DraftRevision> {
+        self.revision
+            .0
+            .filter(|revision| self.draft_id == draft_id && revision.get() > 0)
+            .ok_or_else(changed_draft)
+    }
+
+    fn matches(&self, file: &DraftFile) -> bool {
+        file.draft_id == Some(self.draft_id)
+            && file.revision == self.revision.0
+            && file
+                .attachments
+                .iter()
+                .map(|item| item.handle.transfer_id)
+                .eq(self.transfer_ids.iter().copied())
+    }
+
+    fn confirmed(&self, file: &mut DraftFile) -> bool {
+        // Match the projection shown by kept(), including an older writer's repeated bindings.
+        file.keep_latest();
+        self.revision.is_present()
+            && file.create.is_none()
+            && file.discard.is_none()
+            && self.matches(file)
+    }
+}
+
+pub(crate) fn changed_draft() -> CommandError {
+    CommandError::stated(ErrorCode::DraftConflict, CHANGED_BEFORE_REMOVE)
 }
 
 /// What a read of a draft entry found.
@@ -514,38 +580,47 @@ impl Drafts {
         lock.try_lock_owned().ok()
     }
 
-    fn read(&self, paired: &Paired, session_id: SessionId) -> Result<Read> {
-        self.read_by_key(key_of(paired, session_id), session_id)
-    }
-
-    fn read_by_key(&self, key: Uuid, session_id: SessionId) -> Result<Read> {
-        let path = self.path(key)?;
-        let bytes = match std::fs::read(&path) {
+    // Directory scans and direct reads must agree on both the entry and its name.
+    fn read_file(path: &Path) -> Read {
+        if path.extension().is_none_or(|ext| ext != EXTENSION) {
+            return Read::Other;
+        }
+        let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Read::Absent),
-            Err(_) => return Ok(Read::Other),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Absent,
+            Err(_) => return Read::Other,
         };
-        Ok(
-            match serde_json::from_slice::<DraftFile>(&bytes)
-                .ok()
-                .filter(|file| file.version == DRAFT_VERSION && file.session_id == session_id)
-            {
-                Some(file) => Read::Entry(Box::new(file)),
-                None => Read::Other,
-            },
-        )
+        let Ok(file) = serde_json::from_slice::<DraftFile>(&bytes) else {
+            return Read::Other;
+        };
+        if !file.consistent()
+            || path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_none_or(|name| name != key_of_file(&file).to_string())
+        {
+            return Read::Other;
+        }
+        Read::Entry(Box::new(file))
     }
 
     /// The entry kept for the session, none when there is none; a file of another layout is refused.
     fn entry(&self, paired: &Paired, session_id: SessionId) -> Result<Option<DraftFile>> {
-        match self.read(paired, session_id)? {
+        match Self::read_file(&self.path(key_of(paired, session_id))?) {
             Read::Absent => Ok(None),
-            Read::Entry(file) if file.consistent_copies() => Ok(Some(*file)),
+            Read::Entry(file)
+                if file.session_id == session_id && file.belongs_to(&paired.who()) =>
+            {
+                Ok(Some(*file))
+            }
             Read::Other | Read::Entry(_) => Err(CommandError::refused(NEWER_DRAFT)),
         }
     }
 
     fn write(&self, paired: &Paired, file: &DraftFile) -> Result<()> {
+        if !file.belongs_to(&paired.who()) || !file.consistent() {
+            return Err(CommandError::refused(NEWER_DRAFT));
+        }
         let path = self.path(key_of(paired, file.session_id))?;
         if let Some(root) = path.parent() {
             std::fs::create_dir_all(root).map_err(unkept)?;
@@ -626,70 +701,69 @@ impl Drafts {
         }
     }
 
-    /// The prompt that named `draft_id` was answered with a result: the draft is the session's now,
-    /// and the entry ends with nothing asked of the host. It needs no connection: the entry is found
-    /// by the draft's own id among the entries of `who`'s device and account, takes its key's turn,
-    /// and is read again there. An entry kept for another draft stays.
-    pub async fn sent(&self, who: &Who, session_id: SessionId, draft_id: DraftId) {
-        let account = who.account.map(AccountMark::to_hex);
-        let Ok(root) = self.root() else { return };
-        let Ok(listing) = std::fs::read_dir(&root) else {
-            return;
+    /// Submit only the draft that was shown. Cancellation drops the turn and keeps the record.
+    ///
+    /// # Errors
+    ///
+    /// Refuse a stale or unreadable entry before polling the submission.
+    pub async fn send_shown(
+        &self,
+        who: &Who,
+        session_id: SessionId,
+        shown: &ShownDraft,
+        submit: impl std::future::Future<Output = Result<crate::commands::Settled>>,
+    ) -> Result<crate::commands::Settled> {
+        let environment = who.environment_id.ok_or_else(changed_draft)?;
+        let key = key_from(
+            environment,
+            who.device_id,
+            session_id,
+            &who.account.map(AccountMark::to_hex).unwrap_or_default(),
+        );
+        let _turn = self.turn_by_key(key).await;
+        let path = self.path(key)?;
+        let check = || match Self::read_file(&path) {
+            Read::Entry(mut file) => Ok(file.session_id == session_id
+                && file.belongs_to(who)
+                && shown.confirmed(&mut file)),
+            Read::Absent => Ok(false),
+            Read::Other => Err(CommandError::refused(NEWER_DRAFT)),
         };
-        let keys: Vec<Uuid> = listing
-            .flatten()
-            .filter_map(|item| {
-                let path = item.path();
-                if path.extension().is_none_or(|ext| ext != EXTENSION) {
-                    return None;
-                }
-                let file = serde_json::from_slice::<DraftFile>(&std::fs::read(&path).ok()?).ok()?;
-                (file.version == DRAFT_VERSION
-                    && file.device_id == who.device_id
-                    && file.account == account
-                    && file.session_id == session_id
-                    && file.draft_id == Some(draft_id))
-                .then(|| key_of_file(&file))
-            })
-            .collect();
-        for key in keys {
-            let _turn = self.turn_by_key(key).await;
-            if let Ok(Read::Entry(file)) = self.read_by_key(key, session_id)
-                && file.draft_id == Some(draft_id)
-            {
-                self.remove_by_key(key);
-            }
+        if !check()? {
+            return Err(changed_draft());
         }
+        let answer = submit.await?;
+        // A newer entry must survive. Never take the same turn recursively or turn an
+        // applied answer into a retry if local cleanup fails.
+        if !answer.answer_lost
+            && answer.receipt.as_ref().map_or_else(
+                || answer.value.is_some(),
+                |receipt| receipt.state == kr_protocol::receipt::ReceiptState::Applied,
+            )
+            && check().unwrap_or(false)
+        {
+            let _ = crate::drafts::remove_durably(&path);
+        }
+        Ok(answer)
     }
 
     /// Whether an entry of `who`'s account on this host holds an attachment that came from the
     /// transfer `transfer_id`.
     #[must_use]
     pub fn holds(&self, who: &Who, transfer_id: kr_protocol::ids::TransferId) -> bool {
-        let account = who.account.map(AccountMark::to_hex);
         let Ok(root) = self.root() else { return false };
         let Ok(listing) = std::fs::read_dir(&root) else {
             return false;
         };
         listing.flatten().any(|item| {
-            let path = item.path();
-            path.extension().is_some_and(|ext| ext == EXTENSION)
-                && std::fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<DraftFile>(&bytes).ok())
-                    .is_some_and(|file| {
-                        file.version == DRAFT_VERSION
-                            && file.device_id == who.device_id
-                            && who
-                                .environment_id
-                                .is_none_or(|wanted| wanted == file.environment_id)
-                            && file.account == account
-                            && file.consistent_copies()
-                            && file
-                                .attachments
-                                .iter()
-                                .any(|attachment| attachment.handle.transfer_id == transfer_id)
-                    })
+            let Read::Entry(file) = Self::read_file(&item.path()) else {
+                return false;
+            };
+            file.belongs_to(who)
+                && file
+                    .attachments
+                    .iter()
+                    .any(|attachment| attachment.handle.transfer_id == transfer_id)
         })
     }
 
@@ -703,7 +777,8 @@ impl Drafts {
         draft: &DraftRecord,
         binding: Option<(&Bind, &DraftAttachment)>,
     ) -> Result<()> {
-        if key_of_file(file) != key_of(paired, file.session_id)
+        if !file.belongs_to(&paired.who())
+            || !file.consistent()
             || Some(draft.draft_id) != file.draft_id
             || draft.environment_id != paired.environment_id
             || draft.session_id.0 != Some(file.session_id)
@@ -718,8 +793,7 @@ impl Drafts {
         file.keep_latest();
         if let Some((request, bound)) = binding {
             if bound.handle.transfer_id != request.transfer_id
-                || bound.handle.environment_id != file.environment_id
-                || bound.handle.session_id.0 != Some(file.session_id)
+                || !matches_binding(bound, file.environment_id, file.session_id)
                 || bound.insertion_method != request.contribution.insertion_method
                 || bound.external_destination != request.contribution.external_destination
                 || bound.state != InsertionState::Recorded
@@ -746,11 +820,7 @@ impl Drafts {
             if !same_file(&kept.handle, &actual.handle)
                 || kept.insertion_method != actual.insertion_method
                 || kept.external_destination != actual.external_destination
-                || actual.read_grant.0.as_ref().is_some_and(|grant| {
-                    grant.transfer_id != actual.handle.transfer_id
-                        || grant.environment_id != file.environment_id
-                        || grant.insertion_method != actual.insertion_method
-                })
+                || !matches_binding(actual, file.environment_id, file.session_id)
             {
                 return Err(mismatch());
             }
@@ -870,95 +940,74 @@ impl Drafts {
         Err(CommandError::unavailable(CHANGED_AGAIN))
     }
 
-    /// Sets the text of the draft kept for the session, with `draft.update` at the kept revision.
-    ///
-    /// The prompt that names a draft carries no text of its own, so the draft holds what the person
-    /// typed. A stale revision is read from the host's own words and the update goes on once; a
-    /// lost answer leaves the revision unknown, and the draft is ended.
+    /// Set text only on the displayed revision. The previous press cannot confirm a later edit.
     ///
     /// # Errors
     ///
-    /// Returns [`NO_DRAFT`] when no draft is kept for the session, [`GONE_FOR_TEXT`] when the host
-    /// has no such session or draft, and the host's refusal otherwise.
+    /// A stale press returns a draft conflict. A lost answer leaves the files with an unknown revision.
     pub async fn set_text(
         &self,
         paired: Paired,
         target: ActionTarget,
         session_id: SessionId,
         text: String,
+        shown: ShownDraft,
     ) -> Result<Updated> {
         let _turn = self.turn(&paired, session_id).await;
-        let Some(mut file) = self.entry(&paired, session_id)? else {
-            return Err(CommandError::refused(NO_DRAFT));
-        };
-        if file.discard.is_some() || file.draft_id.is_none() {
-            return Err(CommandError::refused(NO_DRAFT));
+        let mut file = self
+            .entry(&paired, session_id)?
+            .ok_or_else(|| CommandError::stated(ErrorCode::DraftConflict, NO_DRAFT))?;
+        if target.environment_id != paired.environment_id
+            || target.session_id.0 != Some(session_id)
+            || !shown.confirmed(&mut file)
+        {
+            return Err(changed_draft());
         }
-        let mut expected = file.revision;
-        for attempt in 0..2 {
-            let (Some(draft_id), Some(expected_revision)) = (file.draft_id, expected) else {
-                break;
-            };
-            let asked = paired
-                .session
-                .mutate(
-                    Method::DraftUpdate,
-                    target.clone(),
-                    None,
-                    &NoPreconditions {},
-                    &DraftUpdateParams {
-                        draft_id,
-                        expected_revision,
-                        text: text.clone(),
-                    },
-                    MUTATION_TTL,
-                )
-                .await;
-            match asked {
-                Ok(settled) => {
-                    let result: DraftUpdateResult = settled.to_typed()?;
-                    if result.draft.text != text {
-                        return Err(mismatch());
-                    }
-                    self.save_reply(&paired, &mut file, expected_revision, &result.draft, None)?;
-                    return Ok(Updated {
-                        draft_id,
-                        revision: result.draft.revision,
-                        text: result.draft.text,
-                    });
+        let draft_id = shown.draft_id;
+        let expected_revision = shown.revision_for(draft_id)?;
+        let asked = paired
+            .session
+            .mutate(
+                Method::DraftUpdate,
+                target,
+                None,
+                &NoPreconditions {},
+                &DraftUpdateParams {
+                    draft_id,
+                    expected_revision,
+                    text: text.clone(),
+                },
+                MUTATION_TTL,
+            )
+            .await;
+        match asked {
+            Ok(settled) => {
+                let result: DraftUpdateResult = settled.to_typed()?;
+                if result.draft.text != text {
+                    return Err(mismatch());
                 }
-                Err(error) if error.code() == ErrorCode::DraftConflict && attempt == 0 => {
-                    let said = host_words(&error).map_or_else(|| error.to_string(), str::to_owned);
-                    if let Some(revision) = revision_in(&said) {
-                        expected = Some(revision);
-                    } else {
-                        // The host's words do not carry the revision: the draft is ended.
-                        file.revision = None;
-                        self.write(&paired, &file)?;
-                        let _ = self.finish_ending(&paired, &mut file).await;
-                        return Err(error.into());
-                    }
-                }
-                Err(error) if gone(&error) => {
-                    self.remove(&paired, session_id);
-                    return Err(CommandError::refused(GONE_FOR_TEXT));
-                }
-                Err(
-                    error @ (ClientError::SubmissionUncertain { .. }
-                    | ClientError::OutcomeUnknown { .. }),
-                ) => {
-                    // The answer is lost: the revision is not known, so the draft is ended.
-                    file.revision = None;
-                    self.write(&paired, &file)?;
-                    let _ = self.finish_ending(&paired, &mut file).await;
-                    return Err(error.into());
-                }
-                Err(error) => return Err(error.into()),
+                self.save_reply(&paired, &mut file, expected_revision, &result.draft, None)?;
+                Ok(Updated {
+                    draft_id,
+                    revision: result.draft.revision,
+                    text: result.draft.text,
+                })
             }
+            Err(error) if error.code() == ErrorCode::DraftConflict => Err(changed_draft()),
+            Err(error) if gone(&error) => {
+                self.remove(&paired, session_id);
+                Err(CommandError::refused(GONE_FOR_TEXT))
+            }
+            Err(
+                error @ (ClientError::SubmissionUncertain { .. }
+                | ClientError::OutcomeUnknown { .. }),
+            ) => {
+                file.revision = None;
+                self.write(&paired, &file)?;
+                Err(error.into())
+            }
+            Err(error) => Err(error.into()),
         }
-        Err(CommandError::unavailable(
-            "the draft changed again while the message was being set: the message was not sent",
-        ))
     }
 
     /// Makes the draft: the request is composed once and kept whole before it is sent, and kept until
@@ -1055,18 +1104,10 @@ impl Drafts {
         };
         let mut others: Vec<(Paired, SessionId)> = Vec::new();
         for item in listing.flatten() {
-            let path = item.path();
-            if path.extension().is_none_or(|ext| ext != EXTENSION) {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
+            let Read::Entry(file) = Self::read_file(&item.path()) else {
                 continue;
             };
-            let Ok(file) = serde_json::from_slice::<DraftFile>(&bytes) else {
-                continue;
-            };
-            if file.version != DRAFT_VERSION
-                || file.environment_id != paired.environment_id
+            if file.environment_id != paired.environment_id
                 || file.device_id != paired.device_id
                 || file.account == paired.account_id()
                 || file.draft_id.is_none()
@@ -1187,14 +1228,7 @@ impl Drafts {
         let mut file = self.entry(&paired, session_id)?.ok_or_else(changed)?;
         // Compare the same projection as kept(), including legacy repeated bindings.
         file.keep_latest();
-        if file.draft_id != Some(expected.draft_id)
-            || file.revision != expected.revision.0
-            || file
-                .attachments
-                .iter()
-                .map(|item| item.handle.transfer_id)
-                .ne(expected.transfer_ids)
-        {
+        if !expected.matches(&file) {
             return Err(changed());
         }
         self.finish_ending(&paired, &mut file).await
@@ -1369,16 +1403,10 @@ impl Drafts {
         };
         for item in listing.flatten() {
             let path = item.path();
-            if path.extension().is_none_or(|ext| ext != EXTENSION) {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
+            let Read::Entry(file) = Self::read_file(&path) else {
                 continue;
             };
-            let Ok(file) = serde_json::from_slice::<DraftFile>(&bytes) else {
-                continue;
-            };
-            if file.version != DRAFT_VERSION || file.environment_id != paired.environment_id {
+            if file.environment_id != paired.environment_id {
                 continue;
             }
             if file.device_id != paired.device_id {
@@ -1386,15 +1414,11 @@ impl Drafts {
                 // the draft's turn the file is read again, and it goes only if it is still another
                 // device's of this environment and this pairing is still the one in force.
                 let _turn = self.turn_by_key(key_of_file(&file)).await;
-                let another = std::fs::read(&path)
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<DraftFile>(&bytes).ok())
-                    .is_some_and(|again| {
-                        again.version == DRAFT_VERSION
-                            && again.environment_id == paired.environment_id
-                            && again.device_id != paired.device_id
-                    });
-                if another && in_force() {
+                if let Read::Entry(again) = Self::read_file(&path)
+                    && again.environment_id == paired.environment_id
+                    && again.device_id != paired.device_id
+                    && in_force()
+                {
                     let _ = crate::drafts::remove_durably(&path);
                 }
                 continue;
@@ -1423,14 +1447,8 @@ impl Drafts {
         };
         for item in listing.flatten() {
             let path = item.path();
-            if path.extension().is_none_or(|ext| ext != EXTENSION) {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            if serde_json::from_slice::<DraftFile>(&bytes)
-                .is_ok_and(|file| file.device_id == device_id)
+            if let Read::Entry(file) = Self::read_file(&path)
+                && file.device_id == device_id
             {
                 let _ = crate::drafts::remove_durably(&path);
             }
@@ -1624,6 +1642,823 @@ mod tests {
             )
             .is_none(),
             "a draft that is too large is not the bound, and ending another draft would not help it"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "testing", target_os = "linux"))]
+mod stored_environments {
+    use super::*;
+    use kr_protocol::ids::SessionEpoch;
+    use kr_protocol::transfer::InsertionMethod;
+
+    // The generator inserts the pinned a_handle helper from tests/drafts.rs.
+    fn a_handle(index: u8, name: &str) -> kr_protocol::transfer::AttachmentHandle {
+        use kr_protocol::ids::{EnvironmentId, TransferId};
+        use kr_protocol::scalars::{Digest256, Nullable, TimestampMs, U64, Uuid};
+
+        kr_protocol::transfer::AttachmentHandle {
+            environment_id: EnvironmentId::new(Uuid::from_bytes([1; 16])),
+            transfer_id: TransferId::new(Uuid::from_bytes([index + 10; 16])),
+            session_id: Nullable::null(),
+            byte_len: U64::new(4096),
+            content_digest: Digest256::from_bytes([3; 32]),
+            declared_media_type: "image/png".to_owned(),
+            original_file_name: name.to_owned(),
+            preview: Nullable::null(),
+            presented_as_image: true,
+            published_at_ms: TimestampMs::new(10),
+            expires_at_ms: TimestampMs::new(20),
+            submitted: false,
+        }
+    }
+
+    fn check(layout: &str, index: usize) {
+        let (connection, _, _) = crate::contact::tests::connection_of_an_account(14);
+        let paired = Paired {
+            device_id: DeviceId::new(Uuid::from_bytes([2; 16])),
+            environment_id: connection.environment_id(),
+            account: None,
+            session: connection.session(),
+            link: 1,
+        };
+        let session = SessionId::new(Uuid::from_bytes([3; 16]));
+        let draft = DraftId::new(Uuid::from_bytes([4; 16]));
+        let other = EnvironmentId::new(Uuid::from_bytes([5; 16]));
+        assert_ne!(paired.environment_id, other);
+        let target = ActionTarget {
+            session_id: Nullable::some(session),
+            session_epoch: Nullable::some(SessionEpoch::V1),
+            ..ActionTarget::environment(paired.environment_id)
+        };
+        let attachment = |n, name| {
+            let mut handle = a_handle(n, name);
+            handle.environment_id = paired.environment_id;
+            handle.session_id = Nullable::some(session);
+            DraftAttachment {
+                handle,
+                insertion_method: InsertionMethod::TypedSubmission,
+                state: InsertionState::Recorded,
+                upstream_evidence: Nullable::null(),
+                failure_detail: Nullable::null(),
+                read_grant: Nullable::null(),
+                external_destination: Nullable::null(),
+            }
+        };
+        let a = attachment(1, "A.png");
+        let b = attachment(2, "B.png");
+        let mut latest = a.clone();
+        latest.external_destination = Nullable::some("Project archive".to_owned());
+        let (items, shown, revision) = match layout {
+            "A" => (vec![a.clone()], vec![a], DraftRevision::new(2)),
+            "AB" => (
+                vec![a.clone(), b.clone()],
+                vec![a, b],
+                DraftRevision::new(3),
+            ),
+            "ABA" => (
+                vec![a, b.clone(), latest.clone()],
+                vec![b, latest],
+                DraftRevision::new(4),
+            ),
+            _ => unreachable!(),
+        };
+        let root = tempfile::tempdir().expect("private fixture");
+        let open = |name: &str| {
+            let drafts = Drafts::default();
+            drafts.keep_at(root.path().join(name));
+            drafts
+        };
+        let original = open("original");
+        original.keep_for_test(&paired, session, &target, Some(draft), Some(revision));
+        let key = key_of(&paired, session);
+        let path = original.path(key).unwrap();
+        let mut file: DraftFile = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        file.attachments = items;
+        original.write(&paired, &file).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let valid = || {
+            let view = open("original")
+                .kept(&paired, session)
+                .expect("valid record");
+            assert!(view.made);
+            assert_eq!(view.draft_id, Some(draft));
+            assert_eq!(view.revision, Some(revision));
+            assert_eq!(view.attachments, shown);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        };
+        valid();
+
+        // Change one handle in a separate copy. Neither read may alter either file.
+        let mut copy = file.clone();
+        copy.attachments[index].handle.environment_id = other;
+        let altered = serde_json::to_vec(&copy).unwrap();
+        assert_ne!(altered, bytes);
+        copy.attachments[index].handle.environment_id = paired.environment_id;
+        assert_eq!(serde_json::to_vec(&copy).unwrap(), bytes);
+        let entries = root.path().join("copy");
+        std::fs::create_dir(&entries).unwrap();
+        let second_path = open("copy").path(key).unwrap();
+        std::fs::write(&second_path, &altered).unwrap();
+        let mut rejected = 0;
+        for _ in 0..2 {
+            let result = open("copy").kept(&paired, session);
+            assert_eq!(std::fs::read(&second_path).unwrap(), altered);
+            valid();
+            match result {
+                Err(error) => {
+                    assert_eq!(error.message, NEWER_DRAFT);
+                    rejected += 1;
+                }
+                Ok(view) => {
+                    assert!(view.made);
+                    assert_eq!(view.draft_id, Some(draft));
+                    assert_eq!(view.revision, Some(revision));
+                    let mut expected = shown.clone();
+                    let transfer = file.attachments[index].handle.transfer_id;
+                    let changed = expected
+                        .iter_mut()
+                        .find(|e| e.handle.transfer_id == transfer)
+                        .unwrap();
+                    changed.handle.environment_id = other;
+                    assert_eq!(view.attachments, expected);
+                }
+            }
+        }
+        println!(
+            "G71_RECORD layout={layout} index={index} rejected={rejected} reads=2 valid=3 unchanged=both"
+        );
+        assert_eq!(rejected, 2, "G71_RECORD inconsistent environment accepted");
+    }
+
+    #[tokio::test]
+    async fn repeated_last_is_rejected() {
+        check("ABA", 2);
+    }
+
+    #[tokio::test]
+    async fn single_is_rejected() {
+        check("A", 0);
+    }
+
+    #[tokio::test]
+    async fn unique_second_is_rejected() {
+        check("AB", 1);
+    }
+
+    #[tokio::test]
+    async fn unique_middle_is_rejected() {
+        check("ABA", 1);
+    }
+
+    use kr_protocol::ids::GrantId;
+    use kr_protocol::scalars::TimestampMs;
+    use kr_protocol::transfer::AttachmentReadGrant;
+
+    fn example(organisation: bool) -> (Paired, DraftFile) {
+        let (connection, _, _) = crate::contact::tests::connection_of_an_account(21);
+        let paired = Paired {
+            device_id: DeviceId::new(Uuid::from_bytes([2; 16])),
+            environment_id: connection.environment_id(),
+            account: organisation.then(|| AccountMark::from_bytes([17; 32])),
+            session: connection.session(),
+            link: 1,
+        };
+        let session = SessionId::new(Uuid::from_bytes([3; 16]));
+        let target = ActionTarget {
+            session_id: Nullable::some(session),
+            session_epoch: Nullable::some(SessionEpoch::V1),
+            ..ActionTarget::environment(paired.environment_id)
+        };
+        let mut file = Drafts::default().fresh(&paired, session, &target);
+        file.draft_id = Some(DraftId::new(Uuid::from_bytes([4; 16])));
+        file.revision = Some(DraftRevision::new(4));
+        let attachment = |n, name| {
+            let mut handle = a_handle(n, name);
+            handle.environment_id = paired.environment_id;
+            handle.session_id = Nullable::some(session);
+            let insertion_method = InsertionMethod::ManualTerminalWorkflow;
+            let grant = AttachmentReadGrant {
+                grant_id: GrantId::new(Uuid::from_bytes([n + 20; 16])),
+                transfer_id: handle.transfer_id,
+                environment_id: handle.environment_id,
+                insertion_method,
+                host_path: format!("/fixture/{name}"),
+                expires_at_ms: TimestampMs::new(20),
+            };
+            DraftAttachment {
+                handle,
+                insertion_method,
+                state: InsertionState::Recorded,
+                upstream_evidence: Nullable::null(),
+                failure_detail: Nullable::null(),
+                read_grant: Nullable::some(grant),
+                external_destination: Nullable::null(),
+            }
+        };
+        let a = attachment(1, "A.png");
+        let b = attachment(2, "B.png");
+        let mut newest = a.clone();
+        newest.external_destination = Nullable::some("Project archive".to_owned());
+        newest.read_grant.0.as_mut().unwrap().grant_id = GrantId::new(Uuid::from_bytes([27; 16]));
+        file.attachments = vec![a, b, newest];
+        (paired, file)
+    }
+
+    type Change = (&'static str, fn(&mut DraftFile));
+
+    // Read each copy through the keeper and the same app state. The upload desk is empty.
+    fn inspect(organisation: bool, changes: &[Change]) {
+        let (paired, original) = example(organisation);
+        let who = paired.who();
+        let id = original.attachments[1].handle.transfer_id;
+        let root = tempfile::tempdir().unwrap();
+        let app = crate::AppState::new();
+        let drafts = app.paired_drafts();
+        drafts.keep_at(root.path().to_owned());
+        let path = drafts.path(key_of(&paired, original.session_id)).unwrap();
+        let mut refused = 0;
+        for &(kind, change) in changes {
+            let mut copy = original.clone();
+            change(&mut copy);
+            let bytes = serde_json::to_vec(&copy).unwrap();
+            assert_ne!(bytes, serde_json::to_vec(&original).unwrap());
+            std::fs::write(&path, &bytes).unwrap();
+            let view = drafts.kept(&paired, original.session_id);
+            let rejected = match view {
+                Err(error) => {
+                    assert_eq!(error.message, NEWER_DRAFT);
+                    true
+                }
+                Ok(value) => {
+                    assert!(value.made);
+                    false
+                }
+            };
+            let held = drafts.holds(&who, id);
+            let other_held = drafts.holds(&who, original.attachments[0].handle.transfer_id);
+            let app_held = app.holds_transfer(&who, id);
+            assert_eq!(app_held, !organisation || held);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            println!(
+                "G71_CHECK org={organisation} kind={kind} refused={rejected} held={held} other={other_held} app={app_held} bytes=same"
+            );
+            if rejected && !held && !other_held {
+                refused += 1;
+            }
+        }
+        assert_eq!(refused, changes.len(), "G71_CHECK inconsistent entries");
+    }
+
+    #[tokio::test]
+    async fn organisation_validates_each_handle_and_grant() {
+        inspect(
+            true,
+            &[
+                ("environment", |f| {
+                    f.attachments[1].handle.environment_id =
+                        EnvironmentId::new(Uuid::from_bytes([5; 16]))
+                }),
+                ("session", |f| {
+                    f.attachments[1].handle.session_id =
+                        Nullable::some(SessionId::new(Uuid::from_bytes([6; 16])))
+                }),
+                ("no_session", |f| {
+                    f.attachments[1].handle.session_id = Nullable::null()
+                }),
+                ("grant_environment", |f| {
+                    f.attachments[1]
+                        .read_grant
+                        .0
+                        .as_mut()
+                        .unwrap()
+                        .environment_id = EnvironmentId::new(Uuid::from_bytes([5; 16]))
+                }),
+                ("grant_transfer", |f| {
+                    f.attachments[1].read_grant.0.as_mut().unwrap().transfer_id =
+                        TransferId::new(Uuid::from_bytes([7; 16]))
+                }),
+                ("grant_method", |f| {
+                    f.attachments[1]
+                        .read_grant
+                        .0
+                        .as_mut()
+                        .unwrap()
+                        .insertion_method = InsertionMethod::TypedSubmission
+                }),
+                ("earlier_grant", |f| {
+                    f.attachments[0].read_grant.0.as_mut().unwrap().transfer_id =
+                        TransferId::new(Uuid::from_bytes([8; 16]))
+                }),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn organisation_validates_the_stored_identity() {
+        inspect(
+            true,
+            &[
+                ("account", |f| {
+                    f.account = Some(AccountMark::from_bytes([18; 32]).to_hex())
+                }),
+                ("no_account", |f| f.account = None),
+                ("device", |f| {
+                    f.device_id = DeviceId::new(Uuid::from_bytes([6; 16]))
+                }),
+                ("target_environment", |f| {
+                    f.target.environment_id = EnvironmentId::new(Uuid::from_bytes([5; 16]))
+                }),
+                ("target_session", |f| {
+                    f.target.session_id = Nullable::some(SessionId::new(Uuid::from_bytes([6; 16])))
+                }),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn individual_read_and_host_shortcut_are_distinct() {
+        inspect(
+            false,
+            &[
+                ("empty_account", |f| f.account = Some(String::new())),
+                ("environment", |f| {
+                    f.attachments[1].handle.environment_id =
+                        EnvironmentId::new(Uuid::from_bytes([5; 16]))
+                }),
+                ("grant_method", |f| {
+                    f.attachments[1]
+                        .read_grant
+                        .0
+                        .as_mut()
+                        .unwrap()
+                        .insertion_method = InsertionMethod::TypedSubmission
+                }),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    async fn valid_rebind_survives_reads_and_a_confirmed_edit() {
+        for organisation in [false, true] {
+            let (paired, file) = example(organisation);
+            let root = tempfile::tempdir().unwrap();
+            let app = crate::AppState::new();
+            let drafts = app.paired_drafts();
+            drafts.keep_at(root.path().to_owned());
+            drafts.write(&paired, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            let view = drafts.kept(&paired, file.session_id).unwrap();
+            assert_eq!(view.attachments, file.attachments[1..]);
+            assert_eq!(view.revision, file.revision);
+            let id = file.attachments[1].handle.transfer_id;
+            assert!(drafts.holds(&paired.who(), id));
+            assert!(app.holds_transfer(&paired.who(), id));
+            let other = Paired {
+                account: Some(AccountMark::from_bytes([19; 32])),
+                ..paired.clone()
+            };
+            assert!(!drafts.kept(&other, file.session_id).unwrap().made);
+            assert!(!app.holds_transfer(&other.who(), id));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            let mut reply = DraftRecord {
+                draft_id: file.draft_id.unwrap(),
+                environment_id: file.environment_id,
+                revision: DraftRevision::new(5),
+                device_id: Nullable::null(),
+                session_id: Nullable::some(file.session_id),
+                application_instance_id: Nullable::null(),
+                state: DraftState::Open,
+                text: "edited".to_owned(),
+                attachments: view.attachments,
+                created_at_ms: TimestampMs::new(10),
+                updated_at_ms: TimestampMs::new(11),
+            };
+            let saved = reply.attachments.clone();
+            reply.attachments[0]
+                .read_grant
+                .0
+                .as_mut()
+                .unwrap()
+                .transfer_id = file.attachments[0].handle.transfer_id;
+            assert!(
+                drafts
+                    .save_reply(
+                        &paired,
+                        &mut file.clone(),
+                        file.revision.unwrap(),
+                        &reply,
+                        None
+                    )
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            reply.attachments = saved.clone();
+            let mut entry = drafts.entry(&paired, file.session_id).unwrap().unwrap();
+            drafts
+                .save_reply(&paired, &mut entry, file.revision.unwrap(), &reply, None)
+                .unwrap();
+            let updated = std::fs::read(&path).unwrap();
+            let now: DraftFile = serde_json::from_slice(&updated).unwrap();
+            assert_eq!(now.version, DRAFT_VERSION);
+            assert_eq!(now.revision, Some(reply.revision));
+            assert_eq!(now.attachments, saved);
+            let reopened = Drafts::default();
+            reopened.keep_at(root.path().to_owned());
+            let again = reopened.kept(&paired, file.session_id).unwrap();
+            assert_eq!(again.revision, Some(reply.revision));
+            assert_eq!(again.attachments, saved);
+            assert_eq!(std::fs::read(&path).unwrap(), updated);
+            let mut rebound = saved[0].clone();
+            rebound.read_grant.0.as_mut().unwrap().grant_id =
+                GrantId::new(Uuid::from_bytes([41; 16]));
+            let bind = Bind {
+                session_id: file.session_id,
+                transfer_id: id,
+                text: String::new(),
+                contribution: AttachmentContribution {
+                    operation_id: "attach".to_owned(),
+                    accepted_media_types: vec![rebound.handle.declared_media_type.clone()],
+                    max_byte_len: rebound.handle.byte_len,
+                    max_count: kr_protocol::scalars::U64::new(3),
+                    insertion_method: rebound.insertion_method,
+                    external_destination: rebound.external_destination.clone(),
+                    model_media_capability: false,
+                },
+            };
+            let mut current = reopened.entry(&paired, file.session_id).unwrap().unwrap();
+            let revision = reply.revision;
+            reply.revision = DraftRevision::new(6);
+            reply.attachments = vec![saved[1].clone(), rebound.clone()];
+            reopened
+                .save_reply(
+                    &paired,
+                    &mut current,
+                    revision,
+                    &reply,
+                    Some((&bind, &rebound)),
+                )
+                .unwrap();
+            let finished = reopened.kept(&paired, file.session_id).unwrap();
+            assert_eq!(finished.revision, Some(reply.revision));
+            assert_eq!(finished.attachments, reply.attachments);
+            let expected = ShownDraft {
+                draft_id: reply.draft_id,
+                revision: Nullable::some(reply.revision),
+                transfer_ids: finished
+                    .attachments
+                    .iter()
+                    .map(|a| a.handle.transfer_id)
+                    .collect(),
+            };
+            reopened
+                .send_shown(&paired.who(), file.session_id, &expected, async {
+                    Ok(crate::commands::Settled {
+                        receipt: None,
+                        action_id: None,
+                        value: Some(serde_json::json!({})),
+                        answer_lost: false,
+                    })
+                })
+                .await
+                .unwrap();
+            assert!(!path.try_exists().unwrap());
+            println!(
+                "G71_VALID org={organisation} legacy=3 shown=2 saved=2 edited=5 rebound=6 bad_reply=refused reopened=true sent=true"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_writes_and_cleanup_leave_the_evidence() {
+        let (paired, file) = example(true);
+        let root = tempfile::tempdir().unwrap();
+        let drafts = Drafts::default();
+        drafts.keep_at(root.path().to_owned());
+        drafts.write(&paired, &file).unwrap();
+        let path = drafts.path(key_of_file(&file)).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let mut invalid = file.clone();
+        invalid.attachments[0]
+            .read_grant
+            .0
+            .as_mut()
+            .unwrap()
+            .insertion_method = InsertionMethod::TypedSubmission;
+        assert_eq!(
+            drafts.write(&paired, &invalid).unwrap_err().message,
+            NEWER_DRAFT
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let other = Paired {
+            device_id: DeviceId::new(Uuid::from_bytes([31; 16])),
+            ..paired.clone()
+        };
+        assert_eq!(
+            drafts.write(&other, &file).unwrap_err().message,
+            NEWER_DRAFT
+        );
+        assert!(
+            !drafts
+                .path(key_of(&other, file.session_id))
+                .unwrap()
+                .try_exists()
+                .unwrap()
+        );
+        let bytes = serde_json::to_vec(&invalid).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let expected = ShownDraft {
+            draft_id: file.draft_id.unwrap(),
+            revision: Nullable(file.revision),
+            transfer_ids: file.attachments[1..]
+                .iter()
+                .map(|a| a.handle.transfer_id)
+                .collect(),
+        };
+        let failed = drafts
+            .send_shown(&paired.who(), file.session_id, &expected, async {
+                panic!("an inconsistent entry reached submission")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(failed.message, NEWER_DRAFT);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        drafts.sweep(other.clone(), &[], &|| true).await;
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        drafts.forgotten(file.device_id);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let mut displaced = file.clone();
+        displaced.device_id = other.device_id;
+        let wrong_path = serde_json::to_vec(&displaced).unwrap();
+        std::fs::write(&path, &wrong_path).unwrap();
+        assert!(!drafts.holds(&other.who(), file.attachments[1].handle.transfer_id));
+        drafts.sweep(paired.clone(), &[], &|| true).await;
+        assert_eq!(std::fs::read(&path).unwrap(), wrong_path);
+        println!("G71_PRESERVED write=refused sent=same sweep=same forgotten=same displaced=same");
+    }
+
+    fn confirmation(file: &DraftFile) -> ShownDraft {
+        let mut shown = file.clone();
+        shown.keep_latest();
+        ShownDraft {
+            draft_id: shown.draft_id.unwrap(),
+            revision: Nullable(shown.revision),
+            transfer_ids: shown
+                .attachments
+                .iter()
+                .map(|a| a.handle.transfer_id)
+                .collect(),
+        }
+    }
+
+    fn prompt_answer(lost: bool, applied: bool) -> crate::commands::Settled {
+        crate::commands::Settled {
+            receipt: None,
+            value: applied.then(|| serde_json::json!({})),
+            action_id: Some(ActionId::new(Uuid::from_bytes([42; 16])).to_string()),
+            answer_lost: lost,
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelling_the_submission_releases_the_turn_and_keeps_the_draft() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+        let (paired, file) = example(true);
+        let root = tempfile::tempdir().unwrap();
+        let drafts = Drafts::default();
+        drafts.keep_at(root.path().to_owned());
+        drafts.write(&paired, &file).unwrap();
+        let path = drafts.path(key_of_file(&file)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let shown = confirmation(&file);
+        let who = paired.who();
+        let entered = std::cell::Cell::new(false);
+        {
+            let mut call = Box::pin(drafts.send_shown(&who, file.session_id, &shown, async {
+                entered.set(true);
+                std::future::pending().await
+            }));
+            let polled = poll_fn(|cx| Poll::Ready(call.as_mut().poll(cx))).await;
+            assert!(polled.is_pending() && entered.get());
+            assert!(drafts.try_turn(&paired, file.session_id).is_none());
+        }
+        assert!(drafts.try_turn(&paired, file.session_id).is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let turn = drafts.turn(&paired, file.session_id).await;
+        {
+            let mut waiting = Box::pin(drafts.send_shown(&who, file.session_id, &shown, async {
+                panic!("cancelled before submission")
+            }));
+            assert!(
+                poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx)))
+                    .await
+                    .is_pending()
+            );
+        }
+        drop(turn);
+        assert!(drafts.try_turn(&paired, file.session_id).is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn only_an_authoritative_answer_can_clear_the_exact_revision() {
+        use kr_protocol::receipt::{Receipt, ReceiptState};
+        use kr_protocol::scalars::{Digest256, U64};
+        let (paired, file) = example(true);
+        let root = tempfile::tempdir().unwrap();
+        let drafts = Drafts::default();
+        drafts.keep_at(root.path().to_owned());
+        drafts.write(&paired, &file).unwrap();
+        let path = drafts.path(key_of_file(&file)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let shown = confirmation(&file);
+        let who = paired.who();
+        for lost in [true, false] {
+            let reply = drafts
+                .send_shown(&who, file.session_id, &shown, async {
+                    Ok(prompt_answer(lost, false))
+                })
+                .await
+                .unwrap();
+            assert_eq!(reply.answer_lost, lost);
+            assert!(reply.action_id.is_some());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        let refused = drafts
+            .send_shown(&who, file.session_id, &shown, async {
+                Err(changed_draft())
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::DraftConflict);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        for &state in ReceiptState::ALL {
+            drafts.write(&paired, &file).unwrap();
+            let mut answer = prompt_answer(false, false);
+            answer.receipt = Some(Receipt {
+                action_id: ActionId::new(Uuid::from_bytes([42; 16])),
+                actor_id: kr_protocol::ids::ActorId::new("local:1").unwrap(),
+                method: Method::AgentPromptQueue.into(),
+                method_version: kr_protocol::method::MethodVersion::V1,
+                revision: U64::new(2),
+                state,
+                reason: Nullable::null(),
+                payload_digest: Digest256::from_bytes([17; 32]),
+                accepted_deadline_ms: Nullable::null(),
+                error: Nullable::null(),
+                error_withheld: false,
+                updated_at_ms: TimestampMs::new(10),
+            });
+            drafts
+                .send_shown(&who, file.session_id, &shown, async { Ok(answer) })
+                .await
+                .unwrap();
+            if state == ReceiptState::Applied {
+                assert!(!path.try_exists().unwrap());
+            } else {
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+            }
+        }
+        // Another writer can replace the entry without taking this process's turn.
+        for change in 0..3 {
+            drafts.write(&paired, &file).unwrap();
+            let mut newer = file.clone();
+            match change {
+                0 => newer.revision = Some(DraftRevision::new(5)),
+                1 => newer.draft_id = Some(DraftId::new(Uuid::from_bytes([49; 16]))),
+                _ => newer.attachments.swap(1, 2),
+            }
+            let bytes = serde_json::to_vec(&newer).unwrap();
+            drafts
+                .send_shown(&who, file.session_id, &shown, async {
+                    std::fs::write(&path, &bytes).unwrap();
+                    Ok(prompt_answer(false, true))
+                })
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_restart_never_submits_an_unknown_or_superseded_revision() {
+        let (paired, file) = example(false);
+        let root = tempfile::tempdir().unwrap();
+        let drafts = Drafts::default();
+        drafts.keep_at(root.path().to_owned());
+        let shown = confirmation(&file);
+        drafts.write(&paired, &file).unwrap();
+        drafts
+            .send_shown(&paired.who(), file.session_id, &shown, async {
+                Ok(prompt_answer(true, false))
+            })
+            .await
+            .unwrap();
+        drop(drafts);
+        let reopened = Drafts::default();
+        reopened.keep_at(root.path().to_owned());
+        for revision in [None, Some(DraftRevision::new(5))] {
+            let mut changed = file.clone();
+            changed.revision = revision;
+            reopened.write(&paired, &changed).unwrap();
+            let error = reopened
+                .send_shown(&paired.who(), file.session_id, &shown, async {
+                    panic!("a stale press reached the transport")
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::DraftConflict);
+            assert_eq!(
+                std::fs::read(reopened.path(key_of_file(&file)).unwrap()).unwrap(),
+                serde_json::to_vec(&changed).unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_claims_never_poll_submission_or_change_legacy_bytes() {
+        let (paired, file) = example(true);
+        let root = tempfile::tempdir().unwrap();
+        let drafts = Drafts::default();
+        drafts.keep_at(root.path().to_owned());
+        drafts.write(&paired, &file).unwrap();
+        let path = drafts.path(key_of_file(&file)).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let who = paired.who();
+        for field in 0..6 {
+            let mut shown = confirmation(&file);
+            match field {
+                0 => shown.draft_id = DraftId::new(Uuid::from_bytes([99; 16])),
+                1 => shown.revision = Nullable::some(DraftRevision::new(3)),
+                2 => shown.revision = Nullable::null(),
+                3 => shown.transfer_ids.reverse(),
+                4 => shown.transfer_ids.truncate(1),
+                _ => shown.transfer_ids[1] = shown.transfer_ids[0],
+            }
+            let error = drafts
+                .send_shown(&who, file.session_id, &shown, async {
+                    panic!("a stale press reached submission")
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::DraftConflict);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        let shown = confirmation(&file);
+        let other = Who {
+            account: Some(AccountMark::from_bytes([91; 32])),
+            ..who.clone()
+        };
+        let offline = Who {
+            environment_id: None,
+            ..who.clone()
+        };
+        for owner in [other, offline] {
+            let error = drafts
+                .send_shown(&owner, file.session_id, &shown, async {
+                    panic!("the wrong owner reached submission")
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::DraftConflict);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queued_press_rechecks_the_entry_when_its_turn_arrives() {
+        use std::future::{Future, poll_fn};
+        use std::task::Poll;
+        let (paired, mut file) = example(false);
+        let root = tempfile::tempdir().unwrap();
+        let drafts = Drafts::default();
+        drafts.keep_at(root.path().to_owned());
+        drafts.write(&paired, &file).unwrap();
+        let shown = confirmation(&file);
+        let who = paired.who();
+        let turn = drafts.turn(&paired, file.session_id).await;
+        let mut waiting = Box::pin(drafts.send_shown(&who, file.session_id, &shown, async {
+            panic!("an intervening update invalidated this press")
+        }));
+        assert!(
+            poll_fn(|cx| Poll::Ready(waiting.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        file.revision = Some(DraftRevision::new(5));
+        drafts.write(&paired, &file).unwrap();
+        drop(turn);
+        let refusal = tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::DraftConflict);
+        let path = drafts.path(key_of_file(&file)).unwrap();
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            serde_json::to_vec(&file).unwrap()
         );
     }
 }

@@ -3367,6 +3367,8 @@ async fn worker_for_a_voice_call() -> crate::service::a_close_a_worker_never_ans
 #[path = "../../../tests/voice_provider/mod.rs"]
 mod voice_provider;
 
+mod draft_revision;
+
 /// A call that the device of `connection` has started over `session_id`, which the daemon's voice
 /// service answers a read of the session's context for.
 async fn a_voice_call_over(
@@ -5575,6 +5577,24 @@ fn a_create_naming(
     request
 }
 
+fn confirmed_draft(
+    controller: &crate::service::Controller,
+    actor: &kr_protocol::ids::ActorId,
+    draft_id: kr_protocol::ids::DraftId,
+) -> ParamsValue {
+    let revision = controller
+        .transfer()
+        .service()
+        .draft(actor, draft_id)
+        .expect("reads the draft")
+        .revision;
+    ParamsValue::from_typed(&std::collections::BTreeMap::from([(
+        kr_protocol::action::DRAFT_REVISION_KEY,
+        revision,
+    )]))
+    .expect("encodes the confirmed revision")
+}
+
 /// A prompt a device makes to the scripted session, naming `draft_id`.
 pub(super) fn a_prompt_naming(
     world: &crate::service::a_close_a_worker_never_answers::Silent,
@@ -5596,13 +5616,15 @@ pub(super) fn a_prompt_naming(
         draft_id: Nullable::some(draft_id),
         text: Nullable::null(),
     };
-    device_mutation(
+    let mut request = device_mutation(
         world,
         connection,
         method,
         request_id,
         ParamsValue::from_typed(&params).expect("encodes"),
-    )
+    );
+    request.expected = confirmed_draft(&world.controller, &connection.device.principal(), draft_id);
+    request
 }
 
 /// A device that may view a session and prompt its agent, paired with `controller`.
@@ -5812,19 +5834,19 @@ async fn a_prompt_naming_a_draft_puts_its_attachments_under_the_sessions_retenti
             .all(|handle| handle.session_id == Nullable::some(world.session_id))
     );
 
-    // A draft this device does not hold has nothing for this host to retain, and is no failure of
-    // a prompt the worker takes.
+    // A caller cannot submit a draft that this host does not hold.
+    let mut unknown = a_prompt_naming(&world, &connection, Method::AgentPromptSubmit, 5, queued);
+    let mut params: kr_protocol::agent::AgentPromptParams =
+        unknown.params.to_typed().expect("prompt");
+    params.draft_id = Nullable::some(kr_protocol::ids::DraftId::new(kr_ipc::new_uuid()));
+    unknown.params = ParamsValue::from_typed(&params).expect("encodes");
+    let before = script.forwarded().len();
     let answer = connection
-        .answer_now(ControlFrame::Mutation(Box::new(a_prompt_naming(
-            &world,
-            &connection,
-            Method::AgentPromptSubmit,
-            5,
-            kr_protocol::ids::DraftId::new(kr_ipc::new_uuid()),
-        ))))
+        .answer_now(ControlFrame::Mutation(Box::new(unknown)))
         .await
         .expect("the prompt is answered");
-    assert!(answered_ok(&answer), "{:?}", answer.frame());
+    assert!(!answered_ok(&answer), "{:?}", answer.frame());
+    assert_eq!(script.forwarded().len(), before);
     world.serving.abort();
 }
 
@@ -7042,6 +7064,13 @@ async fn record_directly(
                 ),
                 binding_revision: kr_protocol::ids::AgentBindingRevision::new(1),
             },
+            world
+                .controller
+                .transfer()
+                .service()
+                .draft(actor, draft_id)
+                .expect("reads the draft")
+                .revision,
             session_id,
             0,
             crate::transfer::TransferAdmission::new(
@@ -7523,7 +7552,10 @@ fn a_local_prompt_to(
             application_instance_id: Nullable::some(params.target.subject.application_instance_id),
             agent_binding_revision: Nullable::some(params.target.binding_revision),
         },
-        expected: ParamsValue::empty(),
+        expected: params.draft_id.0.map_or_else(ParamsValue::empty, |id| {
+            let actor = kr_protocol::ids::ActorId::new("local:test").expect("a principal");
+            confirmed_draft(controller, &actor, id)
+        }),
         action_window_id: window.action_window_id,
         requested_ttl_ms: kr_protocol::scalars::DurationMs::new(30_000),
         params: ParamsValue::from_typed(&params).expect("encodes"),

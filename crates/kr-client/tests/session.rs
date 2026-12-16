@@ -725,6 +725,56 @@ async fn a_dialled_transport_reports_whether_the_host_states_the_placement_readi
     }
 }
 
+#[tokio::test]
+async fn draft_revision_support_belongs_to_the_selected_connection() {
+    fn omit_revision(side: &mut Side) {
+        let identity = Arc::get_mut(&mut side.identity).expect("only the test holds this identity");
+        identity.capabilities = identity
+            .capabilities
+            .iter()
+            .filter(|name| name.as_str() != kr_protocol::action::DRAFT_REVISION_CAPABILITY)
+            .cloned()
+            .collect();
+    }
+
+    let mut client = side(2, false).await;
+    let current = side(1, true).await;
+    let mut previous = side(3, true).await;
+    omit_revision(&mut previous);
+    let serving = [
+        spawn_host(
+            &current,
+            client.record,
+            Arc::new(HostScript::default()),
+            None,
+        ),
+        spawn_host(
+            &previous,
+            client.record,
+            Arc::new(HostScript::default()),
+            None,
+        ),
+    ];
+    let first = connect(&client, &current).await;
+    let old_host = connect(&client, &previous).await;
+    assert!(first.transport().supports_draft_revision());
+    assert!(!old_host.transport().supports_draft_revision());
+    assert!(old_host.transport().supports_plugin_setup());
+
+    // Another connection of the same two devices offers everything except the new guard.
+    omit_revision(&mut client);
+    let old_client = connect(&client, &current).await;
+    assert!(!old_client.transport().supports_draft_revision());
+    assert!(old_client.transport().supports_plugin_setup());
+    assert!(first.transport().supports_draft_revision());
+    for session in [first, old_host, old_client] {
+        session.close();
+    }
+    for task in serving {
+        task.abort();
+    }
+}
+
 /// An endpoint that is closed under a live connection (this device's pool does it when nothing holds
 /// the endpoint) ends a session that reads the connection as a failure: the connection's cause then
 /// is "closed by this side", but the wrapper's own close was not called, so it is no clean end, and
@@ -4532,12 +4582,27 @@ fn spawn_local_host(
     listener: kr_ipc::endpoint::Listener,
     script: Arc<HostScript>,
 ) -> tokio::task::JoinHandle<()> {
+    spawn_local_host_with_hello(
+        listener,
+        script,
+        kr_protocol::local::LocalRole::Controller,
+        kr_protocol::scalars::CanonicalSet::new(),
+    )
+}
+
+fn spawn_local_host_with_hello(
+    listener: kr_ipc::endpoint::Listener,
+    script: Arc<HostScript>,
+    role: kr_protocol::local::LocalRole,
+    capabilities: kr_protocol::scalars::CanonicalSet<kr_protocol::ids::CapabilityId>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let Ok((connection, peer)) = listener.accept().await else {
                 return;
             };
             let script = Arc::clone(&script);
+            let capabilities = capabilities.clone();
             tokio::spawn(async move {
                 let (mut reader, mut writer) =
                     kr_ipc::framed::split(connection, kr_protocol::frame::StreamKind::Control);
@@ -4548,7 +4613,7 @@ fn spawn_local_host(
                 let connection_id = kr_protocol::ids::ConnectionId::new(Uuid::from_bytes([42; 16]));
                 let acknowledgement = kr_protocol::local::LocalHelloAck {
                     selected_version: kr_protocol::hello::PROTOCOL_VERSION,
-                    role: kr_protocol::local::LocalRole::Controller,
+                    role,
                     connection_id,
                     environment_id: EnvironmentId::new(Uuid::from_bytes([5; 16])),
                     boot_identity: kr_protocol::identity::BootIdentity {
@@ -4568,7 +4633,7 @@ fn spawn_local_host(
                         issued_at_ms: TimestampMs::new(0),
                         valid_for_ms: DurationMs::new(60_000),
                     },
-                    capabilities: kr_protocol::scalars::CanonicalSet::new(),
+                    capabilities,
                     max_receive: hello.max_receive,
                     build: None,
                 };
@@ -4654,6 +4719,54 @@ fn spawn_local_host(
             });
         }
     })
+}
+
+#[tokio::test]
+async fn draft_revision_support_requires_the_local_controllers_own_acknowledgement() {
+    use kr_protocol::action::DRAFT_REVISION_CAPABILITY;
+    use kr_protocol::ids::CapabilityId;
+    use kr_protocol::local::LocalRole::{Controller, Rendezvous, Worker};
+
+    for (role, name, supported) in [
+        (Controller, Some(DRAFT_REVISION_CAPABILITY), true),
+        (Controller, None, false),
+        (Controller, Some("draft.revision/1"), false),
+        (Worker, Some(DRAFT_REVISION_CAPABILITY), false),
+        (Rendezvous, Some(DRAFT_REVISION_CAPABILITY), false),
+    ] {
+        let tree = kr_ipc::testing::TempHost::create();
+        let endpoint = tree
+            .paths()
+            .environment(tree.environment_id())
+            .controller_endpoint()
+            .expect("a controller endpoint");
+        let listener = kr_ipc::endpoint::Listener::bind(&endpoint).expect("a local endpoint");
+        let capabilities = name
+            .into_iter()
+            .map(|value| CapabilityId::new(value).expect("a capability"))
+            .collect();
+        let serving = spawn_local_host_with_hello(
+            listener,
+            Arc::new(HostScript::default()),
+            role,
+            capabilities,
+        );
+        let link = tokio::time::timeout(
+            REACH_DEADLINE,
+            kr_client::ipc::IpcTransport::connect_app(&endpoint, kr_cli_build_id()),
+        )
+        .await
+        .expect("the local hello finished")
+        .expect("a local connection");
+        let session = Session::start(link.shared()).expect("a session");
+        assert_eq!(
+            session.transport().supports_draft_revision(),
+            supported,
+            "{role:?} {name:?}"
+        );
+        session.close();
+        serving.abort();
+    }
 }
 
 #[tokio::test]

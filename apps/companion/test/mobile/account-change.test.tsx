@@ -703,11 +703,11 @@ describe('a submission whose commands wait while the account changes', () => {
           if (mark !== signedInNow.mark) return Promise.reject(refusal)
           return read(params, subject, mark)
         })
-        vi.spyOn(port, 'draftSetText').mockImplementation(async (subject, sessionId, text, mark) => {
+        vi.spyOn(port, 'draftSetText').mockImplementation(async (subject, sessionId, edit, mark) => {
           marks.setText.push(mark)
           // eslint-disable-next-line @typescript-eslint/only-throw-error -- native code's refusal is data
           if (mark !== signedInNow.mark) throw refusal
-          const answer = await setText(subject, sessionId, text, mark)
+          const answer = await setText(subject, sessionId, edit, mark)
           await new Promise<void>((resolve) => {
             held.setText = resolve
           })
@@ -721,10 +721,10 @@ describe('a submission whose commands wait while the account changes', () => {
       },
       /** Both commands are scripted as native code answers them, with no reply held. */
       refusingOtherAccounts: () => {
-        vi.spyOn(port, 'draftSetText').mockImplementation((subject, sessionId, text, mark) => {
+        vi.spyOn(port, 'draftSetText').mockImplementation((subject, sessionId, edit, mark) => {
           marks.setText.push(mark)
           if (mark !== signedInNow.mark) return Promise.reject(refusal)
-          return setText(subject, sessionId, text, mark)
+          return setText(subject, sessionId, edit, mark)
         })
         vi.spyOn(port, 'composerSubmit').mockImplementation((params, opening, supersedes, mark) => {
           marks.submit.push(mark)

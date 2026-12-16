@@ -835,6 +835,11 @@ impl Acting {
     ) -> MutationRequest {
         let mut mutation = self.invocation(client, "turn.cancel", b"{}");
         mutation.method = Method::AgentPromptSubmit.into();
+        mutation.expected = ParamsValue::from_typed(&std::collections::BTreeMap::from([(
+            kr_protocol::action::DRAFT_REVISION_KEY,
+            self.draft(draft_id).revision,
+        )]))
+        .expect("encodes the confirmed revision");
         mutation.params = ParamsValue::from_typed(&kr_protocol::agent::AgentPromptParams {
             target: AgentMutationTarget {
                 subject: subject(self.hosted.session_id, instance()),

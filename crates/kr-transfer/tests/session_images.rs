@@ -149,6 +149,7 @@ fn prompt_to(
     harness.service.record_prompt(
         &harness.actor,
         draft,
+        harness.service.draft(&harness.actor, draft)?.revision,
         session_id,
         support::an_application(),
         support::a_binding(),
@@ -1540,4 +1541,226 @@ fn a_page_of_twenty_four_files_is_filled_to_the_byte() {
         split += usize::from(pages.len() > 1);
     }
     assert!(split >= 4, "the budgets split the list: {split}");
+}
+
+/// The prompt names the content revision returned by the confirmed edit.
+fn record_confirmed(harness: &Harness, draft: &DraftRecord) -> kr_transfer::Result<usize> {
+    harness.service.record_prompt(
+        &harness.actor,
+        draft.draft_id,
+        draft.revision,
+        session(),
+        support::an_application(),
+        support::a_binding(),
+        2,
+        &Admission::none(),
+    )
+}
+
+fn edit_text(harness: &Harness, draft: &DraftRecord, text: &str) -> DraftRecord {
+    harness
+        .service
+        .draft_update(
+            &harness.actor,
+            &kr_protocol::transfer::DraftUpdateParams {
+                draft_id: draft.draft_id,
+                expected_revision: draft.revision,
+                text: text.to_owned(),
+            },
+            None,
+        )
+        .expect("edits the text")
+        .draft
+}
+
+fn transfer_ids(draft: &DraftRecord) -> Vec<TransferId> {
+    draft
+        .attachments
+        .iter()
+        .map(|file| file.handle.transfer_id)
+        .collect()
+}
+
+fn unchanged_after_refusal(harness: &Harness, confirmed: &DraftRecord) {
+    let before = everything_stored(harness);
+    let refused =
+        record_confirmed(harness, confirmed).expect_err("a stale prompt must not be recorded");
+    assert!(matches!(refused, TransferError::DraftConflict { .. }));
+    assert_eq!(everything_stored(harness), before);
+}
+
+#[test]
+fn a_late_binding_before_the_prompt_preserves_both_files_without_submitting_them() {
+    let harness = Harness::create();
+    let (a, first) = bind(&harness, &draft(&harness), "first.png");
+    let shown = edit_text(&harness, &a, "confirmed");
+    let (later, second) = bind(&harness, &shown, "second.png");
+    assert_eq!(later.revision.get(), shown.revision.get() + 1);
+    unchanged_after_refusal(&harness, &shown);
+    let current = harness
+        .service
+        .draft(&harness.actor, shown.draft_id)
+        .expect("reads the draft");
+    assert_eq!(transfer_ids(&current), [first, second]);
+    assert!(
+        current
+            .attachments
+            .iter()
+            .all(|file| !file.handle.submitted)
+    );
+    assert!(list(&harness, 2, 0).is_empty());
+    assert_eq!(
+        record_confirmed(&harness, &current).expect("fresh prompt"),
+        2
+    );
+    assert_eq!(list(&harness, 2, 0).len(), 2);
+}
+
+#[test]
+fn a_text_change_refuses_the_old_prompt_even_if_the_text_changes_back() {
+    let harness = Harness::create();
+    let (a, _) = bind(&harness, &draft(&harness), "first.png");
+    let shown = edit_text(&harness, &a, "confirmed");
+    let later = edit_text(&harness, &shown, "later");
+    unchanged_after_refusal(&harness, &shown);
+    let restored = edit_text(&harness, &later, "confirmed");
+    assert_eq!(restored.revision.get(), shown.revision.get() + 2);
+    assert_eq!(restored.text, shown.text);
+    assert_eq!(transfer_ids(&restored), transfer_ids(&shown));
+    unchanged_after_refusal(&harness, &shown);
+    assert_eq!(
+        record_confirmed(&harness, &restored).expect("fresh prompt"),
+        1
+    );
+}
+
+#[test]
+fn a_rebind_that_changes_only_the_order_refuses_the_earlier_prompt() {
+    let harness = Harness::create();
+    let (a, first) = bind(&harness, &draft(&harness), "first.png");
+    let (shown, second) = bind(&harness, &a, "second.png");
+    let moved = bind_file(&harness, &shown, first);
+    assert_eq!(transfer_ids(&shown), [first, second]);
+    assert_eq!(transfer_ids(&moved), [second, first]);
+    assert_eq!(moved.revision.get(), shown.revision.get() + 1);
+    unchanged_after_refusal(&harness, &shown);
+    assert_eq!(record_confirmed(&harness, &moved).expect("fresh prompt"), 2);
+}
+
+#[test]
+fn a_prompt_cannot_name_a_future_content_revision() {
+    let harness = Harness::create();
+    let mut future = draft(&harness);
+    future.revision = kr_protocol::ids::DraftRevision::new(u64::MAX);
+    unchanged_after_refusal(&harness, &future);
+}
+
+#[test]
+fn a_prompt_for_a_missing_draft_keeps_the_unknown_draft_error() {
+    let harness = Harness::create();
+    let mut missing = draft(&harness);
+    missing.draft_id = DraftId::new(kr_ipc::new_uuid());
+    let before = everything_stored(&harness);
+    assert!(matches!(
+        record_confirmed(&harness, &missing),
+        Err(TransferError::UnknownDraft { .. })
+    ));
+    assert_eq!(everything_stored(&harness), before);
+}
+
+#[test]
+fn an_old_prompt_after_a_later_bind_cannot_mark_the_second_file() {
+    let mut harness = Harness::create();
+    let (a, first) = bind(&harness, &draft(&harness), "first.png");
+    let shown = edit_text(&harness, &a, "confirmed");
+    let id = shown.draft_id;
+    harness.clock.set(moment(100));
+    assert_eq!(record_confirmed(&harness, &shown).expect("first prompt"), 1);
+    let first_list = list(&harness, 2, 0);
+    assert_eq!(ids(&first_list), [first]);
+    let original = harness
+        .service
+        .insertion_submission(&harness.actor, session(), id)
+        .expect("first submission");
+    assert_eq!(original.text, shown.text);
+    assert_eq!(original.facts.revision, shown.revision);
+    let markers = rows(&side_path(&harness), "prompt_markers");
+    let sent = rows(&journal_path(&harness), "draft_prompts");
+    assert_eq!((markers.len(), sent.len()), (1, 1));
+
+    harness.clock.set(moment(200));
+    let (later, second) = bind(&harness, &shown, "second.png");
+    let changed = edit_text(&harness, &later, "later");
+    assert_eq!(changed.revision.get(), shown.revision.get() + 2);
+    // A later file follows the session's retention. Only a new prompt may add its marker.
+    assert!(
+        harness
+            .service
+            .attachment_handle(&harness.actor, second)
+            .expect("second handle")
+            .submitted
+    );
+    assert_eq!(list(&harness, 2, 0), first_list);
+    restart(&mut harness);
+    harness.service.note_restart(2, false).expect("restart");
+    let latest = harness
+        .service
+        .insertion_submission(&harness.actor, session(), id)
+        .expect("latest submission");
+    assert_eq!(latest.facts.revision, changed.revision);
+    assert_ne!(latest.facts.revision, original.facts.revision);
+    assert_eq!(latest.text, "later");
+    assert_eq!(
+        latest
+            .facts
+            .bindings
+            .iter()
+            .map(|b| b.transfer_id)
+            .collect::<Vec<_>>(),
+        [first, second]
+    );
+    assert_eq!(rows(&side_path(&harness), "prompt_markers"), markers);
+    assert_eq!(rows(&journal_path(&harness), "draft_prompts"), sent);
+    unchanged_after_refusal(&harness, &shown);
+    assert_eq!(list(&harness, 2, 0), first_list);
+
+    harness.clock.set(moment(300));
+    assert_eq!(
+        record_confirmed(&harness, &changed).expect("confirmed again"),
+        2
+    );
+    let both = list(&harness, 2, 0);
+    assert_eq!(ids(&both), [second, first]);
+    assert_eq!(both[0].sent_at_ms.get(), moment(300));
+    assert_eq!(both[1].sent_at_ms.get(), moment(100));
+    assert_eq!(rows(&side_path(&harness), "prompt_markers").len(), 2);
+    assert_eq!(rows(&journal_path(&harness), "draft_prompts"), sent);
+}
+
+#[test]
+fn a_draft_without_an_application_still_requires_its_exact_content_revision() {
+    let harness = Harness::create();
+    let created = harness
+        .service
+        .draft_create(
+            &harness.actor,
+            &DraftCreateParams {
+                environment_id: harness.environment_id(),
+                device_id: Nullable::null(),
+                session_id: Nullable::some(session()),
+                application_instance_id: Nullable::null(),
+                text: "confirmed".to_owned(),
+            },
+            None,
+            None,
+            None,
+        )
+        .expect("paired draft")
+        .draft;
+    let newer = edit_text(&harness, &created, "changed");
+    unchanged_after_refusal(&harness, &created);
+    assert_eq!(
+        record_confirmed(&harness, &newer).expect("confirmed again"),
+        0
+    );
 }

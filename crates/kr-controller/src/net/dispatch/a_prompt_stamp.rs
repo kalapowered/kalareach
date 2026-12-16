@@ -27,7 +27,7 @@ fn side_path(world: &Silent) -> std::path::PathBuf {
 }
 
 /// The generations the markers of `draft_id` carry, in the order they were given.
-fn stamps(world: &Silent, draft_id: DraftId) -> Vec<i64> {
+pub(super) fn stamps(world: &Silent, draft_id: DraftId) -> Vec<i64> {
     let connection = Connection::open(side_path(world)).expect("opens the store");
     let mut statement = connection
         .prepare("SELECT privacy_generation FROM prompt_markers WHERE draft_id = ?1 ORDER BY seq")
@@ -305,6 +305,13 @@ async fn a_start_reading_is_restart_bound_only_above_generation_nought_with_no_v
         .record_prompt(
             &actor,
             draft_id,
+            world
+                .controller
+                .transfer()
+                .service()
+                .draft(&actor, draft_id)
+                .expect("reads the draft")
+                .revision,
             world.session_id,
             ApplicationInstanceId::new(kr_ipc::new_uuid()),
             AgentBindingRevision::new(1),
@@ -360,6 +367,13 @@ async fn a_restart_bound_daemon_start_raises_the_fence_over_the_markers_it_finds
         .record_prompt(
             &actor,
             draft_id,
+            world
+                .controller
+                .transfer()
+                .service()
+                .draft(&actor, draft_id)
+                .expect("reads the draft")
+                .revision,
             world.session_id,
             ApplicationInstanceId::new(kr_ipc::new_uuid()),
             AgentBindingRevision::new(1),

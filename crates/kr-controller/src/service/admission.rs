@@ -1319,6 +1319,10 @@ impl Controller {
         // The registry decides first: an unlisted name, a version this build does not implement
         // and an ingress that may not reach the method are all refused before a parameter is read.
         let entry = listed_for_a_local_caller(mutation.method.as_str(), mutation.method_version)?;
+        if !matches!(method, Method::AgentPromptSubmit | Method::AgentPromptQueue) {
+            crate::transfer::without_draft(mutation)
+                .map_err(|error| ControllerError::refused(&error))?;
+        }
         mutation
             .target
             .validate()

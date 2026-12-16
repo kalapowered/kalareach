@@ -1773,6 +1773,7 @@ pub struct LinkControl {
     pub setup_writer: OnceLock<WriterHold>,
     pub setup_spends: Mutex<Vec<kr_protocol::ids::ActionId>>,
     pub hide_setup: std::sync::atomic::AtomicBool,
+    pub draft_revision_main_only: OnceLock<kr_protocol::ids::ConnectionId>,
     pub setup_busy: std::sync::atomic::AtomicBool,
     pub setup_clock: std::sync::OnceLock<Arc<kr_pairing::platform::TestClock>>,
     pub account: std::sync::OnceLock<
@@ -3478,6 +3479,14 @@ impl Tapped {
 }
 
 impl kr_client::transport::ControlTransport for Tapped {
+    fn supports_draft_revision(&self) -> bool {
+        self.control
+            .draft_revision_main_only
+            .get()
+            .is_none_or(|id| *id == self.inner.connection_id())
+            && self.inner.supports_draft_revision()
+    }
+
     fn supports_plugin_setup(&self) -> bool {
         self.inner.supports_plugin_setup()
     }

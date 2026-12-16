@@ -493,13 +493,13 @@ impl UpstreamDispatch for ChannelDispatch {
                 }
             }
             UpstreamBody::Prompt {
-                draft_id,
+                draft,
                 text,
                 sender,
                 attachments,
             } => self.admit_message(
                 request.operation,
-                draft_id.is_some() || !attachments.is_empty(),
+                draft.is_some() || !attachments.is_empty(),
                 text.as_deref(),
                 sender,
             ),
@@ -1054,7 +1054,7 @@ mod tests {
         request(
             RichOperation::PromptQueue,
             UpstreamBody::Prompt {
-                draft_id: None,
+                draft: None,
                 text: Some(text.to_owned()),
                 sender: crate::broker::channel_prompt::PromptSender {
                     actor_id: kr_protocol::ids::ActorId::new("local:the-owner").expect("an actor"),
@@ -1239,7 +1239,7 @@ mod tests {
             (
                 RichOperation::PromptSubmit,
                 UpstreamBody::Prompt {
-                    draft_id: None,
+                    draft: None,
                     text: Some("hello".to_owned()),
                     sender: crate::broker::channel_prompt::PromptSender {
                         actor_id: kr_protocol::ids::ActorId::new("local:the-owner")

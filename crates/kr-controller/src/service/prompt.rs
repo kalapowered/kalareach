@@ -299,13 +299,14 @@ impl Controller {
         // the answer: a receipt is what the caller is owed and the draft was recorded when it was
         // first sent, and a refusal that leaves open whether the worker holds a receipt (its
         // journal cannot be read, a request it will not take) cannot be allowed to change what
-        // is retained before the worker has said. A draft this caller does not hold has no
-        // attachments for this host to retain, so naming one is not a failure, and a draft that is
-        // for another session, or was written for another application than the prompt's, is
-        // refused before anything is sent.
-        if accepted.is_some()
-            && let Some((prompted, generation)) = stamped
-        {
+        // is retained before the worker has said. An inline request carrying a draft guard
+        // also needs the receipt probe before its misplaced guard is refused.
+        let inline_error = if stamped.is_none() {
+            crate::transfer::without_draft(mutation).err()
+        } else {
+            None
+        };
+        if accepted.is_some() && (stamped.is_some() || inline_error.is_some()) {
             let asked = tokio::time::timeout_at(
                 budget,
                 link.client()
@@ -330,11 +331,30 @@ impl Controller {
                     });
                 }
             }
+            if let Some(error) = inline_error {
+                link.give_back();
+                return Err(ControllerError::refused(&error));
+            }
+        }
+        if accepted.is_some()
+            && let Some((prompted, generation)) = stamped
+        {
+            let supported = kr_protocol::action::supports_draft_revision(
+                &link.client().acknowledgement().capabilities,
+            );
+            let revision = match crate::transfer::confirmed_revision(mutation, supported) {
+                Ok(revision) => revision,
+                Err(error) => {
+                    link.give_back();
+                    return Err(ControllerError::refused(&error));
+                }
+            };
             if let Err(error) = self
                 .transfer
                 .record_submission(
                     actor_id,
                     prompted,
+                    revision,
                     session_id,
                     generation,
                     crate::transfer::TransferAdmission::new(Arc::clone(self), carried),

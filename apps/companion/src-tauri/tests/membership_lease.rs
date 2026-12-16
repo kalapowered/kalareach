@@ -4101,11 +4101,13 @@ async fn each_draft_command_and_a_draft_prompt_is_refused_at_its_entry_for_an_ea
         text: Nullable::null(),
     })
     .expect("encodes");
+    let expected =
+        json!({"draftId":prompt["draft_id"],"revision":"2","transferIds":[bind["transfer_id"]]});
     // The command's name and the arguments it takes, without a mark.
     let commands = [
         (
             "draft_set_text",
-            json!({ "subject": subject, "sessionId": session.to_string(), "text": "typed" }),
+            json!({ "subject": subject, "sessionId": session.to_string(), "text": "typed", "expected":expected }),
         ),
         (
             "draft_create",
@@ -4122,7 +4124,7 @@ async fn each_draft_command_and_a_draft_prompt_is_refused_at_its_entry_for_an_ea
         ),
         (
             "agent_prompt_submit",
-            json!({ "params": prompt, "opening": "screen" }),
+            json!({ "params": prompt, "opening": "screen", "expected":expected }),
         ),
     ];
     let with_mark = |arguments: &serde_json::Value, mark: Option<&str>| {

@@ -15,12 +15,13 @@ import type {
   OpenUpload,
   PairedBound,
   PairedText,
+  PromptDraft,
   Settled,
   ShownDraft,
   UploadCancelled
 } from './port'
 import { handedLength } from './port'
-import { CHANGED_BEFORE_REMOVE, REMOVE_FIRST } from '../model/transfer-words'
+import { CHANGED_BEFORE_REMOVE, NO_DRAFT, REMOVE_FIRST } from '../model/transfer-words'
 
 /** What a failure carries across the boundary: data, not an `Error`. */
 export interface ScriptedFailure {
@@ -252,6 +253,19 @@ export class FakeUploads {
     return draft === undefined
       ? { made: false, draftId: null, revision: null, attachments: [] }
       : { made: true, draftId: draft.draftId, revision: String(draft.revision), attachments: draft.attachments }
+  }
+
+  checkPrompt(sessionId: string, draftId: string, expected: PromptDraft | undefined): void {
+    const draft = this.#drafts.get(sessionId)
+    if (!draft) this.#throw({ code: 'DRAFT_CONFLICT', message: NO_DRAFT })
+    if (
+      !expected || draft.draftId !== draftId || draft.draftId !== expected.draftId ||
+      draft.attachments.length !== expected.transferIds.length ||
+      draft.attachments.some((file, i) => file.handle.transfer_id !== expected.transferIds[i])
+    ) this.#throw({ code: 'DRAFT_CONFLICT', message: CHANGED_BEFORE_REMOVE })
+    if (String(draft.revision) !== expected.revision) {
+      this.#throw({ code: 'DRAFT_CONFLICT', message: 'the draft changed after it was confirmed' })
+    }
   }
 
   setText(sessionId: string, text: string): PairedText {

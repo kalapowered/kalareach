@@ -174,6 +174,7 @@ fn prompt(harness: &Harness, draft: DraftId, generation: u64) -> kr_transfer::Re
     harness.service.record_prompt(
         &harness.actor,
         draft,
+        harness.service.draft(&harness.actor, draft)?.revision,
         session(),
         support::an_application(),
         support::a_binding(),

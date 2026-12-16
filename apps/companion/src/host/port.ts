@@ -2186,12 +2186,22 @@ export interface PairedBound {
   readonly revision: string
 }
 
-/** The draft and files shown when the person pressed Remove. */
+/** The draft and files in display order when the person pressed the control. */
 export interface ShownDraft {
   readonly draftId: string
   readonly revision: string | null
   readonly transferIds: readonly string[]
 }
+
+// Remove can name an unresolved draft. A prompt needs a known content revision.
+export interface PromptDraft extends ShownDraft {
+  readonly revision: string
+}
+
+type ComposerPrompt = AgentPromptParams & (
+  | { readonly draft_id: null; readonly expected?: never }
+  | { readonly draft_id: string; readonly expected: PromptDraft }
+)
 
 /** What setting the text of that draft answers: the text the host holds, from its answer. */
 export interface PairedText {
@@ -2603,13 +2613,13 @@ export interface HostPort {
    * for nothing else the page sends.
    */
   composerSubmit(
-    params: AgentPromptParams,
+    params: ComposerPrompt,
     opening?: string,
     supersedes?: Supersession,
     mark?: string
   ): Promise<Settled<AgentMutationResult>>
   composerQueue(
-    params: AgentPromptParams,
+    params: ComposerPrompt,
     opening?: string,
     mark?: string
   ): Promise<Settled<AgentMutationResult>>
@@ -2722,7 +2732,7 @@ export interface HostPort {
   draftSetText(
     subject: SessionSubject,
     sessionId: string,
-    text: string,
+    edit: { readonly text: string; readonly expected: PromptDraft },
     mark?: string
   ): Promise<PairedText>
 

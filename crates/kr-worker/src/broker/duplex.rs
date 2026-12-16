@@ -1780,9 +1780,7 @@ impl Dispatch {
             }
         })?;
         let (text, files) = match &request.body {
-            UpstreamBody::Prompt {
-                draft_id: Some(_), ..
-            } => {
+            UpstreamBody::Prompt { draft: Some(_), .. } => {
                 return Err(BrokerError::invalid(
                     "a prompt that names a draft is not carried: the connector's table writes the \
                      prompt's text, and the draft's content would be left out",
@@ -4314,7 +4312,7 @@ mod tests {
             thread_id: Some(kr_protocol::ids::AgentThreadId::new("thread-1").expect("valid")),
             turn_id: None,
             body: UpstreamBody::Prompt {
-                draft_id: None,
+                draft: None,
                 text: Some("look at these".to_owned()),
                 sender: crate::broker::channel_prompt::PromptSender {
                     actor_id: kr_protocol::ids::ActorId::new("local:501").expect("an actor"),

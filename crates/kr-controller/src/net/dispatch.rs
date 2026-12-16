@@ -89,6 +89,7 @@ use output::FrameSink;
 /// What one authorised remote connection is serving.
 pub struct RemoteConnection {
     setup_negotiated: bool,
+    draft_revision_negotiated: bool,
     controller: Arc<Controller>,
     /// This host's device directory, which also records where each action was dispatched.
     devices: Arc<super::devices::DeviceDirectory>,
@@ -178,6 +179,9 @@ impl RemoteConnection {
             controller,
             devices: Arc::clone(&records.devices),
             device,
+            draft_revision_negotiated: kr_protocol::action::supports_draft_revision(
+                &session.selection.capabilities,
+            ),
             setup_negotiated: session
                 .selection
                 .capabilities
@@ -295,6 +299,7 @@ impl RemoteConnection {
             controller: Arc::clone(controller),
             devices: Arc::clone(controller.devices()),
             setup_negotiated: false,
+            draft_revision_negotiated: true,
             actor: ConnectionActor::network_device(
                 device.principal(),
                 device.device_id,

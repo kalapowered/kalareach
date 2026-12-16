@@ -129,13 +129,13 @@ function gated(port: HostPort) {
         }
       }
     },
-    draftSetText: (subject, sessionId, text, mark) => {
-      if (!gate.holdsWrite) return port.draftSetText(subject, sessionId, text, mark)
+    draftSetText: (subject, sessionId, edit, mark) => {
+      if (!gate.holdsWrite) return port.draftSetText(subject, sessionId, edit, mark)
       order.push('write')
       return new Promise((resolve, reject) => {
         writes.push({
           release: () => {
-            port.draftSetText(subject, sessionId, text, mark).then(resolve, reject)
+            port.draftSetText(subject, sessionId, edit, mark).then(resolve, reject)
           }
         })
       })

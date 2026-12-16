@@ -1096,6 +1096,7 @@ async fn a_device_holds_at_most_the_bound_of_open_drafts_and_the_owner_is_held_t
         .record_prompt(
             &device,
             last.draft.draft_id,
+            last.draft.revision,
             world.session_id,
             kr_protocol::ids::ApplicationInstanceId::new(kr_ipc::new_uuid()),
             kr_protocol::ids::AgentBindingRevision::new(1),

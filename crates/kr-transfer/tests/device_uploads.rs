@@ -307,6 +307,7 @@ fn an_attachment_a_prompt_has_sent_to_a_session_stops_counting() {
         .record_prompt(
             &device,
             draft.draft_id,
+            revision,
             session_id,
             support::an_application(),
             crate::support::a_binding(),

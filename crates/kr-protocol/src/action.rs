@@ -169,6 +169,45 @@ impl ActionObservation {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Draft prompts
+// ---------------------------------------------------------------------------------------------
+
+/// The content revision of the draft the caller chose to send or queue.
+pub const DRAFT_REVISION_KEY: &str = "draft_revision";
+
+/// This link supports draft prompts guarded by the revision in `expected`.
+pub const DRAFT_REVISION_CAPABILITY: &str = "draft.revision";
+
+/// Whether this link states support for the draft revision precondition.
+#[must_use]
+pub fn supports_draft_revision(
+    capabilities: &crate::scalars::CanonicalSet<crate::ids::CapabilityId>,
+) -> bool {
+    capabilities
+        .iter()
+        .any(|capability| capability.as_str() == DRAFT_REVISION_CAPABILITY)
+}
+
+/// Reads only the draft revision. The caller decides when the key is required or forbidden.
+///
+/// # Errors
+///
+/// Returns an error for a non-map or a present value that is not a draft revision.
+pub fn expected_draft_revision(
+    expected: &crate::envelope::ParamsValue,
+) -> Result<Option<crate::ids::DraftRevision>, CborError> {
+    let map = expected
+        .as_value()
+        .as_map()
+        .ok_or_else(|| CborError::Deserialize {
+            message: "expected a precondition map".to_owned(),
+        })?;
+    map.get(DRAFT_REVISION_KEY)
+        .map(crate::wire::from_value)
+        .transpose()
+}
+
+// ---------------------------------------------------------------------------------------------
 // Superseding an uncertain outcome
 // ---------------------------------------------------------------------------------------------
 
@@ -1064,6 +1103,81 @@ mod tests {
             action_window_id: ActionWindowId::new("window-1".to_owned()).expect("a valid window"),
             requested_ttl_ms: DurationMs::new(120_000),
             params,
+        }
+    }
+
+    #[test]
+    fn draft_revision_requires_a_wire_counter_when_present() {
+        use crate::ids::DraftRevision;
+
+        assert_eq!(DRAFT_REVISION_KEY, "draft_revision");
+        assert_eq!(DRAFT_REVISION_CAPABILITY, "draft.revision");
+        assert_eq!(expected_draft_revision(&ParamsValue::empty()), Ok(None));
+        assert!(expected_draft_revision(&ParamsValue::new(CanonicalValue::Null)).is_err());
+        let expected = |value| {
+            let mut fields = CanonicalMap::new();
+            fields
+                .insert(DRAFT_REVISION_KEY.to_owned(), value)
+                .expect("one key");
+            ParamsValue::new(CanonicalValue::Map(fields))
+        };
+        for invalid in [
+            CanonicalValue::Null,
+            CanonicalValue::Bool(true),
+            CanonicalValue::text("7"),
+            CanonicalValue::Integer((-1_i64).into()),
+        ] {
+            assert!(expected_draft_revision(&expected(invalid)).is_err());
+        }
+        for number in [0_u64, u64::MAX] {
+            assert_eq!(
+                expected_draft_revision(&expected(CanonicalValue::Integer(number.into()))),
+                Ok(Some(DraftRevision::new(number)))
+            );
+        }
+    }
+
+    #[test]
+    fn draft_revision_changes_the_signed_request_but_preserves_the_subject() {
+        use crate::digest::mutation_digest;
+        use crate::ids::{DraftId, DraftRevision};
+
+        #[derive(Serialize)]
+        struct Guards {
+            supersedes_action_id: ActionId,
+            supersedes_revision: U64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            draft_revision: Option<DraftRevision>,
+        }
+        let guards = |revision: Option<u64>| {
+            ParamsValue::from_typed(&Guards {
+                supersedes_action_id: action(3),
+                supersedes_revision: U64::new(42),
+                draft_revision: revision.map(DraftRevision::new),
+            })
+            .expect("guards")
+        };
+        assert_eq!(expected_draft_revision(&guards(None)), Ok(None));
+        let actor = ActorId::new("device:phone").expect("a principal");
+        let params = ParamsValue::from_typed(&std::collections::BTreeMap::from([(
+            "draft_id",
+            DraftId::new(Uuid::from_bytes([6; 16])),
+        )]))
+        .expect("a draft");
+        for method in [Method::AgentPromptSubmit, Method::AgentPromptQueue] {
+            let mut request = mutation(method, params.clone());
+            request.expected = guards(Some(7));
+            assert_eq!(
+                expected_draft_revision(&request.expected),
+                Ok(Some(DraftRevision::new(7)))
+            );
+            let digest = mutation_digest(&request, &actor).expect("a digest");
+            let subject = subject_digest(&request).expect("a subject");
+            request.request_id = RequestId::new(8);
+            assert_eq!(mutation_digest(&request, &actor).expect("a repeat"), digest);
+            request.expected = guards(Some(8));
+            assert_ne!(mutation_digest(&request, &actor).expect("a digest"), digest);
+            assert_eq!(subject_digest(&request).expect("a subject"), subject);
         }
     }
 

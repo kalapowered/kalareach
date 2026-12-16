@@ -64,12 +64,13 @@ describe('the commands that act for an account carry its mark', () => {
     void stamped.uploadCancel('key')
     const shown = { draftId: 'draft', revision: null, transferIds: ['first', 'second'] }
     void stamped.draftEnd({ sessionId: 's' }, 'session', shown)
-    void stamped.draftSetText({ sessionId: 's' }, 'session', 'text')
+    const edit = { text: 'text', expected: { ...shown, revision: '7' } }
+    void stamped.draftSetText({ sessionId: 's' }, 'session', edit)
     void stamped.attachmentUploadBytes({ name: 'a', bytes: new Uint8Array() }, {})
     expect(calls.uploadsOpen[0]).toEqual(['aa'])
     expect(calls.uploadCancel[0]).toEqual(['key', 'aa'])
     expect(calls.draftEnd[0]).toEqual([{ sessionId: 's' }, 'session', shown, 'aa'])
-    expect(calls.draftSetText[0]?.at(-1)).toBe('aa')
+    expect(calls.draftSetText[0]).toEqual([{ sessionId: 's' }, 'session', edit, 'aa'])
     expect(calls.attachmentUploadBytes[0]).toHaveLength(4)
     expect(calls.attachmentUploadBytes[0]?.at(-1)).toBe('aa')
 

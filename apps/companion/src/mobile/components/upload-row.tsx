@@ -26,6 +26,7 @@ import { AttachmentThumb } from '../../components/AttachmentThumb'
 export interface UploadActions {
   readonly cancel: () => void
   readonly remove: (() => void) | undefined
+  readonly removeReason?: string
   /** Adds a file that was sent in full to the draft. */
   readonly add: (() => void) | undefined
 }
@@ -141,7 +142,7 @@ export function UploadRowView({
             style={sizing}
             aria-label={clear ? `Clear draft files, including ${row.name}` : held ? `Hide this file, ${row.name}` :
               phase === 'bound' ? removeLabel(row.name, others) : `Remove ${row.name}`}
-            aria-describedby={clear ? effectId : undefined}
+            aria-describedby={clear ? effectId : actions.removeReason}
             disabled={retrying || actions.remove === undefined}
             onClick={actions.remove}
           >

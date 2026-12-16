@@ -103,7 +103,7 @@ impl Scene {
     }
 
     /// Binds the published `handle` to the draft kept for the session, and answers the draft's id.
-    fn bind(&self, handle: &Value) -> DraftId {
+    fn bind(&self, handle: &Value) -> (DraftId, Value) {
         let contribution = serde_json::to_value(kr_protocol::transfer::AttachmentContribution {
             operation_id: "attach".to_owned(),
             accepted_media_types: vec!["image/png".to_owned()],
@@ -130,11 +130,16 @@ impl Scene {
                 }),
             )
             .expect("the picture is bound to the draft");
-        serde_json::from_value(bound["value"]["draftId"].clone()).expect("a draft id")
+        let id: DraftId =
+            serde_json::from_value(bound["value"]["draftId"].clone()).expect("a draft id");
+        (
+            id,
+            json!({"draftId":id,"revision":bound["value"]["revision"],"transferIds":[handle["transfer_id"]]}),
+        )
     }
 
     /// Sends the prompt that names `draft_id`, on the screen's opening, as the page does.
-    fn prompted(&self, draft_id: DraftId) {
+    fn prompted(&self, draft_id: DraftId, expected: Value) {
         let params = serde_json::to_value(AgentPromptParams {
             target: AgentMutationTarget {
                 subject: kr_worker::broker::subject(self.session, self.instance),
@@ -148,7 +153,7 @@ impl Scene {
             .companion
             .call(
                 "agent_prompt_submit",
-                json!({ "params": params, "opening": "screen" }),
+                json!({ "params": params, "opening": "screen", "expected":expected }),
             )
             .expect("the prompt is applied");
     }
@@ -187,7 +192,7 @@ async fn kr_req_13_22_a_picture_sent_in_a_prompt_is_listed_with_the_thumbnail_th
         handle["preview"]["thumbnail"].is_string() || handle["preview"]["thumbnail"].is_array(),
         "the host made a thumbnail of the picture: {handle}"
     );
-    let draft_id = scene.bind(&handle);
+    let (draft_id, expected) = scene.bind(&handle);
     let held_back = scene.listed().expect("the list is read");
     assert_eq!(
         held_back["list"]["images"],
@@ -195,7 +200,7 @@ async fn kr_req_13_22_a_picture_sent_in_a_prompt_is_listed_with_the_thumbnail_th
         "a picture no prompt has sent is not in the list: {held_back}"
     );
 
-    scene.prompted(draft_id);
+    scene.prompted(draft_id, expected);
     assert_eq!(
         scene.upstream.prompts().len(),
         1,

@@ -653,7 +653,7 @@ async fn kr_req_23_40_the_five_mutations_carry_the_registrys_rights_and_check_th
         text: Nullable::some(PromptText::new("hello").expect("valid")),
     };
     let applied = broker
-        .agent_prompt(&caller(), &prompt, false, TimestampMs::new(20))
+        .agent_prompt(&caller(), &prompt, None, false, TimestampMs::new(20))
         .await
         .expect("the prompt applies");
     assert_eq!(applied.binding_revision, AgentBindingRevision::new(1));
@@ -668,7 +668,7 @@ async fn kr_req_23_40_the_five_mutations_carry_the_registrys_rights_and_check_th
         .set_turn(instance(), Some(AgentTurnId::new("turn-1").expect("valid")))
         .expect("a turn is running");
     broker
-        .agent_prompt(&caller(), &prompt, true, TimestampMs::new(21))
+        .agent_prompt(&caller(), &prompt, None, true, TimestampMs::new(21))
         .await
         .expect("and so does a queued one");
     broker
@@ -717,7 +717,7 @@ async fn kr_req_23_40_the_five_mutations_carry_the_registrys_rights_and_check_th
     let unreachable = agent_broker();
     assert!(
         unreachable
-            .agent_prompt(&caller(), &prompt, false, TimestampMs::new(20))
+            .agent_prompt(&caller(), &prompt, None, false, TimestampMs::new(20))
             .await
             .is_err(),
         "a prompt with no transport is refused, not applied"
@@ -743,7 +743,7 @@ async fn kr_req_23_40_the_five_mutations_carry_the_registrys_rights_and_check_th
         .advance_binding(instance(), None, TimestampMs::new(10))
         .expect("the selected thread changed");
     let stale = broker
-        .agent_prompt(&caller(), &prompt, false, TimestampMs::new(20))
+        .agent_prompt(&caller(), &prompt, None, false, TimestampMs::new(20))
         .await
         .expect_err("a prompt prepared against the old conversation is stale");
     assert_eq!(stale.code(), ErrorCode::StaleSession);
@@ -758,6 +758,7 @@ async fn kr_req_23_40_the_five_mutations_carry_the_registrys_rights_and_check_th
                     draft_id: Nullable::null(),
                     text: Nullable::null(),
                 },
+                None,
                 false,
                 TimestampMs::new(24),
             )
@@ -885,6 +886,7 @@ async fn kr_req_12_04_an_observation_is_bound_to_its_instance_owner_session_and_
                 draft_id: Nullable::null(),
                 text: Nullable::some(PromptText::new("hello").expect("valid")),
             },
+            None,
             false,
             TimestampMs::new(5),
         )
@@ -1569,7 +1571,7 @@ fn kr_req_11_22_one_admission_carries_every_check_and_the_transport_it_will_use(
     // The admission carries the prepared operation, the revision it was taken at and the
     // capability it was rechecked against.
     let admitted = broker
-        .admit_prompt(&caller(), &prompt, false, TimestampMs::new(2))
+        .admit_prompt(&caller(), &prompt, None, false, TimestampMs::new(2))
         .expect("the prompt is admitted");
     assert_eq!(admitted.binding_revision(), AgentBindingRevision::new(1));
     assert_eq!(
@@ -1599,7 +1601,7 @@ fn kr_req_11_22_one_admission_carries_every_check_and_the_transport_it_will_use(
         .suspend_rich_mutations(instance(), "a native selection could not be observed")
         .expect("suspended");
     let suspended = broker
-        .admit_prompt(&caller(), &prompt, false, TimestampMs::new(4))
+        .admit_prompt(&caller(), &prompt, None, false, TimestampMs::new(4))
         .expect_err("a suspended instance admits nothing");
     assert_eq!(suspended.code(), ErrorCode::DraftConflict);
     broker.resume_rich_mutations(instance()).expect("resumed");
@@ -1619,7 +1621,7 @@ fn kr_req_11_22_one_admission_carries_every_check_and_the_transport_it_will_use(
 
     make_every_capability_unusable(&broker);
     let unusable = broker
-        .admit_prompt(&caller(), &prompt, false, TimestampMs::new(7))
+        .admit_prompt(&caller(), &prompt, None, false, TimestampMs::new(7))
         .expect_err("an invalidated capability is refused at the admission");
     assert_eq!(unusable.code(), ErrorCode::UnsupportedCapability);
 
@@ -1627,7 +1629,7 @@ fn kr_req_11_22_one_admission_carries_every_check_and_the_transport_it_will_use(
     // admitted, rather than discovered when the dispatch goes looking for a transport.
     let unreachable = agent_broker();
     let nothing = unreachable
-        .admit_prompt(&caller(), &prompt, false, TimestampMs::new(8))
+        .admit_prompt(&caller(), &prompt, None, false, TimestampMs::new(8))
         .expect_err("no transport is bound");
     assert_eq!(nothing.code(), ErrorCode::UnsupportedCapability);
 
@@ -1637,7 +1639,7 @@ fn kr_req_11_22_one_admission_carries_every_check_and_the_transport_it_will_use(
         .advance_binding(instance(), None, TimestampMs::new(9))
         .expect("the selected thread changed");
     let stale = broker
-        .admit_prompt(&caller(), &prompt, false, TimestampMs::new(10))
+        .admit_prompt(&caller(), &prompt, None, false, TimestampMs::new(10))
         .expect_err("a prompt prepared against the old conversation is stale");
     assert_eq!(stale.code(), ErrorCode::StaleSession);
 }
@@ -1673,6 +1675,7 @@ fn a_prompt_the_worker_admits_is_the_sessions_intent_and_a_refused_one_is_not() 
         .admit_prompt(
             &caller(),
             &text("never admitted"),
+            None,
             false,
             TimestampMs::new(2),
         )
@@ -1684,6 +1687,7 @@ fn a_prompt_the_worker_admits_is_the_sessions_intent_and_a_refused_one_is_not() 
         .admit_prompt(
             &caller(),
             &text(&format!("check the pairing flow {}", "x".repeat(300))),
+            None,
             false,
             TimestampMs::new(3),
         )
@@ -1698,7 +1702,22 @@ fn a_prompt_the_worker_admits_is_the_sessions_intent_and_a_refused_one_is_not() 
         draft_id: Nullable::some(kr_protocol::ids::DraftId::new(kr_ipc::new_uuid())),
         text: Nullable::null(),
     };
-    let _ = broker.admit_prompt(&caller(), &draft, false, TimestampMs::new(4));
+    let revision = kr_protocol::ids::DraftRevision::new(7);
+    for (params, expected) in [(&draft, None), (&text("inline"), Some(revision))] {
+        let error = broker
+            .admit_prompt(&caller(), params, expected, false, TimestampMs::new(4))
+            .expect_err("a draft and its revision travel together");
+        assert_eq!(error.code(), kr_protocol::error::ErrorCode::InvalidArgument);
+    }
+    broker
+        .admit_prompt(
+            &caller(),
+            &draft,
+            Some(revision),
+            false,
+            TimestampMs::new(4),
+        )
+        .expect("the draft and its revision match");
     assert_eq!(intent().as_deref(), Some(recorded.as_str()));
 }
 
