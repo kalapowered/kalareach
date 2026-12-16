@@ -1362,3 +1362,85 @@ async function tapSetupBackdrop(page: Page): Promise<void> {
   expect(ready).toBe(true)
   await page.touchscreen.tap(point.x, point.y)
 }
+
+test('Android Back returns keyboard focus to Chat after the setup offer disappears', async ({ page, browserName }) => {
+  test.setTimeout(40_000)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await withSystemTextScale(page, LARGEST)
+  await page.goto('/harness.html?surface=android&tab=attention')
+  await expect(page.locator('.m-shell')).toBeVisible()
+  const id = await page.evaluate(() => {
+    const host = window.krTestHost
+    if (!host || '__TAURI_INTERNALS__' in window) throw new Error('Expected the scripted phone')
+    host.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    host.offerAgents(1)
+    host.setSetup({
+      visit: 'found', host_device_id: 'studio', environment_id: 'local',
+      rows: [{ plugin_id: 'kalareach/codex', label: 'Codex CLI', attempt: 'fresh', status: 'available',
+        reference: 'offer', previous_attempt: null, earlier_unknown: false, previous: null }]
+    }, { hosts_known: true, ceremony: 'screen_lock', requests: [{
+      reference: 'review', host_name: 'Studio', title: 'Set up Codex CLI', detail: null, value: null,
+      facts: [{ label: 'Package', value: 'kalareach/codex', code: true }], notice: 'Access requested',
+      statement: null, placement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60_000
+    }] }, 'refused')
+    const session = host.addShellSession()
+    document.dispatchEvent(new Event('visibilitychange'))
+    return session
+  })
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+  const row = page.locator('.pl-row[data-session="' + id + '"]')
+  await row.click()
+  const setup = page.getByRole('group', { name: 'Agent setup' })
+  const offer = setup.getByRole('button', { name: 'Set up Codex CLI' })
+  await expect(offer).toBeEnabled()
+  const opening = await page.evaluate(session => window.krTestHost!.standings.tokenOf(session), id)
+  if (!opening) throw new Error('Missing session opening')
+  await offer.focus()
+  await page.waitForTimeout(SETTLE_MS + 100)
+  await page.keyboard.press('Enter')
+  const review = page.getByRole('region', { name: 'Review setup on Studio' })
+  await expect(page.getByTestId('sheet')).toHaveAttribute('data-presentation', 'here')
+  await expect(review.getByRole('heading')).toBeFocused()
+  const tab = buttonTab(browserName)
+  await page.keyboard.press(tab)
+  await expect(review.getByRole('button', { name: 'Confirm with your screen lock' })).toBeFocused()
+
+  // The original button no longer exists. Let the page return focus and scroll on its own.
+  const back = () => page.evaluate(() => window.krTestHost!.pressBack())
+  await back()
+  await expect(page.getByTestId('sheet')).toHaveCount(0)
+  await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+  await expect(offer).toHaveCount(0)
+  await expect(setup.getByRole('status')).toHaveText('Codex CLI: Setup cancelled')
+  await expect(setup).toBeFocused()
+  await page.keyboard.press(tab)
+  const refresh = setup.getByRole('button', { name: 'Refresh setup' })
+  await expect(refresh).toBeFocused()
+  await expect(refresh).toBeInViewport({ ratio: 0.99 })
+  expect(await standsStill(refresh)).toBe(true)
+  const hit = await touchAtCentre(refresh)
+  expect(hit.cutBy).toBe('')
+  expect(hit.met).toBe(NOTHING_ELSE)
+  expect(await refresh.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1)
+  expect(await refresh.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(TARGET.android)
+
+  const effects = () => page.evaluate(() => {
+    const host = window.krTestHost!
+    return {
+      opens: host.standings.opens.map(item => [item.sessionId, item.opening]),
+      leaves: host.standings.leaves.map(item => [item.sessionId, item.opening]),
+      setup: host.setupCalls, reviews: host.reviewed, launches: host.launches,
+      inputs: host.terminalViews.flatMap(view => view.inputs), exits: host.appLeft.count
+    }
+  })
+  const expected = {
+    opens: [[id, opening]], leaves: [], setup: ['list:' + id + ':' + opening, 'ask:offer', 'cancel:found'],
+    reviews: [], launches: [], inputs: [], exits: 0
+  }
+  expect(await effects()).toEqual(expected)
+  await back()
+  await expect(page.locator('.m-session')).toHaveCount(0)
+  await expect(row).toBeVisible()
+  await expect.poll(effects).toEqual({ ...expected, leaves: [[id, opening]] })
+})
