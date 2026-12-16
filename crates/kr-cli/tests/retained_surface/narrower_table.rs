@@ -639,7 +639,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "kr_controller",
                             name: "RemoteConnection::forwarded_mutation",
-                            now: "81ea764391d91e70c3ad340a0648de41e6c9d15e684ea2e3f7de0b949b5d8c7e",
+                            now: "eab56a0a979ab7049709c5f297a06058629b58db38b444ccadebf9bef9326137",
                             across: &[],
                         },
                     ],
@@ -893,7 +893,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_protocol_gen",
                 name: "described_in",
                 kinds: &[SightKind::Names],
-                now: "c2c38b4089f5ba513a1aed5c24b26bf0f1347fb31d25468b1b8e39eb4c683e7f",
+                now: "8946b811d53d3a1ae8ceea1d286b4fae633f4858a2611468f9246bdbdc734071",
                 why: "Gives, for each method, the section of a guide that describes it and that the method index links to; it names the methods and builds no request.",
             },
             Account {
