@@ -2565,6 +2565,7 @@ export function MobileSession({
                   key={attachment.localId}
                   row={row}
                   attachment={attachment}
+                  removal={pairedFiles.removal}
                   actions={actionsFor(pairedFiles, row, filesShown && !restoringFiles && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
                   target={target}
                   recovering={recovering}
@@ -2601,6 +2602,7 @@ export function MobileSession({
               key={row.key}
               row={row}
               attachment={null}
+              removal={pairedFiles.removal}
               actions={actionsFor(pairedFiles, row, filesShown && !restoringFiles && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
               target={target}
               recovering={recovering}

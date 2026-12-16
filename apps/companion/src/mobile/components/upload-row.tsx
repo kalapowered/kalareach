@@ -16,7 +16,9 @@
 import { useId, type ReactNode } from 'react'
 
 import { TechnicalWord } from '../../components/TechnicalWord'
-import { Button } from '../../components/ui'
+import { Button, CommitButton } from '../../components/ui'
+import { useTurnPress } from '../session/SendControl'
+import type { PairedFiles } from '../usePairedFiles'
 import { canCancel, lineOf, needsDraftClear, type UploadRow } from '../../model/paired-uploads'
 import { describeBytes } from '../model/media'
 import type { DraftAttachment } from '../../model/drafts'
@@ -43,6 +45,7 @@ export function UploadRowView({
   row,
   attachment,
   actions,
+  removal,
   target,
   recovering,
   unconfirmed,
@@ -52,6 +55,7 @@ export function UploadRowView({
   /** The file on the composer, when the row is one; the ones a restart found have none. */
   readonly attachment: DraftAttachment | null
   readonly actions: UploadActions
+  readonly removal: PairedFiles['removal']
   readonly target: number
   readonly recovering: boolean
   readonly unconfirmed: boolean
@@ -83,6 +87,11 @@ export function UploadRowView({
     phase === 'adding' ||
     adds ||
     stored
+  // The button can stay mounted while the draft, the account or even the action changes.
+  const remove = settled && phase !== 'adding' && !retrying ? actions.remove : null
+  const press = useTurnPress(remove ? JSON.stringify([
+    removal.target, row.sessionId, row.key, row.handle?.transfer_id, phase, clear, others, unconfirmed
+  ]) : null, { target: removal.target, owner: removal.owner, stored: undefined })
   const sizing = { minBlockSize: target, minInlineSize: target }
   return (
     <div className="m-upload" data-testid="m-upload" data-phase={phase} data-tone={line.tone}>
@@ -143,17 +152,18 @@ export function UploadRowView({
           <span className="visually-hidden" id={effectId}>Clears all files from this draft.</span>
         ) : null}
         {settled && phase !== 'adding' && actions.remove !== null ? (
-          <Button
+          <CommitButton
             tone="quiet"
             style={sizing}
             aria-label={clear ? `Clear draft files, including ${row.name}` : adds ? `Hide this file, ${row.name}` :
               phase === 'bound' ? removeLabel(row.name, others) : `Remove ${row.name}`}
             aria-describedby={clear ? effectId : actions.removeReason}
-            disabled={retrying || actions.remove === undefined}
-            onClick={actions.remove}
+            disabled={!remove}
+            guard={press}
+            onCommit={() => remove?.()}
           >
             {clear ? 'Clear draft files' : adds ? 'Hide this file' : 'Remove'}
-          </Button>
+          </CommitButton>
         ) : null}
       </div>
     </div>

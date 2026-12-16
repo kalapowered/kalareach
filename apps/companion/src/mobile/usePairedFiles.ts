@@ -123,6 +123,7 @@ interface Decision extends ClearReview {
 
 /** What the composer needs of the files it sends over a paired connection. */
 export interface PairedFiles {
+  readonly removal: { readonly target: string; readonly owner: () => string }
   readonly checking: boolean
   readonly review: (ClearReview & { readonly serial: number }) | null
   readonly checkDraft: () => void
@@ -740,7 +741,16 @@ export function usePairedFiles({
     BigInt(shown.revision) < 18446744073709551615n
     ? { draftId: shown.draftId, revision: shown.revision }
     : null
+  const identity = (row: UploadRow | undefined) => row && [row.key, row.phase.kind, row.handle?.transfer_id]
   return {
+    removal: {
+      target: JSON.stringify([
+        sessionId, active, cycle, visible ? shown : null,
+        files.map((file) => [file.localId, file.transferId, identity(rows.get(file.localId))]),
+        found.map(identity)
+      ]),
+      owner: () => JSON.stringify([account.changes, uploads.cycle, openings.tokenOf(sessionId)])
+    },
     rows, found, send, cancel, add, remove, remember, shown: known, interrupted, unlisted, review,
     checking: checking || offered !== decision || settling > 0,
     submittedActionId: visible ? shown.submittedActionId : null,

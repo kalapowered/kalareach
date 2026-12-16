@@ -634,6 +634,7 @@ describe('the draft the application keeps across a restart', () => {
           row={{ ...row, phase: next }}
           attachment={null}
           actions={{ add, remove, cancel: vi.fn() }}
+          removal={{ target: 'kept', owner: () => SESSION }}
           target={44}
           recovering={interrupted}
           unconfirmed={interrupted}
