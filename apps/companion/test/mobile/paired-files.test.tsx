@@ -1274,6 +1274,50 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
     return opened
   }
 
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const outcome of ['applied', 'unconfirmed'] as const) {
+      it(`waits for the ${outcome} ${action} answer before binding a newly picked file`, async () => {
+        const { controls, person, port, uploads } = await withFileAndText()
+        const before = controls.pairedUploads.kept(SESSION)
+        expect(before.attachments).toHaveLength(1)
+        const edit = vi.spyOn(port, 'draftSetText')
+        const read = vi.spyOn(port, 'draftCreate')
+        const submit = vi.spyOn(port, 'composerSubmit')
+        const queue = vi.spyOn(port, 'composerQueue')
+        const prompt = action === 'Send' ? submit : queue
+        const bind = vi.spyOn(port, 'draftAddAttachment')
+        const pending = controls.holdMutation()
+        if (outcome === 'unconfirmed') controls.leaveNextSendUnconfirmed()
+        const button = action === 'Send' ? screen.getByRole('button', { name: /^Send/ }) : await reach(person, 'Queue')
+        await person.click(button)
+        await waitFor(() => expect(pending.count).toBe(1))
+        expect(prompt).toHaveBeenCalledTimes(1)
+        expect(prompt.mock.calls[0][0]).toMatchObject({ draft_id: before.draftId, text: null })
+        expect(edit.mock.invocationCallOrder[0]).toBeLessThan(read.mock.invocationCallOrder[0])
+        expect(read.mock.invocationCallOrder[0]).toBeLessThan(prompt.mock.invocationCallOrder[0])
+        await pick(person, 'later.pdf', 17)
+        const key = await started(controls, 2)
+        act(() => { controls.pairedUploads.finish(key) })
+        await waitFor(() => expect(['adding', 'bound']).toContain(uploads.snapshot().get(key)?.phase.kind))
+        // Let a bind that bypassed the session turn reach the scripted port before the answer.
+        await act(async () => { await new Promise<void>(done => setTimeout(done, 0)) })
+        const waiting = { calls: bind.mock.calls.length, phase: uploads.snapshot().get(key)?.phase.kind }
+        act(() => { pending.release() })
+        await waitFor(() => expect(bind).toHaveBeenCalledTimes(1))
+        await waitFor(() => expect(uploads.snapshot().get(key)?.phase.kind).toBe('bound'))
+        expect(controls.promptParams).toHaveLength(action === 'Send' ? 1 : 0)
+        expect(controls.queuedParams).toHaveLength(action === 'Queue' ? 1 : 0)
+        expect(waiting, 'the later file must wait for the prompt answer').toEqual({ calls: 0, phase: 'adding' })
+        const kept = controls.pairedUploads.kept(SESSION)
+        expect(kept.draftId === before.draftId).toBe(outcome === 'unconfirmed')
+        const later = uploads.snapshot().get(key)?.handle
+        expect(later?.transfer_id).toEqual(expect.any(String))
+        const last = { handle: { transfer_id: later?.transfer_id } }
+        expect(kept.attachments).toMatchObject(outcome === 'unconfirmed' ? [before.attachments[0], last] : [last])
+      })
+    }
+  }
+
   it('names the draft the application keeps, with no text of its own, and the files go with it', async () => {
     const { controls, person, port } = await withFileAndText()
     const queued = vi.spyOn(port, 'composerQueue')
