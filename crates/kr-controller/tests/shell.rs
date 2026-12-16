@@ -1024,6 +1024,8 @@ struct Daemon {
 #[cfg(unix)]
 struct Started {
     environment: std::collections::BTreeMap<String, String>,
+    /// The directory the shell reports it was started in, as the system spells it.
+    directory: std::path::PathBuf,
     created: kr_protocol::session::SessionCreateResult,
 }
 
@@ -1159,9 +1161,9 @@ impl Daemon {
     /// Creates a session through a client that declares itself `kind`, and returns the
     /// environment its shell reports for itself, or what the daemon answered instead.
     ///
-    /// The shell is a small script in `scratch` that writes `env` to a file and then becomes an
-    /// ordinary interactive shell: so what comes back is exactly what the shell was started with,
-    /// whether or not that includes a home to read a startup file from.
+    /// The shell is a small script in `scratch` that writes the directory it started in and `env`
+    /// to files and then becomes an ordinary interactive shell: so what comes back is exactly what
+    /// the shell was started with, whether or not that includes a home to read a startup file from.
     async fn session_environment(
         &self,
         kind: LocalClientKind,
@@ -1189,12 +1191,15 @@ impl Daemon {
     ) -> Result<Started, kr_protocol::error::ProtocolError> {
         let report = scratch.join("env-report.txt");
         let pending = scratch.join("env-report.partial");
+        let started_in = scratch.join("start-directory.txt");
         let _ = std::fs::remove_file(&report);
+        let _ = std::fs::remove_file(&started_in);
         let script = scratch.join("report-then-shell.sh");
         kr_ipc::testing::place_script(
             &script,
             format!(
-                "#!/bin/sh\n/usr/bin/env > '{}'\n/bin/mv '{}' '{}'\nexec /bin/sh -i\n",
+                "#!/bin/sh\npwd -P > '{}'\n/usr/bin/env > '{}'\n/bin/mv '{}' '{}'\nexec /bin/sh -i\n",
+                started_in.display(),
                 pending.display(),
                 pending.display(),
                 report.display()
@@ -1245,6 +1250,10 @@ impl Daemon {
                 .filter_map(|line| line.split_once('='))
                 .map(|(name, value)| (name.to_owned(), value.to_owned()))
                 .collect(),
+            directory: std::fs::read_to_string(&started_in)
+                .expect("the shell wrote the directory it started in before its environment")
+                .trim_end_matches('\n')
+                .into(),
             created,
         })
     }
@@ -1560,7 +1569,7 @@ async fn the_owners_configured_additions_join_the_hosts_environment_and_only_the
 /// KR-REQ-07.25, KR-REQ-07.26: a session says where its `PATH`, its locale and its directory came
 /// from, in closed words and none of what the person or the owner typed, and the list of sessions
 /// carries them: the host's own, the owner's addition over it, the command line's, and the
-/// root directory where a request names none.
+/// worker's default where a request names no directory.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_session_reports_where_its_path_its_locale_and_its_directory_came_from() {
@@ -1650,8 +1659,8 @@ async fn a_session_reports_where_its_path_its_locale_and_its_directory_came_from
             locale: EnvironmentSource::HostContext,
             cwd: WorkingDirectorySource::WorkerDefault,
         }),
-        "a session nobody sees takes the host's, and a request that names no directory starts \
-         the shell in the root"
+        "a session nobody sees takes the host's, and a request that names no directory is the \
+         worker's default"
     );
     // The words are all there is: nothing the daemon, the command line or the owner held.
     let said = serde_json::to_string(&daemon.listed().await).expect("the list serialises");
@@ -1662,6 +1671,106 @@ async fn a_session_reports_where_its_path_its_locale_and_its_directory_came_from
         daemon.close_session(started).await;
     }
     daemon.stop();
+}
+
+/// Compare the shell's own working directory with the create result and the session list.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+async fn check_start_directory(home: &Path, default: Option<&Path>) {
+    use kr_protocol::session::WorkingDirectorySource;
+
+    let daemon = Daemon::start(&[
+        ("PATH", "/usr/bin:/bin".to_owned()),
+        ("HOME", home.display().to_string()),
+    ])
+    .await;
+    let scratch = a_home(&daemon, "script");
+    let started = daemon
+        .start_session(
+            LocalClientKind::App,
+            Presentation::Invisible,
+            Vec::new(),
+            &scratch,
+            default.is_none(),
+        )
+        .await
+        .expect("an app's create is served");
+    let listed = daemon.listed().await.sessions;
+    let session = started.created.session.clone();
+    let actual = started.directory.clone();
+    let (wanted, source) = match default {
+        Some(path) => (path.to_owned(), WorkingDirectorySource::WorkerDefault),
+        None => (scratch, WorkingDirectorySource::CreateRequest),
+    };
+    let directory = std::fs::canonicalize(&wanted).expect("the expected directory exists");
+    daemon.close_session(started).await;
+    daemon.stop();
+
+    assert_eq!(
+        actual, directory,
+        "the shell reports its own start directory"
+    );
+    assert_eq!(
+        Path::new(&session.cwd),
+        wanted,
+        "the create names the start"
+    );
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].session_id, session.session_id);
+    assert_eq!(listed[0].cwd, session.cwd);
+    assert_eq!(
+        listed[0].environment_sources.map(|sources| sources.cwd),
+        Some(source)
+    );
+}
+
+/// KR-REQ-07.25: the default takes the entire home path, including spaces.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_naming_no_directory_starts_in_the_home() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let home = scratch.path().join("a home with spaces");
+    std::fs::create_dir(&home).expect("a home");
+    check_start_directory(&home, Some(&home)).await;
+}
+
+/// A named directory takes precedence over the home.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_naming_a_directory_starts_there_instead_of_at_home() {
+    let home = tempfile::tempdir().expect("a home");
+    check_start_directory(home.path(), None).await;
+}
+
+/// A missing home leaves the shell at the root.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_naming_no_directory_starts_in_the_root_where_the_home_is_missing() {
+    let scratch = tempfile::tempdir().expect("a directory");
+    let missing = scratch.path().join("no-such-home");
+    assert!(!missing.exists());
+    check_start_directory(&missing, Some(Path::new("/"))).await;
+}
+
+/// A home can exist without permission to enter it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_create_naming_no_directory_handles_a_home_without_search_permission() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = tempfile::tempdir().expect("a directory");
+    let home = scratch.path().join("unsearchable");
+    std::fs::create_dir(&home).expect("a home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o600))
+        .expect("remove search permission");
+    // A privileged account can still enter this directory.
+    let expected = if home.join(".").is_dir() {
+        home.as_path()
+    } else {
+        Path::new("/")
+    };
+    check_start_directory(&home, Some(expected)).await;
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
+        .expect("restore search permission");
 }
 
 /// KR-REQ-07.25: the sources a session reports are its worker's, so a daemon started again on the

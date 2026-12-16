@@ -882,6 +882,21 @@ fn say_at_start(line: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr(), "kr-worker: {line}");
 }
 
+/// Use the home that the shell receives, provided the shell can enter it.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn default_directory(environment: &[(String, String)]) -> String {
+    let home = kr_ipc::paths::session_home(
+        environment
+            .iter()
+            .find_map(|(name, value)| (name == "HOME").then_some(value.as_str())),
+    );
+    if kr_transfer::open_start_directory(std::path::Path::new(&home)).is_ok() {
+        home
+    } else {
+        "/".to_owned()
+    }
+}
+
 fn session_config(
     specification: &WorkerLaunchSpec,
     environment: &kr_ipc::paths::EnvironmentPaths,
@@ -967,12 +982,16 @@ fn session_config(
         .as_ref()
         .copied()
         .unwrap_or(kr_protocol::session::INVISIBLE_DEFAULT_DIMENSIONS);
-    // The directory the request named, or the root: where the shell started is said as one or the
-    // other and never as the path.
-    let (cwd, cwd_source) = create.cwd.as_ref().cloned().map_or_else(
-        || ("/".to_owned(), WorkingDirectorySource::WorkerDefault),
-        |named| (named, WorkingDirectorySource::CreateRequest),
-    );
+    // A start held to a directory chain must use the original path, even if it fails to open.
+    let (cwd, cwd_source) = match create.cwd.as_ref() {
+        Some(named) => (named.clone(), WorkingDirectorySource::CreateRequest),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        None if specification.start_chain.is_none() => (
+            default_directory(&environment_pairs),
+            WorkingDirectorySource::WorkerDefault,
+        ),
+        None => ("/".to_owned(), WorkingDirectorySource::WorkerDefault),
+    };
     let sources = SessionEnvironmentSources {
         path: launch_environment.sources.path,
         locale: launch_environment.sources.locale,
