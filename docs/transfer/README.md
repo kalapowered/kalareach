@@ -886,8 +886,13 @@ response. If the phone already has a file bound to the draft, it cannot retry th
 
 If the edit (`draft_set_text`
 through `draft.update`) is to **Send** or **Queue**, it must include the content revision the
-user was viewing, and it will fail if there is a conflict. If the response to the edit is not
-received, the content revision is set to unknown.
+user was viewing, and it will fail if there is a conflict. When the client loses the reply
+to an edit request, it treats the revision as unknown. When the client still has permission
+to save the entry but the local write fails, only that running instance of the app remembers
+the uncertainty. On the next read of the same entry, the client attempts to save the unknown
+revision locally again. Until that write succeeds, another instance of the app or the same
+app after a restart may read the old revision. (The host will reject the revision if it is
+out of date.)
 
 A revision conflict can leave the file list unchanged. While the revision is unknown, **Send**
 and **Queue** cannot use the draft. With **Check draft files** the host is requested to supply
@@ -901,6 +906,10 @@ annotated with the prompt, and the annotation doesn't constitute evidence that t
 was transmitted to the agent. All annotated draft entries use file version 2. Client
 implementations that only support file version 1 refuse those entries and leave them
 untouched. All non-annotated draft entries use file version 1.
+
+A second hash value is also stored in the annotation. This enables the client to validate a
+delayed receipt for the original prompt even after an edit or a change to the attached
+files, but such a receipt cannot be used to remove the changed draft entry.
 
 Before the unsent draft is submitted, it is compared to the stored unsent draft including the
 unsent draft identifier, the content revision returned by the edit, and the same file transfer
@@ -927,8 +936,11 @@ does not change the outcome of the action.
 The phone verifies the current opening of the session, the pairing and account, and the
 worker connection before deleting the native draft entry. If the phone still has the marked
 entry, it can check the receipt again when the session is reopened. A failed lookup or a
-pending receipt cannot confirm success. If the outcome is unknown, sending again requires a
-fresh check and an explicit decision by the person.
+pending receipt cannot confirm success. In order to run a new check on a file prompt in a
+paired session, the client must have the action ID and a corresponding local record. Open
+the session through the pairing with permission to view the session, upload files and send
+prompts. On failure or unknown result, check the session because the previous prompt may
+have been or may still be run.
 
 When the WebView has an unresolved Send or Queue request, it may remember the note ID, draft
 ID, draft revision and the ordered list of transfer IDs to help it recognise the note that
@@ -937,8 +949,11 @@ was originally submitted. This information cannot be used to modify the native d
 If the phone confirms that the action was applied and the native draft no longer exists, it
 may delete the corresponding note. If the draft has files that were added after it was
 submitted, it must be a higher revision of the same draft and the extended ordered list of
-transfer IDs must still start with the original ordered list of transfer IDs. There must not
-be any submission annotation or an unresolved Clear for the native draft. If any of these
+transfer IDs must still start with the original ordered list of transfer IDs. The newer
+draft must not have an active submission ID or a pending or unconfirmed Clear request. The
+client must validate the note ID, session and conversation, note text and original order of
+the transfer IDs before clearing the text of the original note. The same text in a different
+note is not sufficient. If any of these
 cannot be verified, including for earlier records, the phone must keep the note for review.
 The files and any more recent text stay in place even after a confirmed later bind.
 
@@ -948,7 +963,7 @@ not delete
 a newer edit or a different submission at the same revision, even if the server reports that
 the draft is missing.
 
-If an older version doesn't use the file lock, it may overwrite a more recent record.
+A version that predates the file lock may overwrite or delete a newer draft entry.
 
 Removing a bound file ends the whole unsent draft (`draft_end` through `draft.discard`).
 
@@ -989,8 +1004,10 @@ revision remains unknown and the validated file list is displayed for the owner 
 button for Clear needs to be pressed again. The validated sequence of transfer IDs and revision
 are used for the new request to discard the draft.
 
-If a conditional check succeeds but either the previous draft revision or the original
-ordered list of transfer IDs cannot be verified, the submission annotation will be removed.
+If a conditional check succeeds but the client cannot verify both the previous revision and
+the original list of transfer IDs in order, the client retains whatever information it has
+to validate a receipt for the original request but that receipt can no longer be used to
+remove the saved draft entry.
 
 A draft entry this device cannot read, because another release wrote it or because it is damaged, is
 a failed read and not an absent draft: `draft_create` refuses it, and the page keeps that session's
