@@ -24,6 +24,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   localStorage.removeItem(SUBMISSIONS_KEY)
+  localStorage.removeItem('kr.mobile.processing')
   localStorage.removeItem('kr.mobile.run')
 })
 
@@ -785,7 +786,7 @@ async function withSecondAction() {
     expect(controls.pairedUploads.kept(SESSION).submittedActionId).toBe(id)
     expect(controls.drafts.all().map(draft => draft.text)).toEqual([NOTE])
   }
-  return { again, wake, unchanged, port, id }
+  return { again, wake, unchanged, port, id, inline, mount, controls, reads }
 }
 
 const touch = { button: 0, pointerId: 31, pointerType: 'touch', isPrimary: true, clientX: 0, clientY: 0 }
@@ -911,3 +912,56 @@ it('keeps the hold when a stale final read follows a newer pending receipt', asy
   expect(screen.getByText('The host is still processing the earlier prompt.')).toBeVisible()
   unchanged()
 }, 30000)
+
+for (const pending of ['received', 'accepted', 'dispatching'] as const) {
+  it('retains the second ' + pending + ' action through restart and a failed lookup', async () => {
+    const { controls, port, inline, mount, reads, unchanged, wake } = await withSecondAction()
+    const lookup = port.actionRead.bind(port)
+    let revision = '7'
+    let outage = false
+    let failed = 0
+    vi.spyOn(port, 'actionRead').mockImplementation(async (...args) => {
+      const answer = await lookup(...args)
+      // Loading the file list can start the ordinary reader again. Hold the whole outage.
+      if (outage && args[0].action_id === inline) {
+        failed++
+        throw new Error('Receipt unavailable')
+      }
+      return { ...answer, receipt: { ...answer.receipt, revision } }
+    })
+    await wake(pending)
+    expect(review()).toBeNull()
+    cleanup()
+
+    const before = reads()
+    outage = true
+    const person = await mount()
+    await waitFor(() => expect(failed).toBeGreaterThan(0))
+    await waitFor(() => expect(review() ?? screen.queryByText('The host is still processing the earlier prompt.')).toBeInTheDocument())
+    expect(failed).toBe(reads() - before)
+    const held = () => {
+      expect(review()).toBeNull()
+      expect(retry()).toBeNull()
+      expect(send()).toBeDisabled()
+      expect(screen.getByText('The host is still processing the earlier prompt.')).toBeVisible()
+      unchanged()
+    }
+    held()
+    outage = false
+    revision = '6'
+    await wake('unknown')
+    held()
+    revision = '8'
+    await wake('unknown')
+    await waitFor(() => expect(review()).toBeEnabled())
+    unchanged()
+    const { editor, submit } = await openNew(person)
+    await person.type(editor, 'Compare the totals.')
+    expect(submit).toBeEnabled()
+    unchanged()
+    await person.click(submit)
+    await waitFor(() => expect(controls.submissions).toBe(2))
+    expect(controls.promptParams[1]).toMatchObject({ text: 'Compare the totals.', draft_id: null })
+    expect(controls.queuedParams).toEqual([])
+  }, 30000)
+}

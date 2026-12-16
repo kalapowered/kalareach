@@ -153,3 +153,6 @@ export function writeRecord<T>(store: DurableStore, key: string, value: T): bool
 
 /** The key the unresolved submissions are kept under. */
 export const SUBMISSIONS_KEY = 'kr.mobile.submissions'
+
+/** Only verified pending prompts. A missing file row can still have a native action. */
+export const PROCESSING_KEY = 'kr.mobile.processing'

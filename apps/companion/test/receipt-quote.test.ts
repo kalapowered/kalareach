@@ -191,3 +191,52 @@ describe('the action a later prompt names', () => {
     expect(supersessionFor([unknown('a')], reads, TO)?.revision).toBe('9')
   })
 })
+
+it('restores pending prompt reads without restoring a quote or a terminal answer', () => {
+  const pending = { actionId: OLDER, method: 'agent.prompt.submit', state: 'accepted', revision: '9' }
+  const reads = new ReceiptReads()
+  reads.restorePending([
+    null, [], pending, { ...pending, revision: '8', state: 'received' },
+    { ...pending, actionId: 'wrong' }, { ...pending, actionId: LATER, revision: '18446744073709551616' },
+    { ...pending, actionId: LATER, method: 'agent.approval.respond' },
+    { ...pending, actionId: LATER, state: 'unknown' }, { ...pending, actionId: LATER, state: 'applied' }
+  ])
+  expect(reads.pendingPrompts()).toEqual([pending])
+  expect(reads.processing([OLDER, LATER])).toBe(true)
+  expect(reads.read(LATER)).toBeUndefined()
+  expect(supersessionFor([unknown(OLDER)], reads, TO)).toBeNull()
+  const version = reads.version([OLDER])
+  reads.note(record(OLDER, { revision: '8', state: 'applied' }))
+  reads.note(record(OLDER, { method: 'agent.prompt.queue', revision: '10' }))
+  reads.note(record(OLDER, { revision: 'bad' }))
+  expect(reads.version([OLDER])).toBe(version)
+  expect(reads.pendingPrompts()).toEqual([pending])
+  reads.note(record(OLDER, { revision: '10' }))
+  expect(reads.pendingPrompts()).toEqual([])
+  expect(supersessionFor([unknown(OLDER)], reads, TO)).toEqual({ action_id: OLDER, revision: '10' })
+})
+
+it('separates simultaneous processing holds and ignores a repeated or older answer', () => {
+  const reads = new ReceiptReads()
+  const sent = record(OLDER, { state: 'dispatching', revision: '4' })
+  const queued = record(LATER, { state: 'accepted', revision: '3', method: 'agent.prompt.queue' })
+  reads.note(sent)
+  reads.note(queued)
+  const cold = new ReceiptReads()
+  cold.restorePending(reads.pendingPrompts())
+  const version = cold.version([OLDER, LATER])
+  cold.note(sent)
+  cold.note(queued)
+  cold.note({ ...sent, state: 'received', revision: '3' })
+  expect(cold.version([OLDER, LATER])).toBe(version)
+  expect(cold.processing([OLDER, LATER])).toBe(true)
+  cold.note({ ...sent, state: 'refused', revision: '5' })
+  expect(cold.processing([OLDER])).toBe(false)
+  expect(cold.processing([OLDER, LATER])).toBe(true)
+  expect(cold.pendingPrompts()).toEqual([
+    { actionId: LATER, state: 'accepted', revision: '3', method: 'agent.prompt.queue' }
+  ])
+  cold.note({ ...queued, state: 'unknown', revision: '4' })
+  expect(cold.processing([OLDER, LATER])).toBe(false)
+  expect(supersessionFor([unknown(LATER)], cold, TO)).toBeNull()
+})

@@ -11,7 +11,7 @@
  * a resume by a marker written at the first render of a run.
  */
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 
 import { useBook } from '../app/drafts'
 import { useApp } from '../app/state'
@@ -27,7 +27,7 @@ import {
   type RecoveryBanner,
   type Resumption
 } from './model/lifecycle'
-import { deviceStore, memoryStore, type DurableStore } from './model/store'
+import { deviceStore, memoryStore, PROCESSING_KEY, readRecord, writeRecord, type DurableStore } from './model/store'
 
 /**
  * The key a run writes to say it has started.
@@ -79,7 +79,7 @@ export interface Lifecycle {
 
 /** Holds the durable state across a suspension, a termination, a network change and a restart. */
 export function useLifecycle(storage?: Storage | null): Lifecycle {
-  const { drafts: book } = useApp()
+  const { drafts: book, receiptReads } = useApp()
   const { drafts } = useBook()
   // One store per run, created once. A store built during render would be a new store on every
   // render, and the records the last one held would go with it.
@@ -105,6 +105,20 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
   const resumedNow = useCallback(() => resumptions.current, [])
   const [dismissed, setDismissed] = useState(false)
   const [durable, setDurable] = useState(true)
+  const [holdsDurable, setHoldsDurable] = useState(true)
+
+  useLayoutEffect(() => {
+    const saved = readRecord<unknown>(store, PROCESSING_KEY)
+    if (saved.kind === 'read') receiptReads.restorePending(saved.value)
+    // A read can change the hold without changing the submission's unknown outcome.
+    let pending = receiptReads.pendingPrompts().length > 0
+    return receiptReads.subscribe(() => {
+      const next = receiptReads.pendingPrompts()
+      if (!pending && next.length === 0) return
+      pending = next.length > 0
+      setHoldsDurable(writeRecord(store, PROCESSING_KEY, next) && store.isDurable(PROCESSING_KEY))
+    })
+  }, [receiptReads, store])
 
   // The marker says a run has started here. A later run finding it knows there was one before,
   // which is all it can know: nothing on a phone is told that it is about to be terminated.
@@ -183,7 +197,7 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
     acknowledge: () => {
       setDismissed(true)
     },
-    durable,
+    durable: durable && holdsDurable,
     earlierRun
   }
 }

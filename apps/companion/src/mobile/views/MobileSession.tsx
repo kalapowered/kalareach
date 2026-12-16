@@ -1903,6 +1903,15 @@ export function MobileSession({
         .then((answer) => {
           if (answer === null) return
           const state = answeredState(answer)
+          // A restart can precede the first read. Keep the host's pending answer for this press.
+          const receipt = answer.receipt
+          if (state === 'sent' && receipt && !answer.answer_lost && receipt.action_id === answer.action_id &&
+            (action === 'submit' || action === 'queue') && receipt.method_version === 1 &&
+            receipt.method === (action === 'queue' ? 'agent.prompt.queue' : 'agent.prompt.submit') &&
+            opening !== undefined && stillHere() && mark === account.current &&
+            account.changes === submittedUnder.changes && uploads.cycle === submittedUnder.cycle) {
+            receiptReads.note(receipt)
+          }
           lifecycle.setSubmissions((current) =>
             current.map((each) =>
               // A receipt says what became of it; the host's own result says it was performed; an

@@ -7,8 +7,8 @@
  * action and the revision of its record that the person was shown, so that a client cannot quietly
  * replace an uncertain result with a new identifier. The page shows an action's state from what the
  * host said of it, so the revision it can quote is the one in the newest read it made. This holds
- * those reads for the window. They are kept in memory only: a quote is made from what was shown in
- * this window, and a window that has just started has shown nothing.
+ * those reads for the window. A phone restores processing holds, never a quote. Only a read
+ * in this window can tell it which unknown receipt to name.
  *
  * Which uncertain action is the newest is the host's to say, by the order it recorded them in, and
  * a read does not carry that order. The page picks by the time of the record, and when the host
@@ -61,6 +61,14 @@ function later(a: string, b: string): boolean {
   }
 }
 
+function receiptRevision(value: unknown): value is string {
+  return typeof value === 'string' && /^[1-9][0-9]{0,19}$/.test(value) && BigInt(value) <= 18446744073709551615n
+}
+
+function processing(state: Receipt['state'] | undefined): boolean {
+  return state === 'received' || state === 'accepted' || state === 'dispatching'
+}
+
 /** The reads this window made, by action, and the screens waiting to read again. */
 export class ReceiptReads {
   readonly #reads = new Map<string, ReceiptRead & { change: number }>()
@@ -86,9 +94,12 @@ export class ReceiptReads {
   }
 
   /** Keeps what a read of an action's record said, unless a newer revision has been read. */
-  note = (receipt: Receipt): void => {
+  note = (receipt: Receipt): boolean => {
     const held = this.#reads.get(receipt.action_id)
-    if (held !== undefined && later(held.revision, receipt.revision)) return
+    if (held && (later(held.revision, receipt.revision) || held.method !== receipt.method)) return false
+    if ((processing(held?.state) || processing(receipt.state)) &&
+      (receipt.method === PROMPT_METHOD || receipt.method === 'agent.prompt.queue') &&
+      (receipt.method_version !== 1 || !receiptRevision(receipt.revision))) return false
     const same = held && held.method === receipt.method && held.revision === receipt.revision &&
       held.state === receipt.state
     this.#reads.set(receipt.action_id, {
@@ -99,6 +110,7 @@ export class ReceiptReads {
       updatedAtMs: receipt.updated_at_ms
     })
     if (!same) for (const listener of this.#listeners) listener()
+    return true
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -110,10 +122,26 @@ export class ReceiptReads {
   version = (ids: readonly string[]): number =>
     ids.reduce((last, id) => Math.max(last, this.#reads.get(id)?.change ?? 0), 0)
 
-  processing = (ids: readonly string[]): boolean => ids.some(id => {
-    const state = this.#reads.get(id)?.state
-    return state === 'received' || state === 'accepted' || state === 'dispatching'
-  })
+  processing = (ids: readonly string[]): boolean => ids.some(id => processing(this.#reads.get(id)?.state))
+
+  // A native marker can identify a prompt even when its WebView row has no action ID.
+  pendingPrompts = () => Array.from(this.#reads, ([actionId, { method, state, revision }]) =>
+    ({ actionId, method, state, revision })).filter(read =>
+      processing(read.state) && (read.method === PROMPT_METHOD || read.method === 'agent.prompt.queue'))
+
+  restorePending = (records: unknown): void => {
+    if (!Array.isArray(records)) return
+    for (const raw of records as unknown[]) {
+      if (!raw || typeof raw !== 'object') continue
+      const { actionId, method, state, revision } = raw as Partial<ReceiptRead> & { actionId?: string }
+      if (typeof actionId !== 'string' || ACTION_ID.exec(actionId)?.[0] !== actionId ||
+        (method !== PROMPT_METHOD && method !== 'agent.prompt.queue') ||
+        !state || !processing(state) || !receiptRevision(revision)) continue
+      const previous = this.#reads.get(actionId)
+      if (previous && !later(revision, previous.revision)) continue
+      this.#reads.set(actionId, { method, state, revision, updatedAtMs: '0', change: ++this.#change })
+    }
+  }
 
   /** What the newest read of an action's record said, when there has been one. */
   read = (actionId: string): ReceiptRead | undefined => this.#reads.get(actionId)
