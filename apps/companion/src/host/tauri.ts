@@ -169,6 +169,7 @@ export function receivedFailure(native: {
   readonly user_action: string
   readonly retry: HostError['retry']
   readonly start_again_for?: string
+  readonly noPairedProof?: boolean
 }): HostError {
   const said = failureWords(native)
   const action = Object.hasOwn(ACTION_WORDS, native.user_action) ? ACTION_WORDS[native.user_action] : undefined
@@ -177,6 +178,7 @@ export function receivedFailure(native: {
     code: native.code,
     message: native.message,
     retry: native.retry,
+    ...(native.noPairedProof === true && native.code === 'OUTCOME_UNKNOWN' && { noPairedProof: true as const }),
     ...(native.start_again_for === undefined ? {} : { startAgainFor: native.start_again_for }),
     line: action === undefined ? said : `${sentence}${/[.!?…]$/.test(sentence) ? '' : '.'} ${action}`
   }
@@ -538,10 +540,10 @@ export function tauriPort(): HostPort {
     agentTerminalCommands: (params, opening) => readIn<unknown>('agent_terminal_commands', params, opening),
     sessionImages: (params, opening) => readIn('session_images', params, opening),
     approvalInspect: (params, opening) => readIn('agent_approval_inspect', params, opening),
-    composerSubmit: ({ expected, ...params }, opening, supersedes, mark) =>
-      call('agent_prompt_submit', { params, opening, supersedes, mark, ...(expected && { expected }) }),
-    composerQueue: ({ expected, ...params }, opening, mark) =>
-      call('agent_prompt_queue', { params, opening, mark, ...(expected && { expected }) }),
+    composerSubmit: ({ expected, localId, ...params }, opening, supersedes, mark) =>
+      call('agent_prompt_submit', { params, opening, supersedes, mark, ...(expected && { expected, localId }) }),
+    composerQueue: ({ expected, localId, ...params }, opening, mark) =>
+      call('agent_prompt_queue', { params, opening, mark, ...(expected && { expected, localId }) }),
     composerSteer: (params, opening) => call('agent_turn_steer', { params, opening }),
     composerInterrupt: (params, opening) => call('agent_turn_cancel', { params, opening }),
     approvalRespond: (params, opening) => call('agent_approval_respond', { params, opening }),

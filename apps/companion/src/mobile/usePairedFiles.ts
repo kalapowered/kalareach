@@ -78,6 +78,9 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
     !('submittedActionId' in view && (view.submittedActionId === null ||
       (view.made && typeof view.submittedActionId === 'string' &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(view.submittedActionId)))) ||
+    !('submittedLocalId' in view && (view.submittedLocalId === null ||
+      (view.submittedActionId !== null && typeof view.submittedLocalId === 'string' &&
+        view.submittedLocalId.startsWith('local:' + sessionId + ':') && view.submittedLocalId.length <= 80))) ||
     (!view.made && (view.discardPending || view.discardUnknown)) ||
     !(view.made === true && typeof view.draftId === 'string' && view.draftId.trim() !== '' &&
       (view.revision === null || (typeof view.revision === 'string' && /^\d+$/.test(view.revision))) ||
@@ -92,7 +95,11 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
   return {
     draftId: view.draftId, revision: view.revision, held, boundIds,
     discardPending: view.discardPending, discardUnknown: view.discardUnknown,
-    submittedActionId: view.submittedActionId
+    submittedActionId: view.submittedActionId,
+    original: view.submittedLocalId && view.draftId && view.revision ? {
+      localId: view.submittedLocalId, draftId: view.draftId, revision: view.revision,
+      transferIds: held.map(file => file.transfer_id)
+    } : null
   }
 }
 
@@ -119,6 +126,7 @@ interface Saved {
   readonly discardPending: boolean
   readonly discardUnknown: boolean
   readonly submittedActionId: string | null
+  readonly original: Kept['original']
   readonly heldAfterDelivery: boolean
   readonly newerReview: boolean
 }
@@ -151,6 +159,7 @@ export interface PairedFiles {
   readonly discardPending: boolean
   readonly discardUnknown: boolean
   readonly submittedActionId: string | null
+  readonly original: Kept['original']
   readonly heldAfterDelivery: boolean
   readonly confirmClear: () => void
   readonly dismissReview: () => void
@@ -209,10 +218,10 @@ export function usePairedFiles({
     setShown((prior) => {
       if (draftId === null) return null
       if (prior?.sessionId === sessionId && prior.cycle === cycle && prior.draftId === draftId) {
-        return needsCheck(prior) ? prior : { ...prior, revision, submittedActionId: null }
+        return needsCheck(prior) ? prior : { ...prior, revision, submittedActionId: null, original: null }
       }
       return { sessionId, cycle, draftId, revision, discardPending: false, discardUnknown: false,
-        submittedActionId: null, heldAfterDelivery: false, newerReview: false }
+        submittedActionId: null, original: null, heldAfterDelivery: false, newerReview: false }
     })
   }, [sessionId, cycle])
 
@@ -277,7 +286,7 @@ export function usePairedFiles({
         const { held, boundIds, draftId, revision, discardPending, discardUnknown, submittedActionId } = saved
         const applied = latest.current.alreadyApplied(saved)
         setShown((prior) => draftId === null ? null : {
-          sessionId, cycle, draftId, revision, discardPending, discardUnknown, submittedActionId,
+          sessionId, cycle, draftId, revision, discardPending, discardUnknown, submittedActionId, original: saved.original,
           newerReview: (applied && submittedActionId === null) ||
             (prior?.newerReview === true && prior.sessionId === sessionId &&
               prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision),
@@ -842,6 +851,7 @@ export function usePairedFiles({
     rows, found, send, cancel, add, remove, remember, shown: known, interrupted, unlisted, review,
     checking: checking || offered !== decision || settling > 0,
     submittedActionId: visible ? shown.submittedActionId : null,
+    original: visible ? shown.original : null,
     heldAfterDelivery: visible && shown.heldAfterDelivery,
     checkNotes, settleApplied,
     checkRequired,

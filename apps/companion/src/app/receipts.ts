@@ -16,7 +16,7 @@ import { useEffect, useRef } from 'react'
 
 import type { Receipt } from '@kalareach/protocol'
 
-import type { HostPort } from '../host/port'
+import { isHostError, type HostPort } from '../host/port'
 import type { Draft } from '../model/drafts'
 import {
   supersessionFor,
@@ -49,6 +49,25 @@ export function mayHaveFiles(row: Submission): boolean {
     (row.storedDraftId !== undefined && row.shown?.files !== false)
 }
 
+// Only native storage can distinguish a missing proof from a failed read.
+// An ordinary answer reports an action's status. It cannot remove a paired note.
+export async function readFilePrompt(
+  port: HostPort, params: { session_id: string; action_id: string }, opening: string | undefined,
+  mayReadStatus: () => boolean
+) {
+  try {
+    const { receipt } = await port.actionRead(params, opening, 'pairedDraft')
+    return { receipt, statusOnly: false }
+  } catch (failure) {
+    if (!isHostError(failure) || failure.code !== 'OUTCOME_UNKNOWN' ||
+      failure.noPairedProof !== true || !mayReadStatus()) throw failure
+    const { receipt } = await port.actionRead(params, opening)
+    if (receipt.method_version !== 1 || (receipt.method !== 'agent.prompt.submit' &&
+      receipt.method !== 'agent.prompt.queue')) throw new Error('Invalid prompt receipt', { cause: failure })
+    return { receipt, statusOnly: true }
+  }
+}
+
 /**
  * Reads the record of every action of `sessionId` that has no outcome yet, while the host is
  * reached, and hands `onReceipt` each record that says more than the submission does.
@@ -68,11 +87,11 @@ export function useReceiptReads({
   readonly sessionId: string
   readonly connected: boolean | null
   readonly submissions: readonly Submission[]
-  readonly onReceipt: (localId: string, receipt: Receipt) => void
+  readonly onReceipt: (localId: string, receipt: Receipt, statusOnly: boolean) => void
   readonly gate?: OpeningGate
   readonly paired?: boolean
 }): void {
-  const { port, receiptReads } = useApp()
+  const { port, account, receiptReads } = useApp()
   const owed = submissions.filter(awaitsReceipt)
   // What the next read asks about, as of that read; and what changes whether a read is owed at all.
   const latest = useRef(owed)
@@ -98,16 +117,19 @@ export function useReceiptReads({
           if (each.actionId === null) continue
           try {
             const params = { action_id: each.actionId, session_id: sessionId }
+            const owner = account.current
+            const current = () => live && owner === account.current
             const record = paired && mayHaveFiles(each)
-              ? await port.actionRead(params, token, 'pairedDraft')
-              : await port.actionRead(params, token)
+              ? await readFilePrompt(port, params, token, current)
+              : { ...await port.actionRead(params, token), statusOnly: false }
+            if (!current()) return
             // What the host said is kept as it was read, whatever the submission makes of it: a later
             // prompt quotes the revision the person was shown, and that is the newest one read.
             if (record.receipt.action_id !== each.actionId) continue
             receiptReads.note(record.receipt)
             // Only a record that says more than the submission does is taken, so that a read of the
             // same answer again changes nothing.
-            if (applyReceipt(each, record.receipt) !== each) settle.current(each.localId, record.receipt)
+            if (applyReceipt(each, record.receipt) !== each) settle.current(each.localId, record.receipt, record.statusOnly)
           } catch {
             // The host is not asked twice as fast for failing: the next read is a wait away.
           }
@@ -136,7 +158,7 @@ export function useReceiptReads({
       document.removeEventListener('visibilitychange', shown)
       reads.stop()
     }
-  }, [connected, owing, paired, port, receiptReads, sessionId, token, waiting])
+  }, [account, connected, owing, paired, port, receiptReads, sessionId, token, waiting])
 }
 
 /** What reading the earlier prompt's record before a later prompt is sent came to. */

@@ -233,14 +233,16 @@ describe('the desktop port and the published methods', () => {
     const mark = 'aa'
     const session = { sessionId: SESSION }
     const params = { target, draft_id: draftId, text: null }
+    const sendId = 'local:' + SESSION + ':1-f26a'
+    const queueId = 'local:' + SESSION + ':2-b8de'
     const text = 'Read these'
     await port.draftSetText(session, SESSION, { text, expected: shown }, mark)
-    await port.composerSubmit({ ...params, expected }, opening, supersedes, mark)
-    await port.composerQueue({ ...params, expected }, opening, mark)
+    await port.composerSubmit({ ...params, expected, localId: sendId }, opening, supersedes, mark)
+    await port.composerQueue({ ...params, expected, localId: queueId }, opening, mark)
     expect(shell.invoked).toStrictEqual([
       { command: 'draft_set_text', args: { subject: session, sessionId: SESSION, text, expected: shown, mark } },
-      { command: 'agent_prompt_submit', args: { params, opening, supersedes, mark, expected } },
-      { command: 'agent_prompt_queue', args: { params, opening, mark, expected } }
+      { command: 'agent_prompt_submit', args: { params, opening, supersedes, mark, expected, localId: sendId } },
+      { command: 'agent_prompt_queue', args: { params, opening, mark, expected, localId: queueId } }
     ])
   })
 
@@ -251,6 +253,7 @@ describe('the desktop port and the published methods', () => {
     await port.composerQueue(params)
     for (const call of shell.invoked) {
       expect(call.args).not.toHaveProperty('expected')
+      expect(call.args).not.toHaveProperty('localId')
       expect(call.args).toMatchObject({ params })
     }
   })

@@ -2,11 +2,12 @@ import type { Receipt } from '@kalareach/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApp } from '../app/state'
 import { readOnCadence } from '../app/cadence'
-import { RECEIPT_READ_FIRST_MS, RECEIPT_READ_LONGEST_MS } from '../app/receipts'
+import { readFilePrompt, RECEIPT_READ_FIRST_MS, RECEIPT_READ_LONGEST_MS } from '../app/receipts'
 import { PROMPT_METHOD, type Supersession } from '../model/receipt-reads'
 
-type State = 'unknown' | 'failed' | 'pending'
-type Later = { kind: 'quote'; quote: Supersession | null } | { kind: 'unavailable' }
+type State = 'unknown' | 'failed' | 'pending' | 'applied' | 'refused'
+type Answer = { key: string; visit: string; state: State; stamp: string; statusOnly: boolean }
+type Later = { kind: 'quote'; quote: Supersession | null; stamp: string } | { kind: 'unavailable'; stamp: string }
 type Lookup = { key: string; check: () => void; confirm: () => Promise<Later | undefined> }
 
 // A native marker identifies a request, never the text of a separate phone note.
@@ -16,7 +17,8 @@ export function useDraftReceipt(
   action: string | null,
   active: boolean,
   applied: boolean,
-  onReceipt: (receipt: Receipt) => void
+  identified: boolean,
+  onReceipt: (receipt: Receipt, statusOnly: boolean) => void
 ) {
   const { port, account, openings, uploads, receiptReads } = useApp()
   const cycle = uploads.cycle
@@ -25,7 +27,7 @@ export function useDraftReceipt(
   const remember = useCallback((id: string) => { setCompleted(keyOf(id)) }, [keyOf])
   const key = action ? keyOf(action) : null
   const done = key === completed
-  const [answer, setAnswer] = useState<{ key: string; state: State } | null>(null)
+  const [answer, setAnswer] = useState<Answer | null>(null)
   const current = useRef<Lookup | null>(null)
   const settle = useRef(onReceipt)
   useEffect(() => { settle.current = onReceipt })
@@ -38,15 +40,23 @@ export function useDraftReceipt(
     let busy = false
     let wait = RECEIPT_READ_FIRST_MS
     const here = () => live && screen.current() && account.current === mark && openings.isCurrent(session, token)
+    const report = (state: State, statusOnly: boolean, revision?: string) => {
+      const stamp = JSON.stringify([key, state, statusOnly, revision])
+      setAnswer({ key, visit: keyOf(''), state, statusOnly, stamp })
+      return stamp
+    }
     const finish = () => {
       remember(action)
       reads.stop()
     }
+    let pending = false
     const read = async (): Promise<Later | undefined> => {
       if (busy || !here() || document.visibilityState === 'hidden') return
       busy = true
       try {
-        const { receipt } = await port.actionRead({ session_id: session, action_id: action }, token, 'pairedDraft')
+        const { receipt, statusOnly } = await readFilePrompt(
+          port, { session_id: session, action_id: action }, token, () => identified && here()
+        )
         if (!here()) return
         if (receipt.action_id !== action || receipt.method_version !== 1 ||
           (receipt.method !== PROMPT_METHOD && receipt.method !== 'agent.prompt.queue')) throw new Error('Invalid prompt receipt')
@@ -56,31 +66,34 @@ export function useDraftReceipt(
           throw new Error('Stale receipt')
         }
         receiptReads.note(receipt)
+        pending = receipt.state === 'received' || receipt.state === 'accepted' || receipt.state === 'dispatching'
         if (receipt.state === 'applied') {
+          report('applied', statusOnly, receipt.revision)
           finish()
-          settle.current(receipt)
+          settle.current(receipt, statusOnly)
         } else if (applied) {
           // A completed prompt gets one cleanup attempt on each new opening.
           finish()
         } else if (receipt.state === 'refused' || receipt.state === 'rejected') {
+          report('refused', statusOnly, receipt.revision)
           finish()
-          settle.current(receipt)
+          settle.current(receipt, statusOnly)
           await uploads.reconcile(session)
         } else if (receipt.state === 'unknown') {
-          setAnswer({ key, state: 'unknown' })
-          settle.current(receipt)
-          return { kind: 'quote', quote: receipt.method === PROMPT_METHOD
+          const stamp = report('unknown', statusOnly, receipt.revision)
+          settle.current(receipt, statusOnly)
+          return { kind: 'quote', stamp, quote: receipt.method === PROMPT_METHOD
             ? { action_id: action, revision: receipt.revision } : null }
         } else {
-          setAnswer({ key, state: 'pending' })
-          settle.current(receipt)
+          report('pending', statusOnly, receipt.revision)
+          settle.current(receipt, statusOnly)
         }
       } catch {
         if (!here()) return
         if (applied) finish()
         else {
-          setAnswer({ key, state: 'failed' })
-          return { kind: 'unavailable' }
+          if (pending) return
+          return { kind: 'unavailable', stamp: report('failed', false) }
         }
       } finally {
         busy = false
@@ -98,17 +111,21 @@ export function useDraftReceipt(
       reads.stop()
       current.current = null
     }
-  }, [account, action, active, applied, done, key, openings, port, receiptReads, remember, session, token, uploads])
+  }, [account, action, active, applied, done, identified, key, keyOf, openings, port, receiptReads, remember, session, token, uploads])
 
-  const state = answer?.key === key ? answer.state : null
+  // The marker can disappear as the host confirms it. Keep the result for
+  // the editor that was already open in this visit.
+  const result = answer?.visit === keyOf('') &&
+    (answer.key === key || (key === null && answer.key === completed)) ? answer : null
+  const state = result?.state
   const held = key !== null && !done
   return {
-    remember, held,
+    remember, held, result,
     canCheck: held && active,
     canReview: held && active && state === 'failed',
     canRelease: held && active && state === 'unknown',
     warning: !held ? null : !active ? 'The earlier prompt is unconfirmed. Reopen with permission to check it.'
-      : state === null ? 'Checking the saved files.' : state === 'pending'
+      : state === undefined ? 'Checking the saved files.' : state === 'pending'
       ? 'The host is still processing the earlier prompt.'
       : 'The earlier prompt is unconfirmed. Sending again could run it twice.',
     check: () => { if (current.current?.key === key) current.current.check() },

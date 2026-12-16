@@ -115,8 +115,11 @@ async function changedFiles() {
     expect(edit.mock.calls[2][2]).toEqual({ text: '', expected: { draftId, revision: '4', transferIds } })
     expect(edit.mock.calls.map((call) => call[3])).toEqual([mark, mark, mark])
     expect(submit).toHaveBeenCalledTimes(2)
+    expect(submit.mock.calls[1][0].localId).toMatch('local:' + session + ':')
+    expect(submit.mock.calls[1][0].localId).not.toBe(submit.mock.calls[0][0].localId)
     expect(submit.mock.calls[1]).toEqual([
-      { target: submit.mock.calls[0][0].target, draft_id: draftId, text: null, expected: { draftId, revision: '5', transferIds } },
+      { target: submit.mock.calls[0][0].target, draft_id: draftId, text: null, localId: submit.mock.calls[1][0].localId,
+        expected: { draftId, revision: '5', transferIds } },
       opening, { action_id: action, revision: '8' }, mark
     ])
     expect(controls.promptParams).toHaveLength(2)

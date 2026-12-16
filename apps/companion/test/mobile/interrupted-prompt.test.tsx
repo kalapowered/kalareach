@@ -6,7 +6,7 @@ import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { restore } from '../../src/mobile/model/lifecycle'
-import { deviceStore, readRecord, SUBMISSIONS_KEY } from '../../src/mobile/model/store'
+import { deviceStore, readRecord, SUBMISSIONS_KEY, writeRecord } from '../../src/mobile/model/store'
 import { type Submission, awaitsHost } from '../../src/model/receipts'
 import { openRow } from './open-row'
 
@@ -35,7 +35,7 @@ function saved() {
 
 type Boundary = 'before write' | 'after write' | 'known ID'
 
-async function interrupt(boundary: Boundary, applied: boolean) {
+async function interrupt(boundary: Boundary, applied: boolean, legacy = false) {
   const { controls, port } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
   const files = controls.pairedUploads
@@ -45,12 +45,12 @@ async function interrupt(boundary: Boundary, applied: boolean) {
     declared_media_type: 'application/pdf', presented_as_image: false, preview: null,
     published_at_ms: '1', expires_at_ms: '4102444800000', submitted: false
   })
-  const mount = async () => {
+  const mount = async (expectFile = true) => {
     const person = userEvent.setup()
     render(<AppProvider port={port} uploadPollMs={10}><MobileApp surface="ios" storage={localStorage} /></AppProvider>)
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await openRow(person)
-    await waitFor(() => expect(screen.getByTestId('m-upload')).toHaveTextContent('report.pdf'))
+    if (expectFile) await waitFor(() => expect(screen.getByTestId('m-upload')).toHaveTextContent('report.pdf'))
     return person
   }
   const person = await mount()
@@ -58,7 +58,10 @@ async function interrupt(boundary: Boundary, applied: boolean) {
   await person.type(field(), NOTE)
   await waitFor(() => expect(send()).toBeEnabled())
   const submit = vi.spyOn(port, 'composerSubmit')
+  const record = files.capturePrompt.bind(files)
   const capture = vi.spyOn(files, 'capturePrompt')
+  // An earlier release did not record the local press ID alongside the action.
+  if (legacy) capture.mockImplementationOnce((session, draft, action) => record(session, draft, action))
   const writes = boundary === 'before write' ? 0 : 1
   const queue = vi.spyOn(port, 'composerQueue')
 
@@ -67,7 +70,7 @@ async function interrupt(boundary: Boundary, applied: boolean) {
     submit.mockImplementationOnce((request) => {
       if (!request.draft_id) throw new Error('Expected the paired file draft')
       files.checkPrompt(SESSION, request.draft_id, request.expected)
-      files.capturePrompt(SESSION, request.draft_id, STAGED)
+      files.capturePrompt(SESSION, request.draft_id, STAGED, request.localId)
       return new Promise<never>(() => undefined)
     })
   } else if (!applied) {
@@ -80,7 +83,10 @@ async function interrupt(boundary: Boundary, applied: boolean) {
   const marker = files.kept(SESSION)
   const id = marker.submittedActionId
   if (!id) throw new Error('Missing native action ID')
-  expect(capture.mock.calls[0]).toEqual([SESSION, marker.draftId, id])
+  const pressed = submit.mock.calls[0]?.[0].localId
+  expect(pressed).toMatch('local:' + SESSION + ':')
+  expect(capture.mock.calls[0]).toEqual([SESSION, marker.draftId, id, pressed])
+  expect(marker.submittedLocalId).toBe(legacy ? null : pressed)
   expect(marker.attachments).toMatchObject([{ handle: { transfer_id: FILE } }])
   if (!writes) expect(id).toBe(STAGED)
   if (held) expect(held.count).toBe(1)
@@ -94,6 +100,7 @@ async function interrupt(boundary: Boundary, applied: boolean) {
   }
   await waitFor(() => expect(saved()).toMatchObject({ ...identity, state: known ? 'unknown' : 'queued' }))
   const row = saved()
+  expect(row.localId).toBe(pressed)
   const opening = controls.standings.tokenOf(SESSION)
   expect(row.opening).toBe(opening)
   cleanup()
@@ -120,7 +127,7 @@ async function interrupt(boundary: Boundary, applied: boolean) {
     expect(controls.launches).toEqual([])
   }
   preserved()
-  return { controls, port, mount, preserved, id, opening }
+  return { controls, port, mount, preserved, id, opening, submit, queue, capture }
 }
 
 for (const [boundary, lookup] of [
@@ -135,7 +142,7 @@ for (const [boundary, lookup] of [
   it('restores the file prompt (' + boundary + ', lookup ' + lookup + ')', async () => {
     const applied = lookup === 'applied'
     const repeat = lookup === 'missing twice'
-    const { controls, port, mount, preserved, id, opening } = await interrupt(boundary, applied)
+    const { controls, port, mount, preserved, id, opening } = await interrupt(boundary, applied, applied)
     const original = port.actionRead.bind(port)
     const retire = vi.spyOn(controls.pairedUploads, 'settlePrompt')
     // Let the restored WebView see the original marker before the worker retires its files.
@@ -308,6 +315,10 @@ it('withdraws the new message when the explicit receipt check returns pending', 
   expect(submit).toBeEnabled()
   controls.readReceiptsAs('accepted')
   await person.click(submit)
+  expect(await within(modal).findByText('The host is still processing the earlier prompt.')).toBeVisible()
+  expect(editor).toHaveValue('Read the log.')
+  expect(submit).toBeDisabled()
+  await person.click(within(modal).getByRole('button', { name: 'Back to draft' }))
   await waitFor(() => expect(modal).not.toBeInTheDocument(), { timeout: 3000 })
   expect(screen.getByText('The host is still processing the earlier prompt.')).toBeVisible()
   expect(review()).toBeNull()
@@ -337,12 +348,16 @@ it('does not send an edited new message from an earlier press during the lookup'
 }, 20000)
 
 it('keeps the interrupted note when the earlier action is applied during review', async () => {
-  const { controls, mount, preserved } = await interrupt('after write', false)
+  const { controls, mount, preserved } = await interrupt('after write', false, true)
   const person = await mount()
   const { editor, submit, modal } = await openNew(person)
   await person.type(editor, 'Start a separate task.')
   controls.readReceiptsAs('applied')
   await person.click(submit)
+  expect(await within(modal).findByText('The host applied the earlier prompt.')).toBeVisible()
+  expect(editor).toHaveValue('Start a separate task.')
+  expect(submit).toBeDisabled()
+  await person.click(within(modal).getByRole('button', { name: 'Back to draft' }))
   await waitFor(() => expect(modal).not.toBeInTheDocument(), { timeout: 3000 })
   await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull())
   expect(field()).toHaveValue(NOTE)
@@ -475,6 +490,126 @@ it('keeps Back focused through a cancelled Write and opens only after the next t
   preserved(false)
 }, 20000)
 
+for (const outcome of ['applied', 'refused'] as const) {
+  it('recognises the original press on an interrupted ' + outcome + ' prompt', async () => {
+    const { id, controls, mount } = await interrupt('after write', false)
+    const [old] = restore(deviceStore(localStorage)).submissions
+    expect(old.actionId).toBeNull()
+    expect(controls.pairedUploads.kept(SESSION).submittedLocalId).toBe(old.localId)
+    controls.readReceiptsAs(outcome)
+    await mount(outcome !== 'applied')
+    await waitFor(() => expect(controls.readActions).toContain(id), { timeout: 4000 })
+    await waitFor(() => expect(restore(deviceStore(localStorage)).submissions).toHaveLength(0), { timeout: 4000 })
+    expect(screen.getByTestId('send-state')).toHaveTextContent(outcome === 'applied' ? 'Applied' : 'Refused by the host')
+    expect(review()).toBeNull()
+    expect(retry()).toBeNull()
+    expect(controls.submissions).toBe(1)
+    expect(controls.queuedParams).toEqual([])
+    expect(controls.pairedUploads.ended).toEqual([])
+    if (outcome === 'applied') {
+      await waitFor(() => expect(field()).toHaveValue(''), { timeout: 4000 })
+      expect(controls.pairedUploads.kept(SESSION).made).toBe(false)
+    } else {
+      expect(field()).toHaveValue(NOTE)
+      await waitFor(() => expect(send()).toBeEnabled(), { timeout: 4000 })
+    }
+  }, 20000)
+}
+
+for (const result of ['applied', 'refused', 'unknown'] as const) {
+  it('learns a released row outcome without claiming the note on ' + result, async () => {
+    const { controls, mount, port, id } = await interrupt('known ID', false)
+    const files = controls.pairedUploads
+    files.settlePrompt(SESSION, id, false)
+    const store = deviceStore(localStorage)
+    const old = saved()
+    writeRecord(store, SUBMISSIONS_KEY, [{ ...old, shown: undefined, pairedDraft: undefined }])
+    controls.readReceiptsAs(result)
+    const read = vi.spyOn(port, 'actionRead')
+    await mount()
+    await waitFor(() => expect(read.mock.calls.some(call => call[2] === undefined)).toBe(true))
+    expect(read.mock.calls[0]?.[2]).toBe('pairedDraft')
+    expect(read.mock.calls.every(([params]) => params.action_id === id)).toBe(true)
+    if (result === 'unknown') {
+      await waitFor(() => expect(retry()).toBeEnabled())
+    } else {
+      await waitFor(() => expect(restore(store).submissions).toHaveLength(0))
+      expect(screen.getByTestId('send-state')).toHaveTextContent(result === 'applied' ? 'Applied' : 'Refused by the host')
+    }
+    expect(field()).toHaveValue(NOTE)
+    expect(controls.drafts.all().map(note => [note.id, note.text])).toEqual([[old.storedDraftId, NOTE]])
+    expect(files.ended).toEqual([])
+    expect(controls.submissions).toBe(1)
+    expect(controls.queuedParams).toEqual([])
+  }, 20000)
+}
+
+for (const mismatch of ['press', 'ambiguous press', 'revision', 'file', 'target'] as const) {
+  it('keeps an interrupted row separate when the proof mismatches its ' + mismatch, async () => {
+    const { controls, mount, id } = await interrupt('after write', false)
+    const store = deviceStore(localStorage)
+    const row = saved()
+    if (!row.pairedDraft || !row.sentTo) throw new Error('Missing original prompt')
+    const other = '8a7b6c50-22bb-4c3d-8e4f-000000000998'
+    const changed = mismatch === 'press' ? { ...row, localId: 'local:' + SESSION + ':' + other }
+      : mismatch === 'revision' ? { ...row, pairedDraft: { ...row.pairedDraft, revision: '99' } }
+      : mismatch === 'file' ? { ...row, pairedDraft: { ...row.pairedDraft, transferIds: [other] } }
+      : mismatch === 'target' ? { ...row, sentTo: { ...row.sentTo, applicationInstanceId: other } }
+      : row
+    writeRecord(store, SUBMISSIONS_KEY, mismatch === 'ambiguous press' ? [row, row] : [changed])
+    const retained = restore(store).submissions
+    controls.readReceiptsAs('applied')
+    await mount(false)
+    await waitFor(() => expect(controls.readActions).toContain(id))
+    await waitFor(() => expect(review()).toBeEnabled(), { timeout: 4000 })
+    expect(restore(store).submissions).toEqual(retained)
+    expect(controls.drafts.all().map(d => d.text)).toEqual([NOTE])
+    expect(field()).toHaveValue(NOTE)
+    expect(send()).toBeDisabled()
+    expect(retry()).toBeNull()
+    expect(controls.submissions).toBe(1)
+    expect(controls.queuedParams).toEqual([])
+  }, 20000)
+}
+
+it('does not fall back to an ordinary read when the paired proof cannot be read', async () => {
+  const { port, controls, mount, preserved } = await interrupt('known ID', false)
+  const read = vi.spyOn(port, 'actionRead').mockRejectedValueOnce({
+    code: 'OUTCOME_UNKNOWN', message: 'Cannot read local proof', retry: 'outcome_unknown'
+  })
+  await mount()
+  await waitFor(() => expect(review()).toBeEnabled(), { timeout: 4000 })
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(read.mock.calls[0][2]).toBe('pairedDraft')
+  expect(controls.submissions).toBe(1)
+  expect(retry()).toBeNull()
+  expect(send()).toBeDisabled()
+  preserved()
+}, 20000)
+
+it('withholds supersession after an ordinary receipt goes backwards', async () => {
+  const { port, controls, mount, id } = await interrupt('known ID', false)
+  controls.pairedUploads.settlePrompt(SESSION, id, false)
+  const original = port.actionRead.bind(port)
+  const read = vi.spyOn(port, 'actionRead')
+  const person = await mount()
+  const button = await screen.findByTestId('composer-send-anyway')
+  await waitFor(() => expect(button).toBeEnabled())
+  const previous = read.mock.calls.length
+  read.mockImplementation(async (...args) => {
+    const answer = await original(...args)
+    return { ...answer, receipt: { ...answer.receipt, revision: '0' } }
+  })
+  await person.click(button)
+  await waitFor(() => expect(review()).toBeEnabled(), { timeout: 4000 })
+  expect(read.mock.calls.slice(previous).map(call => call[2])).toEqual(['pairedDraft', undefined])
+  expect(retry()).toBeNull()
+  expect(send()).toBeDisabled()
+  expect(field()).toHaveValue(NOTE)
+  expect(controls.submissions).toBe(1)
+  expect(controls.pairedUploads.texts).toHaveLength(1)
+}, 20000)
+
 it('offers a blank new message after a refusal and a new visit', async () => {
   const { controls, port, mount } = await interrupt('before write', false)
   const person = await mount()
@@ -499,3 +634,101 @@ it('offers a blank new message after a refusal and a new visit', async () => {
   expect(controls.pairedUploads.ended).toEqual([])
   expect(field()).toHaveValue(NOTE)
 }, 30000)
+
+for (const boundary of ['before write', 'after write'] as const) {
+  it('recovers both interrupted messages without replay (' + boundary + ')', async () => {
+    const { controls, mount, preserved, id, submit: sendCall, queue, capture } = await interrupt('before write', false)
+    const person = await mount()
+    const files = controls.pairedUploads
+    const marker = files.kept(SESSION)
+    const store = deviceStore(localStorage)
+    const [original] = restore(store).submissions
+    const inline = 'Read the log.'
+    const distinct = 'Compare the totals.'
+    const { editor, submit } = await openNew(person)
+    await person.type(editor, inline)
+    preserved()
+
+    // Stop at the port, or let the fake host write once and keep its answer out of the old app.
+    const lost = boundary === 'after write' ? controls.holdMutation() : null
+    if (!lost) sendCall.mockImplementationOnce(() => new Promise<never>(() => undefined))
+    await person.click(submit)
+    await waitFor(() => expect(sendCall).toHaveBeenCalledTimes(2))
+    expect(sendCall.mock.calls[1][0]).toMatchObject({ draft_id: null, text: inline })
+    expect(sendCall.mock.calls[1][2]).toBeUndefined()
+    if (lost) expect(lost.count).toBe(1)
+    const written = lost ? [{ draft_id: null, text: inline }] : []
+    await waitFor(() => {
+      const rows = readRecord<Submission[]>(store, SUBMISSIONS_KEY)
+      expect(rows).toMatchObject({ kind: 'read', value: [
+        { localId: original.localId, text: NOTE, actionId: null },
+        { state: 'queued', text: inline, actionId: null, shown: { files: false, queued: false } }
+      ] })
+    })
+    cleanup()
+
+    const both = restore(store).submissions
+    expect(both).toHaveLength(2)
+    expect(both[0]).toEqual(original)
+    expect(both[0]).toMatchObject({ state: 'unknown', actionId: null, shown: { files: true } })
+    expect(both[1]).toMatchObject({ text: inline, state: 'unknown', actionId: null, shown: { files: false } })
+    expect(both[1].localId).not.toBe(original.localId)
+    expect(both[1].pairedDraft).toBeUndefined()
+    expect(both[1].storedDraftId).toBeUndefined()
+    expect(both.every(awaitsHost)).toBe(true)
+
+    const unchanged = (sent = false) => {
+      expect(restore(store).submissions).toEqual(both)
+      expect(controls.drafts.all()).toMatchObject([{ id: original.storedDraftId, sessionId: SESSION, text: NOTE }])
+      expect(files.kept(SESSION)).toEqual(marker)
+      expect(files.ended).toEqual([])
+      expect(files.texts).toEqual([{ sessionId: SESSION, text: NOTE }])
+      expect(capture).toHaveBeenCalledTimes(1)
+      expect(sendCall).toHaveBeenCalledTimes(sent ? 3 : 2)
+      expect(queue).not.toHaveBeenCalled()
+      expect(controls.queuedParams).toEqual([])
+      expect(controls.promptParams).toMatchObject(sent ? [...written, { draft_id: null, text: distinct }] : written)
+      expect(controls.submissions).toBe(written.length + Number(sent))
+      expect(controls.readActions.every(action => action === id)).toBe(true)
+      expect(field()).toHaveValue(NOTE)
+      expect(send()).toBeDisabled()
+      expect(retry()).toBeNull()
+    }
+
+    const first = await mount()
+    const earlier = await screen.findByRole('button', { name: 'Review earlier prompt' }, { timeout: 2500 })
+    unchanged()
+    await first.click(earlier)
+    const sheet = await screen.findByRole('dialog', { name: 'Review earlier prompt' })
+    await first.click(within(sheet).getByRole('button', { name: 'Back to draft' }))
+    await waitFor(() => expect(sheet).not.toBeInTheDocument())
+    unchanged()
+    cleanup()
+
+    const again = await mount()
+    await screen.findByRole('button', { name: 'Review earlier prompt' }, { timeout: 2500 })
+    unchanged()
+    const next = await openNew(again)
+    for (const duplicate of [NOTE, inline]) {
+      await again.type(next.editor, ' ' + duplicate + ' ')
+      expect(next.submit).toBeDisabled()
+      await again.click(next.submit)
+      expect(sendCall).toHaveBeenCalledTimes(2)
+      await again.clear(next.editor)
+    }
+    await again.type(next.editor, distinct)
+    expect(next.submit).toBeEnabled()
+    expect(restore(store).submissions).toEqual(both)
+    const reads = controls.readActions.length
+    // Only the new app receives an answer. The interrupted send stays unresolved.
+    const fresh = controls.holdMutation()
+    await again.click(next.submit)
+    await waitFor(() => expect(fresh.count).toBe(1))
+    expect(controls.readActions.length).toBeGreaterThan(reads)
+    expect(sendCall.mock.calls[2][2]).toBeUndefined()
+    await act(async () => { fresh.release() })
+    await waitFor(() => expect(next.modal).not.toBeInTheDocument())
+    await waitFor(() => expect(restore(store).submissions).toEqual(both))
+    unchanged(true)
+  }, 30000)
+}

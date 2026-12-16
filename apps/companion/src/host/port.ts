@@ -217,6 +217,8 @@ export interface HostError {
    * that a start can name it. Set only for that refusal, and only when the device keeps the start.
    */
   readonly startAgainFor?: string
+  /** Native storage confirmed that this action has no matching delivery proof. */
+  readonly noPairedProof?: true
 }
 
 /**
@@ -2214,8 +2216,8 @@ export interface PromptDraft extends ShownDraft {
 }
 
 type ComposerPrompt = AgentPromptParams & (
-  | { readonly draft_id: null; readonly expected?: never }
-  | { readonly draft_id: string; readonly expected: PromptDraft }
+  | { readonly draft_id: null; readonly expected?: never; readonly localId?: never }
+  | { readonly draft_id: string; readonly expected: PromptDraft; readonly localId: string }
 )
 
 /** What setting the text of that draft answers: the text the host holds, from its answer. */

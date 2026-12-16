@@ -125,7 +125,7 @@ function cutRows(): () => void {
   }
 }
 
-async function shownFile({ controls, frame }: Scene) {
+async function keptFile(controls: FakeHostControls) {
   controls.reachAsPhone({ rights: ['session.view', 'files.upload', 'agent.prompt', 'terminal.input'] })
   const uploads = controls.pairedUploads
   const keep = async (name: string, key: string) => {
@@ -134,6 +134,11 @@ async function shownFile({ controls, frame }: Scene) {
     uploads.keep(SESSION, await file)
   }
   await keep('first.pdf', '8a7b6c50-22bb-4c3d-8e4f-000000000805')
+  return { uploads, keep }
+}
+
+async function shownFile({ controls, frame }: Scene) {
+  const { uploads, keep } = await keptFile(controls)
   render(frame(<SessionScreen />))
   const remove = await screen.findByRole('button', { name: 'Remove first.pdf from this draft' })
   await waitFor(() => expect(remove).toBeEnabled())
@@ -339,6 +344,27 @@ const SHEETS: readonly PhoneSheet[] = [
       expect(within(dialog).getByRole('button', { name: 'Clear draft files' })).toBeInTheDocument()
       expect(within(dialog).getByRole('list', { name: 'Files on this draft' })).toHaveTextContent('first.pdf')
       expect(uploads.ended).toEqual([])
+    }
+  },
+  {
+    name: 'the review of an earlier prompt',
+    file: 'views/MobileSession.tsx',
+    layer: BACK_LAYER.sheet,
+    cross: 'Back to draft',
+    async show({ controls, frame }) {
+      const { uploads } = await keptFile(controls)
+      const { draftId } = uploads.kept(SESSION)
+      if (!draftId) throw new Error('Missing file draft')
+      const action = '8a7b6c50-22bb-4c3d-8e4f-000000000902'
+      // The phone saved the marker before the host received the prompt.
+      uploads.capturePrompt(SESSION, draftId, action)
+      render(frame(<SessionScreen />))
+      await userEvent.click(await screen.findByRole('button', { name: 'Review earlier prompt' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Review earlier prompt' })
+      expect(within(dialog).getByRole('button', { name: 'Back to draft' })).toHaveFocus()
+      expect(controls.readActions).toContain(action)
+      expect(controls.submissions).toBe(0)
+      expect(uploads.kept(SESSION).submittedActionId).toBe(action)
     }
   },
   {

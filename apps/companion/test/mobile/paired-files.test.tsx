@@ -749,8 +749,8 @@ describe('the draft the application keeps across a restart', () => {
         if (reject) return Promise.reject(refused)
         const reply = await read(...args)
         if (reopened || (state !== 'omitted' && state !== 'null')) return reply
-        const { made, draftId, attachments, discardPending, discardUnknown, submittedActionId } = host.kept(SESSION)
-        return { ...reply, value: { made, draftId, attachments, discardPending, discardUnknown, submittedActionId, ...(state === 'null' ? { revision: null } : {}) } }
+        const { made, draftId, attachments, discardPending, discardUnknown, submittedActionId, submittedLocalId } = host.kept(SESSION)
+        return { ...reply, value: { made, draftId, attachments, discardPending, discardUnknown, submittedActionId, submittedLocalId, ...(state === 'null' ? { revision: null } : {}) } }
       })
       const edit = vi.spyOn(port, 'draftSetText')
       const end = vi.spyOn(port, 'draftEnd')
@@ -2491,7 +2491,11 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
       expect(send).toBeDisabled()
       controls.readReceiptsAs('applied')
       act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-      await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+      const params = { session_id: SESSION, action_id: id }
+      const opening = controls.standings.tokenOf(SESSION)
+      const paired = [params, opening, 'pairedDraft']
+      const reads = replacement ? [paired, paired, [params, opening]] : [paired, paired]
+      await waitFor(() => expect(read.mock.calls).toStrictEqual(reads))
       await waitFor(() => expect(screen.queryByTestId('composer-send-anyway')).toBeNull())
       await waitFor(() => expect(uploads.ready(SESSION)).toBe(true))
       await drafts.settled()
@@ -2505,6 +2509,7 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
       expect(controls.drafts.all().map(row => [row.text, row.attachments.map(file => file.transfer_id)]))
         .toContainEqual([note, expected])
       expect(host.kept(SESSION)).toEqual(updated)
+      expect(read.mock.calls).toStrictEqual(reads)
       expect(controls.submissions).toBe(1)
       expect(end).not.toHaveBeenCalled()
     }, 30_000)
