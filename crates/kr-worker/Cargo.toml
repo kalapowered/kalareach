@@ -102,13 +102,16 @@ testing = ["kr-ipc/testing", "kr-plugin-service/testing"]
 # `scripts/shipped-hold-gate.sh` reads the programs of both release builds for the seam's strings
 # and fails when one holds any.
 manager-stand-in = ["testing"]
+# The fault harness enables testing in a workspace build. Only the worker's own tests
+# need the scripted paste daemon and the synthetic hook that records a blocked request.
+paste-stand-in = ["testing"]
 
 [dev-dependencies]
 # This crate's own tests, with the pause above compiled in. A test cannot otherwise stand inside
 # the interval the dispatch marker divides, because every other seam a test controls is called
 # under the broker's own lock.
 # The desktop reader's cases run a stand-in in the place of `launchctl`, through `manager-stand-in`.
-kr-worker = { path = ".", features = ["testing", "manager-stand-in"] }
+kr-worker = { path = ".", features = ["testing", "manager-stand-in", "paste-stand-in"] }
 # The terminal engine's constructors that the projection's and the renderer's tests build cells with.
 kr-term = { workspace = true, features = ["testing"] }
 # The reference bridge the fence and local-owner tests drive the worker's endpoint with.

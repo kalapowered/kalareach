@@ -72,12 +72,13 @@ const RAW_LINKS: [&str; 5] = [
 /// The features that exist for tests, in whichever crate they are: each compiles seams into its
 /// crate that only a test acts through, so a program built with one carries a way in that nothing
 /// in the product uses. A host crate's feature that is for tests is named here.
-const TEST_FEATURES: [&str; 5] = [
+const TEST_FEATURES: [&str; 6] = [
     "testing",
     "fault-injection",
     "git-fixtures",
     "upgrade-suite",
     "manager-stand-in",
+    "paste-stand-in",
 ];
 
 /// The features of the host's crates that are not for tests, as `(crate, feature)`: each adds code
@@ -1324,7 +1325,9 @@ fn no_feature_that_exists_for_tests_is_on_in_a_program() {
             })
     };
     assert!(
-        has("kr-changeset", "fault-injection") && has("kr-project", "git-fixtures"),
+        has("kr-changeset", "fault-injection")
+            && has("kr-project", "git-fixtures")
+            && has("kr-worker", "paste-stand-in"),
         "the workspace's metadata lists the features the guard is about, in host crates"
     );
     let turned_on = test_features_in_production(&metadata, &workspace);
@@ -1944,12 +1947,12 @@ fn a_feature_for_tests_is_named_whatever_it_is_called_and_an_unnamed_one_is_foun
             serde_json::json!([{
                 "name": "c",
                 "kind": null,
-                "features": ["git-fixtures"],
+                "features": ["git-fixtures", "paste-stand-in"],
                 "uses_default_features": true,
             }]),
             serde_json::json!({}),
         ),
-        package("c", serde_json::json!([]), serde_json::json!({ "git-fixtures": [] })),
+        package("c", serde_json::json!([]), serde_json::json!({ "git-fixtures": [], "paste-stand-in": [] })),
         package(
             "kr-client",
             serde_json::json!([]),
@@ -1967,13 +1970,17 @@ fn a_feature_for_tests_is_named_whatever_it_is_called_and_an_unnamed_one_is_foun
             && named.contains(feature)
             && named.contains(how)
     };
-    assert_eq!(named.len(), 2, "{named:?}");
+    assert_eq!(named.len(), 3, "{named:?}");
     assert!(
         says(&named[0], "a", "fault-injection", "default"),
         "{named:?}"
     );
     assert!(
         says(&named[1], "b", "git-fixtures", "dependency on c"),
+        "{named:?}"
+    );
+    assert!(
+        says(&named[2], "b", "paste-stand-in", "dependency on c"),
         "{named:?}"
     );
     assert_eq!(

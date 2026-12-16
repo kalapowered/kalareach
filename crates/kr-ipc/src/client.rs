@@ -510,6 +510,10 @@ async fn hello(
                 ]
                 .into_iter()
                 .collect()
+            } else if kind == LocalClientKind::Controller {
+                kr_protocol::ids::CapabilityId::new(kr_protocol::paste::PASTE_SETTLEMENT_CAPABILITY)
+                    .into_iter()
+                    .collect()
             } else {
                 CanonicalSet::new()
             },

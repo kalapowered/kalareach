@@ -576,6 +576,12 @@ impl Table {
             .any(|record| !record.waits.is_empty() && !record.attended)
     }
 
+    /// Whether any record holds a wait, whatever the lease of the wait and whether or not local
+    /// input has attended it.
+    fn holds_a_wait(&self) -> bool {
+        self.records.values().any(|record| !record.waits.is_empty())
+    }
+
     /// Ends every record whose program does not hold the foreground at this look, and every record
     /// that has lived 24 hours. A look that cannot read the foreground ends only the second kind.
     fn sweep(&mut self, now: u64, look: Look<'_>, rows: &mut Vec<Row>) {
@@ -780,6 +786,17 @@ impl Agents {
     #[must_use]
     pub fn holds_records(&self) -> bool {
         !self.lock().records.is_empty()
+    }
+
+    /// Whether any record of the session holds a wait.
+    ///
+    /// Every wait counts: one whose lease has ended, which [`Self::evidence`] no longer reports,
+    /// and one that local input has attended. A wait ends only with the clear that matches it, the
+    /// end of its record, or the end of the session, so a question the agent put to its hook is
+    /// open for as long as this says so.
+    #[must_use]
+    pub fn holds_a_wait(&self) -> bool {
+        self.lock().holds_a_wait()
     }
 
     fn typed_at(&self, now: u64) -> bool {
@@ -1602,6 +1619,42 @@ mod tests {
             "the record's end is the one row left"
         );
         assert_eq!(rig.records(), 0);
+    }
+
+    /// A wait counts as open whatever its lease and whether a person has attended it, and work and
+    /// the end of the wait do not.
+    #[test]
+    fn every_wait_counts_whatever_its_lease_and_whether_it_was_attended() {
+        let rig = Rig::new();
+        assert!(!rig.agents.holds_a_wait(), "no record holds a wait");
+        let _ = rig.apply(AT, 1, AgentSignalState::Working, None);
+        assert!(!rig.agents.holds_a_wait(), "work is not a wait");
+        let _ = rig.apply(AT + 1, 1, AgentSignalState::Blocked, Some(7));
+        assert!(rig.agents.holds_a_wait());
+        assert_eq!(rig.evidence(AT + 2), Some(Evidence::Blocked));
+
+        rig.agents.local_input();
+        assert!(
+            !rig.agents.lock().awaits_attention(),
+            "the wait is attended"
+        );
+        assert!(
+            rig.agents.holds_a_wait(),
+            "an attended wait is still open: the agent is still waiting on the hook"
+        );
+
+        assert_eq!(
+            rig.evidence(AT + 1 + WAIT_LEASE_MS),
+            None,
+            "the lease has ended, and the readers that follow leases say nothing"
+        );
+        assert!(
+            rig.agents.holds_a_wait(),
+            "a wait whose lease has ended is still open until its clear"
+        );
+
+        let _ = rig.apply(AT + 2 + WAIT_LEASE_MS, 1, AgentSignalState::Clear, Some(7));
+        assert!(!rig.agents.holds_a_wait(), "the clear ends the wait");
     }
 
     #[test]

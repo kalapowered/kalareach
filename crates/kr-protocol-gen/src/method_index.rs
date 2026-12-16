@@ -235,6 +235,9 @@ pub(crate) const fn described_in(method: Method) -> Section {
             at(HOST, "Who may type")
         }
         Method::InputInterrupt => at(METHOD_REFERENCE, "Interrupting the foreground"),
+        Method::InputPastePath | Method::InputPasteRead => {
+            at(METHOD_REFERENCE, "Pasting a file's path")
+        }
 
         Method::RootEditorEnter
         | Method::RootEditorLeave

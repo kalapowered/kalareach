@@ -825,6 +825,62 @@ async fn draft_clear_support_belongs_to_the_selected_connection() {
     }
 }
 
+#[tokio::test]
+async fn paste_settlement_support_belongs_to_the_selected_connection() {
+    fn omit_settlement(side: &mut Side) {
+        let identity = Arc::get_mut(&mut side.identity).expect("only the test holds this identity");
+        identity.capabilities = identity
+            .capabilities
+            .iter()
+            .filter(|name| name.as_str() != kr_protocol::paste::PASTE_SETTLEMENT_CAPABILITY)
+            .cloned()
+            .collect();
+    }
+
+    let mut client = side(2, false).await;
+    let current = side(1, true).await;
+    let mut previous = side(3, true).await;
+    omit_settlement(&mut previous);
+    let serving = [
+        spawn_host(
+            &current,
+            client.record,
+            Arc::new(HostScript::default()),
+            None,
+        ),
+        spawn_host(
+            &previous,
+            client.record,
+            Arc::new(HostScript::default()),
+            None,
+        ),
+    ];
+    let first = connect(&client, &current).await;
+    let old_host = connect(&client, &previous).await;
+    assert!(first.transport().supports_paste_settlement());
+    assert!(!old_host.transport().supports_paste_settlement());
+    assert!(old_host.transport().host_states_placement_reading());
+    assert!(old_host.transport().supports_plugin_setup());
+    assert!(old_host.transport().supports_draft_revision());
+    assert!(old_host.transport().supports_draft_clear());
+
+    // Another connection of the same two devices offers everything except the new guard.
+    omit_settlement(&mut client);
+    let old_client = connect(&client, &current).await;
+    assert!(!old_client.transport().supports_paste_settlement());
+    assert!(old_client.transport().host_states_placement_reading());
+    assert!(old_client.transport().supports_plugin_setup());
+    assert!(old_client.transport().supports_draft_revision());
+    assert!(old_client.transport().supports_draft_clear());
+    assert!(first.transport().supports_paste_settlement());
+    for session in [first, old_host, old_client] {
+        session.close();
+    }
+    for task in serving {
+        task.abort();
+    }
+}
+
 /// An endpoint that is closed under a live connection (this device's pool does it when nothing holds
 /// the endpoint) ends a session that reads the connection as a failure: the connection's cause then
 /// is "closed by this side", but the wrapper's own close was not called, so it is no clean end, and

@@ -1654,6 +1654,27 @@ impl Broker {
         }
     }
 
+    /// Returns whether the broker holds an approval that may still be open at the agent: one that
+    /// is pending whatever its deadline, one that an answer has claimed, and one whose answer went
+    /// and whose outcome is not known.
+    ///
+    /// This is wider than [`Broker::application`], which stops counting a request once the
+    /// deadline the upstream put on it has passed, and does not count an uncertain one. The
+    /// agent that asked can still be waiting at its terminal for either, so a paste that must not
+    /// land in the answer of a request counts both. A resource is held here for as long as its
+    /// connection is open, which is as long as the agent can be waiting on it: once the connection
+    /// has gone the live map forgets the resource, and nothing is left at the agent to answer.
+    #[must_use]
+    pub fn approval_open(&self) -> bool {
+        self.state().arbitration.iter().any(|pending| {
+            pending.resource.kind == kr_protocol::gateway::PendingKind::Approval
+                && matches!(
+                    pending.resource.state,
+                    PendingState::Pending | PendingState::Claimed | PendingState::Uncertain
+                )
+        })
+    }
+
     /// Suspends rich mutations until the binding can be verified.
     ///
     /// The terminal stays available throughout. This is the state section 12 requires when a

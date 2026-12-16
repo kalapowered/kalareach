@@ -82,10 +82,12 @@ use crate::trace::Site;
 mod boundary;
 mod input_lane;
 mod overtake;
+mod paste;
 mod standing;
 
 use boundary::DispatchBoundary;
 pub use boundary::DispatchGuard;
+pub use paste::{PasteClaimed, PasteRequest, PasteWait, PendingPaste};
 use standing::{Limited, Mode, ShownAtAdmission, Sweep};
 
 /// How often the worker replaces a live connection's action window.
@@ -4861,6 +4863,30 @@ impl WorkerService {
                     sent
                 });
             }
+            // A paste the terminal's writer has not answered is answered on its own task, for the
+            // same reason: the keystrokes of the same client travel on this socket.
+            if let Some(pending) = state.pending_paste.take() {
+                let service = Arc::clone(&self);
+                let sender = Arc::clone(&writer);
+                let answering_writable = writable.clone();
+                let answering_withdrawn = Arc::clone(&withdrawn);
+                tokio::spawn(async move {
+                    let (request_id, held) = (pending.request_id, pending.held);
+                    let answer = service.finish_paste(pending).await;
+                    let sent = write_frame(
+                        &answering_writable,
+                        &sender,
+                        &answer,
+                        &answering_withdrawn,
+                        true,
+                    )
+                    .await;
+                    if let Some(local) = answering_writable.local.as_ref() {
+                        local.answered(request_id, held);
+                    }
+                    sent
+                });
+            }
             if let Some(reply) = reply {
                 // A close that was admitted happens, whether or not its acceptance can be written.
                 // What the two bounds here separate is the write and the delivery: the write gets
@@ -5657,13 +5683,17 @@ impl WorkerService {
                     .await?;
                 // A launch the reader is deciding and an operation the upstream has not answered
                 // both have no answer yet, and this request is written when one of them does.
-                (state.pending_launch.is_none() && state.pending_upstream.is_none())
-                    .then_some(reply)
+                (state.pending_launch.is_none()
+                    && state.pending_upstream.is_none()
+                    && state.pending_paste.is_none())
+                .then_some(reply)
             }
             ControlFrame::Forwarded(forwarded) => {
                 let reply = self.forwarded(state, &forwarded).await?;
-                (state.pending_launch.is_none() && state.pending_upstream.is_none())
-                    .then_some(reply)
+                (state.pending_launch.is_none()
+                    && state.pending_upstream.is_none()
+                    && state.pending_paste.is_none())
+                .then_some(reply)
             }
             ControlFrame::InputLane(lane)
                 if state.facts.controller_role == ControllerConnectionRole::ProxyInput =>
@@ -5873,6 +5903,8 @@ impl WorkerService {
                 ),
             );
         };
+        let capabilities = self.stated_capabilities(hello);
+        state.facts.paste_settlement = kr_protocol::paste::supports_paste_settlement(&capabilities);
         ControlFrame::HelloAck(Box::new(LocalHelloAck {
             selected_version: PROTOCOL_VERSION,
             role: LocalRole::Worker,
@@ -5881,7 +5913,7 @@ impl WorkerService {
             boot_identity: self.boot_identity.clone(),
             peer: peer.to_wire(),
             action_window,
-            capabilities: self.stated_capabilities(),
+            capabilities,
             max_receive: kr_protocol::hello::ReceiveLimits::default(),
             // The build this worker is, so that a client of another build refuses it at once
             // rather than meeting a frame it cannot read.
@@ -5909,7 +5941,10 @@ impl WorkerService {
     /// `agent.instances` and `shell.launch.surface`. A control daemon of level 0.74 or earlier read
     /// these before it sent the frames, and the daemon of the release before this one reads the
     /// last, so a worker states them all.
-    fn stated_capabilities(&self) -> CanonicalSet<kr_protocol::ids::CapabilityId> {
+    fn stated_capabilities(
+        &self,
+        hello: &LocalHello,
+    ) -> CanonicalSet<kr_protocol::ids::CapabilityId> {
         let stated: CanonicalSet<kr_protocol::ids::CapabilityId> = self
             .time
             .floor_identity()
@@ -5932,6 +5967,10 @@ impl WorkerService {
                 .into_iter()
                 .filter_map(|capability| kr_protocol::ids::CapabilityId::new(capability).ok()),
             )
+            .chain(paste::selected_capability(
+                hello.client,
+                &hello.capabilities,
+            ))
             .collect();
         self.without_the_withheld(stated)
     }
@@ -8593,6 +8632,24 @@ impl WorkerService {
                 // has said what the upstream did.
                 return ControlFrame::Event(ControlEvent::Keepalive);
             }
+            // The one write is made and the boundary is over. What became of it is the writer's
+            // word, and waiting for it on this task would stop the connection reading the same
+            // client's next keystroke, its interrupt and its keepalive. So the wait, the report to
+            // the daemon, the receipt and the response leave the read loop, as an upstream's do.
+            Ok(Answered::Paste {
+                wait,
+                action_id,
+                actor_id,
+            }) => {
+                state.pending_paste = Some(PendingPaste::new(
+                    mutation.request_id,
+                    action_id,
+                    actor_id,
+                    caller.gate_restrictions.is_some(),
+                    wait,
+                ));
+                return ControlFrame::Event(ControlEvent::Keepalive);
+            }
             // The receipt is `accepted` and the effect is yet to be prepared. The loop prepares it
             // and the action comes back through `dispatch_prepared`; nothing is written now.
             Ok(Answered::Prepare(pending)) => {
@@ -8621,15 +8678,18 @@ impl WorkerService {
                 }
             }
             // An upstream operation, a launch and an action to be prepared are all answered above.
-            Ok(Answered::Upstream { .. } | Answered::Launch { .. } | Answered::Prepare(_)) => {
-                failure(
-                    mutation.request_id,
-                    &ProtocolError::new(
-                        ErrorCode::ResourceUnavailable,
-                        "the launch transaction was not resolved",
-                    ),
-                )
-            }
+            Ok(
+                Answered::Upstream { .. }
+                | Answered::Launch { .. }
+                | Answered::Paste { .. }
+                | Answered::Prepare(_),
+            ) => failure(
+                mutation.request_id,
+                &ProtocolError::new(
+                    ErrorCode::ResourceUnavailable,
+                    "the launch transaction was not resolved",
+                ),
+            ),
             Err(error) => failure(mutation.request_id, &error.to_protocol_error()),
         }
     }
@@ -8662,6 +8722,9 @@ impl WorkerService {
                 self.broker.prepare(request, within, &accepted).await,
             )),
             Asked::Encode(request) => Made::Encoded(self.broker.encode(request, within).await),
+            Asked::Paste(request) => {
+                Made::Pasted(Box::new(self.prepare_paste(pending, request).await))
+            }
         }
     }
 
@@ -9578,6 +9641,12 @@ impl WorkerService {
             let session = self.runtime.session();
             first.envelope(&session, mutation, entry, caller)?;
         }
+        // The original receipt above is authoritative even after a reconnect.
+        if method == Method::InputPastePath && !state.facts.paste_settlement {
+            return Err(WorkerError::Paste(
+                kr_protocol::paste::PasteReason::NewSessionNeeded,
+            ));
+        }
         Self::check_draft_route(state, mutation, method, freshness)?;
         // What this mutation asks for, as distinct from the identifier it asks under. It is what
         // decides whether a fresh identifier would be taking an uncertain outcome's place.
@@ -9843,6 +9912,11 @@ impl WorkerService {
                 .admitted
                 .hold_to_accepted_deadline(Arc::clone(&self.clock), deadline);
         }
+        // A paste's batch is held to the same deadline: the writer drops it once it has passed,
+        // and the wait for the writer's word ends there.
+        if let Some(Prepared::Paste(claimed)) = prepared.as_mut() {
+            claimed.hold_to_accepted_deadline(deadline);
+        }
         // An action whose effect is prepared outside the boundary stops here, with its receipt
         // still `accepted` and no marker written. It comes back through `dispatch_prepared`.
         if let Some(Prepared::NeedsPreparation(asked)) = prepared {
@@ -9927,6 +10001,11 @@ impl WorkerService {
         {
             claim.dispatched();
         }
+        // The same for a paste: from here the terminal may be sent the path, and a hold that ends
+        // before the writer's word reports the paste as unknown and not as restored.
+        if let Some(Prepared::Paste(claimed)) = prepared.as_mut() {
+            claimed.hold.dispatched();
+        }
         let outcome = self.apply(&mut session, state, mutation, method, caller, prepared);
         // A launch that reached the reader has no outcome yet, so none is recorded: it is settled
         // when the reader answers, outside this boundary. An admitted upstream operation is the
@@ -9934,7 +10013,10 @@ impl WorkerService {
         // upstream says once this boundary has ended and the transport work has happened.
         let pending = matches!(
             outcome,
-            Ok((_, AfterEffect::Launch { .. } | AfterEffect::Upstream(_)))
+            Ok((
+                _,
+                AfterEffect::Launch { .. } | AfterEffect::Upstream(_) | AfterEffect::Paste(_)
+            ))
         );
         let settling = actor_id.clone();
         let now = kr_ipc::now_ms();
@@ -9975,8 +10057,11 @@ impl WorkerService {
                 // established from here, so the outcome is recorded as unknown — except where the
                 // failure itself proves the effect did not happen, which a launch the machine
                 // refused before it reached the reader does.
+                // A paste that was refused inside the boundary is the other: every refusal there
+                // is made before a byte reaches the terminal, so "paste again" is true.
                 let state = if matches!(error, WorkerError::LaunchRefused { code, .. }
                     if *code != ErrorCode::OutcomeUnknown)
+                    || paste::refused_before_delivery(method, error)
                 {
                     kr_protocol::receipt::ReceiptState::Refused
                 } else {
@@ -10022,6 +10107,15 @@ impl WorkerService {
             AfterEffect::Upstream(handoff) => {
                 return Ok(Answered::Upstream {
                     handoff,
+                    action_id: mutation.action_id,
+                    actor_id: settling,
+                });
+            }
+            // Likewise the writer's word on a paste: the session mutex and the barrier are free
+            // while it is awaited.
+            AfterEffect::Paste(wait) => {
+                return Ok(Answered::Paste {
+                    wait,
                     action_id: mutation.action_id,
                     actor_id: settling,
                 });
@@ -10902,6 +10996,23 @@ impl WorkerService {
                 Self::check_session(session, params.session_id)?;
                 Self::check_attachment(&state.facts, params.attachment_id)
             }
+            // The connection's ownership of the attachment is checked here, before the claim, and
+            // again inside the boundary: the capability, the holder and the epoch do not show it.
+            Method::InputPastePath => {
+                let params: kr_protocol::paste::InputPastePathParams = parse(&mutation.params)?;
+                Self::check_session(session, params.session_id)?;
+                Self::check_attachment(&state.facts, params.attachment_id)?;
+                Self::check_capability(session, params.attachment_id, AttachmentCapability::Input)?;
+                // A share's device is drawn the previewed screen, by the scope the attach
+                // recorded, and a share's grant is no one's file to paste: whatever else its
+                // attachment holds, the host pastes nothing for it.
+                if session.is_drawn_the_previewed_screen(params.attachment_id) {
+                    return Err(WorkerError::Paste(
+                        kr_protocol::paste::PasteReason::NotAvailable,
+                    ));
+                }
+                Ok(())
+            }
             Method::InputInterrupt => {
                 let params: InputInterruptParams = parse(&mutation.params)?;
                 Self::check_session(session, params.session_id)?;
@@ -11259,6 +11370,35 @@ impl WorkerService {
                 let params: InputInterruptParams = parse(&mutation.params)?;
                 Self::check_lease_holder(session, params.attachment_id, params.epoch).map(|()| None)
             }
+            // A paste: the first pass finds it fit to be prepared, and the second is given the
+            // claim that was made. The claim is a call to the control daemon, so it is made
+            // outside the boundary, with the receipt still `accepted`.
+            Method::InputPastePath => {
+                let params: kr_protocol::paste::InputPastePathParams = parse(&mutation.params)?;
+                match preparation {
+                    None => {
+                        // The lease is the caller's before anything is read or claimed: a stale
+                        // lease or holder is the caller's to hear first.
+                        Self::check_lease_holder(session, params.attachment_id, params.epoch)
+                            .map_err(|_| {
+                                WorkerError::Paste(
+                                    kr_protocol::paste::PasteReason::TerminalControlChanged,
+                                )
+                            })?;
+                        Ok(Some(Prepared::NeedsPreparation(Box::new(Asked::Paste(
+                            Box::new(PasteRequest { params }),
+                        )))))
+                    }
+                    Some(Made::Pasted(claimed)) => {
+                        (*claimed).map(|claimed| Some(Prepared::Paste(Box::new(claimed))))
+                    }
+                    Some(Made::Prepared(_) | Made::Encoded(_)) => {
+                        Err(WorkerError::InvalidArgument(
+                            "a paste's claim is not another action's prepared effect".to_owned(),
+                        ))
+                    }
+                }
+            }
             Method::AttachmentViewport => {
                 let params: AttachmentViewportParams = parse(&mutation.params)?;
                 // The size this window reports, whether this attachment is shown a terminal at
@@ -11326,7 +11466,7 @@ impl WorkerService {
                         self.broker
                             .admit_encoded_approval(&caller, &params, &bytes, now)?
                     }
-                    Some(Made::Prepared(_)) => {
+                    Some(Made::Prepared(_) | Made::Pasted(_)) => {
                         return Err(WorkerError::InvalidArgument(
                             "an approval's answer is not an action's prepared effect".to_owned(),
                         ));
@@ -11359,6 +11499,11 @@ impl WorkerService {
                 let (preparation, encoded) = match preparation {
                     Some(Made::Prepared(prepared)) => (Some(*prepared), None),
                     Some(Made::Encoded(encoded)) => (None, Some(encoded)),
+                    Some(Made::Pasted(_)) => {
+                        return Err(WorkerError::InvalidArgument(
+                            "a paste's claim is not an action's prepared effect".to_owned(),
+                        ));
+                    }
                     None => (None, None),
                 };
                 // What was prepared is what the first pass checked: the same binding, under the
@@ -13249,7 +13394,7 @@ impl WorkerService {
             } = input.accept_entering(
                 params.attachment_id,
                 params.epoch.get(),
-                params.sequence.get(),
+                crate::input_domain::Sequence::Take(params.sequence.get()),
                 entering,
                 // The deadline travels with the bytes, on both clocks it is decided on. This check
                 // is the host's, taken now; the writer's is its own, taken when the terminal
@@ -13262,6 +13407,7 @@ impl WorkerService {
                 facts
                     .lane
                     .map(|lane| crate::input_lane::LaneFrame { lane, request_id }),
+                None,
             )?;
             let deadline = input.paste_deadline();
             input.note_deadline(deadline);
@@ -13766,7 +13912,7 @@ impl WorkerService {
                         ));
                     }
                     // Stopped before the marker and never applied.
-                    Some(Prepared::NeedsPreparation(_)) | None => {}
+                    Some(Prepared::NeedsPreparation(_) | Prepared::Paste(_)) | None => {}
                 }
                 let params: kr_protocol::agent::PluginActionInvokeParams = parse(params)?;
                 Err(crate::broker::BrokerError::UnsupportedCapability {
@@ -13776,6 +13922,17 @@ impl WorkerService {
                     ),
                 }
                 .into())
+            }
+            Method::InputPastePath => {
+                // The claim was made outside the boundary and is revalidated inside it. A paste
+                // that reaches its effect without one was stopped before the marker.
+                let Some(Prepared::Paste(claimed)) = prepared else {
+                    return Err(WorkerError::InvalidArgument(format!(
+                        "{} reached its effect without the claim that authorises it",
+                        method.as_str()
+                    )));
+                };
+                self.paste_at_the_boundary(session, state, mutation, caller, *claimed)
             }
             _ => Err(WorkerError::InvalidArgument(format!(
                 "{} is not a mutation this worker serves",
@@ -13830,6 +13987,15 @@ enum Answered {
     Upstream {
         /// The admitted operation and what recording it means.
         handoff: Box<UpstreamHandoff>,
+        /// The action the outcome is recorded against.
+        action_id: kr_protocol::ids::ActionId,
+        /// The principal whose action it is.
+        actor_id: ActorId,
+    },
+    /// A paste that has been handed to the terminal's writer, whose word has not come yet.
+    Paste {
+        /// The paste and what recording it means.
+        wait: Box<PasteWait>,
         /// The action the outcome is recorded against.
         action_id: kr_protocol::ids::ActionId,
         /// The principal whose action it is.
@@ -14385,6 +14551,8 @@ pub struct ConnectionFacts {
     pub connection_id: ConnectionId,
     /// True once version negotiation has succeeded.
     pub negotiated: bool,
+    /// Selected on this controller connection, after any withheld capabilities.
+    paste_settlement: bool,
     /// True once a controller generation has been accepted on this connection.
     pub controller: bool,
     /// Which kind of client opened this connection, as it declared in its hello.
@@ -14590,6 +14758,10 @@ pub struct ConnectionState {
     /// socket carry the same client's next keystroke, its interrupt, its detach and its keepalive,
     /// and none of those waits behind an upstream that is slow to answer.
     pub pending_upstream: Option<PendingUpstream>,
+    /// A paste handed to the terminal's writer, whose word has not come yet.
+    ///
+    /// The connection's own loop takes it and hands it to a task of its own, for the same reason.
+    pub pending_paste: Option<PendingPaste>,
     /// An accepted action whose effect is to be prepared outside the boundary.
     ///
     /// The connection's own loop takes it and hands it to a task of its own, for the same reason.
@@ -14652,6 +14824,7 @@ impl ConnectionState {
             facts: ConnectionFacts {
                 connection_id,
                 negotiated: false,
+                paste_settlement: false,
                 controller: false,
                 client_kind: LocalClientKind::Cli,
                 local: None,
@@ -14679,6 +14852,7 @@ impl ConnectionState {
             page_task: None,
             page_cancel: None,
             pending_upstream: None,
+            pending_paste: None,
             pending_preparation: None,
             pending_delivery: None,
             pending_challenge: None,
@@ -16205,6 +16379,9 @@ pub enum Asked {
     Prepare(Box<PreparationRequest>),
     /// The component that read an approval writes the answer to it.
     Encode(Box<EncodeRequest>),
+    /// The host claims the one binding of a paste of a file's path, and reads what the claim
+    /// stands on.
+    Paste(Box<PasteRequest>),
 }
 
 /// What asking a component came to.
@@ -16214,6 +16391,8 @@ pub enum Made {
     Prepared(Box<Preparation>),
     /// An approval's answer, or why there is none.
     Encoded(Encoded),
+    /// The claim a paste is carried out under, or why there is none.
+    Pasted(Box<Result<PasteClaimed>>),
 }
 
 /// An accepted action and what asking a component for it came to.
@@ -16332,14 +16511,19 @@ pub enum Prepared {
     /// An action the host carries out itself by redrawing the package's own document, admitted on
     /// its class's right: its receipt is all it is answered with, and nothing leaves the host.
     Presentation(kr_protocol::broker::ActionName),
+    /// A paste of a file's path whose binding the daemon has claimed: the write happens inside
+    /// the boundary, and what became of it after.
+    Paste(Box<PasteClaimed>),
 }
 
 impl Prepared {
     /// Gives the admission up without carrying it out.
+    ///
+    /// A paste's claim is dropped, which reports that nothing was dispatched.
     fn abandon(self) {
         match self {
             Self::Upstream(handoff) => handoff.abandon(),
-            Self::Presentation(_) | Self::NeedsPreparation(_) => {}
+            Self::Presentation(_) | Self::NeedsPreparation(_) | Self::Paste(_) => {}
         }
     }
 }
@@ -16690,6 +16874,11 @@ pub enum AfterEffect {
     /// is committed first, the mutex is released, the transport work happens, and the outcome is
     /// recorded afterwards.
     Upstream(Box<UpstreamHandoff>),
+    /// A paste that has been handed to the terminal's writer, whose word the caller is owed.
+    ///
+    /// The one write is made inside the boundary. What became of it is the writer's to say, and the
+    /// answer is awaited outside the boundary, so that no other mutation waits behind it.
+    Paste(Box<PasteWait>),
     /// A termination sequence to start once the acceptance has reached the requester.
     Close(crate::runtime::CloseGate),
     /// A launch the reader is deciding, whose answer the caller is owed.

@@ -1347,6 +1347,11 @@ fn the_required_methods_of_the_specification_table_are_all_listed() {
             // `session.images`, which its own case asserts: a paired device lists a session's
             // images.
             + 1
+            // `input.paste_path`, which its own case asserts: a paired device asks the host to
+            // paste the path of one of its files into a terminal.
+            + 1
+            + 1
+            // The owner reads the current bindings and the exact paste settlement.
             + 1,
         "the registry holds the required methods and the named additions"
     );
@@ -1374,6 +1379,46 @@ fn draft_clear_metadata_is_a_read_only_for_the_drafts_own_principal() {
     assert_eq!(entry.freshness, FreshnessRequirement::CurrentAuthority);
     assert_eq!(entry.idempotency, IdempotencyBehaviour::IdempotentRead);
     assert_eq!(entry.confirmation, ConfirmationRequirement::None);
+}
+
+/// A paired device, and only one, asks the host to paste a file's path: it holds the input lease
+/// and owns the draft, and a local caller cannot make it.
+#[test]
+fn pasting_a_files_path_is_a_paired_device_action_under_the_input_lease() {
+    let entry = lookup("input.paste_path").expect("listed");
+    assert_eq!(entry.ingress, &[ActorIngress::PairedDevice]);
+    assert_eq!(entry.effect, EffectClass::Write);
+    assert_eq!(entry.freshness, FreshnessRequirement::ActionWindow);
+    assert_eq!(
+        entry.required_rights,
+        &[
+            RequiredRight::right(ActionRight::TerminalInput),
+            RequiredRight::basis(RequiredAuthority::ResourceOwner),
+        ]
+    );
+}
+
+#[test]
+fn paste_settlement_is_a_current_owner_read_on_the_paired_link() {
+    use kr_protocol::authority::ResourceSelectorKind::{Action, Draft, Session, Transfer};
+    let entry = Method::InputPasteRead.entry();
+    assert_eq!(entry.name, "input.paste_read");
+    assert_eq!(entry.ingress, &[ActorIngress::PairedDevice]);
+    assert_eq!(entry.effect, EffectClass::Read);
+    assert_eq!(entry.freshness, FreshnessRequirement::CurrentAuthority);
+    assert_eq!(entry.history_filter, HistoryFilter::GrantLowerBound);
+    assert_eq!(entry.idempotency, IdempotencyBehaviour::IdempotentRead);
+    assert_eq!(
+        entry.resource_selectors,
+        &[Session, Draft, Transfer, Action]
+    );
+    assert_eq!(
+        entry.required_rights,
+        &[
+            RequiredRight::basis(RequiredAuthority::ResourceOwner),
+            RequiredRight::basis(RequiredAuthority::PresentViewAuthority),
+        ]
+    );
 }
 
 /// KR-REQ-23.53: an unlisted method is denied.

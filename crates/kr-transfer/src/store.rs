@@ -40,12 +40,23 @@ use crate::filesystem::{FilesystemId, RecordedIdentity, Settled};
 use crate::prompt_markers::{MarkerRead, PromptMarkers};
 use crate::revisions::{Kept, Revisions};
 
+mod pastes;
+
+pub use pastes::{PasteRecord, PasteRow};
+
 /// The schema version this build reads, and the one a journal holds nothing of the sessions of
-/// earlier builds at ([`Noting`]). A journal at it has the table of ended sessions and the columns
-/// that say which offer a binding was claimed for. The binding revision a draft that names an
-/// application was written under is not in the journal: it is kept in a store of its own
-/// ([`crate::revisions`]).
-pub const SCHEMA_VERSION: i64 = 5;
+/// earlier builds at ([`Noting`]). A journal at it has the table of ended sessions, the columns
+/// that say which offer a binding was claimed for and the table of paste settlements. The binding
+/// revision a draft that names an application was written under is not in the journal: it is kept
+/// in a store of its own ([`crate::revisions`]).
+pub const SCHEMA_VERSION: i64 = 7;
+
+/// The version before the table of paste settlements, which the release before this build reads.
+/// A journal at it is read as it is: the batch that opens the store makes the table, and the step
+/// to [`SCHEMA_VERSION`] moves the version. A rollback brings a journal back to it
+/// ([`Store::bring_back_from_the_paste_version`], [`Store::bring_back_from_the_column_version`]):
+/// the release before ignores the table.
+pub const BEFORE_PASTES_VERSION: i64 = 5;
 
 /// The version a build wrote that kept a draft's binding revision in a column of the table of
 /// drafts, `agent_binding_revision`, which this build neither reads nor writes. A journal at it is
@@ -54,11 +65,11 @@ pub const SCHEMA_VERSION: i64 = 5;
 /// reads the column. It fails closed: a revision that cannot be kept leaves the journal at this
 /// version and the open fails, so the version never moves with a revision lost.
 ///
-/// The release that lists the transfers store reads it through this version
-/// (`reads_through` in the stored formats table), so a host whose journal is at it can be updated
-/// by `kr host update`, and a rollback brings a journal at it back before the target is checked.
-/// The step and `reads_through` go together: remove this, with the step from it and `reads_through`
-/// of the transfers store, once no supported upgrade can start from a journal at this version.
+/// A host whose journal is at it can be updated by `kr host update`, because it is among the
+/// versions the stored formats table says this release migrates from, and a rollback to a release
+/// that does not read the column brings a journal at it back before the target is checked. Remove
+/// this, with the step from it, once no supported upgrade can start from a journal at this
+/// version.
 pub const COLUMN_VERSION: i64 = 6;
 
 /// The version before the columns that record who claimed a binding: a journal at it has the table
@@ -354,6 +365,8 @@ pub struct BindingRow {
     /// The order it was bound in. A binding bound again is a new attempt, so this is the attempt
     /// an offer is claimed for.
     pub ordinal: i64,
+    /// The revision at the last bind. A row written by an older build has no proof.
+    pub binding_occurrence: Option<DraftRevision>,
     /// The offer that claimed the binding, as its owner names it: the actor and the action the
     /// offer is made for. Absent until a claim, and kept after the offer is reported, so a repeat
     /// of the report is recognised.
@@ -519,12 +532,15 @@ impl Store {
         Self::prepare(connection, revisions, prompt_markers, environment_id)
     }
 
-    /// Brings the journal at `path` back from [`COLUMN_VERSION`] to [`SCHEMA_VERSION`], for a
-    /// rollback to a build that does not read the column, and says whether it did. The version is
-    /// read first and the journal is opened for the step only when it is exactly at
+    /// Brings the journal at `path` back from [`COLUMN_VERSION`] to [`BEFORE_PASTES_VERSION`], for
+    /// a rollback to a build that does not read the column, and says whether it did. The version
+    /// is read first and the journal is opened for the step only when it is exactly at
     /// [`COLUMN_VERSION`]: a journal that is not there, or is at any other version, is left as it
-    /// is, whatever the version. The step is the one [`Store::open`] makes, so it fails closed
-    /// and repeats safely.
+    /// is, whatever the version. The revisions the column holds are kept beside the journal
+    /// before the version moves, as the step that opens the store keeps them, so it fails closed
+    /// and repeats safely. It adds nothing else to the journal: the build it goes back to reads
+    /// what a journal at [`BEFORE_PASTES_VERSION`] holds, and the step that opens the store adds
+    /// the rest.
     ///
     /// # Errors
     ///
@@ -535,33 +551,51 @@ impl Store {
         environment_id: EnvironmentId,
     ) -> Result<bool> {
         let path = path.as_ref();
-        if !path.exists() {
+        if version_recorded_in(path)? != Some(COLUMN_VERSION) {
             return Ok(false);
         }
-        let recorded: Option<i64> = {
-            let connection = kr_flush::release::open_connection(path, None)
-                .map_err(|error| TransferError::store(kr_flush::release::describe(&error)))?;
-            let recorded_anywhere: bool = connection
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM sqlite_master
-                                     WHERE type = 'table' AND name = 'schema_version')",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(TransferError::store)?;
-            if recorded_anywhere {
-                connection
-                    .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
-                    .optional()
-                    .map_err(TransferError::store)?
-            } else {
-                None
-            }
-        };
-        if recorded != Some(COLUMN_VERSION) {
+        let connection = kr_flush::release::open_connection(path, None)
+            .map_err(|error| TransferError::store(kr_flush::release::describe(&error)))?;
+        let store = Self::held(
+            connection,
+            Revisions::open(&Revisions::beside(path)),
+            PromptMarkers::open(&PromptMarkers::beside(path)),
+            environment_id,
+        )?;
+        store.keep_the_revisions_the_column_holds()?;
+        store
+            .connection
+            .execute(
+                "UPDATE schema_version SET version = ?1",
+                params![BEFORE_PASTES_VERSION],
+            )
+            .map_err(TransferError::store)?;
+        Ok(true)
+    }
+
+    /// Brings the journal at `path` back from [`SCHEMA_VERSION`] to [`BEFORE_PASTES_VERSION`], for
+    /// a rollback to a build that does not read the settlements of pastes, and says whether it
+    /// did. A journal that is not there, or is at any other version, is left as it is. Only the
+    /// version moves: the table of settlements stays in the journal, the build it goes back to
+    /// does not read it, and this build reads it again when it opens the journal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::StoreUnavailable`] when the version cannot be read or written; the
+    /// journal is then at the version it was.
+    pub fn bring_back_from_the_paste_version(path: impl AsRef<std::path::Path>) -> Result<bool> {
+        let path = path.as_ref();
+        if version_recorded_in(path)? != Some(SCHEMA_VERSION) {
             return Ok(false);
         }
-        drop(Self::open(path, environment_id)?);
+        let connection = kr_flush::release::open_connection(path, None)
+            .map_err(|error| TransferError::store(kr_flush::release::describe(&error)))?;
+        connection
+            .execute(
+                "UPDATE schema_version SET version = ?1",
+                params![BEFORE_PASTES_VERSION],
+            )
+            .map_err(TransferError::store)?;
         Ok(true)
     }
 
@@ -585,6 +619,22 @@ impl Store {
         prompt_markers: PromptMarkers,
         environment_id: EnvironmentId,
     ) -> Result<Self> {
+        let store = Self::held(connection, revisions, prompt_markers, environment_id)?;
+        store.migrate()?;
+        // Before anything writes: no create falls between the two writes it makes.
+        store.revisions.sweep(&store.connection);
+        Ok(store)
+    }
+
+    /// A store over `connection` as the database is, with the connection's settings made and
+    /// nothing migrated. A step back to an earlier version reads the journal this way, so the step
+    /// that opens the store does not carry it forward again.
+    fn held(
+        connection: Connection,
+        revisions: Revisions,
+        prompt_markers: PromptMarkers,
+        environment_id: EnvironmentId,
+    ) -> Result<Self> {
         connection
             .pragma_update(None, "journal_mode", "WAL")
             .map_err(TransferError::store)?;
@@ -594,16 +644,12 @@ impl Store {
         connection
             .pragma_update(None, "foreign_keys", "ON")
             .map_err(TransferError::store)?;
-        let store = Self {
+        Ok(Self {
             connection,
             revisions,
             prompt_markers,
             environment_id,
-        };
-        store.migrate()?;
-        // Before anything writes: no create falls between the two writes it makes.
-        store.revisions.sweep(&store.connection);
-        Ok(store)
+        })
     }
 
     fn migrate(&self) -> Result<()> {
@@ -764,6 +810,21 @@ impl Store {
                          REFERENCES drafts (draft_id) ON DELETE CASCADE,
                      session_id BLOB NOT NULL,
                      sent_at_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS paste_settlements (
+                     actor_id         TEXT NOT NULL,
+                     action_id        BLOB NOT NULL,
+                     session_id       BLOB NOT NULL,
+                     draft_id         BLOB NOT NULL,
+                     transfer_id      BLOB NOT NULL,
+                     attempt          INTEGER NOT NULL,
+                     payload_digest   BLOB NOT NULL,
+                     product          TEXT NOT NULL,
+                     foreground_group INTEGER NOT NULL,
+                     outcome          TEXT NOT NULL,
+                     draft_revision   INTEGER,
+                     recorded_at_ms   INTEGER NOT NULL,
+                     PRIMARY KEY (actor_id, action_id)
                  );",
             )
             .map_err(TransferError::store)?;
@@ -772,8 +833,10 @@ impl Store {
             .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
             .optional()
             .map_err(TransferError::store)?;
-        // Forward-only, but for the one step back from [`COLUMN_VERSION`] below, and each step
-        // leaves the journal readable by the version it moves to.
+        // Forward-only, but for the steps back from [`COLUMN_VERSION`] and [`SCHEMA_VERSION`] that
+        // a rollback makes ([`Store::bring_back_from_the_column_version`],
+        // [`Store::bring_back_from_the_paste_version`]), and each step leaves the journal
+        // readable by the version it moves to.
         // `CREATE TABLE IF NOT EXISTS` above does nothing to a table that already exists, so a
         // column that a later version of the schema added is added here, and a table that a later
         // version added is made in one transaction with the move of the version, where the step
@@ -810,6 +873,13 @@ impl Store {
         // supported upgrade can start from a store written before a binding could be claimed.
         self.add_column_if_absent("draft_attachments", "claimed_by", "TEXT")?;
         self.add_column_if_absent("draft_attachments", "claim_grant", "BLOB")?;
+        // An older writer uses INSERT OR REPLACE without these columns. Its new bindings
+        // have no proof. Never infer one from their order. Keep these additions until
+        // no supported journal or rollback predates the guarded claim.
+        self.add_column_if_absent("draft_attachments", "binding_occurrence", "INTEGER")?;
+        self.add_column_if_absent("paste_settlements", "shown_revision", "INTEGER")?;
+        self.add_column_if_absent("paste_settlements", "binding_occurrence", "INTEGER")?;
+        self.add_column_if_absent("paste_settlements", "open_request", "INTEGER")?;
         match version {
             // A journal this build makes has no earlier build's session to note, and comes to the
             // current version with its table in one step.
@@ -819,8 +889,9 @@ impl Store {
             Some(UNSETTLED_VERSION) => self.add_ended_sessions(Some(UNSETTLED_VERSION))?,
             Some(SETTLED_VERSION) => self.add_ended_sessions(Some(SETTLED_VERSION))?,
             // The table is there and the columns have just been added: the version is all that
-            // is left to move.
-            Some(UNCLAIMED_VERSION) => {
+            // is left to move. A journal at [`BEFORE_PASTES_VERSION`] is the same: the table of
+            // paste settlements is made by the batch above, and the version moves.
+            Some(UNCLAIMED_VERSION | BEFORE_PASTES_VERSION) => {
                 self.connection
                     .execute(
                         "UPDATE schema_version SET version = ?1",
@@ -2858,6 +2929,7 @@ impl Store {
         if claim_action(&transaction, action)? == ActionOutcome::AlreadyPerformed {
             return Ok(None);
         }
+        let next = next_revision(expected)?;
         let changed = transaction
             .execute(
                 "UPDATE drafts SET text = ?3, revision = revision + 1, updated_at_ms = ?4
@@ -2875,7 +2947,7 @@ impl Store {
         }
         record_event(&transaction, "draft.updated", &draft_id.to_string(), at_ms)?;
         transaction.commit().map_err(TransferError::store)?;
-        Ok(Some(DraftRevision::new(expected.get().saturating_add(1))))
+        Ok(Some(next))
     }
 
     /// The header and files come from one snapshot, even if another writer commits between reads.
@@ -3053,16 +3125,44 @@ impl Store {
         if claim_action(&transaction, action)? == ActionOutcome::AlreadyPerformed {
             return Ok(None);
         }
-        refuse_ended_session(
+        let Some(revision) = Self::bind_in(
             &transaction,
+            binding,
+            expected,
+            grant,
+            session_id,
+            submitted_at,
+            open_limit,
+        )?
+        else {
+            return Ok(None);
+        };
+        transaction.commit().map_err(TransferError::store)?;
+        Ok(Some(revision))
+    }
+
+    /// The writes of [`Store::bind_attachment`] inside the caller's transaction, which the caller
+    /// commits. A claim of a paste makes them in the transaction that records the claim.
+    #[allow(clippy::too_many_arguments)]
+    fn bind_in(
+        transaction: &Transaction<'_>,
+        binding: &BindingRow,
+        expected: DraftRevision,
+        grant: Option<&GrantRow>,
+        session_id: Option<SessionId>,
+        submitted_at: Option<TimestampMs>,
+        open_limit: Option<u64>,
+    ) -> Result<Option<DraftRevision>> {
+        refuse_ended_session(
+            transaction,
             binding.draft_id,
             Some(binding.transfer_id),
             session_id,
         )?;
         if let Some(limit) = open_limit
-            && draft_stopped_counting(&transaction, binding.draft_id)?
+            && draft_stopped_counting(transaction, binding.draft_id)?
         {
-            let open = open_drafts_beside(&transaction, binding.draft_id)?;
+            let open = open_drafts_beside(transaction, binding.draft_id)?;
             if open >= limit {
                 // As for a create, the refusal takes the action's claim back with the transaction.
                 return Err(open_bound_refusal(open, limit));
@@ -3100,13 +3200,14 @@ impl Store {
                 .map_err(TransferError::store)?;
             if submitted == 1 {
                 record_event(
-                    &transaction,
+                    transaction,
                     "upload.submitted",
                     &binding.transfer_id.to_string(),
                     submitted_at,
                 )?;
             }
         }
+        let next = next_revision(expected)?;
         let changed = transaction
             .execute(
                 "UPDATE drafts SET revision = revision + 1, updated_at_ms = ?3
@@ -3121,8 +3222,19 @@ impl Store {
         if changed == 0 {
             return Ok(None);
         }
-        // A rebind replaces only this draft's grant. Read its ID before replacing the row.
+        // An offer that is no longer being made has no use for the read grant its claim issued.
+        if binding.state != InsertionState::Inserting
+            && let Some(claim_grant) = binding.claim_grant
+        {
+            transaction
+                .execute(
+                    "UPDATE grants SET revoked = 1 WHERE grant_id = ?1",
+                    params![uuid_sql(claim_grant.get())],
+                )
+                .map_err(TransferError::store)?;
+        }
         if binding.state == InsertionState::Recorded {
+            // Only Add creates a new binding, including when it moves a transfer to the end.
             transaction
                 .execute(
                     "UPDATE grants SET revoked = 1
@@ -3136,41 +3248,59 @@ impl Store {
                     ],
                 )
                 .map_err(TransferError::store)?;
-        }
-        // An offer that is no longer being made has no use for the read grant its claim issued.
-        if binding.state != InsertionState::Inserting
-            && let Some(claim_grant) = binding.claim_grant
-        {
             transaction
                 .execute(
-                    "UPDATE grants SET revoked = 1 WHERE grant_id = ?1",
-                    params![uuid_sql(claim_grant.get())],
-                )
-                .map_err(TransferError::store)?;
-        }
-        transaction
-            .execute(
-                "INSERT OR REPLACE INTO draft_attachments
+                    "INSERT OR REPLACE INTO draft_attachments
                      (draft_id, transfer_id, insertion_method, state, upstream_evidence,
                       failure_detail, grant_id, external_destination, bound_at_ms, ordinal,
-                      claimed_by, claim_grant)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    uuid_sql(binding.draft_id.get()),
-                    uuid_sql(binding.transfer_id.get()),
-                    binding.insertion_method.as_str(),
-                    binding.state.as_str(),
-                    binding.upstream_evidence,
-                    binding.failure_detail,
-                    binding.grant_id.map(|value| uuid_sql(value.get())),
-                    binding.external_destination,
-                    as_i64(binding.bound_at_ms.get()),
-                    binding.ordinal,
-                    binding.claimed_by,
-                    binding.claim_grant.map(|value| uuid_sql(value.get())),
-                ],
-            )
-            .map_err(TransferError::store)?;
+                      claimed_by, claim_grant, binding_occurrence)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        uuid_sql(binding.draft_id.get()),
+                        uuid_sql(binding.transfer_id.get()),
+                        binding.insertion_method.as_str(),
+                        binding.state.as_str(),
+                        binding.upstream_evidence,
+                        binding.failure_detail,
+                        binding.grant_id.map(|value| uuid_sql(value.get())),
+                        binding.external_destination,
+                        as_i64(binding.bound_at_ms.get()),
+                        binding.ordinal,
+                        binding.claimed_by,
+                        binding.claim_grant.map(|value| uuid_sql(value.get())),
+                        as_i64(next.get()),
+                    ],
+                )
+                .map_err(TransferError::store)?;
+        } else {
+            // An insertion changes the state of this binding. It cannot replace it or
+            // assign an occurrence to a row left by an older writer.
+            let changed = transaction
+                .execute(
+                    "UPDATE draft_attachments SET state = ?4, upstream_evidence = ?5,
+                     failure_detail = ?6, bound_at_ms = ?7, claimed_by = ?8, claim_grant = ?9
+                  WHERE draft_id = ?1 AND transfer_id = ?2 AND ordinal = ?3
+                    AND binding_occurrence IS ?10",
+                    params![
+                        uuid_sql(binding.draft_id.get()),
+                        uuid_sql(binding.transfer_id.get()),
+                        binding.ordinal,
+                        binding.state.as_str(),
+                        binding.upstream_evidence,
+                        binding.failure_detail,
+                        as_i64(binding.bound_at_ms.get()),
+                        binding.claimed_by,
+                        binding.claim_grant.map(|value| uuid_sql(value.get())),
+                        binding.binding_occurrence.map(|value| as_i64(value.get())),
+                    ],
+                )
+                .map_err(TransferError::store)?;
+            if changed != 1 {
+                return Err(TransferError::DraftConflict {
+                    detail: "the attachment binding changed".to_owned(),
+                });
+            }
+        }
         if let Some(grant) = grant {
             // The grant exists only if the binding it was issued for does. Committing it first
             // would leave a readable path behind a binding that never happened.
@@ -3193,13 +3323,12 @@ impl Store {
                 .map_err(TransferError::store)?;
         }
         record_event(
-            &transaction,
+            transaction,
             &format!("draft.attachment.{}", binding.state.as_str()),
             &binding.draft_id.to_string(),
             binding.bound_at_ms,
         )?;
-        transaction.commit().map_err(TransferError::store)?;
-        Ok(Some(DraftRevision::new(expected.get().saturating_add(1))))
+        Ok(Some(next))
     }
 
     /// Records `sessions` as ended and fails, in the same transaction, every insertion that no
@@ -3333,6 +3462,14 @@ impl Store {
         }
         for draft in drafts {
             let orphaned = targeting.contains(&draft);
+            let current = transaction
+                .query_row(
+                    "SELECT revision FROM drafts WHERE draft_id = ?1",
+                    params![uuid_sql(draft)],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map_err(TransferError::store)?;
+            next_revision(DraftRevision::new(from_i64(current)))?;
             transaction
                 .execute(
                     "UPDATE drafts SET revision = revision + 1, updated_at_ms = ?2,
@@ -3367,7 +3504,7 @@ impl Store {
             .prepare(
                 "SELECT draft_id, transfer_id, insertion_method, state, upstream_evidence,
                         failure_detail, grant_id, external_destination, bound_at_ms, ordinal,
-                        claimed_by, claim_grant
+                        claimed_by, claim_grant, binding_occurrence
                  FROM draft_attachments WHERE draft_id = ?1 ORDER BY ordinal",
             )
             .map_err(TransferError::store)?;
@@ -3386,6 +3523,7 @@ impl Store {
                     ordinal: row.get(9)?,
                     claimed_by: row.get(10)?,
                     claim_grant: optional_uuid(row, 11)?.map(GrantId::new),
+                    binding_occurrence: occurrence(row.get(12)?),
                 })
             })
             .map_err(TransferError::store)?;
@@ -3670,12 +3808,22 @@ impl Store {
     ///
     /// Returns [`TransferError::StoreUnavailable`] when the write fails.
     pub fn forget_actions_before(&self, at_ms: TimestampMs) -> Result<usize> {
-        self.connection
+        let actions = self
+            .connection
             .execute(
                 "DELETE FROM actions WHERE recorded_at_ms < ?1",
                 params![as_i64(at_ms.get())],
             )
-            .map_err(TransferError::store)
+            .map_err(TransferError::store)?;
+        // The record of a paste answers a repeat of its action for as long as the actions do.
+        let pastes = self
+            .connection
+            .execute(
+                "DELETE FROM paste_settlements WHERE recorded_at_ms < ?1",
+                params![as_i64(at_ms.get())],
+            )
+            .map_err(TransferError::store)?;
+        Ok(actions + pastes)
     }
 
     /// Returns whether any de-duplication record was written before `at_ms`.
@@ -3686,7 +3834,8 @@ impl Store {
     pub fn has_actions_before(&self, at_ms: TimestampMs) -> Result<bool> {
         self.connection
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM actions WHERE recorded_at_ms < ?1)",
+                "SELECT EXISTS (SELECT 1 FROM actions WHERE recorded_at_ms < ?1)
+                     OR EXISTS (SELECT 1 FROM paste_settlements WHERE recorded_at_ms < ?1)",
                 params![as_i64(at_ms.get())],
                 |row| row.get(0),
             )
@@ -3807,6 +3956,22 @@ fn review_draft(
         .collect::<std::result::Result<_, _>>()
         .map_err(TransferError::store)?;
     Ok(result)
+}
+
+// SQLite promotes an overflowing INTEGER addition to REAL. Refuse before that can happen.
+pub(crate) fn next_revision(current: DraftRevision) -> Result<DraftRevision> {
+    if current.get() == 0 || current.get() >= i64::MAX as u64 {
+        return Err(TransferError::DraftConflict {
+            detail: "the draft revision cannot advance".to_owned(),
+        });
+    }
+    Ok(DraftRevision::new(current.get() + 1))
+}
+
+fn occurrence(value: Option<i64>) -> Option<DraftRevision> {
+    value
+        .filter(|n| *n > 1)
+        .map(|n| DraftRevision::new(from_i64(n)))
 }
 
 /// Writes an action's row inside the caller's transaction.
@@ -3971,6 +4136,31 @@ fn session_has_ended(
             ],
             |row| row.get(0),
         )
+        .map_err(TransferError::store)
+}
+
+/// The schema version the journal at `path` records, or `None` for a journal that is not there or
+/// records none. Nothing is created or changed.
+fn version_recorded_in(path: &std::path::Path) -> Result<Option<i64>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let connection = kr_flush::release::open_connection(path, None)
+        .map_err(|error| TransferError::store(kr_flush::release::describe(&error)))?;
+    let recorded_anywhere: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master
+                             WHERE type = 'table' AND name = 'schema_version')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(TransferError::store)?;
+    if !recorded_anywhere {
+        return Ok(None);
+    }
+    connection
+        .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+        .optional()
         .map_err(TransferError::store)
 }
 
@@ -4471,6 +4661,19 @@ mod tests {
             == 1
     }
 
+    fn has_the_table_of_paste_settlements(path: &std::path::Path) -> bool {
+        rusqlite::Connection::open(path)
+            .expect("opens")
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                  WHERE type = 'table' AND name = 'paste_settlements'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("reads the schema")
+            == 1
+    }
+
     fn end_a_session(store: &mut Store) {
         let session = SessionId::new(Uuid::from_bytes([7; 16]));
         store
@@ -4487,9 +4690,10 @@ mod tests {
         let path = directory.path().join("transfers.sqlite");
 
         let mut store = Store::open(&path, environment()).expect("creates and opens");
-        assert_eq!(SCHEMA_VERSION, 5);
+        assert_eq!(SCHEMA_VERSION, 7);
         assert_eq!(recorded_version(&path), SCHEMA_VERSION);
         assert!(has_the_table_of_ended_sessions(&path));
+        assert!(has_the_table_of_paste_settlements(&path));
         assert!(
             !drafts_have_the_column(&path),
             "a journal this build makes holds no binding revision: the store beside it does"
@@ -4606,7 +4810,7 @@ mod tests {
         let path = directory.path().join("transfers.sqlite");
         write_a_journal_at(
             &path,
-            SCHEMA_VERSION,
+            BEFORE_PASTES_VERSION,
             &format!(
                 "CREATE TABLE ended_sessions (session_id BLOB PRIMARY KEY, ended_at_ms INTEGER NOT NULL);
                  {DRAFTS_BEFORE_REVISIONS}
@@ -4615,12 +4819,17 @@ mod tests {
             ),
         );
         assert!(!drafts_have_the_column(&path));
+        assert!(!has_the_table_of_paste_settlements(&path));
 
         let store = Store::open(&path, environment()).expect("opens");
         assert_eq!(recorded_version(&path), SCHEMA_VERSION);
         assert!(
+            has_the_table_of_paste_settlements(&path),
+            "the step to the current version makes the table of paste settlements"
+        );
+        assert!(
             !drafts_have_the_column(&path),
-            "the journal is not changed: it is the one the release before reads"
+            "nothing else in the journal is changed: it is the one the release before reads"
         );
         assert_eq!(store.noting().expect("reads the noting"), Noting::Done);
         let kept = store
@@ -4646,7 +4855,7 @@ mod tests {
         let path = directory.path().join("transfers.sqlite");
         write_a_journal_at(
             &path,
-            SCHEMA_VERSION,
+            BEFORE_PASTES_VERSION,
             &format!(
                 "CREATE TABLE ended_sessions (session_id BLOB PRIMARY KEY, ended_at_ms INTEGER NOT NULL);
                  {DRAFTS_BEFORE_REVISIONS}
@@ -5012,11 +5221,76 @@ mod tests {
         let other = directory.path().join("other").join("transfers.sqlite");
         std::fs::create_dir_all(other.parent().expect("a directory")).expect("a directory");
         write_a_journal_at_the_column_version(&other, &[(1, Some(0x0A), Some(7))]);
+        // A build at version 6 made no table of paste settlements, and the step must not make one.
+        rusqlite::Connection::open(&other)
+            .expect("opens")
+            .execute_batch("DROP TABLE paste_settlements;")
+            .expect("makes the journal one that a build of that version wrote");
+        assert!(!has_the_table_of_paste_settlements(&other));
         assert!(
             Store::bring_back_from_the_column_version(&other, environment()).expect("brings back")
         );
-        assert_eq!(recorded_version(&other), SCHEMA_VERSION);
+        assert_eq!(
+            recorded_version(&other),
+            BEFORE_PASTES_VERSION,
+            "the step goes to the version the release before reads, and makes nothing else"
+        );
+        assert!(!has_the_table_of_paste_settlements(&other));
         assert_eq!(side_rows(&other), 1);
+        assert!(
+            !Store::bring_back_from_the_column_version(&other, environment()).expect("reads"),
+            "a journal that was brought back is not at the column version any more"
+        );
+
+        // The journal at version 6 that was brought back opens again, and the revisions come
+        // through whole.
+        let reopened = Store::open(&other, environment()).expect("opens again");
+        assert_eq!(recorded_version(&other), SCHEMA_VERSION);
+        assert_eq!(revision_of(&reopened, 1), Some(7));
+    }
+
+    #[test]
+    fn a_rollback_from_the_paste_version_moves_the_version_and_nothing_else() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let path = directory.path().join("transfers.sqlite");
+
+        // A journal that is not there is not made.
+        assert!(!Store::bring_back_from_the_paste_version(&path).expect("reads"));
+        assert!(!path.exists(), "no journal was made");
+
+        // A journal at another version is left as it is.
+        write_a_journal_at(&path, SETTLED_VERSION, "");
+        assert!(!Store::bring_back_from_the_paste_version(&path).expect("reads"));
+        assert_eq!(recorded_version(&path), SETTLED_VERSION);
+        std::fs::remove_file(&path).expect("removes the journal");
+
+        // A journal at the current version goes to the version before, keeping every row and the
+        // table of settlements.
+        {
+            let mut store = Store::open(&path, environment()).expect("opens");
+            store
+                .insert_draft(&a_draft(2, None, None), None, None)
+                .expect("writes a draft");
+        }
+        let before = table_rows(&path);
+        assert!(Store::bring_back_from_the_paste_version(&path).expect("brings back"));
+        assert_eq!(recorded_version(&path), BEFORE_PASTES_VERSION);
+        assert!(has_the_table_of_paste_settlements(&path));
+        let mut expected = before;
+        expected
+            .iter_mut()
+            .find(|(name, _)| name == "schema_version")
+            .expect("the journal records its version")
+            .1 = vec![format!("{BEFORE_PASTES_VERSION}")];
+        assert_eq!(table_rows(&path), expected);
+        assert!(
+            !Store::bring_back_from_the_paste_version(&path).expect("reads"),
+            "a journal that was brought back is not at the current version any more"
+        );
+
+        // The release before the pastes left it at version 5; this build moves it forward again.
+        drop(Store::open(&path, environment()).expect("opens again"));
+        assert_eq!(recorded_version(&path), SCHEMA_VERSION);
     }
 
     #[test]
@@ -5184,6 +5458,7 @@ mod tests {
                 external_destination: None,
                 bound_at_ms: TimestampMs::new(1001),
                 ordinal: i64::from(n),
+                binding_occurrence: Some(next_revision(revision).unwrap()),
                 claimed_by: None,
                 claim_grant: None,
             };
@@ -5322,7 +5597,7 @@ mod tests {
     }
 
     #[test]
-    fn a_journal_at_the_column_version_keeps_the_revisions_its_column_holds_and_moves_to_version_five()
+    fn a_journal_at_the_column_version_keeps_the_revisions_its_column_holds_and_moves_to_the_current_version()
      {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().join("transfers.sqlite");
@@ -5418,7 +5693,8 @@ mod tests {
     /// made empty at its version and its fence at nought. The open adds nothing to the journal's
     /// rows, and the revisions are those the step from the column version already gives.
     #[test]
-    fn a_journal_at_version_five_or_six_opens_with_an_empty_store_of_prompt_markers() {
+    fn a_journal_at_the_current_or_the_column_version_opens_with_an_empty_store_of_prompt_markers()
+    {
         for version in [SCHEMA_VERSION, COLUMN_VERSION] {
             let directory = tempfile::tempdir().expect("a temporary directory");
             let path = directory.path().join("transfers.sqlite");
@@ -5875,6 +6151,51 @@ mod tests {
         let row = store.draft(draft_id).expect("reads").expect("exists");
         assert_eq!(row.text, "second");
         assert_eq!(row.revision, DraftRevision::new(2));
+    }
+
+    #[test]
+    fn the_record_of_a_paste_is_forgotten_with_the_actions_that_are_as_old() {
+        let store = Store::in_memory(environment()).expect("opens");
+        store
+            .connection
+            .execute(
+                "INSERT INTO paste_settlements
+                     (actor_id, action_id, session_id, draft_id, transfer_id, attempt,
+                      payload_digest, product, foreground_group, outcome, draft_revision,
+                      recorded_at_ms)
+                 VALUES ('a', x'01', x'02', x'03', x'04', 0, x'05', 'claude-code', 1, 'pasted', 2,
+                         1000)",
+                [],
+            )
+            .expect("writes the record of a paste");
+        assert!(
+            store
+                .has_actions_before(TimestampMs::new(2000))
+                .expect("reads")
+        );
+        assert!(
+            !store
+                .has_actions_before(TimestampMs::new(500))
+                .expect("reads")
+        );
+        assert_eq!(
+            store
+                .forget_actions_before(TimestampMs::new(500))
+                .expect("forgets"),
+            0,
+            "a record that is not as old as the bound stays"
+        );
+        assert_eq!(
+            store
+                .forget_actions_before(TimestampMs::new(2000))
+                .expect("forgets"),
+            1
+        );
+        assert!(
+            !store
+                .has_actions_before(TimestampMs::new(2000))
+                .expect("reads")
+        );
     }
 
     #[test]

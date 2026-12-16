@@ -509,6 +509,34 @@ async fn a_running_turn_is_busy_and_gives_way_to_what_waits_for_a_person() {
 
 /// A session that has closed describes nothing, and nothing the worker learns
 /// afterwards describes it again.
+/// What holds the terminal is read back as it was published: the program's name with the process
+/// group that held the foreground, and nothing of a group once the shell holds it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_producer_holds_the_group_of_the_program_beside_its_name() {
+    use kr_worker::application::Holder;
+
+    let world = World::new().await;
+    let application = world.service.application();
+    let program = Holder::Program {
+        name: Some("claude".to_owned()),
+        group: 41,
+    };
+    application.observe_holder(program.clone());
+    assert_eq!(application.held_holder(), program);
+    let other = Holder::Program {
+        name: Some("claude".to_owned()),
+        group: 42,
+    };
+    application.observe_holder(other.clone());
+    assert_eq!(
+        application.held_holder(),
+        other,
+        "a new group under the same name is a new holder"
+    );
+    application.observe_holder(Holder::Shell);
+    assert_eq!(application.held_holder(), Holder::Shell);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_session_describes_nothing() {
     let world = World::new().await;
@@ -517,9 +545,10 @@ async fn a_closed_session_describes_nothing() {
     world
         .service
         .application()
-        .observe_holder(kr_worker::application::Holder::Program(Some(
-            "claude".to_owned(),
-        )));
+        .observe_holder(kr_worker::application::Holder::Program {
+            name: Some("claude".to_owned()),
+            group: 7,
+        });
     world.names(Some("claude")).await;
 
     let (_, gate) = world
@@ -534,9 +563,10 @@ async fn a_closed_session_describes_nothing() {
 
     let application = world.service.application();
     application.observe_broker(true, false);
-    application.observe_holder(kr_worker::application::Holder::Program(Some(
-        "other".to_owned(),
-    )));
+    application.observe_holder(kr_worker::application::Holder::Program {
+        name: Some("other".to_owned()),
+        group: 8,
+    });
     // What the producer was told is published, or refused, before the session is looked at.
     application.settle();
     assert_eq!(

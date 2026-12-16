@@ -72,6 +72,7 @@ mod narrowing;
 mod opening;
 mod output;
 mod overtaking;
+mod paste;
 mod routes;
 mod streams;
 mod writes;
@@ -97,6 +98,7 @@ pub struct RemoteConnection {
     /// The device this connection belongs to, as the record stood when it was admitted.
     device: DeviceRecord,
     actor: ConnectionActor,
+    paste_settlement: bool,
     connection_id: ConnectionId,
     output: Arc<RemoteOutput>,
     authority: Arc<Authorisation>,
@@ -192,6 +194,9 @@ impl RemoteConnection {
                 .iter()
                 .any(|name| name.as_str() == kr_protocol::confirmation::SETUP_CAPABILITY),
             actor: session.actor.clone(),
+            paste_settlement: kr_protocol::paste::supports_paste_settlement(
+                &session.selection.capabilities,
+            ),
             connection_id: session.connection_id,
             output: Arc::new(RemoteOutput::new(session, Arc::clone(&authority))),
             authority,
@@ -305,6 +310,7 @@ impl RemoteConnection {
             setup_negotiated: false,
             draft_revision_negotiated: true,
             draft_clear_negotiated: true,
+            paste_settlement: false,
             actor: ConnectionActor::network_device(
                 device.principal(),
                 device.device_id,
@@ -498,6 +504,9 @@ mod a_draft_a_device_writes;
 
 #[cfg(test)]
 mod a_prompt_stamp;
+
+#[cfg(test)]
+mod a_paste_a_device_reads;
 
 #[cfg(test)]
 mod a_session_image_list;

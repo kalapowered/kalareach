@@ -170,6 +170,11 @@
       "result": "InputLeaseResult"
     },
     {
+      "name": "input.paste_path",
+      "params": "InputPastePathParams",
+      "result": "InputPastePathResult"
+    },
+    {
       "name": "input.release",
       "params": "InputReleaseParams",
       "result": "InputLeaseResult"
@@ -321,6 +326,8 @@
     "InputAcquireResult",
     "InputInterruptParams",
     "InputLeaseResult",
+    "InputPastePathParams",
+    "InputPastePathResult",
     "InputReleaseParams",
     "InputWriteParams",
     "InputWriteResult",

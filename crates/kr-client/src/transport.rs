@@ -252,6 +252,11 @@ pub trait ControlTransport: Send + Sync + std::fmt::Debug {
         false
     }
 
+    /// True only when this connection selected checked paste settlement.
+    fn supports_paste_settlement(&self) -> bool {
+        false
+    }
+
     /// Ends the connection.
     fn close(&self);
 
@@ -302,6 +307,7 @@ pub struct NetworkTransport {
     supports_plugin_setup: bool,
     supports_draft_revision: bool,
     supports_draft_clear: bool,
+    supports_paste_settlement: bool,
 }
 
 crate::debug_fields!(NetworkTransport { connection_id });
@@ -370,6 +376,9 @@ impl NetworkTransport {
                 .capabilities
                 .iter()
                 .any(|name| name.as_str() == kr_protocol::confirmation::SETUP_CAPABILITY),
+            supports_paste_settlement: kr_protocol::paste::supports_paste_settlement(
+                &authorised.selection.capabilities,
+            ),
             host_states_placement_reading: kr_protocol::confirmation::states_placement_reading(
                 &authorised.selection.capabilities,
             ),
@@ -554,6 +563,10 @@ impl ControlTransport for NetworkTransport {
 
     fn supports_draft_clear(&self) -> bool {
         self.supports_draft_clear
+    }
+
+    fn supports_paste_settlement(&self) -> bool {
+        self.supports_paste_settlement
     }
 
     fn host_states_placement_reading(&self) -> bool {

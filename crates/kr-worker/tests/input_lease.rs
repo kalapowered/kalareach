@@ -25,11 +25,12 @@ use kr_protocol::ids::{
     ActionId, AttachmentId, BuildId, ConnectionId, ControllerGeneration, SessionEpoch, SessionId,
 };
 use kr_protocol::input::{InputAcquireParams, InputContent, InputWriteParams, InputWriteResult};
-use kr_protocol::local::LocalClientKind;
+use kr_protocol::local::{LocalClientKind, ScreenBasis};
 use kr_protocol::method::{Method, MethodVersion};
 use kr_protocol::recovery::{EventStream, EventsSubscribeParams};
 use kr_protocol::scalars::{Bytes, CanonicalSet, Nullable};
 use kr_protocol::session::{ClosureReason, Dimensions, DisplayNumber, ShellMode};
+use kr_worker::daemon_link::scripted_paste::{Script, Seen, scripted_with};
 use kr_worker::runtime::SessionRuntime;
 use kr_worker::service::{ServiceBinding, WorkerService};
 use kr_worker::session::{Session, SessionConfig};
@@ -1687,6 +1688,10 @@ struct Wired {
     controller: Arc<ControllerIdentity>,
     /// The boot identity a generation token is signed over.
     boot: kr_protocol::identity::BootIdentity,
+    /// The scripted control daemon the worker's drafts are joined to, when a case asked for one.
+    /// Only the cases of a Unix host read it: a Windows host pastes no path.
+    #[cfg_attr(windows, allow(dead_code))]
+    daemon: Option<Daemon>,
     serving: kr_ipc::testing::Serving,
     // Declared last: the directory is removed after every field above has let go of its files.
     _temp: kr_ipc::testing::TempHost,
@@ -1717,12 +1722,75 @@ async fn wired(script: &str) -> Wired {
 /// As [`wired`], for a session whose terminal engine follows the policy of `backend` when one is
 /// named: the other platform's input branch, on this one.
 async fn wired_for(script: &str, backend: Option<kr_term::policy::Backend>) -> Wired {
+    wired_in(script, backend, None).await
+}
+
+/// A scripted control daemon a case joined the worker's drafts to.
+#[cfg_attr(windows, allow(dead_code))]
+struct Daemon {
+    /// What the daemon was asked.
+    seen: tokio::sync::mpsc::UnboundedReceiver<Seen>,
+    /// The one action that runs when the daemon has read a claim and not yet answered it.
+    at_claim: AtClaim,
+    _serving: tokio::task::JoinHandle<()>,
+}
+
+type AtClaim = Arc<std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+struct ScriptedHost {
+    script: Script,
+    with_floor: bool,
+}
+
+/// As [`wired_for`], with an optional scripted daemon and its host clock floor.
+async fn wired_in(
+    script: &str,
+    backend: Option<kr_term::policy::Backend>,
+    daemon: Option<ScriptedHost>,
+) -> Wired {
     let temp = kr_ipc::testing::TempHost::create();
     let environment = temp.environment();
     let environment_id = temp.environment_id();
-    let config = configuration(&temp, script);
-    let session_id = config.session_id;
+    let mut config = configuration(&temp, script);
     let boot = kr_ipc::identity::boot_identity().expect("a boot identity");
+    if daemon.as_ref().is_some_and(|host| host.with_floor) {
+        let floor = kr_ipc::floor::SharedFloor::create(
+            &environment.utc_floor_file(),
+            environment_id,
+            kr_ipc::identity::boot_epoch(&boot).expect("a boot epoch"),
+            kr_ipc::now_ms().get(),
+        )
+        .expect("the host creates and maps the floor for this boot");
+        config.time = config.time.with_floor(Arc::new(floor));
+    }
+    let rendezvous = daemon.map(|host| {
+        let path = environment
+            .rendezvous_endpoint()
+            .expect("an endpoint")
+            .as_path()
+            .to_path_buf();
+        let at_claim = AtClaim::default();
+        let hook = Arc::clone(&at_claim);
+        let (serving, seen) = scripted_with(
+            &path,
+            host.script,
+            Some(Arc::new(move || {
+                let action = hook.lock().expect("the slot").take();
+                if let Some(action) = action {
+                    action();
+                }
+            })),
+        );
+        (
+            path,
+            Daemon {
+                seen,
+                at_claim,
+                _serving: serving,
+            },
+        )
+    });
+    let session_id = config.session_id;
     let process = kr_ipc::identity::current_process_start_identity().expect("a process identity");
     let identity = Arc::new(
         WorkerIdentity::generate(
@@ -1758,22 +1826,32 @@ async fn wired_for(script: &str, backend: Option<kr_term::policy::Backend>) -> W
         .worker_endpoint(DisplayNumber::new(1))
         .expect("an endpoint");
     let listener = Listener::bind(&endpoint).expect("binds the endpoint");
-    let service = Arc::new(
-        WorkerService::new(
-            Arc::clone(&runtime),
-            identity,
-            endpoint.clone(),
-            ServiceBinding {
-                environment_id,
-                boot_identity: boot,
-                controller_public_key: *controller.public_key(),
-                controller_generation: ControllerGeneration::new(1),
-                build_id: build(),
-                journal_path: None,
-            },
-        )
-        .expect("a worker service"),
-    );
+    let service = WorkerService::new(
+        Arc::clone(&runtime),
+        identity,
+        endpoint.clone(),
+        ServiceBinding {
+            environment_id,
+            boot_identity: boot,
+            controller_public_key: *controller.public_key(),
+            controller_generation: ControllerGeneration::new(1),
+            build_id: build(),
+            journal_path: None,
+        },
+    )
+    .expect("a worker service");
+    let (service, daemon) = match rendezvous {
+        Some((rendezvous, daemon)) => (
+            service.with_plugin_runtime(kr_worker::plugin_runtime::RuntimeRequest {
+                session_id,
+                rendezvous,
+                environment: environment.clone(),
+            }),
+            Some(daemon),
+        ),
+        None => (service, None),
+    };
+    let service = Arc::new(service);
     let serving = kr_ipc::testing::Serving::spawn(Arc::clone(&service).serve(listener));
     Wired {
         serving,
@@ -1785,6 +1863,7 @@ async fn wired_for(script: &str, backend: Option<kr_term::policy::Backend>) -> W
         endpoint,
         controller: Arc::new(controller),
         boot: boot_identity,
+        daemon,
     }
 }
 
@@ -7314,12 +7393,22 @@ struct Proxied {
 
 impl Proxied {
     async fn start() -> Self {
+        Self::start_with(None, None).await
+    }
+
+    /// As [`Self::start`], with the worker's drafts joined to a control daemon that follows
+    /// `daemon` when one is given.
+    async fn start_with(daemon: Option<ScriptedHost>, basis: Option<ScreenBasis>) -> Self {
         let kept = tempfile::tempdir().expect("a directory for what the application keeps");
         let received = kept.path().join("received");
-        let wired = wired(&format!(
-            "stty raw -echo; printf '\\033[?2004hkr-ready.'; exec tee {}",
-            kr_worker::testing::shell_quoted(&received)
-        ))
+        let wired = wired_in(
+            &format!(
+                "stty raw -echo; printf '\\033[?2004hkr-ready.'; exec tee {}",
+                kr_worker::testing::shell_quoted(&received)
+            ),
+            None,
+            daemon,
+        )
         .await;
         retained_within(&wired.runtime, b"kr-ready.", LIVENESS_DEADLINE).await;
         let mut link = BoundLink::connect(&wired.endpoint, build())
@@ -7373,15 +7462,7 @@ impl Proxied {
             sequence: 0,
             typed: Vec::new(),
         };
-        let attached: kr_protocol::attachment::SessionAttachResult = proxied
-            .forward(
-                Method::SessionAttach,
-                &terminal(proxied.wired.session_id, Some("xterm-256color")),
-            )
-            .await
-            .expect("the device attaches")
-            .to_typed()
-            .expect("an attachment");
+        let attached = proxied.attach(basis).await;
         proxied.attachment = attached.attachment.attachment_id;
         let lease: kr_protocol::input::InputAcquireResult = proxied
             .forward(
@@ -7400,6 +7481,30 @@ impl Proxied {
         proxied
     }
 
+    /// The daemon names the grant behind the attachment. A live history scope alone does not
+    /// distinguish a pairing from a share.
+    async fn attach(
+        &mut self,
+        basis: Option<ScreenBasis>,
+    ) -> kr_protocol::attachment::SessionAttachResult {
+        let params = terminal(self.wired.session_id, Some("xterm-256color"));
+        let id = self
+            .send_forwarded(Method::SessionAttach, &params, basis)
+            .await;
+        let reply = tokio::time::timeout(LIVENESS_DEADLINE, self.link.recv())
+            .await
+            .expect("the worker answered the attach in time")
+            .expect("the worker answers");
+        let ControlFrame::Response(response) = reply else {
+            panic!("expected the attach response, received {reply:?}");
+        };
+        assert_eq!(response.request_id, id);
+        let kr_protocol::envelope::Outcome::Ok(value) = response.outcome else {
+            panic!("the attach was refused: {:?}", response.outcome);
+        };
+        value.to_typed().expect("an attachment")
+    }
+
     /// The mutation `method`, as the daemon forwards it for the device, and its answer.
     async fn forward<T: serde::Serialize>(
         &mut self,
@@ -7407,30 +7512,7 @@ impl Proxied {
         params: &T,
     ) -> Result<kr_protocol::envelope::ParamsValue, kr_protocol::error::ProtocolError> {
         let mutation = self.mutation(method, params).await;
-        if method == Method::SessionAttach {
-            return self
-                .link
-                .forward_within(
-                    &mutation,
-                    &self.actor,
-                    &self.rights(),
-                    Self::deadline(),
-                    Some(common::a_lease(1, 1)),
-                    common::a_scope_with_the_live_screen(),
-                )
-                .await
-                .expect("reaches the worker");
-        }
-        self.link
-            .forward(
-                &mutation,
-                &self.actor,
-                &self.rights(),
-                Self::deadline(),
-                Some(common::a_lease(1, 1)),
-            )
-            .await
-            .expect("reaches the worker")
+        self.forward_mutation(&mutation, Self::deadline()).await
     }
 
     async fn mutation<T: serde::Serialize>(
@@ -7447,6 +7529,24 @@ impl Proxied {
             )
             .await
             .expect("the mutation is composed")
+    }
+
+    /// Forwards a composed mutation under its original deadline.
+    async fn forward_mutation(
+        &mut self,
+        mutation: &kr_protocol::envelope::MutationRequest,
+        deadline: kr_protocol::scalars::U64,
+    ) -> Result<kr_protocol::envelope::ParamsValue, kr_protocol::error::ProtocolError> {
+        self.link
+            .forward(
+                mutation,
+                &self.actor,
+                &self.rights(),
+                deadline,
+                Some(common::a_lease(1, 1)),
+            )
+            .await
+            .expect("reaches the worker")
     }
 
     fn rights(&self) -> CanonicalSet<kr_protocol::rights::ActionRight> {
@@ -7467,18 +7567,31 @@ impl Proxied {
         &mut self,
         method: Method,
         params: &T,
+        screen_basis: Option<ScreenBasis>,
     ) -> kr_protocol::ids::RequestId {
         let mutation = self.mutation(method, params).await;
+        self.send_mutation(mutation, Self::deadline(), screen_basis)
+            .await
+    }
+
+    async fn send_mutation(
+        &mut self,
+        mutation: kr_protocol::envelope::MutationRequest,
+        accepted_deadline_boot_ms: kr_protocol::scalars::U64,
+        screen_basis: Option<ScreenBasis>,
+    ) -> kr_protocol::ids::RequestId {
         let id = mutation.request_id;
+        let history = (mutation.method == Method::SessionAttach.into())
+            .then(common::a_scope_with_the_live_screen);
         self.link
             .send(&ControlFrame::Forwarded(Box::new(
                 kr_protocol::local::ForwardedMutation {
                     mutation,
                     actor: self.actor.clone(),
                     grant_rights: self.rights(),
-                    accepted_deadline_boot_ms: Self::deadline(),
-                    history: None,
-                    screen_basis: None,
+                    accepted_deadline_boot_ms,
+                    history,
+                    screen_basis,
                     workflow_run_id: None,
                     lease: Some(common::a_lease(1, 1)),
                 },
@@ -7550,7 +7663,7 @@ async fn a_forwarded_key_sent_after_a_forwarded_mutation_reaches_the_application
         column: kr_protocol::scalars::U64::new(0),
     };
     let viewport = proxied
-        .send_forwarded(Method::AttachmentViewport, &report)
+        .send_forwarded(Method::AttachmentViewport, &report, None)
         .await;
     tokio::time::timeout(LIVENESS_DEADLINE, reached)
         .await
@@ -8458,4 +8571,905 @@ async fn the_room_of_an_ended_lease_comes_back_when_the_writer_drops_what_it_que
     );
     drop(other);
     typing.close().await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// A pasted path: what the terminal's writer says became of the batch.
+// ---------------------------------------------------------------------------------------------
+
+use kr_worker::input_room::Delivered;
+use kr_worker::paste_path::PastePath;
+use kr_worker::session::InputAuthority;
+
+/// The program of an application that asks for bracketed paste, reads raw and echoes what it is
+/// given.
+const PASTING_ECHO: &str = "printf '\\033[?2004h'; stty raw -echo; printf 'kr-ready.'; exec cat";
+
+/// The program of an application that asks for bracketed paste and reads what it is given without
+/// answering.
+const PASTING_SILENT: &str =
+    "printf '\\033[?2004h'; stty raw -echo; printf 'kr-ready.'; exec cat > /dev/null";
+
+/// Waits until the worker has learnt that the application asked for bracketed paste.
+async fn until_the_application_has_asked_for_paste(runtime: &SessionRuntime) {
+    tokio::time::timeout(LIVENESS_DEADLINE, async {
+        while !runtime.input().lock().bracketed_paste_enabled() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the worker learnt that the application asked for bracketed paste");
+}
+
+fn authority_until(boot_ms: Option<u64>) -> InputAuthority {
+    InputAuthority {
+        boot_ms,
+        utc_ms: None,
+    }
+}
+
+/// The writer's word on a batch, which a case waits for within the liveness bound.
+async fn told(settled: tokio::sync::oneshot::Receiver<Delivered>) -> Delivered {
+    tokio::time::timeout(LIVENESS_DEADLINE, settled)
+        .await
+        .expect("the writer says what became of the batch")
+        .expect("the writer sent a word and did not drop the batch")
+}
+
+/// A paste the terminal took whole is Complete, reaches the application as the one quoted word, and
+/// leaves the holder's stream where it was: the next frame carries the same number and lands behind
+/// the path.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_path_reaches_the_application_whole_and_the_writer_says_complete() {
+    let (_host, runtime, _clock, _session_id, holder, epoch) = running_session(PASTING_ECHO).await;
+    until_the_application_has_asked_for_paste(&runtime).await;
+    let path = PastePath::new("/state/a b/it's.png").expect("a path that can be quoted");
+    let settled = {
+        let mut session = runtime.session();
+        let settled = session
+            .paste_path(
+                holder,
+                epoch,
+                0,
+                &path,
+                authority_until(None),
+                Instant::now(),
+            )
+            .expect("accepted");
+        session
+            .write_input(holder, epoch, 0, b"kr-after", None, Instant::now())
+            .expect("the key after the paste takes the number the paste was checked against");
+        runtime.flush_input();
+        settled
+    };
+    assert_eq!(told(settled).await, Delivered::Complete);
+    let seen = retained_within(&runtime, b"kr-after", LIVENESS_DEADLINE).await;
+    let quoted = b"'/state/a b/it'\\''s.png'";
+    let at = seen
+        .windows(quoted.len())
+        .position(|window| window == quoted)
+        .unwrap_or_else(|| panic!("the quoted path reached the application: {seen:?}"));
+    let after = seen
+        .windows(b"kr-after".len())
+        .position(|window| window == b"kr-after")
+        .expect("the key after the paste reached the application");
+    assert!(at < after, "the path comes before the key sent after it");
+    close_session(&runtime).await;
+}
+
+/// A batch whose authority ran out while it waited for the writer is never written, and the
+/// writer says that none of it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_path_whose_authority_ran_out_before_the_writer_took_it_says_cut_with_nothing() {
+    let (_host, runtime, clock, _session_id, holder, epoch) = running_session(PASTING_ECHO).await;
+    until_the_application_has_asked_for_paste(&runtime).await;
+    let path = PastePath::new("/state/never-written/x.png").expect("a path that can be quoted");
+    let deadline = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock) + 1_000;
+    let settled = {
+        let mut session = runtime.session();
+        let settled = session
+            .paste_path(
+                holder,
+                epoch,
+                0,
+                &path,
+                authority_until(Some(deadline)),
+                Instant::now(),
+            )
+            .expect("accepted while the authority stood");
+        clock.advance(Duration::from_secs(5));
+        runtime.flush_input();
+        settled
+    };
+    assert_eq!(told(settled).await, Delivered::Cut { delivered: 0 });
+
+    // The next epoch writes, and its echo settles what the first did.
+    {
+        let mut session = runtime.session();
+        session
+            .release_input(holder, epoch, None)
+            .expect("the holder releases");
+        let next = session
+            .acquire_input(holder, connection(), None)
+            .expect("the holder takes the keys again")
+            .lease
+            .epoch
+            .get();
+        let later = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock) + 60_000;
+        session
+            .write_input(holder, next, 0, b"kr-next", Some(later), Instant::now())
+            .expect("accepted");
+        runtime.flush_input();
+    }
+    let seen = retained_within(&runtime, b"kr-next", LIVENESS_DEADLINE).await;
+    assert!(
+        !contains(&seen, b"never-written"),
+        "nothing of the path reached the application: {seen:?}"
+    );
+    close_session(&runtime).await;
+}
+
+/// A paste the writer was part way through when its authority ended says how many bytes the
+/// terminal took, which is more than none and less than the whole.
+///
+/// The application waits on a named pipe, which a Windows host cannot make this way.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_path_the_writer_abandons_part_way_says_cut_with_what_the_terminal_took() {
+    const PATH_LEN: usize = 59_000;
+    let host = kr_ipc::testing::TempHost::create();
+    let kept = tempfile::tempdir().expect("a directory for the pipe");
+    let go = kept.path().join("go");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&go)
+            .status()
+            .expect("mkfifo runs")
+            .success(),
+        "the pipe for the application was made"
+    );
+    let config = configuration(
+        &host,
+        &format!(
+            "printf '\\033[?2004h'; stty raw -echo; printf 'kr-ready.'; read go < {}; exec cat",
+            kr_worker::testing::shell_quoted(&go)
+        ),
+    );
+    let session_id = config.session_id;
+    let mut session = Session::open(config).expect("opens");
+    session.launch().expect("launches");
+    let id = attach(&mut session, &terminal(session_id, Some("xterm-256color")));
+    let epoch = session
+        .acquire_input(id, connection(), None)
+        .expect("the keys")
+        .lease
+        .epoch
+        .get();
+    let clock = kr_ipc::clock::ManualSharedClock::new();
+    let runtime = Arc::new(
+        SessionRuntime::start(session, std::sync::Arc::new(clock.clone())).expect("starts"),
+    );
+    retained_within(&runtime, b"kr-ready.", LIVENESS_DEADLINE).await;
+    until_the_application_has_asked_for_paste(&runtime).await;
+    let path = PastePath::new(&format!("/{}", "a".repeat(PATH_LEN))).expect("a path that fits");
+    let whole = path.bytes().len();
+    let deadline = kr_ipc::clock::SharedClock::boot_elapsed_ms(&clock) + 1_000;
+    let settled = {
+        let mut session = runtime.session();
+        let settled = session
+            .paste_path(
+                id,
+                epoch,
+                0,
+                &path,
+                authority_until(Some(deadline)),
+                Instant::now(),
+            )
+            .expect("accepted");
+        runtime.flush_input();
+        settled
+    };
+
+    // The writer is part way through the batch once the lease's count has fallen below the whole.
+    let queued = runtime.input().lock().queued_lease_bytes();
+    tokio::time::timeout(LIVENESS_DEADLINE, async {
+        while queued.load() >= whole {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the terminal took a first piece of the batch");
+    clock.advance(Duration::from_secs(5));
+    let pipe = go.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(pipe, b"go\n"))
+        .await
+        .expect("the write ran")
+        .expect("the application was let go");
+    let Delivered::Cut { delivered } = told(settled).await else {
+        panic!("the batch was cut part way");
+    };
+    assert!(
+        delivered > 0 && delivered < whole,
+        "the terminal took part of the batch: {delivered} of {whole}"
+    );
+    close_session(&runtime).await;
+}
+
+/// A terminal that refuses the write ends the writer, and the writer says so before it ends: it is
+/// not known how much of the batch the terminal took.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_path_the_terminal_refused_says_the_terminal_is_gone() {
+    let (_host, runtime, _clock, _session_id, holder, epoch) =
+        running_session(PASTING_SILENT).await;
+    until_the_application_has_asked_for_paste(&runtime).await;
+    let path = PastePath::new("/state/a/b.png").expect("a path that can be quoted");
+    let (writer_stopped, release_writer) = runtime.input().writer_hold().arm();
+    let settled = {
+        let mut session = runtime.session();
+        let settled = session
+            .paste_path(
+                holder,
+                epoch,
+                0,
+                &path,
+                authority_until(None),
+                Instant::now(),
+            )
+            .expect("accepted");
+        runtime.flush_input();
+        settled
+    };
+    tokio::time::timeout(Duration::from_secs(20), writer_stopped)
+        .await
+        .expect("the writer takes the batch")
+        .expect("the writer's stop fires");
+    runtime.input().fail_terminal_writes();
+    drop(release_writer);
+    assert_eq!(told(settled).await, Delivered::Gone);
+    close_session(&runtime).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The paste of a file's path as a paired device asks for it, against a running service, a real
+// terminal and a scripted control daemon. No case starts an agent program: the program in front is
+// a stand-in value for the worker's read of it, and the process that reads the terminal is the
+// one the case's own shell started.
+// ---------------------------------------------------------------------------------------------
+
+#[cfg(unix)]
+mod device_paste {
+    use super::*;
+    use kr_protocol::ids::{DraftRevision, InputSequence};
+    use kr_protocol::insertion::PasteSettlement;
+    use kr_protocol::paste::{
+        InputPastePathParams, InputPastePathResult, PasteOutcome, PasteReason,
+    };
+    use kr_worker::application::Holder;
+    use kr_worker::daemon_link::scripted_paste::{GRANT_PATH, draft, next_report, transfer};
+
+    /// The path the scripted daemon grants, as the terminal receives it.
+    fn quoted() -> Vec<u8> {
+        format!("'{GRANT_PATH}'").into_bytes()
+    }
+
+    impl Proxied {
+        async fn finish_paste_session(self) {
+            drop(self.link);
+            self.wired.close().await;
+        }
+
+        async fn paired(script: Script) -> Self {
+            Self::paired_with_floor(script, true).await
+        }
+
+        async fn paired_with_floor(script: Script, with_floor: bool) -> Self {
+            let host = ScriptedHost { script, with_floor };
+            let device = Self::start_with(Some(host), Some(ScreenBasis::Pairing)).await;
+            assert_eq!(
+                kr_protocol::local::stated_utc_floor(&device.link.acknowledgement().capabilities)
+                    .is_some(),
+                with_floor
+            );
+            assert!(
+                !device
+                    .wired
+                    .runtime
+                    .session()
+                    .is_drawn_the_previewed_screen(device.attachment)
+            );
+            device
+        }
+
+        /// Has the worker read the program in front as `claude` holding the terminal's present
+        /// foreground group, and returns the group. The value is a stand-in: nothing is started.
+        fn claude_in_front(&self) -> i32 {
+            let group = self
+                .wired
+                .runtime
+                .session()
+                .foreground_group()
+                .expect("the terminal has a foreground group");
+            self.wired
+                .service
+                .application()
+                .observe_holder(Holder::Program {
+                    name: Some("claude".to_owned()),
+                    group,
+                });
+            group
+        }
+
+        fn paste_params(&self) -> InputPastePathParams {
+            InputPastePathParams {
+                session_id: self.wired.session_id,
+                attachment_id: self.attachment,
+                epoch: self.epoch,
+                next_sequence: InputSequence::new(self.sequence),
+                draft_id: draft(),
+                transfer_id: transfer(),
+                shown_revision: DraftRevision::new(6),
+                binding_occurrence: DraftRevision::new(4),
+            }
+        }
+
+        /// The paste of the scripted daemon's file, as the daemon forwards it for the device.
+        async fn paste(
+            &mut self,
+        ) -> Result<InputPastePathResult, kr_protocol::error::ProtocolError> {
+            let params = self.paste_params();
+            self.forward(Method::InputPastePath, &params)
+                .await
+                .map(|answer| answer.to_typed().expect("a paste result"))
+        }
+
+        /// What the scripted daemon was asked, and nothing else.
+        fn daemon(&mut self) -> &mut Daemon {
+            self.wired.daemon.as_mut().expect("a scripted daemon")
+        }
+
+        /// Waits until the application has received `needle`, within the liveness bound.
+        async fn received_within(&self, needle: &[u8]) {
+            tokio::time::timeout(LIVENESS_DEADLINE, async {
+                while !contains(&self.received(), needle) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the application received what was written");
+        }
+
+        /// Sends a key behind whatever was written before it and waits until it is received, so that
+        /// everything written before it has been received too.
+        async fn after_everything_written(&mut self) -> Vec<u8> {
+            self.send_key(b"kr-after").await;
+            self.received_within(b"kr-after").await;
+            self.received()
+        }
+    }
+
+    async fn preview_cannot_paste(basis: Option<ScreenBasis>) {
+        let host = ScriptedHost {
+            script: Script::ANSWERS,
+            with_floor: true,
+        };
+        let mut device = Proxied::start_with(Some(host), basis).await;
+        assert!(
+            device
+                .wired
+                .runtime
+                .session()
+                .is_drawn_the_previewed_screen(device.attachment)
+        );
+        device.claude_in_front();
+        let refused = device.paste().await.expect_err("a preview cannot paste");
+        assert_eq!(refused.code, PasteReason::NotAvailable.code());
+        assert_eq!(refused.message, PasteReason::NotAvailable.words());
+        assert_eq!(device.after_everything_written().await, b"kr-after");
+        assert!(matches!(
+            device.daemon().seen.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        device.finish_paste_session().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_share_with_an_input_lease_cannot_paste() {
+        preview_cannot_paste(Some(ScreenBasis::Share)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_attachment_without_a_screen_basis_cannot_paste() {
+        preview_cannot_paste(None).await;
+    }
+
+    /// The proxy must receive the recorded result on a repeat, without another claim or report.
+    async fn paste_and_repeat(
+        proxied: &mut Proxied,
+        outcome: PasteOutcome,
+        settlement: PasteSettlement,
+    ) {
+        proxied.claude_in_front();
+        let params = proxied.paste_params();
+        let mutation = proxied.mutation(Method::InputPastePath, &params).await;
+        let deadline = Proxied::deadline();
+        let first = proxied
+            .forward_mutation(&mutation, deadline)
+            .await
+            .expect("the paste is accepted");
+        let expected = InputPastePathResult {
+            outcome,
+            draft_revision: DraftRevision::new(8),
+        };
+        assert_eq!(
+            first
+                .to_typed::<InputPastePathResult>()
+                .expect("a paste result"),
+            expected
+        );
+        assert_eq!(
+            first,
+            kr_protocol::envelope::ParamsValue::from_typed(&expected)
+                .expect("only the outcome and revision")
+        );
+        assert!(matches!(proxied.daemon().seen.try_recv(), Ok(Seen::Facts)));
+        assert!(matches!(proxied.daemon().seen.try_recv(), Ok(Seen::Begin)));
+        assert!(matches!(
+            proxied.daemon().seen.try_recv(),
+            Ok(Seen::Report(actual, _)) if actual.outcome == settlement
+        ));
+        assert_eq!(proxied.wired.runtime.input().lease_batches_queued(), 1);
+
+        let id = proxied.send_mutation(mutation, deadline, None).await;
+        let repeat = tokio::time::timeout(LIVENESS_DEADLINE, proxied.link.recv())
+            .await
+            .expect("the repeat was answered in time")
+            .expect("the worker answers");
+        let ControlFrame::RetainedResponse(answer) = repeat else {
+            panic!("the proxy expected a retained response, received {repeat:?}");
+        };
+        assert_eq!(answer.request_id, id);
+        assert_eq!(answer.outcome, kr_protocol::envelope::Outcome::Ok(first));
+        assert_eq!(proxied.wired.runtime.input().lease_batches_queued(), 1);
+        assert!(matches!(
+            proxied.daemon().seen.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    fn assert_dispatching(runtime: &SessionRuntime, action: ActionId) {
+        let mut session = runtime.session();
+        let journal = session.journal_mut().expect("the paired session journals");
+        let (_, receipt) = journal
+            .find_any(action)
+            .expect("read the receipt")
+            .expect("the paste has a receipt");
+        assert_eq!(
+            receipt.state,
+            kr_protocol::receipt::ReceiptState::Dispatching
+        );
+        assert_eq!(runtime.input().lease_batches_queued(), 1);
+        assert!(
+            runtime
+                .input()
+                .terminal_writes()
+                .iter()
+                .all(|w| !w.of_a_lease)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_wait_after_delivery_changes_the_answer_and_the_kept_receipt() {
+        let mut proxied = Proxied::paired(Script::ANSWERS).await;
+        proxied.claude_in_front();
+        let params = proxied.paste_params();
+        let mutation = proxied.mutation(Method::InputPastePath, &params).await;
+        let runtime = Arc::clone(&proxied.wired.runtime);
+        let service = Arc::clone(&proxied.wired.service);
+        let received = proxied.received.clone();
+        let (taken, release) = runtime.input().writer_hold().arm();
+        let deadline = Proxied::deadline();
+        let (answer, written) =
+            tokio::join!(proxied.forward_mutation(&mutation, deadline), async {
+                tokio::time::timeout(LIVENESS_DEADLINE, taken)
+                    .await
+                    .expect("the writer took the batch")
+                    .expect("the writer paused");
+                assert_dispatching(&runtime, mutation.action_id);
+                // The wait for a hook starts after the write, even if the writer had to wait for room.
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                drop(release);
+                let expected = [PASTE_START, &quoted(), PASTE_END].concat();
+                tokio::time::timeout(LIVENESS_DEADLINE, async {
+                    while std::fs::read(&received).unwrap_or_default() != expected {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the application received the whole frame");
+                let last = runtime
+                    .input()
+                    .terminal_writes()
+                    .into_iter()
+                    .rev()
+                    .find(|write| write.of_a_lease)
+                    .expect("the writer recorded the delivery");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                assert!(service.record_wait_during_paste_for_test());
+                last.at
+            });
+        let first = answer.expect("the paste was delivered");
+        assert_eq!(
+            first
+                .to_typed::<InputPastePathResult>()
+                .expect("the answer"),
+            InputPastePathResult {
+                outcome: PasteOutcome::PastedWithOpenRequest,
+                draft_revision: DraftRevision::new(8),
+            }
+        );
+        assert!(written.elapsed() >= Duration::from_secs(1));
+        assert_eq!(
+            next_report(&mut proxied.daemon().seen).await.0,
+            PasteSettlement::PastedWithOpenRequest
+        );
+        let id = proxied.send_mutation(mutation, deadline, None).await;
+        let replay = tokio::time::timeout(LIVENESS_DEADLINE, proxied.link.recv())
+            .await
+            .expect("the replay was answered in time")
+            .expect("the worker answered");
+        let ControlFrame::RetainedResponse(answer) = replay else {
+            panic!("expected the retained answer, received {replay:?}");
+        };
+        assert_eq!(answer.request_id, id);
+        assert_eq!(answer.outcome, kr_protocol::envelope::Outcome::Ok(first));
+        assert_eq!(runtime.input().lease_batches_queued(), 1);
+        assert_eq!(
+            proxied.received(),
+            [PASTE_START, &quoted(), PASTE_END].concat()
+        );
+        proxied.finish_paste_session().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_close_after_the_marker_but_before_delivery_discards_the_whole_frame() {
+        let mut proxied = Proxied::paired(Script::ANSWERS).await;
+        proxied.claude_in_front();
+        let params = proxied.paste_params();
+        let mutation = proxied.mutation(Method::InputPastePath, &params).await;
+        let runtime = Arc::clone(&proxied.wired.runtime);
+        let (taken, release) = runtime.input().writer_hold().arm();
+        let deadline = Proxied::deadline();
+        let (answer, gate) = tokio::join!(proxied.forward_mutation(&mutation, deadline), async {
+            tokio::time::timeout(LIVENESS_DEADLINE, taken)
+                .await
+                .expect("the writer took the batch")
+                .expect("the writer paused");
+            assert_dispatching(&runtime, mutation.action_id);
+            let (acceptance, gate) = runtime.close(ClosureReason::CloseRequested);
+            assert!(acceptance.initiated);
+            drop(release);
+            gate
+        });
+        gate.release();
+        let result: InputPastePathResult = answer
+            .expect("the writer proved a cut before the first byte")
+            .to_typed()
+            .expect("the answer");
+        assert_eq!(result.outcome, PasteOutcome::NotPasted);
+        assert_eq!(
+            next_report(&mut proxied.daemon().seen).await.0,
+            PasteSettlement::Restored
+        );
+        tokio::time::timeout(LIVENESS_DEADLINE, runtime.wait_closed())
+            .await
+            .expect("the session closed");
+        assert!(
+            runtime
+                .input()
+                .terminal_writes()
+                .iter()
+                .all(|w| !w.of_a_lease)
+        );
+        assert!(proxied.received().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_writer_still_held_at_timeout_leaves_the_paste_unknown() {
+        let mut proxied = Proxied::paired(Script::ANSWERS).await;
+        proxied.claude_in_front();
+        let params = proxied.paste_params();
+        let mutation = proxied.mutation(Method::InputPastePath, &params).await;
+        let runtime = Arc::clone(&proxied.wired.runtime);
+        let (taken, release) = runtime.input().writer_hold().arm();
+        let deadline = Proxied::deadline();
+        let wait = async {
+            tokio::time::timeout(LIVENESS_DEADLINE, taken)
+                .await
+                .expect("the writer took the batch")
+                .expect("the writer paused");
+            assert_dispatching(&runtime, mutation.action_id);
+        };
+        let call = proxied.forward_mutation(&mutation, deadline);
+        let (answer, ()) = tokio::join!(tokio::time::timeout(LIVENESS_DEADLINE, call), wait);
+        let error = answer
+            .expect("the handler has a bound")
+            .expect_err("unknown");
+        assert_eq!(error.message, PasteReason::PartMayBePasted.words());
+        assert_eq!(
+            next_report(&mut proxied.daemon().seen).await.0,
+            PasteSettlement::Unknown
+        );
+        let state = runtime
+            .session()
+            .journal_mut()
+            .expect("a journal")
+            .find_any(mutation.action_id)
+            .expect("read the receipt")
+            .expect("the receipt exists")
+            .1
+            .state;
+        assert_eq!(state, kr_protocol::receipt::ReceiptState::Unknown);
+        let (acceptance, gate) = runtime.close(ClosureReason::CloseRequested);
+        assert!(acceptance.initiated);
+        drop(release);
+        gate.release();
+        tokio::time::timeout(LIVENESS_DEADLINE, runtime.wait_closed())
+            .await
+            .expect("the session closed");
+        assert!(
+            runtime
+                .input()
+                .terminal_writes()
+                .iter()
+                .all(|w| !w.of_a_lease)
+        );
+        assert!(proxied.received().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_paste_completed_before_expiry_still_settles_after_the_window_ends() {
+        let mut proxied = Proxied::paired(Script::ANSWERS).await;
+        proxied.claude_in_front();
+        let params = proxied.paste_params();
+        let mutation = proxied.mutation(Method::InputPastePath, &params).await;
+        let deadline = kr_protocol::scalars::U64::new(kr_ipc::clock::boot_elapsed_ms() + 950);
+        let first = proxied
+            .forward_mutation(&mutation, deadline)
+            .await
+            .expect("delivery finished before expiry");
+        let result: InputPastePathResult = first.to_typed().expect("the result");
+        assert_eq!(result.outcome, PasteOutcome::Pasted);
+        let (settled, at) = next_report(&mut proxied.daemon().seen).await;
+        assert_eq!(settled, PasteSettlement::Pasted);
+        assert!(at >= deadline.get(), "settlement skipped the hook wait");
+        let received = proxied.after_everything_written().await;
+        assert_eq!(
+            received,
+            [PASTE_START, &quoted(), PASTE_END, b"kr-after"].concat()
+        );
+        proxied.finish_paste_session().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_paste_reaches_the_application_once_and_a_repeat_makes_no_second_write() {
+        let mut proxied = Proxied::paired(Script::ANSWERS).await;
+        paste_and_repeat(&mut proxied, PasteOutcome::Pasted, PasteSettlement::Pasted).await;
+        let received = proxied.after_everything_written().await;
+        assert_eq!(
+            received,
+            [PASTE_START, &quoted(), PASTE_END, b"kr-after"].concat()
+        );
+        proxied.finish_paste_session().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_paste_without_a_utc_floor_is_restored_and_never_written_even_on_repeat() {
+        let mut proxied = Proxied::paired_with_floor(Script::ANSWERS, false).await;
+        paste_and_repeat(
+            &mut proxied,
+            PasteOutcome::NotPasted,
+            PasteSettlement::Restored,
+        )
+        .await;
+
+        // A dropped batch ends its lease. Only the next holder can write the marker.
+        tokio::time::timeout(LIVENESS_DEADLINE, async {
+            while proxied.wired.runtime.session().lease().holder.is_present() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the worker ended the lease of the dropped batch");
+        assert!(proxied.wired.runtime.input().terminal_writes().is_empty());
+        let (mut client, attachment, epoch) = typist(&proxied.wired).await;
+        assert!(epoch.get() > proxied.epoch.get());
+        write_over(
+            &mut client,
+            &proxied.wired,
+            attachment,
+            epoch,
+            0,
+            b"kr-after",
+        )
+        .await
+        .expect("the new holder writes a marker");
+        proxied.received_within(b"kr-after").await;
+        assert_eq!(proxied.received(), b"kr-after");
+        drop(client);
+        proxied.finish_paste_session().await;
+    }
+
+    /// The program in front is read by its group, which does not show which of its processes reads
+    /// the terminal: the path goes to the process that does, whatever the program's name says. Here
+    /// the process that reads is the case's own shell program, and the worker has been told that
+    /// the program in front is another.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_paste_goes_to_whichever_process_of_the_group_reads_the_terminal() {
+        let mut proxied = Proxied::paired(Script::ANSWERS).await;
+        proxied.claude_in_front();
+        let pasted = proxied.paste().await.expect("the paste is accepted");
+        assert_eq!(pasted.outcome, PasteOutcome::Pasted);
+        proxied.received_within(&quoted()).await;
+        proxied.finish_paste_session().await;
+    }
+
+    /// A file whose grant has expired is refused before anything is written, and the daemon is told
+    /// that the binding is put back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_file_whose_grant_has_expired_is_refused_restored_and_not_written() {
+        let mut proxied = Proxied::paired(Script {
+            grant_live: false,
+            ..Script::ANSWERS
+        })
+        .await;
+        proxied.claude_in_front();
+        let refused = proxied.paste().await.expect_err("an expired grant");
+        assert_eq!(refused.message, PasteReason::FileUnavailable.words());
+        assert_eq!(
+            next_report(&mut proxied.daemon().seen).await.0,
+            PasteSettlement::Restored
+        );
+        let received = proxied.after_everything_written().await;
+        assert_eq!(count(&received, &quoted()), 0, "the path was written");
+        proxied.finish_paste_session().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_request_already_open_blocks_the_paste_before_the_draft_read() {
+        let mut device = Proxied::paired(Script::ANSWERS).await;
+        device.claude_in_front();
+        assert!(device.wired.service.record_wait_during_paste_for_test());
+        let result = device.paste().await;
+        assert_eq!(
+            result.as_ref().err().map(|e| (e.code, e.message.as_str())),
+            Some((
+                PasteReason::RequestOpen.code(),
+                PasteReason::RequestOpen.words()
+            ))
+        );
+        assert!(matches!(
+            device.daemon().seen.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        assert_eq!(device.after_everything_written().await, b"kr-after");
+        device.finish_paste_session().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_request_opened_during_the_claim_blocks_the_paste_before_delivery() {
+        let mut device = Proxied::paired(Script::ANSWERS).await;
+        device.claude_in_front();
+        let service = Arc::clone(&device.wired.service);
+        *device.daemon().at_claim.lock().expect("the slot") = Some(Box::new(move || {
+            assert!(service.record_wait_during_paste_for_test());
+        }));
+        let result = device.paste().await;
+        assert_eq!(
+            result.as_ref().err().map(|e| (e.code, e.message.as_str())),
+            Some((
+                PasteReason::RequestOpen.code(),
+                PasteReason::RequestOpen.words()
+            ))
+        );
+        assert!(matches!(device.daemon().seen.try_recv(), Ok(Seen::Facts)));
+        assert!(matches!(device.daemon().seen.try_recv(), Ok(Seen::Begin)));
+        assert_eq!(
+            next_report(&mut device.daemon().seen).await.0,
+            PasteSettlement::Refused
+        );
+        assert_eq!(device.after_everything_written().await, b"kr-after");
+        device.finish_paste_session().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_shell_or_an_unrecognised_foreground_gets_no_paste_or_claim() {
+        let mut device = Proxied::paired(Script::ANSWERS).await;
+        let group = device.claude_in_front();
+        for holder in [
+            Holder::Shell,
+            Holder::Unread,
+            Holder::Program { name: None, group },
+            Holder::Program {
+                name: Some("editor".to_owned()),
+                group,
+            },
+        ] {
+            device.wired.service.application().observe_holder(holder);
+            let result = device.paste().await;
+            assert_eq!(
+                result.as_ref().err().map(|e| (e.code, e.message.as_str())),
+                Some((
+                    PasteReason::ProgramInFront.code(),
+                    PasteReason::ProgramInFront.words()
+                ))
+            );
+            assert!(matches!(
+                device.daemon().seen.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ));
+        }
+        assert_eq!(device.after_everything_written().await, b"kr-after");
+        device.finish_paste_session().await;
+    }
+
+    async fn assert_front_change_refused(name: &'static str, group_offset: i32) {
+        let mut proxied = Proxied::paired(Script::ANSWERS).await;
+        let group = proxied.claude_in_front();
+        let producer = Arc::clone(proxied.wired.service.application());
+        *proxied.daemon().at_claim.lock().expect("the slot") = Some(Box::new(move || {
+            producer.observe_holder(Holder::Program {
+                name: Some(name.to_owned()),
+                group: group + group_offset,
+            });
+        }));
+        let result = proxied.paste().await;
+        assert_eq!(
+            result.as_ref().err().map(|e| (e.code, e.message.as_str())),
+            Some((
+                PasteReason::ProgramInFront.code(),
+                PasteReason::ProgramInFront.words()
+            ))
+        );
+        assert!(matches!(proxied.daemon().seen.try_recv(), Ok(Seen::Facts)));
+        assert!(matches!(proxied.daemon().seen.try_recv(), Ok(Seen::Begin)));
+        assert_eq!(
+            next_report(&mut proxied.daemon().seen).await.0,
+            PasteSettlement::Refused
+        );
+        assert_eq!(proxied.after_everything_written().await, b"kr-after");
+        proxied.finish_paste_session().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_program_that_took_the_front_after_the_claim_is_refused_at_the_write() {
+        assert_front_change_refused("claude", 1).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_different_product_in_the_same_group_cannot_use_the_paste_claim() {
+        // Both names pass the foreground lookup. Only the product differs from the claim.
+        assert_eq!(
+            kr_worker::signals::product_of("codex"),
+            Some(kr_protocol::signal::SignalAgent::Codex)
+        );
+        assert_front_change_refused("codex", 0).await;
+    }
+
+    /// A device that lost the lease to another device is refused before the daemon is asked
+    /// anything, and nothing is written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_device_that_lost_the_lease_to_another_is_refused_before_the_daemon_is_asked() {
+        let mut proxied = Proxied::paired(Script::ANSWERS).await;
+        proxied.claude_in_front();
+        let other = typist(&proxied.wired).await;
+        let refused = proxied.paste().await.expect_err("the lease is another's");
+        assert_eq!(refused.message, PasteReason::TerminalControlChanged.words());
+        assert!(
+            proxied.daemon().seen.try_recv().is_err(),
+            "the daemon was asked about a paste that the first pass refused"
+        );
+        assert_eq!(count(&proxied.received(), &quoted()), 0);
+        drop(other);
+        proxied.finish_paste_session().await;
+    }
 }

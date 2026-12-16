@@ -89,7 +89,7 @@ impl Rig {
         let accepted = self.input.accept_entering(
             view.attachment,
             view.epoch,
-            view.sequence,
+            Sequence::Take(view.sequence),
             Entering::Bytes(bytes),
             InputAuthority {
                 boot_ms: None,
@@ -100,6 +100,7 @@ impl Rig {
                 lane,
                 request_id: kr_protocol::ids::RequestId::new(1),
             }),
+            None,
         )?;
         view.sequence += 1;
         Ok(accepted)

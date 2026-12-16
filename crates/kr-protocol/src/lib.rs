@@ -169,6 +169,7 @@ pub mod numbering;
 pub mod ordering;
 pub mod organisation;
 pub mod pairing;
+pub mod paste;
 pub mod preauth;
 pub mod privacy;
 pub mod project;

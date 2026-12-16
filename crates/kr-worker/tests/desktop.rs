@@ -1610,11 +1610,23 @@ fn no_method_in_the_registry_controls_a_desktop() {
         }
         // The only input any method carries is bytes to a session's own pseudo-terminal, under the
         // single input lease. That is not a desktop's keyboard, and there is nothing else.
+        if entry.name == "input.paste_read" {
+            assert_eq!(entry.effect, kr_protocol::authority::EffectClass::Read);
+            assert_eq!(
+                entry.ingress,
+                &[kr_protocol::actor::ActorIngress::PairedDevice]
+            );
+        }
         if entry.name.starts_with("input.") {
             assert!(
                 matches!(
                     entry.name,
-                    "input.acquire" | "input.release" | "input.interrupt" | "input.write"
+                    "input.acquire"
+                        | "input.release"
+                        | "input.interrupt"
+                        | "input.write"
+                        | "input.paste_path"
+                        | "input.paste_read"
                 ),
                 "{} is an input method outside the terminal lease surface",
                 entry.name

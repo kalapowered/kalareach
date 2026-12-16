@@ -3531,9 +3531,22 @@ async fn the_command_the_integration_answered_for_names_the_program_that_runs_it
         named, "assistant",
         "the script the interpreter was given names it, not the interpreter"
     );
+    assert_eq!(
+        producer.held_holder(),
+        kr_worker::application::Holder::Program {
+            name: Some("assistant".to_owned()),
+            group: foreground.group,
+        },
+        "the group of the program is published beside its name"
+    );
     following.look(None);
     producer.settle();
     assert_eq!(producer.application().name, None);
+    assert_eq!(
+        producer.held_holder(),
+        kr_worker::application::Holder::Shell,
+        "no group stays published once the shell holds the terminal"
+    );
     started.end();
 
     // The same script given to its interpreter as a path relative to the directory it works in,
@@ -3744,7 +3757,10 @@ async fn a_delayed_publication_cannot_restore_a_private_name() {
     let typing = Typing::start(&setup.host, kr_worker::testing::posix_script("exec cat"));
     let producer = Producer::new(Arc::downgrade(&typing.runtime));
     let (arrived, resume) = producer.pause_before_the_send();
-    producer.observe_holder(Holder::Program(Some("assistant".to_owned())));
+    producer.observe_holder(Holder::Program {
+        name: Some("assistant".to_owned()),
+        group: 42,
+    });
     tokio::time::timeout(LIVENESS, arrived)
         .await
         .expect("bounded")

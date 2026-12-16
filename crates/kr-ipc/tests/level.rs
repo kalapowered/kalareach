@@ -59,6 +59,10 @@ impl Worker {
                 kr_protocol::action::supports_draft_clear(&hello.capabilities),
                 matches!(hello.client, LocalClientKind::App | LocalClientKind::Cli)
             );
+            assert_eq!(
+                kr_protocol::paste::supports_paste_settlement(&hello.capabilities),
+                hello.client == LocalClientKind::Controller,
+            );
             let connection_id = ConnectionId::new(kr_ipc::new_uuid());
             let acknowledgement = LocalHelloAck {
                 selected_version: PROTOCOL_VERSION,

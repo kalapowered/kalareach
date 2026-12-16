@@ -183,6 +183,10 @@ use crate::pairing::{
     OwnerConfirmationProof, OwnerConfirmationRequest, PairFinishRequest, PairStatus, ProposedGrant,
     RevocationAcknowledgement, RevocationRequest, SignedClientBundle, SignedHostBundle,
 };
+use crate::paste::{
+    InputPastePathParams, InputPastePathResult, InputPasteReadParams, InputPasteReadResult,
+    PasteOutcome, PasteReason,
+};
 use crate::preauth::{
     PairFinishResult, PairRedeemParams, PairRedeemResult, PairStatusParams, PairStatusResult,
 };
@@ -855,6 +859,14 @@ pub fn protocol_schema() -> Value {
         "agent_signal_set_result" => AgentSignalSetResult,
         "agent_signal_state" => AgentSignalState,
         "signal_agent" => SignalAgent,
+        // Pasting the path of an uploaded file into a session's terminal: the method's shapes
+        // and the one table of the words it answers with. Appended for the same reason.
+        "input_paste_path_params" => InputPastePathParams,
+        "input_paste_path_result" => InputPastePathResult,
+        "input_paste_read_params" => InputPasteReadParams,
+        "input_paste_read_result" => InputPasteReadResult,
+        "paste_outcome" => PasteOutcome,
+        "paste_reason" => PasteReason,
         // Voice: the six method shapes, the voice grant's statement and the confirmation a
         // paired device signs on an unlocked screen. Appended for the same reason.
         "voice_action_plan" => VoiceActionPlan,

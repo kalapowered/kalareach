@@ -18,6 +18,12 @@
 //! daemon has already recorded as sent to the worker's session. Its claims are made `at_submission`,
 //! which is the one test of an offer's claim that changes: the draft is expected to have been sent
 //! to the session, where an offer's claim expects it not to have been.
+//!
+//! A worker that pastes a file's path into the terminal for a person claims a binding that is
+//! inserted by hand, and reports the paste ([`PasteBegin`], [`PasteReport`]). The claim and its
+//! report name the action, the binding's attempt and the digest of the action's payload, so a
+//! repeat of the action is answered from what the daemon recorded and the same action with another
+//! payload is refused. The daemon settles the paste, and its answer holds the draft's new revision.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -28,6 +34,7 @@ use crate::ids::{
     ActionId, ActorId, ApplicationInstanceId, DraftId, DraftRevision, SessionId, TransferId,
 };
 use crate::scalars::{Digest256, Nullable, U64};
+use crate::signal::SignalAgent;
 use crate::transfer::{AttachmentReadGrant, DraftState, InsertionMethod, InsertionState};
 
 /// The longest an upstream's evidence or an offer's failure detail is, in bytes.
@@ -68,6 +75,11 @@ pub enum DraftStep {
     Begin(InsertionBegin),
     /// Report what became of an offer.
     Report(InsertionReport),
+    /// Claim one binding of a draft whose files are inserted by hand, to paste its path into the
+    /// terminal.
+    PasteBegin(PasteBegin),
+    /// Report what became of a paste.
+    PasteReport(PasteReport),
 }
 
 /// A claim of one binding for one offer.
@@ -138,6 +150,97 @@ pub enum ReportedOutcome {
     },
 }
 
+/// A claim of one binding for one paste of its path into the terminal.
+///
+/// The claim is of a binding that a person inserts by hand, which a typed offer refuses, and it is
+/// made for one action. The daemon records the claim with the grant's identity, the product and the
+/// foreground group, and the worker compares both again at the write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasteBegin {
+    /// The action the paste is made for, which owns the claim.
+    pub action_id: ActionId,
+    /// The draft.
+    pub draft_id: DraftId,
+    /// The attachment.
+    pub transfer_id: TransferId,
+    /// The exact draft revision displayed at the press.
+    pub shown_revision: DraftRevision,
+    /// The immutable revision at which the selected file was bound.
+    pub binding_occurrence: DraftRevision,
+    /// The attempt the worker read: the binding's order in its draft.
+    pub attempt: U64,
+    /// The digest of the action's payload. A repeat of the action with another payload is a
+    /// conflict, and a settlement of the action is read by it.
+    pub payload_digest: Digest256,
+    /// The product of the program in front, in the host's own table.
+    pub product: SignalAgent,
+    /// The foreground process group of the terminal when the claim was made. The daemon keeps it
+    /// with the claim, and the worker writes only while the group is still this one.
+    pub group: U64,
+    /// The latest moment the claim may be made, on the machine's boot clock in milliseconds. The
+    /// daemon makes no claim after it, so a claim the worker gave up on cannot commit later.
+    pub deadline_boot_ms: U64,
+}
+
+/// What a paste came to, as the worker settles it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasteReport {
+    /// The action the paste was made for.
+    pub action_id: ActionId,
+    /// The draft.
+    pub draft_id: DraftId,
+    /// The attachment.
+    pub transfer_id: TransferId,
+    /// The exact draft revision displayed at the press.
+    pub shown_revision: DraftRevision,
+    /// The immutable revision at which the selected file was bound.
+    pub binding_occurrence: DraftRevision,
+    /// The attempt that was claimed.
+    pub attempt: U64,
+    /// The digest of the action's payload, as the claim carried it.
+    pub payload_digest: Digest256,
+    /// The product the claim named.
+    pub product: SignalAgent,
+    /// The foreground process group the claim named.
+    pub group: U64,
+    /// What it came to.
+    pub outcome: PasteSettlement,
+}
+
+/// How a paste is settled in the daemon's record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PasteSettlement {
+    /// The terminal took the whole batch. The binding is removed, the draft's revision advances,
+    /// both grants of the file are revoked and the result is kept.
+    Pasted,
+    /// The terminal took the batch while the agent had an open request.
+    PastedWithOpenRequest,
+    /// The claim was made and nothing was dispatched: the worker gave up before the write, or its
+    /// claim had no answer until its deadline passed. The binding is put back, as it was.
+    Restored,
+    /// The write was refused inside the boundary and the refusal proves that nothing was written.
+    /// The binding is put back, as it was.
+    Refused,
+    /// The batch was cut after its first byte, or nothing says what became of it. The binding is
+    /// in the unknown state, and nothing writes the path again for the action.
+    Unknown,
+}
+
+/// What a settled paste left of the draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasteReported {
+    /// How the paste was settled. A repeat of a report is answered with the settlement the first
+    /// one made.
+    pub settlement: PasteSettlement,
+    /// The draft's revision once the settlement was committed, which is the revision the worker
+    /// answers the device with.
+    pub draft_revision: DraftRevision,
+}
+
 /// The daemon's answer to a [`DraftWanted`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
@@ -150,6 +253,10 @@ pub enum DraftAnswer {
     Claim(Box<InsertionClaim>),
     /// The report is recorded, and the binding is in this state.
     Reported(InsertionState),
+    /// The claim of a paste, with the narrow read grant over the one file.
+    PasteClaim(Box<InsertionClaim>),
+    /// The report of a paste is recorded.
+    PasteReported(PasteReported),
     /// The daemon refused. The error's retry category says whether asking again can succeed.
     Refused(ProtocolError),
 }

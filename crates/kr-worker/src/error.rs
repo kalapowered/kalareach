@@ -185,6 +185,12 @@ pub enum WorkerError {
         /// The code the caller receives.
         code: ErrorCode,
     },
+    /// A paste of a file's path was refused, or what became of it is not known.
+    ///
+    /// The reason is one of the protocol's closed words, which is the whole message: nothing of the
+    /// file, its name or its path is in it.
+    #[error("{}", .0.words())]
+    Paste(kr_protocol::paste::PasteReason),
     /// The request is not valid.
     #[error("{0}")]
     InvalidArgument(String),
@@ -251,6 +257,7 @@ impl WorkerError {
             Self::PreconditionFailed { .. } => ErrorCode::DraftConflict,
             Self::ShellIntegrationUnsupported { .. } => ErrorCode::ShellIntegrationUnsupported,
             Self::LaunchRefused { code, .. } => *code,
+            Self::Paste(reason) => reason.code(),
             Self::ResyncRequired { .. } => ErrorCode::ResyncRequired,
             Self::StaleTarget { .. } => ErrorCode::StaleSession,
             Self::Ipc(error) => error.code(),

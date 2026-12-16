@@ -511,6 +511,28 @@ impl Drop for ClaimGuard {
     }
 }
 
+/// What the terminal's writer says became of a batch that asked to be told.
+///
+/// The writer sends it once, when it is done with the batch. A batch whose sender is dropped with
+/// no send has no outcome at all, and a reader of it must treat that as not known: only the
+/// places that the code shows to come before any byte of the batch send [`Self::Cut`] with none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivered {
+    /// The terminal took every byte of the batch and the writer flushed it.
+    Complete,
+    /// The writer stopped before the end of the batch, with `delivered` bytes of it taken by the
+    /// terminal. None means nothing of the batch was written.
+    Cut {
+        /// How many bytes of the batch the terminal took.
+        delivered: usize,
+    },
+    /// The terminal is gone. How much of the batch it took before is not known.
+    Gone,
+}
+
+/// The sender of a batch's outcome.
+pub type Settled = tokio::sync::oneshot::Sender<Delivered>;
+
 /// A batch on its way to the terminal, with what it owes and what guards it.
 ///
 /// The batch itself is plain data that can be compared and cloned; what must not be cloned, the
@@ -526,6 +548,9 @@ pub struct Carried {
     /// it: it is held so that the claim returns when the batch is dropped.
     #[allow(dead_code)]
     pub(crate) guard: Option<Arc<ClaimGuard>>,
+    /// Where the writer says what became of the batch, for a batch whose maker waits for it. It
+    /// moves with the batch, whole, wherever the batch is held.
+    pub(crate) settled: Option<Settled>,
 }
 
 impl Carried {
@@ -536,6 +561,7 @@ impl Carried {
             batch,
             debt: None,
             guard: None,
+            settled: None,
         }
     }
 
@@ -545,7 +571,20 @@ impl Carried {
             batch,
             debt: None,
             guard,
+            settled: None,
         }
+    }
+
+    /// The batch, with the sender that tells its maker what became of it.
+    pub(crate) fn awaited(mut self, settled: Option<Settled>) -> Self {
+        self.settled = settled;
+        self
+    }
+
+    /// Says what became of the batch, once. A batch whose maker asked for nothing, or has been
+    /// told already, says nothing.
+    pub(crate) fn settle(&mut self, delivered: Delivered) {
+        settle(self.settled.take(), delivered);
     }
 
     /// Returns how many bytes the batch holds.
@@ -574,5 +613,13 @@ impl Carried {
             debt.leave_charged();
         }
         self.batch
+    }
+}
+
+/// Sends the outcome of a batch to the one who waits for it, when anyone does. A waiter that has
+/// gone has no use for it.
+pub(crate) fn settle(settled: Option<Settled>, delivered: Delivered) {
+    if let Some(settled) = settled {
+        let _ = settled.send(delivered);
     }
 }

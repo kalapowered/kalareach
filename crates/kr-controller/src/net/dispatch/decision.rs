@@ -105,7 +105,11 @@ impl Asked {
     /// What `frame`, the answer this was decided for, is the answer to.
     fn answers(&self, frame: &ControlFrame) -> Answers {
         if self.shown_as.entry().effect != EffectClass::Write {
-            Answers::Read
+            // This read can itself carry a retained outcome.
+            match (self.shown_as, &self.kept) {
+                (Method::InputPasteRead, Some(under)) => Answers::Kept(under.clone()),
+                _ => Answers::Read,
+            }
         } else if let Some(admitted) = &self.kept {
             Answers::Kept(admitted.clone())
         } else if let Some(admitted) = &self.admitted

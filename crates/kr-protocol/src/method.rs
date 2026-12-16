@@ -1266,6 +1266,25 @@ methods! {
     doc: "Write ordered raw input under the current lease epoch and input sequence. Unsent or \
           ambiguously delivered keystrokes are discarded, never replayed.";
 
+    InputPastePath = "input.paste_path", Input,
+    effect: Write, ingress: [PairedDevice], rights: [req(TerminalInput), basis(ResourceOwner)],
+    selectors: [Session, Attachment, Draft, Transfer],
+    history: NotApplicable, capability: cap("terminal.input", InputLeaseEpoch),
+    freshness: ActionWindow, confirmation: None, idempotency: ACTION,
+    doc: "Write the quoted path of a file bound to the caller's own draft into the session's \
+          terminal as one paste, under the current input lease, with no Enter. The host reads \
+          the path from the upload's own record after its checks, and the caller never learns \
+          it. A paste that was not made leaves the file bound; one that was made takes it off \
+          the draft. The answer is a closed word, and a repeat of the action writes the path \
+          once.";
+
+    InputPasteRead = "input.paste_read", Input,
+    effect: Read, ingress: [PairedDevice], rights: [basis(ResourceOwner), basis(PresentViewAuthority)],
+    selectors: [Session, Draft, Transfer, Action],
+    history: GrantLowerBound, capability: NO_CAPABILITY, freshness: CurrentAuthority,
+    confirmation: None, idempotency: READ,
+    doc: "Read the owner's current bindings and any matching paste settlement.";
+
     // ----- Root integration (private IPC only) ----------------------------------------------
     RootEditorEnter = "root.editor.enter", RootIntegration,
     effect: Write, ingress: [LocalIpc], rights: [basis(LocalCallerToken)], selectors: [Session],
@@ -2376,6 +2395,7 @@ mod tests {
         ("input.release", &[ActionRight::TerminalInput]),
         ("input.interrupt", &[ActionRight::TerminalInput]),
         ("input.write", &[ActionRight::TerminalInput]),
+        ("input.paste_path", &[ActionRight::TerminalInput]),
         ("shell.launch", &[ActionRight::TerminalInput]),
         ("shell.launch.commands.list", &[ActionRight::HostManage]),
         ("shell.launch.commands.save", &[ActionRight::HostManage]),

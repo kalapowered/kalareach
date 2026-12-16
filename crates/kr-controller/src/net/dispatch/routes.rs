@@ -123,6 +123,8 @@ pub(super) enum DeviceRead {
     Transfer,
     /// Read the caller's upload or draft under the grant for its stored session.
     StoredTransfer,
+    /// The current owner's ordered bindings and any exact, releasable proof.
+    PasteRead,
     /// `session.images`: the images the prompts of one session carried, from the transfer service's
     /// record of those prompts, for a device whose decision over that session holds
     /// `session.view` and `files.read` and whose grant's history reaches attachments. A page is
@@ -192,6 +194,7 @@ impl DeviceRead {
             Method::SessionOpen => Self::Opening,
             Method::TransferStreams => Self::Transfer,
             Method::UploadStatus | Method::DraftRead => Self::StoredTransfer,
+            Method::InputPasteRead => Self::PasteRead,
             Method::SessionImages => Self::SessionImages,
             Method::DownloadBegin | Method::DownloadChunk => Self::Refused(Unserved::Transfer),
             Method::SessionGlance => Self::Glance,
@@ -796,6 +799,18 @@ impl RemoteConnection {
                 match held {
                     Ok(()) if !rebound => answer,
                     _ => failure(request.request_id, outcome_not_shown()),
+                }
+            }
+            DeviceRead::PasteRead => {
+                match self
+                    .paste_read(request, named, validated, &decided, asked)
+                    .await
+                {
+                    Ok(value) => ControlFrame::Response(Response {
+                        request_id: request.request_id,
+                        outcome: Outcome::Ok(value),
+                    }),
+                    Err(error) => failure(request.request_id, error),
                 }
             }
             DeviceRead::SessionImages => {

@@ -30,6 +30,7 @@
 //! | [`privacy`] | Privacy mode: the generation, the four things it asks of every subsystem, and what it keeps |
 //! | [`persistence`] | The durability contract: commit points, per-store declarations, the journal-fault seam, the outbox, retention and migrations |
 //! | [`ownership`] | Which processes a session owns, and how much of that the host can account for |
+//! | [`paste_path`] | The batch that pastes the path of an uploaded file: its quoting and its framing |
 //! | [`peer_check`] | What a Windows worker's own check of its host found, carried to its ready report |
 //! | [`plugin_runtime`] | The link that registers the bindings' components with the plugin runtime, and asks the control daemon for it when one is wanted |
 //! | [`projection`] | The canonical grid, the filtered stream and the presentation a terminal is served |
@@ -92,6 +93,7 @@ pub mod output;
 pub mod output_times;
 pub mod owned_writer;
 pub mod ownership;
+pub mod paste_path;
 pub mod peer_check;
 pub mod persistence;
 pub mod plugin_decoding;

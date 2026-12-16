@@ -310,6 +310,13 @@ impl PasteFramer {
         std::mem::take(&mut self.held)
     }
 
+    /// Returns whether the application has enabled canonical bracketed-paste mode, as the last
+    /// call of [`Self::set_bracketed_paste`] left it.
+    #[must_use]
+    pub const fn bracketed_paste_enabled(&self) -> bool {
+        self.bracketed_paste_enabled
+    }
+
     /// Returns true when a paste has started and not yet ended.
     #[must_use]
     pub const fn paste_open(&self) -> bool {

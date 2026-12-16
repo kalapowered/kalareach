@@ -607,6 +607,10 @@ impl RemoteConnection {
         session_id: SessionId,
         stamped: Option<(crate::transfer::PromptedDraft, u64)>,
     ) -> std::result::Result<ControlFrame, ProtocolError> {
+        let paste = mutation.method.method() == Some(Method::InputPastePath);
+        if paste {
+            self.require_paste_settlement()?;
+        }
         let proxy = match self.proxy_for(session_id, acting).await {
             Ok(proxy) => proxy,
             // A session with no worker is refused from the record of its closure, or as unknown
@@ -636,6 +640,10 @@ impl RemoteConnection {
                 .map(|revision| (prompted, revision, generation))
             })
             .transpose()?;
+        // Check the very proxy that will carry this action, before claiming its route.
+        if paste && !proxy.states(kr_protocol::paste::PASTE_SETTLEMENT_CAPABILITY) {
+            return Err(super::paste::unsupported());
+        }
         // Whether the worker serves the lane is known once its link is, and what is refused for a
         // worker without it is refused before the route is claimed.
         let serves_lane = self.inputs.serves_lane(&proxy);

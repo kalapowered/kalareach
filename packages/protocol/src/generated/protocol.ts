@@ -1222,6 +1222,12 @@ export type DraftAnswer =
       reported: InsertionState
     }
   | {
+      paste_claim: InsertionClaim
+    }
+  | {
+      paste_reported: PasteReported
+    }
+  | {
       refused: ProtocolError
     }
 /**
@@ -2164,6 +2170,31 @@ export type PairingApproval =
         transcript_digest: string
       }
     }
+/**
+ * What a paste that was made came to.
+ */
+export type PasteOutcome = 'pasted' | 'pasted_with_open_request' | 'not_pasted'
+/**
+ * Why a paste was refused or has no known outcome.
+ *
+ * A refusal carries these words as the error's message and nothing else about the file. Each
+ * variant serialises as its words, so the generated types hold the table and a device matches an
+ * error's message against it. [`Self::code`] is the code the error is reported under.
+ */
+export type PasteReason =
+  | 'Terminal control changed.'
+  | 'The key sequence changed. Paste again.'
+  | 'The program does not read its input now.'
+  | 'This program is not set to take a paste now.'
+  | 'A key of yours is not finished. Try again.'
+  | 'Paste path does not work with the program in front.'
+  | 'A request from the agent is open. Answer it, then paste again.'
+  | 'This file cannot be pasted now.'
+  | "This file's path cannot be pasted."
+  | 'Paste path is not available here.'
+  | 'Start a new session to use Paste path.'
+  | 'Not pasted.'
+  | 'Part of the path can be in the terminal. Look before you press Enter.'
 /**
  * What makes a capability answer stale.
  */
@@ -3842,6 +3873,10 @@ export interface KalaReachProtocol {
   input_interrupt_params?: InputInterruptParams
   input_lease_result?: InputLeaseResult
   input_lease_state?: InputLeaseState3
+  input_paste_path_params?: InputPastePathParams
+  input_paste_path_result?: InputPastePathResult
+  input_paste_read_params?: InputPasteReadParams
+  input_paste_read_result?: InputPasteReadResult
   input_release_params?: InputReleaseParams
   input_write_params?: InputWriteParams
   input_write_result?: InputWriteResult
@@ -3925,6 +3960,8 @@ export interface KalaReachProtocol {
   pair_status_params?: PairStatusParams
   pair_status_result?: PairStatusResult
   pairing_security_event?: PairingSecurityEvent1
+  paste_outcome?: PasteOutcome
+  paste_reason?: PasteReason
   pending_resource?: PendingResource
   plugin_action_invoke_params?: PluginActionInvokeParams
   plugin_action_invoke_result?: PluginActionInvokeResult
@@ -11092,6 +11129,12 @@ export interface DraftWanted {
     | {
         report: InsertionReport
       }
+    | {
+        paste_begin: PasteBegin
+      }
+    | {
+        paste_report: PasteReport
+      }
 }
 /**
  * A claim of one binding for one offer.
@@ -11177,6 +11220,102 @@ export interface InsertionReport {
         detail: string
         outcome: 'unknown'
       }
+  /**
+   * The attachment.
+   */
+  transfer_id: string
+}
+/**
+ * A claim of one binding for one paste of its path into the terminal.
+ *
+ * The claim is of a binding that a person inserts by hand, which a typed offer refuses, and it is
+ * made for one action. The daemon records the claim with the grant's identity, the product and the
+ * foreground group, and the worker compares both again at the write.
+ */
+export interface PasteBegin {
+  /**
+   * The action the paste is made for, which owns the claim.
+   */
+  action_id: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  attempt: string
+  /**
+   * The immutable revision at which the selected file was bound.
+   */
+  binding_occurrence: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  deadline_boot_ms: string
+  /**
+   * One durable device-owned draft, independent of an attachment.
+   */
+  draft_id: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  group: string
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  payload_digest: string
+  /**
+   * The agents whose hooks the host takes a signal from, and the products it names in its own
+   * words.
+   */
+  product: 'claude-code' | 'codex'
+  /**
+   * The exact draft revision displayed at the press.
+   */
+  shown_revision: string
+  /**
+   * The attachment.
+   */
+  transfer_id: string
+}
+/**
+ * What a paste came to, as the worker settles it.
+ */
+export interface PasteReport {
+  /**
+   * The action the paste was made for.
+   */
+  action_id: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  attempt: string
+  /**
+   * The immutable revision at which the selected file was bound.
+   */
+  binding_occurrence: string
+  /**
+   * One durable device-owned draft, independent of an attachment.
+   */
+  draft_id: string
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  group: string
+  /**
+   * What it came to.
+   */
+  outcome: 'pasted' | 'pasted_with_open_request' | 'restored' | 'refused' | 'unknown'
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  payload_digest: string
+  /**
+   * The agents whose hooks the host takes a signal from, and the products it names in its own
+   * words.
+   */
+  product: 'claude-code' | 'codex'
+  /**
+   * The exact draft revision displayed at the press.
+   */
+  shown_revision: string
   /**
    * The attachment.
    */
@@ -11361,6 +11500,21 @@ export interface AttachmentReadGrant1 {
    * The attachment it covers.
    */
   transfer_id: string
+}
+/**
+ * What a settled paste left of the draft.
+ */
+export interface PasteReported {
+  /**
+   * The draft's revision once the settlement was committed, which is the revision the worker
+   * answers the device with.
+   */
+  draft_revision: string
+  /**
+   * How the paste was settled. A repeat of a report is answered with the settlement the first
+   * one made.
+   */
+  settlement: 'pasted' | 'pasted_with_open_request' | 'restored' | 'refused' | 'unknown'
 }
 /**
  * A mutation the host admitted for a caller, passed to the component that owns its subject.
@@ -21022,6 +21176,205 @@ export interface InputLeaseState3 {
   next_sequence: string
 }
 /**
+ * Parameters of `input.paste_path`.
+ */
+export interface InputPastePathParams {
+  /**
+   * One CLI or application attachment, independently of its device.
+   */
+  attachment_id: string
+  /**
+   * The immutable revision at which the selected file was bound.
+   */
+  binding_occurrence: string
+  /**
+   * One durable device-owned draft, independent of an attachment.
+   */
+  draft_id: string
+  /**
+   * The current input lease epoch.
+   */
+  epoch: string
+  /**
+   * An increasing sequence number inside one raw input stream.
+   */
+  next_sequence: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+  /**
+   * The exact draft revision displayed at the press.
+   */
+  shown_revision: string
+  /**
+   * One upload or download transfer.
+   */
+  transfer_id: string
+}
+/**
+ * The result of `input.paste_path`, and nothing else: the path is in no answer.
+ */
+export interface InputPastePathResult {
+  /**
+   * The draft's revision once the host settled the paste. A paste that was made takes the file
+   * off the draft; one that was not made puts the file's binding back. Either way the draft
+   * changed, so a device applies this revision and no other.
+   */
+  draft_revision: string
+  /**
+   * What the paste came to.
+   */
+  outcome: 'pasted' | 'pasted_with_open_request' | 'not_pasted'
+}
+/**
+ * Read the owner's current list and, when requested, proof for one paste.
+ */
+export interface InputPasteReadParams {
+  /**
+   * Null before the first paste. Supply the exact kept action for recovery.
+   */
+  action: PasteAction | null
+  /**
+   * One durable device-owned draft, independent of an attachment.
+   */
+  draft_id: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+}
+/**
+ * The request identity within this owner, session and draft.
+ */
+export interface PasteAction {
+  /**
+   * One submitted intent and its receipt, generated as a UUIDv4.
+   */
+  action_id: string
+  /**
+   * The draft revision at which this binding was added.
+   */
+  binding_occurrence: string
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  payload_digest: string
+  /**
+   * The draft revision the person saw.
+   */
+  shown_revision: string
+  /**
+   * One upload or download transfer.
+   */
+  transfer_id: string
+}
+/**
+ * The draft and any matching proof from one snapshot.
+ */
+export interface InputPasteReadResult {
+  /**
+   * Its application, if any.
+   */
+  application_instance_id: ApplicationInstanceId | null
+  /**
+   * One durable device-owned draft, independent of an attachment.
+   */
+  draft_id: string
+  /**
+   * One installed OS, distribution or container environment and OS user.
+   */
+  environment_id: string
+  /**
+   * Current bindings in order.
+   */
+  files: PasteFile[]
+  /**
+   * The exact version of a draft.
+   */
+  revision: string
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+  /**
+   * Null without proof. Absence does not establish a refusal or permit a retry.
+   */
+  settlement: PasteProof | null
+  /**
+   * Current draft state.
+   */
+  state: 'open' | 'conflicted' | 'orphaned'
+}
+/**
+ * One file in binding order. Only the owner can read these fields.
+ */
+export interface PasteFile {
+  /**
+   * Null when the store cannot prove the revision at bind.
+   */
+  binding_occurrence: DraftRevision | null
+  /**
+   * An unsigned 64-bit counter. On the wire it is a CBOR unsigned integer; in JSON it is a decimal string.
+   */
+  byte_len: string
+  /**
+   * Whether the binding is available for a new paste, subject to a fresh claim.
+   */
+  eligible: boolean
+  /**
+   * The original name supplied with the upload.
+   */
+  original_file_name: string
+  /**
+   * What became of one attachment binding on a draft.
+   */
+  state: 'recorded' | 'inserting' | 'accepted_by_agent' | 'failed' | 'unknown'
+  /**
+   * One upload or download transfer.
+   */
+  transfer_id: string
+}
+/**
+ * The committed disposition of one exact action.
+ */
+export interface PasteProof {
+  action: PasteAction1
+  /**
+   * The exact version of a draft.
+   */
+  draft_revision: string
+  /**
+   * An unknown disposition never establishes whether the paste happened.
+   */
+  settlement: 'pasted' | 'pasted_with_open_request' | 'restored' | 'refused' | 'unknown'
+}
+/**
+ * The request identity within this owner, session and draft.
+ */
+export interface PasteAction1 {
+  /**
+   * One submitted intent and its receipt, generated as a UUIDv4.
+   */
+  action_id: string
+  /**
+   * The draft revision at which this binding was added.
+   */
+  binding_occurrence: string
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  payload_digest: string
+  /**
+   * The draft revision the person saw.
+   */
+  shown_revision: string
+  /**
+   * One upload or download transfer.
+   */
+  transfer_id: string
+}
+/**
  * Parameters of `input.release`.
  */
 export interface InputReleaseParams {
@@ -21898,6 +22251,8 @@ export interface MethodEntry {
     | 'input.release'
     | 'input.interrupt'
     | 'input.write'
+    | 'input.paste_path'
+    | 'input.paste_read'
     | 'root.editor.enter'
     | 'root.editor.leave'
     | 'root.editor.fence'
@@ -31636,6 +31991,8 @@ export interface ServiceRequestPayload {
     | 'input.release'
     | 'input.interrupt'
     | 'input.write'
+    | 'input.paste_path'
+    | 'input.paste_read'
     | 'root.editor.enter'
     | 'root.editor.leave'
     | 'root.editor.fence'

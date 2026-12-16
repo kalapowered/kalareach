@@ -1804,6 +1804,55 @@ mod tests {
     }
 
     #[test]
+    fn paste_settlement_guards_are_in_the_mutation_digest() {
+        use crate::digest::mutation_digest;
+        use crate::ids::{
+            AttachmentId, DraftId, DraftRevision, InputLeaseEpoch, InputSequence, TransferId,
+        };
+        use crate::paste::InputPastePathParams;
+        let actor = ActorId::new("device:1").expect("an actor");
+        let params = InputPastePathParams {
+            session_id: SessionId::new(Uuid::from_bytes([3; 16])),
+            attachment_id: AttachmentId::new(Uuid::from_bytes([4; 16])),
+            epoch: InputLeaseEpoch::new(1),
+            next_sequence: InputSequence::new(2),
+            draft_id: DraftId::new(Uuid::from_bytes([5; 16])),
+            transfer_id: TransferId::new(Uuid::from_bytes([6; 16])),
+            shown_revision: DraftRevision::new(7),
+            binding_occurrence: DraftRevision::new(4),
+        };
+        let request = |p: &InputPastePathParams| {
+            mutation(
+                Method::InputPastePath,
+                ParamsValue::from_typed(p).expect("paste"),
+            )
+        };
+        let first = request(&params);
+        let expected = mutation_digest(&first, &actor).expect("digest");
+        let mut later = first.clone();
+        later.request_id = RequestId::new(8);
+        assert_eq!(mutation_digest(&later, &actor).unwrap(), expected);
+        for update in [
+            InputPastePathParams {
+                shown_revision: DraftRevision::new(8),
+                ..params.clone()
+            },
+            InputPastePathParams {
+                binding_occurrence: DraftRevision::new(6),
+                ..params.clone()
+            },
+            InputPastePathParams {
+                transfer_id: TransferId::new(Uuid::from_bytes([7; 16])),
+                ..params.clone()
+            },
+        ] {
+            let next = request(&update);
+            assert_eq!(first.action_id, next.action_id);
+            assert_ne!(mutation_digest(&next, &actor).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn the_subject_digest_is_domain_separated_from_the_mutation_digest() {
         let request = mutation(Method::AgentApprovalRespond, ParamsValue::empty());
         let actor = ActorId::new("local:501").expect("a principal");

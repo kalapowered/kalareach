@@ -523,6 +523,23 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  declares the role to one. Nothing at this level sends it.",
         },
         Compatible {
+            at: "DraftAnswer#key:paste_claim",
+            reason: "The answer to the question `DraftStep#key:paste_begin`, written only to the \
+                 worker that asked it. A worker of the retained level has no method that pastes \
+                 a file's path, so it never asks, and this build's daemon never writes the \
+                 answer to one. The retained level's daemon does not retain this build's level, \
+                 so it refuses a worker of this build at the hello and never reads the answer.",
+        },
+        Compatible {
+            at: "DraftAnswer#key:paste_reported",
+            reason: "The answer to the question `DraftStep#key:paste_report`, written only to \
+                 the worker that asked it. A worker of the retained level has no method that \
+                 pastes a file's path, so it never asks, and this build's daemon never writes \
+                 the answer to one. The retained level's daemon does not retain this build's \
+                 level, so it refuses a worker of this build at the hello and never reads the \
+                 answer.",
+        },
+        Compatible {
             at: "DraftAnswer#key:submission",
             reason: "The answer to the question `DraftStep#key:submission`, written only to the \
                  worker that asked it. A worker of the retained level has no route that sends a \
@@ -530,6 +547,23 @@ pub static RETAINED: [RetainedLevel; 1] = [RetainedLevel::new(
                  never writes the answer to one. The retained level's daemon does not retain \
                  this build's level, so it refuses a worker of this build at the hello and never \
                  reads the answer.",
+        },
+        Compatible {
+            at: "DraftStep#key:paste_begin",
+            reason: "A question a worker asks only to paste the path of a file for a person, \
+                 which no worker of the retained level does: that level has no method for it. \
+                 This build's daemon answers a worker of that level only what that level asks. \
+                 The retained level's daemon does not retain this build's level, so it refuses \
+                 a worker of this build at the hello and never reads the question.",
+        },
+        Compatible {
+            at: "DraftStep#key:paste_report",
+            reason: "A question a worker asks only to report what became of a paste of a \
+                 file's path, which no worker of the retained level makes: that level has no \
+                 method for it. This build's daemon answers a worker of that level only what \
+                 that level asks. The retained level's daemon does not retain this build's \
+                 level, so it refuses a worker of this build at the hello and never reads the \
+                 question.",
         },
         Compatible {
             at: "DraftStep#key:submission",

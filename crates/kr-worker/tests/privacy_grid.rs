@@ -1133,3 +1133,26 @@ fn rows_a_shorter_resize_pushed_above_the_screen_are_not_handed_back_by_a_taller
         "nor when the program has left: {handed:?}"
     );
 }
+
+/// A paste of a file's path is refused for an attachment whose recorded scope is the previewed
+/// screen, which is what a share's attachment is drawn: the scope the attach recorded decides, and
+/// the live screen of a paired device and the whole screen of the host's own terminal are not it.
+#[test]
+fn only_an_attachment_recorded_as_drawn_the_previewed_screen_is_a_share_to_a_paste() {
+    let mut rig = Rig::open();
+    assert!(
+        !rig.session.is_drawn_the_previewed_screen(rig.host),
+        "the host's own terminal records no scope and is drawn the whole screen"
+    );
+    assert!(
+        !rig.session.is_drawn_the_previewed_screen(rig.device),
+        "a paired device is drawn the live screen"
+    );
+    rig.session
+        .narrow_content(rig.device, kr_worker::render::Scope::PreviewedScreen);
+    assert!(
+        rig.session.is_drawn_the_previewed_screen(rig.device),
+        "a share's device is drawn the previewed screen"
+    );
+    assert!(!rig.session.is_drawn_the_previewed_screen(rig.host));
+}

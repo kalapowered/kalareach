@@ -372,6 +372,7 @@ allow crates/kr-worker/src/service.rs question_clock now_ms
 allow crates/kr-worker/src/service.rs uncertain_outcome_in_the_way clone
 allow crates/kr-worker/src/service.rs uncertain_with_identity identity_of
 allow crates/kr-worker/src/service.rs validate any as_str contains iter
+allow crates/kr-worker/src/session.rs content_scope get
 
 # The function that a body calls, where several functions of this crate declare its name and the
 # receiver is a type of this crate: the file of that type's definition, which the scan reads. A

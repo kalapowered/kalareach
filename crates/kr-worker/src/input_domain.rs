@@ -85,14 +85,17 @@ use crate::fence::{Effects, FenceDriver, FenceFrame, Outbound, Step, TakeoverRec
 use crate::input::{InputLease, LeaseRefusal, PasteFramer, TakeoverFraming};
 use crate::input_lane::{BoundLane, Lane, LaneFrame, LaneId, LaneQueue, Window};
 use crate::input_room::{
-    Carried, ClaimGuard, Cost, InputRoom, LANE_WINDOW, Ledger, Outstanding, ROOM, admit,
+    Carried, ClaimGuard, Cost, Delivered, InputRoom, LANE_WINDOW, Ledger, Outstanding, ROOM,
+    Settled, admit,
 };
+use crate::paste_path::PastePath;
 use crate::session::{
     FenceOutcome, GrantedBy, InputAccepted, InputAuthority, InputBatch, Interrupted, LeaseEnded,
     MAX_PENDING_REPLY_BYTES, MAX_PENDING_REPLY_FRAMES, MAX_QUEUED_INPUT_BYTES,
     MAX_QUEUED_INPUT_FRAMES, PasteTransition,
 };
 use crate::trace::Acquisition;
+use kr_protocol::paste::PasteReason;
 use kr_term::lane::DrainBudget;
 
 /// What a release, a detach or a launch is refused with when the typing its position names has not
@@ -727,6 +730,36 @@ pub(crate) enum Entering<'a> {
     Bytes(&'a [u8]),
     /// Key records, which the domain spells for the terminal under the lock that accepts the write.
     Keys(&'a [KeyRecord]),
+}
+
+/// The position in the caller's ordered input stream that a write carries, and what the write does
+/// with it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Sequence {
+    /// The write is one of the stream's frames: the position must be the next one, and the write
+    /// takes it.
+    Take(u64),
+    /// The position must be the next one, and the write takes none: the stream's next frame
+    /// carries the same number. Only a write that the host makes on the caller's behalf, and that
+    /// the caller's own frames are ordered around, is entered so.
+    CheckOnly(u64),
+}
+
+impl Sequence {
+    const fn write_position(self) -> u64 {
+        match self {
+            Self::Take(position) | Self::CheckOnly(position) => position,
+        }
+    }
+}
+
+/// What a write that was entered as a paste of a path came to.
+#[derive(Debug)]
+pub struct PasteAccepted {
+    /// What accepting the batch produced, which the caller handles as it handles any write.
+    pub accepted: Accepted,
+    /// Where the terminal's writer says what became of the batch.
+    pub settled: tokio::sync::oneshot::Receiver<Delivered>,
 }
 
 /// Everything a keystroke and the recogniser's timer touch.
@@ -1723,6 +1756,80 @@ impl InputDomain {
         self.framer.paste_open()
     }
 
+    /// Returns whether the application has asked the terminal for bracketed paste, which is the
+    /// one mode in which a paste is told from keys.
+    #[must_use]
+    pub const fn bracketed_paste_enabled(&self) -> bool {
+        self.framer.bracketed_paste_enabled()
+    }
+
+    /// Enters the paste of one file's path as the caller's input, and takes no sequence number.
+    ///
+    /// The caller's own frames are ordered around the paste: a frame it sent before is ahead of
+    /// the path in the queue and a frame it sends after carries the position this one was checked
+    /// against. Every check of the input the paste needs is made here, in this one hold, and each
+    /// refuses with its own words and nothing else: the lease and the holder, the caller's
+    /// position, the application's paste mode, a frame of keys that is not finished and a paste
+    /// that is not closed. The room, the managed session's gate and the writer's deadline are the
+    /// write's own, as for any batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::Paste`] with the reason, and what [`Self::accept_entering`] returns
+    /// for a session that is closed or whose terminal has gone.
+    pub fn paste_path(
+        &mut self,
+        attachment_id: AttachmentId,
+        epoch: u64,
+        next_sequence: u64,
+        path: &PastePath,
+        authority: InputAuthority,
+        now: Instant,
+    ) -> Result<PasteAccepted> {
+        match self.lease.check_write(attachment_id, epoch, next_sequence) {
+            Ok(()) => {}
+            Err(LeaseRefusal::LeaseLost) => {
+                return Err(WorkerError::Paste(PasteReason::TerminalControlChanged));
+            }
+            Err(LeaseRefusal::OutOfOrder { .. }) => {
+                return Err(WorkerError::Paste(PasteReason::KeySequenceChanged));
+            }
+        }
+        if !self.framer.bracketed_paste_enabled() {
+            return Err(WorkerError::Paste(PasteReason::PasteModeOff));
+        }
+        // A frame of the caller's keys that is not finished is a prefix the recogniser holds, and
+        // a paste that is not closed is one the caller's own keys opened: the path would land in
+        // the middle of either.
+        if self.framer.held_len() > 0 || self.framer.paste_open() {
+            return Err(WorkerError::Paste(PasteReason::KeyUnfinished));
+        }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let accepted = self
+            .accept_entering(
+                attachment_id,
+                epoch,
+                Sequence::CheckOnly(next_sequence),
+                Entering::Bytes(path.bytes()),
+                authority,
+                now,
+                None,
+                Some(sender),
+            )
+            .map_err(|refusal| match refusal {
+                // A room that is full, and a managed session that takes no external input yet,
+                // are both a program that does not read what is sent to it now.
+                WorkerError::InputRoomFull { .. } | WorkerError::PreconditionFailed { .. } => {
+                    WorkerError::Paste(PasteReason::ProgramNotReading)
+                }
+                other => other,
+            })?;
+        Ok(PasteAccepted {
+            accepted,
+            settled: receiver,
+        })
+    }
+
     /// Returns the last prefix the recogniser forwarded because it was held for its deadline, for
     /// this host's own tests.
     #[cfg(feature = "testing")]
@@ -1786,10 +1893,11 @@ impl InputDomain {
         self.accept_entering(
             attachment_id,
             epoch,
-            sequence,
+            Sequence::Take(sequence),
             Entering::Bytes(bytes),
             authority,
             now,
+            None,
             None,
         )
     }
@@ -1816,16 +1924,22 @@ impl InputDomain {
     /// [`WorkerError::InputRoomFull`] when what waits for the terminal leaves no room for the write,
     /// and [`WorkerError::PreconditionFailed`] while a managed session takes no external input.
     /// None of them takes the write's sequence number.
+    ///
+    /// A write entered with [`Sequence::CheckOnly`] is checked against the stream's next position
+    /// as every write is, and leaves the position where it was. `settled`, when there is one, goes
+    /// with the batch this write forwards, and the terminal's writer says through it what became of
+    /// that batch.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn accept_entering(
         &mut self,
         attachment_id: AttachmentId,
         epoch: u64,
-        sequence: u64,
+        sequence: Sequence,
         entering: Entering<'_>,
         authority: InputAuthority,
         now: Instant,
         lane: Option<LaneFrame>,
+        settled: Option<Settled>,
     ) -> Result<Accepted> {
         let authority_deadline_boot_ms = authority.boot_ms;
         if !self.state.accepts_input() {
@@ -1844,7 +1958,10 @@ impl InputDomain {
         // has been accepted by nobody, so the same number is the one the next try carries, and the
         // client that offers it again once there is room has not lost its place in the stream.
         // Spelling comes after the lease check, so a caller that holds nothing spells nothing.
-        lease_refusal(self.lease.check_write(attachment_id, epoch, sequence))?;
+        lease_refusal(
+            self.lease
+                .check_write(attachment_id, epoch, sequence.write_position()),
+        )?;
         let spelled;
         let bytes: &[u8] = match entering {
             Entering::Bytes(bytes) => bytes,
@@ -1884,8 +2001,11 @@ impl InputDomain {
         // back, so a second offer of the same number would put them in twice. The one refusal that
         // can still follow is the root editor's machine saying that the session is closing, which
         // takes no more input from anybody, so the number it spends is never offered again. The
-        // check above ran in this same hold of the domain, so the number is the one expected.
-        lease_refusal(self.lease.accept_write(attachment_id, epoch, sequence))?;
+        // check above ran in this same hold of the domain, so the number is the one expected. A
+        // write that is checked only takes no number: the caller's next frame carries it.
+        if let Sequence::Take(position) = sequence {
+            lease_refusal(self.lease.accept_write(attachment_id, epoch, position))?;
+        }
         let gate_was_open = self.gate_is_open();
         let outcome = self.framer.push(bytes, now);
         // What this write is charged now is the one entry it forwards, whether the queue or the
@@ -1931,7 +2051,7 @@ impl InputDomain {
             self.offer(
                 attachment_id,
                 epoch,
-                Carried::guarded(batch, Some(Arc::clone(&guard))),
+                Carried::guarded(batch, Some(Arc::clone(&guard))).awaited(settled),
                 &mut owed,
             )?;
         }
@@ -3045,6 +3165,42 @@ mod tests {
         driver
     }
 
+    /// A paste whose bytes the recogniser took and whose offer the root editor's machine then
+    /// refused, because the session is closing, leaves the recogniser closed: no paste stands open,
+    /// no prefix is held, and the refusal says that the session is closed.
+    #[test]
+    fn a_paste_the_machine_refused_after_the_recogniser_took_it_leaves_the_recogniser_closed() {
+        let session_id = SessionId::new(kr_ipc::new_uuid());
+        let mut input = InputDomain::new(session_id);
+        input.set_state(SessionState::Live);
+        let mut driver = a_driver_with_its_root_editor_reading(session_id);
+        let _ = driver.session_closing();
+        input.install_fence(driver);
+        let _ = input.set_bracketed_paste(true);
+        let holder = AttachmentId::new(kr_ipc::new_uuid());
+        let _ = input.acquire(holder, a_connection());
+        let epoch = input.lease.epoch();
+        let path = PastePath::new("/state/a.png").expect("a path that can be quoted");
+        let refused = input.paste_path(
+            holder,
+            epoch,
+            0,
+            &path,
+            InputAuthority {
+                boot_ms: None,
+                utc_ms: None,
+            },
+            Instant::now(),
+        );
+        assert!(
+            matches!(refused, Err(WorkerError::SessionClosed)),
+            "the machine's refusal was not the session's closing"
+        );
+        assert!(!input.paste_open(), "a paste stands open");
+        assert_eq!(input.framer.held_len(), 0, "a prefix is held");
+        assert!(taken(&mut input).is_empty(), "a batch was queued");
+    }
+
     fn editor_busy(attachment_id: AttachmentId) -> Step {
         Step::EditorBusy(Box::new(kr_protocol::root::EditorBusyEvent {
             session_id: SessionId::new(kr_ipc::new_uuid()),
@@ -3353,3 +3509,6 @@ mod tests {
 
 #[cfg(test)]
 mod lane_tests;
+
+#[cfg(test)]
+mod paste_tests;

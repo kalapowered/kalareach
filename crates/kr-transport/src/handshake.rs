@@ -120,6 +120,9 @@ impl LocalIdentity {
             .chain(CapabilityId::new(
                 kr_protocol::action::DRAFT_CLEAR_CAPABILITY,
             ))
+            .chain(CapabilityId::new(
+                kr_protocol::paste::PASTE_SETTLEMENT_CAPABILITY,
+            ))
             .collect(),
             max_receive: ReceiveLimits::default(),
             control_floor: crate::scheduler::MIN_CONTROL_FRAME_LEN,
@@ -974,6 +977,23 @@ mod tests {
         let negotiated = negotiate_limits(host, client);
         assert_eq!(negotiated.max_input_frame_len, U64::new(1024));
         assert_eq!(negotiated.max_control_frame_len, host.max_control_frame_len);
+    }
+
+    #[test]
+    fn paste_settlement_requires_the_exact_name_on_both_ends() {
+        use kr_protocol::paste::{PASTE_SETTLEMENT_CAPABILITY, supports_paste_settlement};
+        let offer = |name: &str| {
+            [CapabilityId::new(name).expect("capability")]
+                .into_iter()
+                .collect::<CanonicalSet<_>>()
+        };
+        let ours = offer(PASTE_SETTLEMENT_CAPABILITY);
+        assert!(supports_paste_settlement(&intersect(&ours, &ours)));
+        for name in ["paste.settlement/1", "draft.clear", "terminal.input"] {
+            let peer = offer(name);
+            assert!(!supports_paste_settlement(&intersect(&ours, &peer)));
+            assert!(!supports_paste_settlement(&intersect(&peer, &ours)));
+        }
     }
 
     /// KR-REQ-23.13, KR-REQ-23.14: only a capability both sides offer is selected.

@@ -16,7 +16,7 @@ use kr_protocol::frame::{FrameCodec, StreamKind};
 use kr_protocol::hello::PROTOCOL_VERSION;
 use kr_protocol::ids::{ConnectionId, SessionEpoch, SessionId};
 use kr_protocol::insertion::DraftAnswer;
-use kr_protocol::local::{LocalClientKind, LocalRole};
+use kr_protocol::local::{LocalClientKind, LocalHello, LocalRole};
 use kr_protocol::retained::Level;
 use kr_protocol::scalars::Nullable;
 use kr_protocol::session::SessionState;
@@ -102,7 +102,7 @@ impl Controller {
         // outstanding for the life of the daemon, whether the exchange finishes or its task is
         // cancelled.
         let _ends = super::local::EndsConnection::exchange(self, connection_id);
-        self.rendezvous_exchange(&mut reader, &mut writer, connection_id, &peer)
+        self.rendezvous_exchange(&mut reader, &mut writer, connection_id, &peer, &hello)
             .await
     }
 
@@ -112,15 +112,23 @@ impl Controller {
         writer: &mut kr_ipc::framed::FrameWriter,
         connection_id: ConnectionId,
         peer: &PeerIdentity,
+        hello: &LocalHello,
     ) -> Result<()> {
-        writer
-            .write_message(&ControlFrame::HelloAck(self.acknowledgement(
-                PROTOCOL_VERSION,
-                LocalRole::Rendezvous,
-                self.issue_window(connection_id)?,
-                peer,
-            )))
-            .await?;
+        let mut ack = self.acknowledgement(
+            PROTOCOL_VERSION,
+            LocalRole::Rendezvous,
+            self.issue_window(connection_id)?,
+            peer,
+        );
+        if let Some(offered) = hello
+            .capabilities
+            .iter()
+            .find(|c| c.as_str() == kr_protocol::paste::PASTE_SETTLEMENT_CAPABILITY)
+        {
+            ack.capabilities.insert(offered.clone());
+        }
+        let settlement = kr_protocol::paste::supports_paste_settlement(&ack.capabilities);
+        writer.write_message(&ControlFrame::HelloAck(ack)).await?;
 
         // A running worker asks about its own session, and what it sends is in the shape of the
         // level the daemon recorded for that session when it met the worker: the frame is decoded
@@ -147,7 +155,9 @@ impl Controller {
             // A running worker asking about a draft: one question and one answer, from the process
             // this daemon recorded for the session.
             ControlFrame::DraftWanted(wanted) => {
-                let answer = self.draft_wanted(*wanted, peer).await;
+                let answer = self
+                    .draft_wanted(*wanted, peer, &hello.build_id, settlement)
+                    .await;
                 write_under(writer, level, &ControlFrame::DraftAnswer(Box::new(answer))).await?;
                 return Ok(());
             }

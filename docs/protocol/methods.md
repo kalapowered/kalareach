@@ -182,6 +182,8 @@ document.
 | `input.release` | write | `local_ipc`, `paired_device` | Release the input lease this actor holds. | [Host: Who may type](../host/README.md) |
 | `input.interrupt` | write | `local_ipc`, `paired_device` | Send an interrupt under the current lease. | [Method reference: Interrupting the foreground](method-reference.md) |
 | `input.write` | write | `local_ipc`, `paired_device` | Write ordered raw input under the current lease epoch and input sequence. Unsent or ambiguously delivered keystrokes are discarded, never replayed. | [Host: Who may type](../host/README.md) |
+| `input.paste_path` | write | `paired_device` | Write the quoted path of a file bound to the caller's own draft into the session's terminal as one paste, under the current input lease, with no Enter. The host reads the path from the upload's own record after its checks, and the caller never learns it. A paste that was not made leaves the file bound; one that was made takes it off the draft. The answer is a closed word, and a repeat of the action writes the path once. | [Method reference: Pasting a file's path](method-reference.md) |
+| `input.paste_read` | read | `paired_device` | Read the owner's current bindings and any matching paste settlement. | [Method reference: Pasting a file's path](method-reference.md) |
 
 ## Root integration
 

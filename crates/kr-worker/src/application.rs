@@ -121,8 +121,14 @@ pub enum Holder {
     Unread,
     /// The root shell, at its prompt.
     Shell,
-    /// A program the root shell started, with the name a person knows it by where one is known.
-    Program(Option<String>),
+    /// A program the root shell started: the name a person knows it by where one is known, and the
+    /// process group that held the terminal's foreground when the name was settled.
+    Program {
+        /// The name a person knows the program by, where one is known.
+        name: Option<String>,
+        /// The process group that had the foreground at the two looks that settled the name.
+        group: i32,
+    },
 }
 
 /// What the session's application is, as the producer last published it.
@@ -138,7 +144,7 @@ pub struct Application {
 #[must_use]
 pub fn describe(evidence: Evidence, holder: &Holder) -> Application {
     let name = match holder {
-        Holder::Program(name) => name.clone(),
+        Holder::Program { name, .. } => name.clone(),
         Holder::Unread | Holder::Shell => None,
     };
     let state = if evidence.approval_pending {
@@ -149,7 +155,7 @@ pub fn describe(evidence: Evidence, holder: &Holder) -> Application {
         Some(ApplicationState::AwaitingApproval)
     } else if evidence.turn_running || evidence.signal == Some(crate::signals::Evidence::Working) {
         Some(ApplicationState::AgentBusy)
-    } else if matches!(holder, Holder::Program(_)) {
+    } else if matches!(holder, Holder::Program { .. }) {
         None
     } else {
         Some(ApplicationState::ShellReady)
@@ -349,7 +355,7 @@ impl Producer {
         let mut held = self.facts();
         held.generation = generation;
         held.forgets = held.forgets.wrapping_add(1);
-        if let Holder::Program(name) = &mut held.holder {
+        if let Holder::Program { name, .. } = &mut held.holder {
             *name = None;
         }
         #[cfg(unix)]
@@ -449,6 +455,17 @@ impl Producer {
             held.holder = holder;
             changed
         });
+    }
+
+    /// What holds the terminal, as the last look settled it: the program's name and the process
+    /// group that held the foreground, or none of them while the shell holds it or the foreground
+    /// is not read.
+    ///
+    /// A paste reads this and the terminal's present foreground group, and writes only where the
+    /// two agree with what was claimed.
+    #[must_use]
+    pub fn held_holder(&self) -> Holder {
+        self.facts().holder.clone()
     }
 
     /// Whether the last read of the question ledger found a question open.
@@ -904,7 +921,10 @@ impl Following {
             if !settled {
                 return false;
             }
-            let holder = Holder::Program(name);
+            let holder = Holder::Program {
+                name,
+                group: foreground.group,
+            };
             let changed = held.holder != holder;
             held.holder = holder;
             changed
@@ -1221,7 +1241,10 @@ mod tests {
         following.look(Some(&line));
         assert_eq!(
             producer.facts().holder,
-            Holder::Program(Some("sleep".to_owned()))
+            Holder::Program {
+                name: Some("sleep".to_owned()),
+                group: line.group
+            }
         );
         assert!(producer.facts().ran.is_some());
     }

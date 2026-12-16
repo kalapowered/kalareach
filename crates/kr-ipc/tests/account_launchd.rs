@@ -969,6 +969,26 @@ fn a_shipped_program_holds_none_of_the_launchd_refusal() {
             "{program} is a shipped program and holds the name of the variable that asks"
         );
     }
+    // The workspace build also includes the fault harness, which enables worker testing.
+    // Neither it nor the separately built worker may contain the paste fixtures.
+    let workers: Vec<_> = shipped
+        .iter()
+        .filter(|path| {
+            std::path::Path::new(path)
+                .file_stem()
+                .is_some_and(|name| name == "kr-worker")
+        })
+        .collect();
+    assert_eq!(workers.len(), 2, "check both builds of the worker");
+    for worker in workers {
+        for fixture in [
+            "record_wait_during_paste_for_test",
+            "record_test_wait",
+            "scripted_paste",
+        ] {
+            assert!(!holds(worker, fixture), "{worker} contains {fixture}");
+        }
+    }
     the_stand_in_seams_bytes_are_in_the_suites_programs_only(&held, &shipped);
     the_start_seam_is_in_the_suites_kr_only(&held, &shipped);
     the_login_start_seams_are_in_the_suites_kr_only(&held, &shipped);

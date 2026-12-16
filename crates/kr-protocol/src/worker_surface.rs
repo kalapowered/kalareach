@@ -49,6 +49,7 @@ use crate::input::{
     InputReleaseParams, InputWriteParams, InputWriteResult,
 };
 use crate::method::Method;
+use crate::paste::{InputPastePathParams, InputPastePathResult};
 use crate::projection::{
     AGENT_INSTANCE_EVENT, AGENT_RESOURCE_EVENT, AgentInstanceEvent, AgentResourceEvent,
     PROJECTION_DELTA_EVENT, PROJECTION_RESET_EVENT, PROJECTION_ROWS_EVENT,
@@ -225,6 +226,7 @@ fn table() -> Vec<ServedMethod> {
         method::<InputAcquireParams, InputAcquireResult>(Method::InputAcquire),
         method::<InputReleaseParams, InputLeaseResult>(Method::InputRelease),
         method::<InputInterruptParams, InputLeaseResult>(Method::InputInterrupt),
+        method::<InputPastePathParams, InputPastePathResult>(Method::InputPastePath),
         method::<ShellLaunchParams, ShellLaunchResult>(Method::ShellLaunch),
         method::<AttachmentViewportParams, AttachmentViewportResult>(Method::AttachmentViewport),
         method::<QuestionCreateParams, QuestionCreateResult>(Method::QuestionCreate),

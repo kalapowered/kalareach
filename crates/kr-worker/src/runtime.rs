@@ -23,7 +23,7 @@ use kr_shell_integration::host::package::PUBLISH_COMMAND;
 use tokio::sync::{Notify, mpsc};
 
 use crate::error::{Result, WorkerError};
-use crate::input_room::Carried;
+use crate::input_room::{Carried, Delivered, settle};
 use crate::session::{
     CloseAcceptance, DRAIN_PERIOD, GRACE_PERIOD, InputBatch, PasteTransition, Session,
 };
@@ -894,7 +894,9 @@ impl Sink {
         for batch in batches {
             // A writer that has ended takes nothing more. What it cannot take is given back here,
             // as the writer gives back a batch it drops.
-            if let Err(unsent) = self.input.send(batch) {
+            if let Err(mut unsent) = self.input.send(batch) {
+                // Nothing of it was written, and the one who waits for it is told so.
+                unsent.0.settle(Delivered::Cut { delivered: 0 });
                 self.unwritten.give_back(unsent.0);
             }
         }
@@ -960,7 +962,11 @@ fn give_back_unwritten(receiver: &mut mpsc::UnboundedReceiver<Carried>, unwritte
     receiver.close();
     loop {
         match receiver.try_recv() {
-            Ok(carried) => unwritten.give_back(carried),
+            Ok(mut carried) => {
+                // The writer has ended, so nothing of what is left was written.
+                carried.settle(Delivered::Cut { delivered: 0 });
+                unwritten.give_back(carried);
+            }
             Err(mpsc::error::TryRecvError::Empty) => std::thread::yield_now(),
             Err(mpsc::error::TryRecvError::Disconnected) => break,
         }
@@ -1225,6 +1231,11 @@ impl SessionRuntime {
                 // whole, dropped as stale or expired, abandoned part way, or the writer ended. The
                 // guard of its write goes after the debt, with the batch.
                 let mut debt = carried.debt.take();
+                // Who waits to be told what became of this batch, if anyone. Every place below that
+                // is done with the batch before its first byte, or after some of it, tells them; a
+                // batch that is dropped with no word says nothing, and the one who waits reads
+                // that as not known.
+                let mut settled = carried.settled.take();
                 let batch = &carried.batch;
                 #[cfg(feature = "testing")]
                 writer_hold.stand();
@@ -1289,6 +1300,7 @@ impl SessionRuntime {
                     // Only the room is given back, by `debt` as this goes out of scope. The lease's
                     // own share was taken by the lease change that made these bytes stale, and
                     // reported there as discarded.
+                    settle(settled.take(), Delivered::Cut { delivered: 0 });
                     continue;
                 }
                 let lease_epoch = epoch.unwrap_or_default();
@@ -1299,6 +1311,7 @@ impl SessionRuntime {
                 // first batch was dropped, reports. The fence is the epoch's own: the next epoch's
                 // first batch is written.
                 if epoch.is_some() && dropped_epoch == Some(lease_epoch) {
+                    settle(settled.take(), Delivered::Cut { delivered: 0 });
                     continue;
                 }
                 // The response lane's deadline for an answer, when this batch is one. It is looked
@@ -1340,7 +1353,9 @@ impl SessionRuntime {
                     // holds them, and its end, which is asked for here, reports them as what it
                     // discarded to the view that typed them or, when that view has no stream
                     // left, to whoever takes the keys next. The room goes back as this goes out of
-                    // scope.
+                    // scope. Nothing of this batch was written, and the one who waits for it is told
+                    // so before the writer does anything else, the break below included.
+                    settle(settled.take(), Delivered::Cut { delivered: 0 });
                     dropped_epoch = Some(lease_epoch);
                     let _ = epoch_expired.send(lease_epoch);
                     #[cfg(feature = "testing")]
@@ -1418,6 +1433,10 @@ impl SessionRuntime {
                 );
                 let _ = std::io::Write::flush(&mut writer);
                 if delivery == Delivery::Gone {
+                    // The terminal is gone, and how much of the batch it took before is not
+                    // known. This goes out before the writer ends: a batch dropped with no word
+                    // would say less.
+                    settle(settled.take(), Delivered::Gone);
                     break;
                 }
                 // What the application's framing is now is decided by the delimiters that reached
@@ -1432,6 +1451,15 @@ impl SessionRuntime {
                         },
                         Ordering::Release,
                     );
+                }
+                // Told after the flush and after the framing is published, so the one who waits
+                // reads the terminal's state as this batch left it. Complete says the terminal took
+                // every byte; an abandoned batch says how many it took, which is none when the
+                // authority ran out while the batch waited for room.
+                match delivery {
+                    Delivery::Complete => settle(settled.take(), Delivered::Complete),
+                    Delivery::Abandoned => settle(settled.take(), Delivered::Cut { delivered }),
+                    Delivery::Gone => {}
                 }
                 if delivery == Delivery::Abandoned {
                     // The rest of the batch belongs to a lease that has ended, or to authority
@@ -3226,6 +3254,7 @@ mod tests {
                 batch,
                 debt: Some(debt),
                 guard: None,
+                settled: None,
             }
         };
         sink.send(vec![queue(reply(b"one")), queue(reply(b"two"))]);
@@ -3245,6 +3274,56 @@ mod tests {
         );
         assert_eq!(unwritten.unwritten_replies.load(Ordering::Acquire), 0);
         assert_eq!(unwritten.dropped_replies.load(Ordering::Acquire), 3);
+    }
+
+    /// A batch that a writer which has ended leaves in its channel, or is handed after it has gone,
+    /// tells the one who waits for it that none of it was written.
+    #[test]
+    fn a_batch_a_writer_that_ended_never_wrote_says_that_none_of_it_was_written() {
+        use crate::input_room::{Carried, Delivered};
+        use crate::session::{InputBatch, PasteTransition};
+
+        let unwritten = super::Unwritten {
+            unwritten_replies: std::sync::Arc::default(),
+            dropped_replies: std::sync::Arc::default(),
+        };
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Carried>();
+        let sink = super::Sink {
+            input: sender,
+            wake: std::sync::Arc::default(),
+            activity: crate::lifecycle::Activity::new(),
+            unwritten: unwritten.clone(),
+        };
+        let awaited = || {
+            let (told, heard) = tokio::sync::oneshot::channel();
+            let batch = Carried::plain(InputBatch::Lease {
+                epoch: 0,
+                bytes: b"x".to_vec(),
+                paste: PasteTransition::default(),
+                authority_deadline_boot_ms: None,
+                authority_utc_deadline_ms: None,
+            })
+            .awaited(Some(told));
+            (batch, heard)
+        };
+
+        let (batch, mut heard) = awaited();
+        sink.send(vec![batch]);
+        assert_eq!(
+            heard.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty),
+            "a batch that waits for a writer has no word yet"
+        );
+        super::give_back_unwritten(&mut receiver, &unwritten);
+        assert_eq!(heard.try_recv(), Ok(Delivered::Cut { delivered: 0 }));
+
+        let (batch, mut heard) = awaited();
+        sink.send(vec![batch]);
+        assert_eq!(
+            heard.try_recv(),
+            Ok(Delivered::Cut { delivered: 0 }),
+            "a batch handed to a writer that has gone says so at once"
+        );
     }
 
     /// A session of a program that echoes what it is given, on the internal disk.

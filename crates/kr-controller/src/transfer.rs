@@ -1152,8 +1152,10 @@ impl TransferModule {
         session_id: SessionId,
         actor_id: ActorId,
         step: kr_protocol::insertion::DraftStep,
+        privacy: crate::privacy::PrivacyState,
     ) -> kr_protocol::insertion::DraftAnswer {
         use kr_protocol::insertion::{DraftAnswer, DraftStep};
+        use kr_protocol::paste::PasteReason;
         let service = Arc::clone(&self.service);
         #[cfg(feature = "testing")]
         let after_a_read = Arc::clone(&self.after_a_read);
@@ -1161,6 +1163,7 @@ impl TransferModule {
         let before_a_claim = Arc::clone(&self.before_a_claim);
         #[cfg(feature = "testing")]
         let after_a_claim = Arc::clone(&self.after_a_claim);
+        let reporting_paste = matches!(&step, DraftStep::PasteReport(_));
         blocking(move || {
             Ok(match step {
                 DraftStep::Facts { draft_id } => {
@@ -1188,10 +1191,43 @@ impl TransferModule {
                 DraftStep::Report(report) => DraftAnswer::Reported(
                     service.record_insertion_outcome(&actor_id, session_id, &report)?,
                 ),
+                // A paste is claimed only for a product the host has measured: the table decides
+                // before the claim is looked at, and the shipped table is empty.
+                DraftStep::PasteBegin(begin) => {
+                    if !PASTE_MEASURED.contains(&begin.product) {
+                        return Err(ProtocolError::new(
+                            PasteReason::ProgramInFront.code(),
+                            PasteReason::ProgramInFront.words(),
+                        ));
+                    }
+                    DraftAnswer::PasteClaim(Box::new(service.paste_begin(
+                        &actor_id,
+                        session_id,
+                        &begin,
+                        &kr_ipc::clock::SystemSharedClock,
+                    )?))
+                }
+                // The report of a paste that was claimed is taken whatever the table says now, so
+                // a claim made before an update is settled after it. A paste settled while privacy
+                // mode is on keeps no content.
+                DraftStep::PasteReport(report) => {
+                    let withheld = privacy.now().private;
+                    match service.paste_report(&actor_id, session_id, &report, withheld) {
+                        // The journal knows this action settled but kept no result. A repeat
+                        // cannot recover it, so return the refusal as a completed exchange.
+                        Err(
+                            error @ kr_transfer::TransferError::Retained {
+                                code: ErrorCode::OutcomeUnknown,
+                                ..
+                            },
+                        ) => DraftAnswer::Refused(error.into()),
+                        result => DraftAnswer::PasteReported(result?),
+                    }
+                }
             })
         })
         .await
-        .unwrap_or_else(DraftAnswer::Refused)
+        .unwrap_or_else(|error| DraftAnswer::Refused(draft_failure(reporting_paste, error)))
     }
 
     /// Notes every session this host knows as one whose agent may be sent a prompt that names a
@@ -2270,6 +2306,19 @@ async fn sweep_forever(daemon: Weak<Controller>) {
     }
 }
 
+/// A failed task gives no evidence of settlement. A paste report is idempotent, so ask
+/// the worker to retry it. Keep the original error for claims and typed offers.
+fn draft_failure(reporting_paste: bool, error: ProtocolError) -> ProtocolError {
+    if reporting_paste && error.code == ErrorCode::OutcomeUnknown {
+        ProtocolError::new(
+            ErrorCode::ResourceUnavailable,
+            "the paste report could not be confirmed",
+        )
+    } else {
+        error
+    }
+}
+
 /// Runs one synchronous service call on a blocking task.
 ///
 /// A dropped connection cannot cancel it: the task owns the work, and only the reply is lost.
@@ -2605,13 +2654,43 @@ fn encode<T: serde::Serialize>(value: &T) -> Answer<ParamsValue> {
         .map_err(|error| ProtocolError::new(ErrorCode::InvalidArgument, error.to_string()))
 }
 
+impl TransferModule {
+    /// Read the actor's draft and its optional settlement from a single store snapshot.
+    pub(crate) async fn paste_read(
+        &self,
+        actor: ActorId,
+        params: kr_protocol::paste::InputPasteReadParams,
+    ) -> Answer<kr_protocol::paste::InputPasteReadResult> {
+        let service = Arc::clone(&self.service);
+        blocking(move || Ok(service.paste_read(&actor, &params)?)).await
+    }
+}
+
+/// The products this host pastes a file's path for: the ones whose prompt it has measured.
+///
+/// The table is empty in every shipped build, so a shipped host claims a paste for no program until
+/// a product is added after its code has been read and the paste has been tried by hand. A build
+/// made for tests, which compiles the `testing` feature or the tests themselves, has one entry, so
+/// that the cases of a successful paste can run.
+#[cfg(not(any(test, feature = "testing")))]
+const PASTE_MEASURED: &[kr_protocol::signal::SignalAgent] = &[];
+
+/// The products this host pastes a file's path for, in a build that is made for tests only.
+#[cfg(any(test, feature = "testing"))]
+const PASTE_MEASURED: &[kr_protocol::signal::SignalAgent] =
+    &[kr_protocol::signal::SignalAgent::ClaudeCode];
+
 /// The schema version at which an environment's transfers journal holds each draft's binding
 /// revision in a column: the version a rollback brings the journal back from
 /// ([`bring_the_journal_back`]).
 pub const JOURNAL_VERSION_WITH_THE_COLUMN: i64 = kr_transfer::store::COLUMN_VERSION;
 
+/// The schema version at which an environment's transfers journal holds the settlements of pastes:
+/// the version a rollback brings the journal back from ([`bring_the_journal_back_from_the_pastes`]).
+pub const JOURNAL_VERSION_WITH_THE_PASTES: i64 = kr_transfer::store::SCHEMA_VERSION;
+
 /// The schema version a journal is brought back to: the one the release before reads.
-pub const JOURNAL_VERSION_BROUGHT_BACK_TO: i64 = kr_transfer::store::SCHEMA_VERSION;
+pub const JOURNAL_VERSION_BROUGHT_BACK_TO: i64 = kr_transfer::store::BEFORE_PASTES_VERSION;
 
 /// Brings an environment's transfers journal at `journal` back from the version that holds each
 /// draft's binding revision in a column, for a rollback to a release that reads the journal
@@ -2633,9 +2712,39 @@ pub fn bring_the_journal_back(
         .map_err(|error| error.to_protocol_error())
 }
 
+/// Brings an environment's transfers journal at `journal` back from the version that holds the
+/// settlements of pastes, for a rollback to a release that does not read them, and says whether it
+/// did.
+///
+/// Every daemon of the environment has stopped and its lock is held. Only the version moves, and a
+/// failure leaves the journal at the version it was. A journal that is not there, or is at any other
+/// version, is not changed.
+///
+/// # Errors
+///
+/// Returns the refusal when the journal cannot be read or the step fails.
+pub fn bring_the_journal_back_from_the_pastes(
+    journal: &std::path::Path,
+) -> std::result::Result<bool, ProtocolError> {
+    kr_transfer::Store::bring_back_from_the_paste_version(journal)
+        .map_err(|error| error.to_protocol_error())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_paste_report_retries_when_the_blocking_task_loses_its_result() {
+        let lost = || ProtocolError::new(ErrorCode::OutcomeUnknown, "lost");
+        assert_eq!(
+            draft_failure(true, lost()).code,
+            ErrorCode::ResourceUnavailable
+        );
+        assert_eq!(draft_failure(false, lost()).code, ErrorCode::OutcomeUnknown);
+        let refused = ProtocolError::new(ErrorCode::DraftConflict, "refused");
+        assert_eq!(draft_failure(true, refused).code, ErrorCode::DraftConflict);
+    }
 
     /// KR-REQ-12.29: whether a typed submission is declared is decided from the admissions, so
     /// admissions that could not be computed leave it not known, which is a refusal that says

@@ -165,6 +165,7 @@ pub const fn result_content(method: Method) -> ResultContent {
         | Method::InputRelease
         | Method::InputInterrupt
         | Method::InputWrite
+        | Method::InputPastePath
         | Method::RootEditorEnter
         | Method::RootEditorLeave
         | Method::RootEditorFence

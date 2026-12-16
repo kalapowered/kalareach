@@ -15758,6 +15758,32 @@
         },
         {
           "additionalProperties": false,
+          "description": "The claim of a paste, with the narrow read grant over the one file.",
+          "properties": {
+            "paste_claim": {
+              "$ref": "#/$defs/InsertionClaim"
+            }
+          },
+          "required": [
+            "paste_claim"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The report of a paste is recorded.",
+          "properties": {
+            "paste_reported": {
+              "$ref": "#/$defs/PasteReported"
+            }
+          },
+          "required": [
+            "paste_reported"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "The daemon refused. The error's retry category says whether asking again can succeed.",
           "properties": {
             "refused": {
@@ -16322,6 +16348,32 @@
           },
           "required": [
             "report"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Claim one binding of a draft whose files are inserted by hand, to paste its path into the\nterminal.",
+          "properties": {
+            "paste_begin": {
+              "$ref": "#/$defs/PasteBegin"
+            }
+          },
+          "required": [
+            "paste_begin"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Report what became of a paste.",
+          "properties": {
+            "paste_report": {
+              "$ref": "#/$defs/PasteReport"
+            }
+          },
+          "required": [
+            "paste_report"
           ],
           "type": "object"
         }
@@ -21574,6 +21626,171 @@
       ],
       "type": "object"
     },
+    "InputPastePathParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `input.paste_path`.",
+      "properties": {
+        "attachment_id": {
+          "$ref": "#/$defs/AttachmentId",
+          "description": "The attachment that holds the input lease and pastes."
+        },
+        "binding_occurrence": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The immutable revision at which the selected file was bound."
+        },
+        "draft_id": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft the file is bound to."
+        },
+        "epoch": {
+          "$ref": "#/$defs/InputLeaseEpoch",
+          "description": "The lease epoch the paste belongs to. A stale epoch is refused under\n[`PasteReason::TerminalControlChanged`] and never acquires implicitly."
+        },
+        "next_sequence": {
+          "$ref": "#/$defs/InputSequence",
+          "description": "The next position of the caller's ordered input stream, as the caller counts it. The paste\ntakes no position of its own: when the worker's next position is another number, a key of\nthe caller is still on its way or was never delivered, and the paste is refused under\n[`PasteReason::KeySequenceChanged`]."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session."
+        },
+        "shown_revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The exact draft revision displayed at the press."
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/TransferId",
+          "description": "The file, which is the draft's attachment."
+        }
+      },
+      "required": [
+        "session_id",
+        "attachment_id",
+        "epoch",
+        "next_sequence",
+        "draft_id",
+        "transfer_id",
+        "shown_revision",
+        "binding_occurrence"
+      ],
+      "type": "object"
+    },
+    "InputPastePathResult": {
+      "additionalProperties": false,
+      "description": "The result of `input.paste_path`, and nothing else: the path is in no answer.",
+      "properties": {
+        "draft_revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The draft's revision once the host settled the paste. A paste that was made takes the file\noff the draft; one that was not made puts the file's binding back. Either way the draft\nchanged, so a device applies this revision and no other."
+        },
+        "outcome": {
+          "$ref": "#/$defs/PasteOutcome",
+          "description": "What the paste came to."
+        }
+      },
+      "required": [
+        "outcome",
+        "draft_revision"
+      ],
+      "type": "object"
+    },
+    "InputPasteReadParams": {
+      "additionalProperties": false,
+      "description": "Read the owner's current list and, when requested, proof for one paste.",
+      "properties": {
+        "action": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PasteAction"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null before the first paste. Supply the exact kept action for recovery."
+        },
+        "draft_id": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The device's draft."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session the draft targets."
+        }
+      },
+      "required": [
+        "session_id",
+        "draft_id",
+        "action"
+      ],
+      "type": "object"
+    },
+    "InputPasteReadResult": {
+      "additionalProperties": false,
+      "description": "The draft and any matching proof from one snapshot.",
+      "properties": {
+        "application_instance_id": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApplicationInstanceId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its application, if any."
+        },
+        "draft_id": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft the caller owns."
+        },
+        "environment_id": {
+          "$ref": "#/$defs/EnvironmentId",
+          "description": "Its environment."
+        },
+        "files": {
+          "description": "Current bindings in order.",
+          "items": {
+            "$ref": "#/$defs/PasteFile"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "Current draft revision."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session the draft targets."
+        },
+        "settlement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PasteProof"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null without proof. Absence does not establish a refusal or permit a retry."
+        },
+        "state": {
+          "$ref": "#/$defs/DraftState",
+          "description": "Current draft state."
+        }
+      },
+      "required": [
+        "session_id",
+        "draft_id",
+        "environment_id",
+        "application_instance_id",
+        "state",
+        "revision",
+        "files",
+        "settlement"
+      ],
+      "type": "object"
+    },
     "InputReleaseParams": {
       "additionalProperties": false,
       "description": "Parameters of `input.release`.",
@@ -25070,6 +25287,16 @@
         {
           "const": "input.write",
           "description": "Write ordered raw input under the current lease epoch and input sequence. Unsent or ambiguously delivered keystrokes are discarded, never replayed.",
+          "type": "string"
+        },
+        {
+          "const": "input.paste_path",
+          "description": "Write the quoted path of a file bound to the caller's own draft into the session's terminal as one paste, under the current input lease, with no Enter. The host reads the path from the upload's own record after its checks, and the caller never learns it. A paste that was not made leaves the file bound; one that was made takes it off the draft. The answer is a closed word, and a repeat of the action writes the path once.",
+          "type": "string"
+        },
+        {
+          "const": "input.paste_read",
+          "description": "Read the owner's current bindings and any matching paste settlement.",
           "type": "string"
         },
         {
@@ -29174,6 +29401,367 @@
         "count"
       ],
       "type": "object"
+    },
+    "PasteAction": {
+      "additionalProperties": false,
+      "description": "The request identity within this owner, session and draft.",
+      "properties": {
+        "action_id": {
+          "$ref": "#/$defs/ActionId",
+          "description": "The original paste action."
+        },
+        "binding_occurrence": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The draft revision at which this binding was added."
+        },
+        "payload_digest": {
+          "$ref": "#/$defs/Digest256",
+          "description": "The digest of the original request, including both revisions."
+        },
+        "shown_revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The draft revision the person saw."
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/TransferId",
+          "description": "The selected transfer."
+        }
+      },
+      "required": [
+        "action_id",
+        "payload_digest",
+        "transfer_id",
+        "shown_revision",
+        "binding_occurrence"
+      ],
+      "type": "object"
+    },
+    "PasteBegin": {
+      "additionalProperties": false,
+      "description": "A claim of one binding for one paste of its path into the terminal.\n\nThe claim is of a binding that a person inserts by hand, which a typed offer refuses, and it is\nmade for one action. The daemon records the claim with the grant's identity, the product and the\nforeground group, and the worker compares both again at the write.",
+      "properties": {
+        "action_id": {
+          "$ref": "#/$defs/ActionId",
+          "description": "The action the paste is made for, which owns the claim."
+        },
+        "attempt": {
+          "$ref": "#/$defs/U64",
+          "description": "The attempt the worker read: the binding's order in its draft."
+        },
+        "binding_occurrence": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The immutable revision at which the selected file was bound."
+        },
+        "deadline_boot_ms": {
+          "$ref": "#/$defs/U64",
+          "description": "The latest moment the claim may be made, on the machine's boot clock in milliseconds. The\ndaemon makes no claim after it, so a claim the worker gave up on cannot commit later."
+        },
+        "draft_id": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft."
+        },
+        "group": {
+          "$ref": "#/$defs/U64",
+          "description": "The foreground process group of the terminal when the claim was made. The daemon keeps it\nwith the claim, and the worker writes only while the group is still this one."
+        },
+        "payload_digest": {
+          "$ref": "#/$defs/Digest256",
+          "description": "The digest of the action's payload. A repeat of the action with another payload is a\nconflict, and a settlement of the action is read by it."
+        },
+        "product": {
+          "$ref": "#/$defs/SignalAgent",
+          "description": "The product of the program in front, in the host's own table."
+        },
+        "shown_revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The exact draft revision displayed at the press."
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/TransferId",
+          "description": "The attachment."
+        }
+      },
+      "required": [
+        "action_id",
+        "draft_id",
+        "transfer_id",
+        "shown_revision",
+        "binding_occurrence",
+        "attempt",
+        "payload_digest",
+        "product",
+        "group",
+        "deadline_boot_ms"
+      ],
+      "type": "object"
+    },
+    "PasteFile": {
+      "additionalProperties": false,
+      "description": "One file in binding order. Only the owner can read these fields.",
+      "properties": {
+        "binding_occurrence": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DraftRevision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null when the store cannot prove the revision at bind."
+        },
+        "byte_len": {
+          "$ref": "#/$defs/U64",
+          "description": "Size in bytes."
+        },
+        "eligible": {
+          "description": "Whether the binding is available for a new paste, subject to a fresh claim.",
+          "type": "boolean"
+        },
+        "original_file_name": {
+          "description": "The original name supplied with the upload.",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/InsertionState",
+          "description": "Current insertion state."
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/TransferId",
+          "description": "The transfer, even when two files have the same name."
+        }
+      },
+      "required": [
+        "transfer_id",
+        "original_file_name",
+        "byte_len",
+        "binding_occurrence",
+        "state",
+        "eligible"
+      ],
+      "type": "object"
+    },
+    "PasteOutcome": {
+      "description": "What a paste that was made came to.",
+      "oneOf": [
+        {
+          "const": "pasted",
+          "description": "The terminal took the whole batch.",
+          "type": "string"
+        },
+        {
+          "const": "pasted_with_open_request",
+          "description": "The terminal took the whole batch, and a request from the agent was open at that moment.",
+          "type": "string"
+        },
+        {
+          "const": "not_pasted",
+          "description": "The batch was cut before its first byte, and the file's binding is as it was.",
+          "type": "string"
+        }
+      ]
+    },
+    "PasteProof": {
+      "additionalProperties": false,
+      "description": "The committed disposition of one exact action.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/PasteAction",
+          "description": "The action the daemon matched."
+        },
+        "draft_revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The draft revision committed with that disposition."
+        },
+        "settlement": {
+          "$ref": "#/$defs/PasteSettlement",
+          "description": "An unknown disposition never establishes whether the paste happened."
+        }
+      },
+      "required": [
+        "action",
+        "settlement",
+        "draft_revision"
+      ],
+      "type": "object"
+    },
+    "PasteReason": {
+      "description": "Why a paste was refused or has no known outcome.\n\nA refusal carries these words as the error's message and nothing else about the file. Each\nvariant serialises as its words, so the generated types hold the table and a device matches an\nerror's message against it. [`Self::code`] is the code the error is reported under.",
+      "oneOf": [
+        {
+          "const": "Terminal control changed.",
+          "description": "The lease or the holder is not the caller's any more.",
+          "type": "string"
+        },
+        {
+          "const": "The key sequence changed. Paste again.",
+          "description": "The caller's next position differs from the worker's, in either direction.",
+          "type": "string"
+        },
+        {
+          "const": "The program does not read its input now.",
+          "description": "The program does not read its input and the room for what waits for it is full.",
+          "type": "string"
+        },
+        {
+          "const": "This program is not set to take a paste now.",
+          "description": "The program has not asked the terminal for pasted text.",
+          "type": "string"
+        },
+        {
+          "const": "A key of yours is not finished. Try again.",
+          "description": "A key of the caller is open: a frame of keys that is not finished, or a paste that is not\nclosed.",
+          "type": "string"
+        },
+        {
+          "const": "Paste path does not work with the program in front.",
+          "description": "The program in front is not one this host pastes for, or its group cannot be told.",
+          "type": "string"
+        },
+        {
+          "const": "A request from the agent is open. Answer it, then paste again.",
+          "description": "A request from the agent is open: any wait of the session, or an approval that is pending,\nclaimed or uncertain.",
+          "type": "string"
+        },
+        {
+          "const": "This file cannot be pasted now.",
+          "description": "The file is not the caller's, is not bound, has expired, or cannot be claimed.",
+          "type": "string"
+        },
+        {
+          "const": "This file's path cannot be pasted.",
+          "description": "The file's path holds a control character: C0, DEL, or a character from U+0080 to U+009F.",
+          "type": "string"
+        },
+        {
+          "const": "Paste path is not available here.",
+          "description": "This host, or the program in front of its terminal, cannot paste a path at all: a Windows\nhost, or a foreground group that cannot be read. This is decided before the program is\nchecked.",
+          "type": "string"
+        },
+        {
+          "const": "Start a new session to use Paste path.",
+          "description": "The worker of the session is of another build than the host's daemon.",
+          "type": "string"
+        },
+        {
+          "const": "Not pasted.",
+          "description": "Nothing was written, and no more is known: the host that was asked closed the exchange with\nno answer.",
+          "type": "string"
+        },
+        {
+          "const": "Part of the path can be in the terminal. Look before you press Enter.",
+          "description": "The batch was cut after its first byte, or nothing says what became of it.",
+          "type": "string"
+        }
+      ]
+    },
+    "PasteReport": {
+      "additionalProperties": false,
+      "description": "What a paste came to, as the worker settles it.",
+      "properties": {
+        "action_id": {
+          "$ref": "#/$defs/ActionId",
+          "description": "The action the paste was made for."
+        },
+        "attempt": {
+          "$ref": "#/$defs/U64",
+          "description": "The attempt that was claimed."
+        },
+        "binding_occurrence": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The immutable revision at which the selected file was bound."
+        },
+        "draft_id": {
+          "$ref": "#/$defs/DraftId",
+          "description": "The draft."
+        },
+        "group": {
+          "$ref": "#/$defs/U64",
+          "description": "The foreground process group the claim named."
+        },
+        "outcome": {
+          "$ref": "#/$defs/PasteSettlement",
+          "description": "What it came to."
+        },
+        "payload_digest": {
+          "$ref": "#/$defs/Digest256",
+          "description": "The digest of the action's payload, as the claim carried it."
+        },
+        "product": {
+          "$ref": "#/$defs/SignalAgent",
+          "description": "The product the claim named."
+        },
+        "shown_revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The exact draft revision displayed at the press."
+        },
+        "transfer_id": {
+          "$ref": "#/$defs/TransferId",
+          "description": "The attachment."
+        }
+      },
+      "required": [
+        "action_id",
+        "draft_id",
+        "transfer_id",
+        "shown_revision",
+        "binding_occurrence",
+        "attempt",
+        "payload_digest",
+        "product",
+        "group",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "PasteReported": {
+      "additionalProperties": false,
+      "description": "What a settled paste left of the draft.",
+      "properties": {
+        "draft_revision": {
+          "$ref": "#/$defs/DraftRevision",
+          "description": "The draft's revision once the settlement was committed, which is the revision the worker\nanswers the device with."
+        },
+        "settlement": {
+          "$ref": "#/$defs/PasteSettlement",
+          "description": "How the paste was settled. A repeat of a report is answered with the settlement the first\none made."
+        }
+      },
+      "required": [
+        "settlement",
+        "draft_revision"
+      ],
+      "type": "object"
+    },
+    "PasteSettlement": {
+      "description": "How a paste is settled in the daemon's record.",
+      "oneOf": [
+        {
+          "const": "pasted",
+          "description": "The terminal took the whole batch. The binding is removed, the draft's revision advances,\nboth grants of the file are revoked and the result is kept.",
+          "type": "string"
+        },
+        {
+          "const": "pasted_with_open_request",
+          "description": "The terminal took the batch while the agent had an open request.",
+          "type": "string"
+        },
+        {
+          "const": "restored",
+          "description": "The claim was made and nothing was dispatched: the worker gave up before the write, or its\nclaim had no answer until its deadline passed. The binding is put back, as it was.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "The write was refused inside the boundary and the refusal proves that nothing was written.\nThe binding is put back, as it was.",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The batch was cut after its first byte, or nothing says what became of it. The binding is\nin the unknown state, and nothing writes the path again for the action.",
+          "type": "string"
+        }
+      ]
     },
     "PathClass": {
       "description": "Which part of the working tree one captured path came from.\n\nThe project service's [`crate::project::InclusionClass`] names the four classes a *policy*\ndecides about. A captured tree also holds the ordinary tracked files that no policy decision\ntouches, so this has a member for them: a count of \"the tracked files\" is what tells a reader\nhow much of the tree is the base's own content.",
@@ -49939,6 +50527,18 @@
     "input_lease_state": {
       "$ref": "#/$defs/InputLeaseState"
     },
+    "input_paste_path_params": {
+      "$ref": "#/$defs/InputPastePathParams"
+    },
+    "input_paste_path_result": {
+      "$ref": "#/$defs/InputPastePathResult"
+    },
+    "input_paste_read_params": {
+      "$ref": "#/$defs/InputPasteReadParams"
+    },
+    "input_paste_read_result": {
+      "$ref": "#/$defs/InputPasteReadResult"
+    },
     "input_release_params": {
       "$ref": "#/$defs/InputReleaseParams"
     },
@@ -50187,6 +50787,12 @@
     },
     "pairing_security_event": {
       "$ref": "#/$defs/PairingSecurityEvent"
+    },
+    "paste_outcome": {
+      "$ref": "#/$defs/PasteOutcome"
+    },
+    "paste_reason": {
+      "$ref": "#/$defs/PasteReason"
     },
     "pending_resource": {
       "$ref": "#/$defs/PendingResource"

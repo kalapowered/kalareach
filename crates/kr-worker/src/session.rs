@@ -41,10 +41,14 @@ use kr_protocol::session::{
 use crate::attachments::AttachmentTable;
 use crate::error::{Result, WorkerError};
 use crate::history::{OutputHistory, SpoolLayout};
-use crate::input_domain::{Accepted, Applied, FenceGuard, FenceView, InputDomain, InputShared};
+use crate::input_domain::{
+    Accepted, Applied, FenceGuard, FenceView, InputDomain, InputShared, PasteAccepted,
+};
+use crate::input_room::Delivered;
 use crate::journal::{Journal, Kept};
 use crate::output::{EffectOutcome, OutputHub, OutputStream, OwedEffect};
 use crate::ownership::OwnedProcesses;
+use crate::paste_path::PastePath;
 use crate::pty::{Pty, RootShell, ShellCommand, ShellExit};
 use kr_term::sideeffect::{SideEffect, SideEffectDestination, SideEffectKind};
 
@@ -2577,6 +2581,17 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// Whether the attachment's recorded scope is the previewed screen, which is what a share's
+    /// attachment is drawn: a device that holds a share looks at a preview and is not the owner of
+    /// a file that a paste could name, whatever else its attachment was granted.
+    #[must_use]
+    pub fn is_drawn_the_previewed_screen(&self, attachment_id: AttachmentId) -> bool {
+        matches!(
+            self.content_scope(attachment_id),
+            crate::render::Scope::PreviewedScreen
+        )
+    }
+
     /// Returns the moment this attachment's first subscription held to a history scope began,
     /// recording `now_ms` as that moment when it has none.
     ///
@@ -3723,6 +3738,45 @@ impl Session {
         // and then sat still would otherwise wait for its answer until the next byte of output.
         self.pump_replies();
         Ok(accepted)
+    }
+
+    /// Writes the path of an uploaded file to the terminal as one paste, for the holder of the
+    /// keys, under authority that ends at `authority`, and takes no number of the holder's stream.
+    ///
+    /// `next_sequence` is the position the caller says its next frame carries: the paste is
+    /// refused unless that is the one the worker expects, in either direction. The answer is the
+    /// receiver on which the terminal's writer says what became of the batch, which is not known
+    /// when this returns.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkerError::Paste`] with the reason for a lease or holder that is not the
+    /// caller's, a position that differs, an application that has not asked for bracketed paste,
+    /// a frame of keys or a paste that is not finished, and a room that is full. A session that
+    /// is closed or whose terminal has gone is refused as [`Self::write_input`] refuses it.
+    pub fn paste_path(
+        &mut self,
+        attachment_id: AttachmentId,
+        epoch: u64,
+        next_sequence: u64,
+        path: &PastePath,
+        authority: InputAuthority,
+        now: Instant,
+    ) -> Result<tokio::sync::oneshot::Receiver<Delivered>> {
+        let PasteAccepted {
+            accepted: Accepted { owed, .. },
+            settled,
+        } = self.input.lock().paste_path(
+            attachment_id,
+            epoch,
+            next_sequence,
+            path,
+            authority,
+            now,
+        )?;
+        self.carry_out(owed, &mut FenceOutcome::default());
+        self.pump_replies();
+        Ok(settled)
     }
 
     /// Forwards a held delimiter prefix whose deadline has passed.
@@ -4883,6 +4937,14 @@ impl Session {
             return None;
         }
         self.pty.foreground_group()
+    }
+
+    /// Returns the process group the terminal has in the foreground. A platform with no foreground
+    /// group reports none, so what needs the group, a paste of a path, is not available there.
+    #[cfg(not(unix))]
+    #[must_use]
+    pub fn foreground_group(&self) -> Option<i32> {
+        None
     }
 
     /// Returns what the terminal has in the foreground, for the adoption watch: its process group,

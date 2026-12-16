@@ -2429,6 +2429,15 @@ mod a_worker_that_is_on_its_way_out;
 #[cfg(test)]
 mod a_previous_boot_left_to_a_held_recovery;
 
+/// The host's table of the products it pastes a file's path for.
+#[cfg(test)]
+mod a_paste_for_a_product_the_host_has_not_measured;
+
+/// A worker's paste of a file's path asked of a real daemon over its rendezvous endpoint: a claim
+/// from a worker of another release, and a report settled under privacy mode.
+#[cfg(test)]
+mod a_paste_through_the_rendezvous;
+
 /// The transfer service's de-duplication records, forgotten on a clock this host can prove.
 #[cfg(test)]
 mod a_sweep_on_a_clock_in_doubt;

@@ -499,6 +499,84 @@ fn an_approval_is_waited_on_only_while_it_can_be_answered() {
     assert_eq!(always.next_deadline, None);
 }
 
+/// The agent that asked can still be waiting at its terminal for an approval past its deadline, for
+/// one whose answer is in flight, and for one whose answer went and whose fate is not known: the
+/// reader that a paste needs counts every one of them, where the reader of the application's state
+/// counts the first two for as long as an answer can be given and the last never.
+#[test]
+fn an_approval_is_open_to_a_paste_past_its_deadline_in_flight_and_while_uncertain() {
+    let deadline = 1_000;
+
+    let (broker, _upstream) = gateway_recording(None);
+    assert!(!broker.approval_open(), "no approval is held");
+
+    let (broker, _upstream) = gateway_recording(None);
+    approval_until(&broker, "1", Some(deadline), 2);
+    assert!(broker.approval_open());
+    assert!(
+        !broker
+            .application(TimestampMs::new(deadline + 1))
+            .approval_pending,
+        "the case's setup: the other reader has stopped counting the request"
+    );
+    assert!(
+        broker.approval_open(),
+        "a request past its deadline is still open at the agent"
+    );
+
+    let (broker, _upstream) = gateway_recording(None);
+    let claimed = approval_until(&broker, "2", Some(deadline), 2);
+    let _admitted = reserve(&broker, claimed.resource_id, "allow", 3)
+        .expect("the answer is admitted before the deadline");
+    assert!(broker.approval_open(), "an answer in flight is open");
+
+    let (broker, _upstream) = gateway_recording(None);
+    let third = approval(&broker, "3", 9).expect("an interpretation");
+    let lost = broker
+        .admit_native_answer(
+            GatewayConnectionId::new(1),
+            response("3").as_bytes(),
+            TimestampMs::new(10),
+        )
+        .expect("admitted");
+    broker
+        .native_answer_uncertain(&lost, TimestampMs::new(11))
+        .expect("the send failed after the marker");
+    assert_eq!(
+        broker.pending(third.resource_id).expect("recorded").state,
+        PendingState::Uncertain
+    );
+    assert!(
+        !broker.application(TimestampMs::new(12)).approval_pending,
+        "the case's setup: the other reader does not count an uncertain approval"
+    );
+    assert!(
+        broker.approval_open(),
+        "an approval whose answer may have landed is open"
+    );
+
+    let (broker, _upstream) = gateway_recording(None);
+    let resolved = approval(&broker, "4", 20).expect("an interpretation");
+    let native = broker
+        .admit_native_answer(
+            GatewayConnectionId::new(1),
+            response("4").as_bytes(),
+            TimestampMs::new(21),
+        )
+        .expect("admitted");
+    broker
+        .native_answer_sent(&native, TimestampMs::new(22))
+        .expect("the answer reached the upstream");
+    assert_eq!(
+        broker.pending(resolved.resource_id).expect("held").state,
+        PendingState::Resolved
+    );
+    assert!(
+        !broker.approval_open(),
+        "an approval that was answered is no longer open"
+    );
+}
+
 /// KR-REQ-11.30: the qualified declarative table is interpreted by core code, and any request it
 /// does not classify is presumed mutating and suspends rich mutations.
 #[test]

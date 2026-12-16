@@ -1350,7 +1350,10 @@ async fn a_read_of_a_held_session_says_what_the_application_is_doing_and_the_lau
         Arc::new(kr_transport::clock::ManualClock::new()),
     ));
     let producer = Producer::new(Arc::downgrade(&host.runtime));
-    producer.observe_holder(Holder::Program(Some("an editor".to_owned())));
+    producer.observe_holder(Holder::Program {
+        name: Some("an editor".to_owned()),
+        group: 1,
+    });
     producer.settle();
     let named = host.runtime.published().latest();
     assert_eq!(named.application.as_deref(), Some("an editor"));
@@ -1419,7 +1422,10 @@ async fn a_read_of_a_held_session_says_what_the_application_is_doing_and_the_lau
 async fn a_fact_the_producer_takes_during_the_hold_is_in_the_read_of_the_held_session() {
     let host = host().await;
     let producer = Producer::new(Arc::downgrade(&host.runtime));
-    producer.observe_holder(Holder::Program(Some("an editor".to_owned())));
+    producer.observe_holder(Holder::Program {
+        name: Some("an editor".to_owned()),
+        group: 1,
+    });
     // The publication that names the program has been made, so that none that follows it changes
     // what the session published, whichever the order of the two facts.
     producer.settle();
@@ -1743,14 +1749,20 @@ async fn a_publication_that_waited_for_the_session_is_the_latest_the_facts_say()
     let host = host().await;
     let producer = Producer::new(Arc::downgrade(&host.runtime));
     let (took, let_go_after_the_take) = producer.pause_after_the_take();
-    producer.observe_holder(Holder::Program(Some("first".to_owned())));
+    producer.observe_holder(Holder::Program {
+        name: Some("first".to_owned()),
+        group: 1,
+    });
     tokio::time::timeout(REACH, took)
         .await
         .expect("the publisher took the session within a bound")
         .expect("the pause was dropped before it was reached");
     // The publisher has the session and has read nothing; the second fact joins now, and joining
     // takes no session.
-    producer.observe_holder(Holder::Program(Some("second".to_owned())));
+    producer.observe_holder(Holder::Program {
+        name: Some("second".to_owned()),
+        group: 2,
+    });
     let (about_to_send, let_go_before_the_send) = producer.pause_before_the_send();
     let _ = let_go_after_the_take.send(());
     tokio::time::timeout(REACH, about_to_send)
@@ -1783,7 +1795,10 @@ async fn a_change_back_to_the_published_value_while_a_publication_is_in_flight_i
     let host = host().await;
     let producer = Producer::new(Arc::downgrade(&host.runtime));
     let (arrived, let_go) = producer.pause_before_the_send();
-    producer.observe_holder(Holder::Program(Some("editor".to_owned())));
+    producer.observe_holder(Holder::Program {
+        name: Some("editor".to_owned()),
+        group: 1,
+    });
     tokio::time::timeout(REACH, arrived)
         .await
         .expect("the publisher arrived at its pause within a bound")

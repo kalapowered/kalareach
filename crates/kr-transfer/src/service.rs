@@ -29,8 +29,10 @@ use kr_protocol::ids::{
 };
 use kr_protocol::insertion::{
     BindingFacts, DraftFacts, DraftSubmission, InsertionBegin, InsertionClaim, InsertionReport,
-    MAX_INSERTION_REPORT_BYTES, ReportedOutcome,
+    MAX_INSERTION_REPORT_BYTES, PasteBegin, PasteReport, PasteReported, PasteSettlement,
+    ReportedOutcome,
 };
+use kr_protocol::paste::{InputPasteReadParams, InputPasteReadResult};
 use kr_protocol::scalars::{Bytes, Digest256, Nullable, TimestampMs, U64, Uuid};
 use kr_protocol::transfer::{
     AgentDraftAddAttachmentParams, AgentDraftAddAttachmentResult, AttachmentHandle,
@@ -51,7 +53,7 @@ use crate::prompt_markers::Carried;
 use crate::staging::{StagingArea, StorageName};
 use crate::store::{
     ActionFailure, ActionOutcome, ActionRecord, BindingRow, DraftRow, GrantRow, Limits, Noting,
-    RetainedAction, ScopeRow, SnapshotState, Store, UploadRow,
+    PasteRecord, PasteRow, RetainedAction, ScopeRow, SnapshotState, Store, UploadRow,
 };
 
 /// How long a narrow read grant over one attachment lives.
@@ -2163,7 +2165,7 @@ impl TransferService {
         let bindings = store.bindings(params.draft_id)?;
         let handles = self.handles_of(&store, &bindings)?;
         let updated = DraftRow {
-            revision: DraftRevision::new(params.expected_revision.get().saturating_add(1)),
+            revision: crate::store::next_revision(params.expected_revision)?,
             text: params.text.clone(),
             updated_at_ms: now,
             ..row
@@ -2433,7 +2435,11 @@ impl TransferService {
             .map(|binding| binding.ordinal)
             .max()
             .unwrap_or(-1)
-            .saturating_add(1);
+            .checked_add(1)
+            .ok_or_else(|| TransferError::DraftConflict {
+                detail: "the binding order cannot advance".to_owned(),
+            })?;
+        let next = crate::store::next_revision(row.revision)?;
         let binding = BindingRow {
             draft_id: params.draft_id,
             transfer_id: params.transfer_id,
@@ -2447,11 +2453,12 @@ impl TransferService {
             external_destination: params.contribution.external_destination.0.clone(),
             bound_at_ms: now,
             ordinal,
+            binding_occurrence: Some(next),
             claimed_by: None,
             claim_grant: None,
         };
         let updated = DraftRow {
-            revision: DraftRevision::new(params.expected_revision.get().saturating_add(1)),
+            revision: next,
             updated_at_ms: now,
             ..row
         };
@@ -2765,7 +2772,7 @@ impl TransferService {
             ..existing
         };
         let updated = DraftRow {
-            revision: DraftRevision::new(row.revision.get().saturating_add(1)),
+            revision: crate::store::next_revision(row.revision)?,
             updated_at_ms: now,
             ..row.clone()
         };
@@ -2917,7 +2924,7 @@ impl TransferService {
             after[position] = settled.clone();
             let handles = self.handles_of(&store, &after)?;
             let updated = DraftRow {
-                revision: DraftRevision::new(row.revision.get().saturating_add(1)),
+                revision: crate::store::next_revision(row.revision)?,
                 updated_at_ms: now,
                 ..row.clone()
             };
@@ -2932,6 +2939,361 @@ impl TransferService {
                 detail: "this draft's revision moved while the outcome was written".to_owned(),
             })?;
         Ok(state)
+    }
+
+    /// Returns the owner's ordered bindings and any matching settlement from one snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::UnknownDraft`] for a missing draft, another owner or a different
+    /// session. Refuses a partial or oversized reply.
+    pub fn paste_read(
+        &self,
+        actor: &ActorId,
+        params: &InputPasteReadParams,
+    ) -> Result<InputPasteReadResult> {
+        let view = self
+            .locked()?
+            .paste_read(actor, params, self.clock.now_ms())?;
+        check_result_size(&view, "the binding review")?;
+        Ok(view)
+    }
+
+    /// Claims one binding for a paste of its file's path into the terminal, and issues the read
+    /// grant over its file.
+    ///
+    /// The claim is one transaction, as [`TransferService::insertion_begin`] makes one, for a
+    /// binding that a person inserts by hand, which a typed offer refuses: the draft is open,
+    /// targets the worker's session and has not been sent by a prompt; the binding is at the attempt
+    /// the worker read and is `recorded`; its attachment is published, so there is a file to paste;
+    /// the claim's deadline has not passed, read once the store is held; and the draft, as the claim
+    /// leaves it, still fits the reply that carries it. The binding becomes `inserting` for the
+    /// action, the grant is written, the draft takes one revision and the record of the paste is
+    /// made with the product and the foreground group, which the worker compares again at the
+    /// write. The number of files a draft holds is no bound here.
+    ///
+    /// The record of the action is read first. A repeat by the owner of a claim that stands is
+    /// answered with the same grant and the draft as it now stands; the same action with another
+    /// payload, draft, file, attempt, product or group is a conflict, and so is an action that was
+    /// settled: a paste is made again by a new action.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::IdConflict`] when the action was used for another paste,
+    /// [`TransferError::DraftConflict`] for any other condition above that does not hold,
+    /// [`TransferError::SessionEnded`] for a session that has ended,
+    /// [`TransferError::QuotaExceeded`] when the room is not there, and
+    /// [`TransferError::StoreUnavailable`] while the journal is unsettled.
+    pub fn paste_begin(
+        &self,
+        actor: &ActorId,
+        session_id: SessionId,
+        begin: &PasteBegin,
+        boot_clock: &dyn kr_ipc::clock::SharedClock,
+    ) -> Result<InsertionClaim> {
+        let now = self.clock.now_ms();
+        let mut store = self.locked()?;
+        let row = draft_of(&store, begin.draft_id, actor)?;
+        self.check_environment(row.environment_id)?;
+        check_targets(&store, &row, session_id, Sent::Never)?;
+        let owner = owner_of(actor, begin.action_id);
+        let attempt = attempt_of(begin.attempt)?;
+        let bindings = store.bindings(begin.draft_id)?;
+        let handles = self.handles_of(&store, &bindings)?;
+        if let Some(held) = store.paste(actor, begin.action_id.get())? {
+            if held.draft_id != begin.draft_id
+                || held.transfer_id != begin.transfer_id
+                || held.attempt != attempt
+                || held.session_id != session_id
+                || held.shown_revision != Some(begin.shown_revision)
+                || held.binding_occurrence != Some(begin.binding_occurrence)
+                || held.payload_digest != begin.payload_digest
+            {
+                return Err(TransferError::IdConflict {
+                    action: begin.action_id.to_string(),
+                    method: "input.paste_path".to_owned(),
+                });
+            }
+            // A repeat by the owner: the claim stands, and so does its grant.
+            if held.record == PasteRecord::Claimed
+                && held.product == begin.product.as_str()
+                && held.foreground_group == begin.group.get()
+                && let Some(existing) = bindings
+                    .iter()
+                    .find(|binding| binding.transfer_id == begin.transfer_id)
+                && existing.state == InsertionState::Inserting
+                && existing.claimed_by.as_deref() == Some(owner.as_str())
+                && existing.ordinal == attempt
+                && existing.binding_occurrence == Some(begin.binding_occurrence)
+                && let Some(grant) = existing.claim_grant
+            {
+                let grant = self.read_grant_of(&store, grant)?;
+                return Ok(InsertionClaim {
+                    facts: facts_of(&row, &bindings, &handles),
+                    grant,
+                });
+            }
+            return Err(TransferError::DraftConflict {
+                detail: "this action's paste was claimed or settled already; a paste that is made \
+                         again is a new action"
+                    .to_owned(),
+            });
+        }
+        let existing = bindings
+            .iter()
+            .find(|binding| binding.transfer_id == begin.transfer_id)
+            .cloned()
+            .ok_or_else(|| {
+                TransferError::invalid(format!("{} is not bound to this draft", begin.transfer_id))
+            })?;
+        if store.noting()? != Noting::Done {
+            return Err(TransferError::store(
+                "the journal still holds sessions of an earlier build, so no file can be pasted \
+                 until they have ended",
+            ));
+        }
+        // Read now, with the store held, as a claim of an offer reads it: a claim that waited for
+        // the store is judged by the time it got it, and a worker that gave up at the deadline
+        // reports after it.
+        if boot_clock.boot_elapsed_ms() >= begin.deadline_boot_ms.get() {
+            return Err(TransferError::DraftConflict {
+                detail: "the deadline of the action this claim is for has passed".to_owned(),
+            });
+        }
+        if row.state != DraftState::Open {
+            return Err(TransferError::DraftConflict {
+                detail: format!(
+                    "this draft is {}, so nothing is pasted from it",
+                    row.state.as_str()
+                ),
+            });
+        }
+        if existing.state != InsertionState::Recorded || existing.ordinal != attempt {
+            return Err(TransferError::DraftConflict {
+                detail: format!(
+                    "{} is {} at attempt {} and the claim is for attempt {attempt}",
+                    begin.transfer_id,
+                    existing.state.as_str(),
+                    existing.ordinal
+                ),
+            });
+        }
+        // Check again inside the transaction before taking the claim.
+        if row.revision != begin.shown_revision
+            || existing.binding_occurrence != Some(begin.binding_occurrence)
+        {
+            return Err(TransferError::DraftConflict {
+                detail: "the selected binding or draft changed before the claim".to_owned(),
+            });
+        }
+        if existing.insertion_method != InsertionMethod::ManualTerminalWorkflow {
+            return Err(TransferError::invalid(format!(
+                "{} is inserted by {}, and only a file inserted by hand is pasted",
+                begin.transfer_id,
+                existing.insertion_method.as_str()
+            )));
+        }
+        let position = bindings
+            .iter()
+            .position(|binding| binding.transfer_id == begin.transfer_id)
+            .ok_or_else(|| TransferError::store("the binding that was read is not there"))?;
+        let upload = store
+            .upload(begin.transfer_id)?
+            .ok_or_else(|| unknown(begin.transfer_id))?;
+        // The grant is over the staged file, which exists while the attachment is published.
+        if upload.state != UploadState::Published {
+            return Err(TransferError::DraftConflict {
+                detail: format!(
+                    "{} is {} and not published, so there is no file to paste",
+                    begin.transfer_id,
+                    upload.state.as_str()
+                ),
+            });
+        }
+        let grant = self.read_grant_for(&handle_of(&upload)?, existing.insertion_method, now)?;
+        let claimed = BindingRow {
+            state: InsertionState::Inserting,
+            upstream_evidence: None,
+            failure_detail: None,
+            claimed_by: Some(owner),
+            claim_grant: Some(grant.grant_id),
+            bound_at_ms: now,
+            ..existing
+        };
+        let updated = DraftRow {
+            revision: crate::store::next_revision(row.revision)?,
+            updated_at_ms: now,
+            ..row.clone()
+        };
+        let mut after = bindings.clone();
+        after[position] = claimed.clone();
+        let draft = self.compose_draft(&updated, &after, &handles)?;
+        check_room(&draft, "this draft with the attachment being pasted")?;
+        let facts = facts_of(&updated, &after, &handles);
+        let read_grant = AttachmentReadGrant {
+            grant_id: grant.grant_id,
+            environment_id: grant.environment_id,
+            transfer_id: grant.transfer_id,
+            insertion_method: grant.insertion_method,
+            host_path: grant.host_path.clone(),
+            expires_at_ms: grant.expires_at_ms,
+        };
+        let paste = PasteRow {
+            actor_id: actor.clone(),
+            action_id: begin.action_id.get(),
+            session_id,
+            draft_id: begin.draft_id,
+            transfer_id: begin.transfer_id,
+            attempt,
+            shown_revision: Some(begin.shown_revision),
+            binding_occurrence: Some(begin.binding_occurrence),
+            open_request: None,
+            payload_digest: begin.payload_digest,
+            product: begin.product.as_str().to_owned(),
+            foreground_group: begin.group.get(),
+            record: PasteRecord::Claimed,
+            draft_revision: None,
+            recorded_at_ms: now,
+        };
+        store
+            .claim_paste(&paste, &claimed, row.revision, &grant)?
+            .ok_or_else(|| TransferError::DraftConflict {
+                detail: "this draft's revision moved while the claim was written".to_owned(),
+            })?;
+        Ok(InsertionClaim {
+            facts,
+            grant: read_grant,
+        })
+    }
+
+    /// Records what became of a paste, for the owner that claimed it, on the report of the worker
+    /// of `session_id`, and answers with how it was settled and the draft's revision then.
+    ///
+    /// The record of the action is read before the binding is looked for: a paste that was made
+    /// removed its binding, and the record is what answers a repeat of the report, with the same
+    /// settlement and revision. A report that differs from the one recorded is refused. A paste that
+    /// was made removes the one binding, advances the draft's revision once and revokes both
+    /// grants of the file in one transaction; one that was not made, or was refused inside the
+    /// boundary with proof that nothing was written, puts the binding back as `recorded`; one that
+    /// may have been made leaves the binding `unknown`, and nothing pastes it again. With
+    /// `withheld`, the daemon being under privacy mode, the record keeps that the paste was
+    /// settled and nothing of how, and a repeat is answered that the result is not kept.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TransferError::UnknownDraft`] for a worker that did not claim the paste,
+    /// [`TransferError::IdConflict`] for another payload than the claim's,
+    /// [`TransferError::DraftConflict`] when no paste was claimed under the action, the report does
+    /// not match the claim or says otherwise than the record, [`TransferError::SessionEnded`] when
+    /// the session of the draft has ended, and a retained refusal under the code of an unknown
+    /// outcome for a repeat of a report settled under privacy mode.
+    pub fn paste_report(
+        &self,
+        actor: &ActorId,
+        session_id: SessionId,
+        report: &PasteReport,
+        withheld: bool,
+    ) -> Result<PasteReported> {
+        let now = self.clock.now_ms();
+        let mut store = self.locked()?;
+        let Some(held) = store.paste(actor, report.action_id.get())? else {
+            return Err(TransferError::DraftConflict {
+                detail: "no paste was claimed under this action".to_owned(),
+            });
+        };
+        // Only the worker of the session that claimed the paste settles it, and is told anything of
+        // it, a repeat included.
+        if held.session_id != session_id {
+            return Err(TransferError::UnknownDraft {
+                draft: report.draft_id.to_string(),
+            });
+        }
+        let attempt = attempt_of(report.attempt)?;
+        if held.payload_digest != report.payload_digest {
+            return Err(TransferError::IdConflict {
+                action: report.action_id.to_string(),
+                method: "input.paste_path".to_owned(),
+            });
+        }
+        if held.draft_id != report.draft_id
+            || held.transfer_id != report.transfer_id
+            || held.attempt != attempt
+            || held.shown_revision != Some(report.shown_revision)
+            || held.binding_occurrence != Some(report.binding_occurrence)
+        {
+            return Err(TransferError::DraftConflict {
+                detail: format!(
+                    "{} was not claimed by this action at attempt {attempt}",
+                    report.transfer_id
+                ),
+            });
+        }
+        let wanted = PasteRecord::from(report.outcome);
+        let warning = (wanted == PasteRecord::Pasted)
+            .then_some(report.outcome == PasteSettlement::PastedWithOpenRequest);
+        match held.record {
+            // A report settled under privacy mode keeps no result to answer a repeat with.
+            PasteRecord::Withheld => {
+                return Err(TransferError::Retained {
+                    code: ErrorCode::OutcomeUnknown,
+                    detail: "the result of this paste is not kept".to_owned(),
+                });
+            }
+            PasteRecord::Claimed => {}
+            settled if settled == wanted && held.open_request == warning => {
+                let draft_revision = held.draft_revision.ok_or_else(|| {
+                    TransferError::store("a settled paste has no revision recorded")
+                })?;
+                return Ok(PasteReported {
+                    settlement: report.outcome,
+                    draft_revision,
+                });
+            }
+            settled => {
+                return Err(TransferError::DraftConflict {
+                    detail: format!(
+                        "this paste was settled as {} and this report says otherwise",
+                        settled.as_str()
+                    ),
+                });
+            }
+        }
+        if held.product != report.product.as_str() || held.foreground_group != report.group.get() {
+            return Err(TransferError::DraftConflict {
+                detail: "the product or the group of this report is not the claim's".to_owned(),
+            });
+        }
+        if store.session_has_ended(report.draft_id, report.transfer_id)? {
+            return Err(TransferError::SessionEnded);
+        }
+        let row = draft_of(&store, report.draft_id, actor)?;
+        self.check_environment(row.environment_id)?;
+        let owner = owner_of(actor, report.action_id);
+        let bindings = store.bindings(report.draft_id)?;
+        let existing = bindings
+            .iter()
+            .find(|binding| binding.transfer_id == report.transfer_id)
+            .filter(|binding| {
+                binding.state == InsertionState::Inserting
+                    && binding.claimed_by.as_deref() == Some(owner.as_str())
+                    && binding.ordinal == attempt
+                    && binding.binding_occurrence == Some(report.binding_occurrence)
+            })
+            .ok_or_else(|| TransferError::DraftConflict {
+                detail: format!(
+                    "{} is not claimed by this action at attempt {attempt}",
+                    report.transfer_id
+                ),
+            })?;
+        let draft_revision = store
+            .settle_paste(&held, existing, report.outcome, row.revision, now, withheld)?
+            .ok_or_else(|| TransferError::DraftConflict {
+                detail: "this draft's revision moved while the outcome was written".to_owned(),
+            })?;
+        Ok(PasteReported {
+            settlement: report.outcome,
+            draft_revision,
+        })
     }
 
     /// Records that a draft is sent to a session, which is what moves its attachments onto the
