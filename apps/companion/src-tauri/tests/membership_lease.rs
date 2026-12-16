@@ -4371,27 +4371,27 @@ async fn member_clear(switch_after_answer: bool) {
         println!(
             "CLEAR_MEMBER host_answer=held switch=1 exposed=0 discard=0 bytes=same grant=live"
         );
-        return;
+    } else {
+        let seen = c.call("draft_read", request.clone()).unwrap();
+        assert_eq!(
+            seen,
+            json!({"draftId":bound.draft_id,"revision":bound.revision,
+            "attachments":[{"handle":{"transfer_id":id,"original_file_name":"review.bin","byte_len":"0"}}]})
+        );
+        assert_eq!(&store.read_grant(grant.grant_id).unwrap(), grant);
+        c.call("draft_end", request).unwrap();
+        assert!(!state.holds_transfer(&who, id));
+        assert_eq!(
+            store.read_grant(grant.grant_id).unwrap_err().code(),
+            ErrorCode::PermissionDenied
+        );
+        assert_eq!(rig.control.sent(Method::DraftRead), 1);
+        assert_eq!(rig.control.sent(Method::DraftDiscard), 1);
+        assert_eq!(rig.control.sent(Method::AgentDraftAddAttachment), 0);
+        assert_eq!(rig.control.sent(Method::UploadBegin), 0);
+        rig.stop().await;
+        println!(
+            "MEMBER_CLEAR owner=verified sweep=kept review=1 discard=1 grant=revoked phone_uploads=0"
+        );
     }
-    let seen = c.call("draft_read", request.clone()).unwrap();
-    assert_eq!(
-        seen,
-        json!({"draftId":bound.draft_id,"revision":bound.revision,
-        "attachments":[{"handle":{"transfer_id":id,"original_file_name":"review.bin","byte_len":"0"}}]})
-    );
-    assert_eq!(&store.read_grant(grant.grant_id).unwrap(), grant);
-    c.call("draft_end", request).unwrap();
-    assert!(!state.holds_transfer(&who, id));
-    assert_eq!(
-        store.read_grant(grant.grant_id).unwrap_err().code(),
-        ErrorCode::PermissionDenied
-    );
-    assert_eq!(rig.control.sent(Method::DraftRead), 1);
-    assert_eq!(rig.control.sent(Method::DraftDiscard), 1);
-    assert_eq!(rig.control.sent(Method::AgentDraftAddAttachment), 0);
-    assert_eq!(rig.control.sent(Method::UploadBegin), 0);
-    rig.stop().await;
-    println!(
-        "MEMBER_CLEAR owner=verified sweep=kept review=1 discard=1 grant=revoked phone_uploads=0"
-    );
 }
