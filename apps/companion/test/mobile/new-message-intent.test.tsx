@@ -173,6 +173,7 @@ for (const surface of ['ios', 'android'] as const) {
       console.log('INTENT42 method', surface, uploads, actionId, !!accept, p.controls.submissions)
       expect(accept, 'text-only method change must offer Move').not.toBeNull()
       expect(accept).toHaveAccessibleDescription('Method changed. Send to Codex CLI')
+      await tick(SETTLE_MS + 1)
       fireEvent.click(accept!, { detail: 0 })
       await tick()
       const send = sheet.getByRole('button', { name: 'Send new message' })

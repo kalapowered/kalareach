@@ -104,6 +104,7 @@ import {
   queued,
   submittedDraft,
   awaitsHost,
+  hasSentTarget,
   INTERRUPT_LABEL,
   isInterruptSubmission,
   outWhileLost,
@@ -241,6 +242,19 @@ function isForSession(id: string, sessionId: string): boolean {
 // ID means another record even when the edit number and files have not changed.
 function sameDraftRecord(before: string | undefined, after: string | undefined): boolean {
   return before === undefined || before === after
+}
+
+// An older row missing its method or target can be another Submit for this conversation.
+function reviewedSubmit(pending: readonly Submission[], target: DraftTarget): Submission | null {
+  const possible = pending.filter(row => {
+    if (row.composerAction === 'queue' && row.shown?.queued === true) return false
+    return !hasSentTarget(row.sentTo) ||
+      (row.sentTo?.applicationInstanceId === target.applicationInstanceId &&
+        row.sentTo.agentBindingRevision === target.agentBindingRevision)
+  })
+  const prior = possible.length === 1 ? possible[0] : undefined
+  return prior?.composerAction === 'submit' && prior.shown?.queued === false && hasSentTarget(prior.sentTo) &&
+    prior.opening && prior.grantId === null && prior.state === 'unknown' ? prior : null
 }
 
 function StartFolderNotice({ path, onDismiss }: { readonly path: string; readonly onDismiss: () => void }): ReactNode {
@@ -2415,7 +2429,7 @@ export function MobileSession({
   // A check can change what the person must review, never their separate text.
   const [editor, setEditor] = useState<{
     visit: string; reviewed: string; text: string
-    route: { target: DraftTarget; action: 'submit' | 'queue'; moved: boolean }
+    route: { target: DraftTarget; action: 'submit' | 'queue'; change: 'target' | 'method' | null }
     receipts: readonly string[]; openedAt: number
   } | null>(null)
   const editing = editor !== null && editor.visit === visitKey
@@ -2443,9 +2457,10 @@ export function MobileSession({
         ? allowed.includes('files.upload') ? 'files' : 'text' : null
     }
     let previous = access()
-    const check = (state = port.connectionLatest()) => {
+    const check = (state = port.connectionLatest(), resynced = false) => {
       const next = access(state)
-      if (previous === next) return
+      // A resync can skip a loss of permission and its return.
+      if (!resynced && previous === next) return
       previous = next
       promptAccess.current += 1
       setAccessCheck(promptAccess.current)
@@ -2473,7 +2488,7 @@ export function MobileSession({
     !sameTarget(accepted.target, currentTarget) || accepted.action !== newAction)
   const destinationId = useId()
   const destinationName = useAgentLabel(
-    port, sessionId, token, plugin, !!newRoute && (moved || accepted?.moved === true)
+    port, sessionId, token, plugin, !!newRoute && (moved || !!accepted?.change)
   )?.trim()
   const method = newAction === 'queue' ? 'Queue' : 'Send'
   const routeChange = !accepted || !currentTarget || !moved ? ''
@@ -2519,12 +2534,25 @@ export function MobileSession({
   if (!showingEarlier && dismissal) setDismissal(null)
   const asking = dismissal?.asking === true
   // Review, Move and Send can occupy the same space. A second tap must not advance the next step.
-  const [settling, setSettling] = useState(false)
-  useEffect(() => {
-    if (!settling) return
-    const timer = window.setTimeout(() => setSettling(false), SETTLE_MS)
+  const [settleTurn, setSettleTurn] = useState(0)
+  const settling = settleTurn !== 0
+  const settleChoice = () => setSettleTurn(turn => turn + 1)
+  const showingMove = !asking && showChoice && !changed
+  const offeredMove = showingMove && destinationName ? JSON.stringify([newRoute, destinationName]) : null
+  const [shownMove, setShownMove] = useState<string | null>(null)
+  if (shownMove !== offeredMove) {
+    setShownMove(offeredMove)
+    if (offeredMove !== null) settleChoice()
+  }
+  useLayoutEffect(() => {
+    if (settleTurn === 0) return
+    const timer = window.setTimeout(() => setSettleTurn(0), SETTLE_MS)
     return () => window.clearTimeout(timer)
-  }, [settling])
+  }, [settleTurn])
+  // A disabled native button drops keyboard focus. Keep the guard closed on a focused replacement.
+  const [moveFocused, setMoveFocused] = useState(false)
+  if (moveFocused && !showingMove) setMoveFocused(false)
+  const moveWaiting = settling && accepted === editor?.route
   const readyText = !dismissal && !settling && writeAllowed && !moved && !changed &&
     editing && accepted === editor.route && editor.reviewed === reviewState && different !== null &&
     newText !== '' && !duplicate && promptTextProblem(different) === undefined
@@ -2629,13 +2657,32 @@ export function MobileSession({
         say('The message changed. Nothing was sent.', 'danger')
         return
       }
-      // A marker alone says nothing about the recipient. Only the original Submit can be quoted.
+      // Changing the method alone keeps the conversation. A different target never inherits a quote.
       const target = editor.route.target
-      const prior = tracked && mine.filter(entry => entry.actionId === receiptId).length !== 1
-        ? null : tracked ?? correlated
-      const quote = !editor.route.moved && newAction === 'submit' && result.kind === 'quote' &&
-        prior?.shown?.queued === false && prior.sentTo?.applicationInstanceId === target.applicationInstanceId &&
-        prior.sentTo.agentBindingRevision === target.agentBindingRevision ? result.quote : null
+      let quote: Supersession | null = null
+      const prior = newAction === 'submit' && editor.route.change !== 'target' ? reviewedSubmit(pendingPrompts, target) : null
+      const id = prior && prior === correlated ? receiptId : prior?.actionId
+      if (prior && id && editor.receipts.includes(id) &&
+        mine.filter(row => row.localId === prior.localId).length === 1 &&
+        (prior === correlated || mine.filter(row => row.actionId === id).length === 1)) {
+        if (restored.held) {
+          if ((prior === tracked || prior === correlated) && !restored.result?.statusOnly &&
+            result.kind === 'quote' && result.quote?.action_id === id) quote = result.quote
+        } else if (prior.shown?.files === false && !prior.pairedDraft) {
+          // A cached quote after a failed read would skip the editor's review.
+          const { receipt } = await portUnderMark(port, mark).actionRead({ session_id: sessionId, action_id: id }, token)
+          if (!ready() || receipt.action_id !== id || receipt.method !== PROMPT_METHOD ||
+            receipt.method_version !== 1 || !/^[1-9][0-9]{0,19}$/.test(receipt.revision) ||
+            BigInt(receipt.revision) > 18446744073709551615n || !receiptReads.note(receipt)) return
+          if (receipt.state !== 'unknown') {
+            settleFromRecord(prior.localId, receipt)
+            return
+          }
+          // A new revision changes the review even when the result is still unknown.
+          if (!ready()) return
+          quote = { action_id: id, revision: receipt.revision }
+        }
+      }
       await atLive(() => {
         if (ready()) send(newAction, different, {
           mark, cycle, quote, independent: { target, current: ready, dispatched: () => setEarlierReview(null) }
@@ -3380,7 +3427,7 @@ export function MobileSession({
               if (newRoute && newAction && currentTarget && editorVisitCurrent() &&
                 receiptReads.version(receiptIds) === receiptVersion) {
                 setEditor({
-                  visit: visitKey, route: { target: currentTarget, action: newAction, moved: false },
+                  visit: visitKey, route: { target: currentTarget, action: newAction, change: null },
                   reviewed: reviewState, text: '',
                   receipts: [...new Set(receiptIds)], openedAt: receiptVersion
                 })
@@ -3402,7 +3449,7 @@ export function MobileSession({
                 aria-disabled={(moved && !destinationName) || undefined}
                 onCommit={() => {
                   if (editing && editorVisitCurrent() && receiptReads.version(receiptIds) === receiptVersion) {
-                    setSettling(true)
+                    settleChoice()
                     setEditor({ ...editor, reviewed: reviewState })
                     newField.current?.focus({ preventScroll: true })
                   }
@@ -3411,13 +3458,18 @@ export function MobileSession({
               </CommitButton>
             ) : showChoice ? (
               <CommitButton style={{ minBlockSize: target }}
-                aria-describedby={destinationName ? destinationId : undefined} aria-disabled={!destinationName || undefined}
-                disabled={!!dismissal || (settling && accepted === editor?.route)} guard={acceptRoute}
+                aria-describedby={destinationName ? destinationId : undefined}
+                aria-disabled={!destinationName || moveWaiting || undefined}
+                onFocusCapture={() => setMoveFocused(true)} onBlurCapture={() => setMoveFocused(false)}
+                disabled={!!dismissal || (moveWaiting && !moveFocused)} guard={acceptRoute}
                 onCommit={() => {
                   if (!editing || !currentTarget || !newAction || !newRoute || !destinationName || !editorVisitCurrent() ||
                     receiptReads.version(receiptIds) !== receiptVersion || receiptReads.processing(receiptIds)) return
-                  setSettling(true)
-                  setEditor({ ...editor, route: { target: currentTarget, action: newAction, moved: true } })
+                  settleChoice()
+                  const changedTarget = editor.route.change === 'target' || !sameTarget(editor.route.target, currentTarget)
+                  setEditor({ ...editor, route: {
+                    target: currentTarget, action: newAction, change: changedTarget ? 'target' : 'method'
+                  } })
                   newField.current?.focus({ preventScroll: true })
                 }}>
                 Move new message here

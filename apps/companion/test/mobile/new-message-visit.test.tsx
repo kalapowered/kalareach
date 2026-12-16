@@ -110,6 +110,7 @@ async function visit(surface: 'ios' | 'android') {
       offer('Send')
       await advance(AGENT_READ_CADENCE_MS + 1)
       expect(button('Move new message here')).toHaveAccessibleDescription('Method changed. Send to Codex CLI')
+      await advance(SETTLE_MS + 1)
       await click(button('Move new message here'))
     }
     const press = button(method + ' new message')

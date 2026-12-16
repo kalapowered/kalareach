@@ -143,6 +143,7 @@ async function openEditor(surface: Surface, action: Action, timing?: 'before' | 
     else records.restartAgent(id)
     offer(action)
     await advance(AGENT_READ_CADENCE_MS + 1)
+    await advance(SETTLE_MS + 1)
     const next = route()
     expect(next).not.toEqual(original)
     expect(sheet.getByRole('status')).toHaveTextContent('This session changed.')
@@ -163,7 +164,11 @@ async function openEditor(surface: Surface, action: Action, timing?: 'before' | 
         binding_revision: to.agentBindingRevision }, draft_id: null, text: message
     })
     expect(opening).toBe(token)
-    if (operation === 'Send') expect(submit.mock.calls[index][2]).toBeUndefined()
+    if (operation === 'Send') {
+      const sameSubmit = timing !== 'marker' && action === 'Send' &&
+        to.applicationInstanceId === original.applicationInstanceId && to.agentBindingRevision === original.agentBindingRevision
+      expect(submit.mock.calls[index][2]).toEqual(sameSubmit ? { action_id: files.submittedActionId, revision: '1' } : undefined)
+    }
     expect(controls.submissions).toBe(2)
     expect(submit).toHaveBeenCalledTimes(Number(operation === 'Send') + Number(action === 'Send'))
     expect(queue).toHaveBeenCalledTimes(Number(operation === 'Queue') + Number(action === 'Queue'))
@@ -335,6 +340,7 @@ for (const surface of ['ios', 'android'] as const) {
       const method = action === 'Send' ? 'Queue' : 'Send'
       p.offer(method)
       await advance(AGENT_READ_CADENCE_MS + 1)
+      await advance(SETTLE_MS + 1)
       expect(p.route()).toEqual(p.original)
       expect(p.send()).toBeDisabled()
       expect(p.send()).toHaveTextContent(action + ' new message')
@@ -385,6 +391,7 @@ for (const surface of ['ios', 'android'] as const) {
     fireEvent.pointerUp(p.editor(), touch)
     p.controls.setRights(['session.view', 'files.upload', 'agent.prompt'])
     await advance(AGENT_READ_CADENCE_MS + 1)
+    await advance(SETTLE_MS + 1)
     expect(p.send()).toBeDisabled()
     p.unsent()
     await click(p.button('Move new message here'))
@@ -718,6 +725,7 @@ for (const surface of ['ios', 'android'] as const) {
     records.restartAgent(id)
     const next = offer()
     await advance(AGENT_READ_CADENCE_MS + 1)
+    await advance(SETTLE_MS + 1)
     expect(next).not.toEqual(target)
     expect(send).toBeDisabled()
     await click(button('Move new message here'))
@@ -741,6 +749,7 @@ for (const surface of ['ios', 'android'] as const) {
     const p = await openEditor(surface, 'Send')
     p.offer('Queue')
     await advance(AGENT_READ_CADENCE_MS + 1)
+    await advance(SETTLE_MS + 1)
     const move = p.button('Move new message here')
     const other = { ...touch, pointerId: 35, isPrimary: false }
     fireEvent.pointerDown(move, touch)
@@ -757,10 +766,18 @@ for (const surface of ['ios', 'android'] as const) {
     fireEvent.pointerCancel(p.editor(), other)
     await advance(SETTLE_MS + 1)
     expect(p.send()).toBeDisabled()
-    expect(p.button('Move new message here')).toHaveAccessibleDescription('Method changed. Send to Codex CLI')
+    const back = p.button('Move new message here')
+    expect(back).toHaveAccessibleDescription('Method changed. Send to Codex CLI')
+    await advance(SETTLE_MS + 1)
     p.unsent()
-    await click(p.button('Move new message here'))
+    expect(back).toBeEnabled()
+    await click(back)
+    expect(p.send()).toBeEnabled()
+    const lookup = vi.spyOn(p.port, 'actionRead')
     await p.submitted(p.original)
+    expect(lookup.mock.calls[0][0].action_id).toBe(p.controls.readActions[0])
+    expect(lookup.mock.calls[0][1]).toBe(p.controls.standings.tokenOf(id))
+    expect(lookup.mock.invocationCallOrder[0]).toBeLessThan(p.submit.mock.invocationCallOrder[1])
   })
 }
 
@@ -820,6 +837,7 @@ for (const surface of ['ios', 'android'] as const) {
       await p.change('binding')
       p.offer('Queue')
       await advance(AGENT_READ_CADENCE_MS + 1)
+      await advance(SETTLE_MS + 1)
       expect(p.button('Move new message here')).toHaveAccessibleDescription('New conversation. Queue to Codex CLI')
       await click(p.button('Move new message here'))
       expect(p.send()).toHaveTextContent('Queue new message')
@@ -973,6 +991,7 @@ for (const surface of ['ios', 'android'] as const) {
           await advance(SETTLE_MS + 1)
           p.unsent()
           const move = p.button('Move new message here')
+          await advance(SETTLE_MS + 1)
           expect(move).toHaveAccessibleDescription('New agent. ' + action + ' to Claude Code')
           expect(p.send()).toBeDisabled()
           await click(move)
@@ -982,5 +1001,85 @@ for (const surface of ['ios', 'android'] as const) {
         })
       }
     }
+  }
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const kind of ['restart', 'binding'] as const) {
+      it(surface + ' protects the old ' + action + ' position after another ' + kind, async () => {
+        const p = await openEditor(surface, action)
+        const first = await p.change('binding')
+        await click(p.button('Move new message here'))
+        expect(p.send()).toBeEnabled()
+        expect(p.send()).toHaveAccessibleDescription(action + ' to Codex CLI')
+        if (kind === 'restart') p.controls.records.restartAgent(id)
+        else p.controls.records.moveBinding(id)
+        p.offer(action)
+        // Release the read at this exact instant. A poll partway through a longer advance
+        // can otherwise finish the whole settle interval before the tap.
+        const agent = p.controls.hold('sessionAgents')
+        await advance(AGENT_READ_CADENCE_MS + 1)
+        expect(agent.count).toBeGreaterThan(0)
+        await act(async () => { agent.release() })
+        await advance()
+        const next = p.route()
+        expect(next).not.toEqual(first)
+        const move = p.button('Move new message here')
+        const changed = kind === 'restart' ? 'New agent.' : 'New conversation.'
+        expect(move).toHaveAccessibleDescription(changed + ' ' + action + ' to Codex CLI')
+        expect(p.send()).toBeDisabled()
+        fireEvent.click(move, { detail: 0 })
+        await advance(1)
+        expect(p.button('Move new message here')).toBe(move)
+        expect(move).toBeDisabled()
+        p.unsent()
+        await advance(SETTLE_MS - 2)
+        expect(move).toBeDisabled()
+        fireEvent.pointerDown(move, touch)
+        await advance(2)
+        expect(move).toBeEnabled()
+        fireEvent.pointerUp(move, touch)
+        fireEvent.click(move, { detail: 1 })
+        await advance()
+        expect(p.button('Move new message here')).toBe(move)
+        expect(p.send()).toBeDisabled()
+        p.unsent()
+        await click(move)
+        expect(p.send()).toBeEnabled()
+        p.unsent()
+        await p.submitted(next)
+      })
+    }
+
+    it(surface + ' restarts the ' + action + ' delay if another offer arrives before 500 ms', async () => {
+      const p = await openEditor(surface, action)
+      await p.change('binding')
+      fireEvent.click(p.button('Move new message here'), { detail: 0 })
+      await advance()
+      expect(p.send()).toBeDisabled()
+      await advance(250)
+      p.controls.records.restartAgent(id)
+      p.offer(action)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      await advance()
+      p.conflict()
+      const offer = p.button('Move new message here')
+      expect(offer).toHaveAccessibleDescription('New agent. ' + action + ' to Codex CLI')
+      expect(offer).toBeDisabled()
+      await advance(251)
+      expect(offer).toBeDisabled()
+      fireEvent.click(offer, { detail: 0 })
+      await advance(248)
+      expect(offer).toBeDisabled()
+      expect(p.send()).toBeDisabled()
+      await advance(2)
+      expect(offer).toBeEnabled()
+      p.unsent()
+      await click(offer)
+      expect(p.send()).toBeEnabled()
+      p.unsent()
+      await p.submitted(p.route())
+    })
   }
 }
