@@ -528,3 +528,116 @@ it('drops a late refresh result when setup authority ends', async () => {
   expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit', 'cancel:late'])
   expect(controls.launches).toEqual([])
 })
+
+async function setupTouch() {
+  const { open, controls } = setup()
+  const page = open()
+  const button = await screen.findByRole('button', { name: 'Set up OpenCode' })
+  vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 100, 48))
+  clock += SETTLE_MS + 1
+  const pointer = (type: string, pointerId = 17, clientX = 50) => {
+    const event = new PointerEvent(type, { bubbles: true, pointerId, pointerType: 'touch', clientX, clientY: 30, button: 0 })
+    Object.defineProperty(event, 'timeStamp', { value: clock })
+    fireEvent(button, event)
+  }
+  const touch = (type: string, changed: number[], remaining: number[] = [], cancelable = true) => {
+    const fingers = (ids: number[]) => ids.map(identifier => ({ identifier }))
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable }), {
+      touches: fingers(remaining), changedTouches: fingers(changed)
+    })
+    fireEvent(button, event)
+    return event.defaultPrevented
+  }
+  // Pointer IDs and touch identifiers belong to different sequences.
+  pointer('pointerdown')
+  expect(button).toHaveAttribute('data-pressed', 'true')
+  expect(touch('touchstart', [7], [7])).toBe(false)
+  return { button, controls, page, pointer, touch }
+}
+
+it('setup touch: only the original pointer opens the review and only its matching release is consumed', async () => {
+  const { button, controls, pointer, touch } = await setupTouch()
+  pointer('pointerup', 18)
+  expect(button).toHaveAttribute('data-pressed', 'true')
+  expect(controls.setupCalls).toEqual(['list:shell:opening'])
+  pointer('pointerup')
+  expect(button.isConnected).toBe(false)
+  expect(touch('touchend', [7])).toBe(true)
+  expect(touch('touchend', [7])).toBe(false)
+  expect(await screen.findByRole('region', { name: 'Review setup on Studio' })).toHaveTextContent('Access requested')
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer'])
+  expect(controls.reviewed).toEqual([])
+  expect(controls.launches).toEqual([])
+})
+
+it('setup touch: a fresh backdrop click dismisses the review before the confirmation guard expires', async () => {
+  const { controls, pointer, touch } = await setupTouch()
+  pointer('pointerup')
+  expect(touch('touchend', [7])).toBe(true)
+  const review = await screen.findByRole('region', { name: 'Review setup on Studio' })
+  // Keep performance.now() at the opening release for both actions.
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm with Face ID' }), { detail: 0 })
+  expect(review.isConnected).toBe(true)
+  expect(controls.reviewed).toEqual([])
+  fireEvent.click(screen.getByTestId('sheet-scrim'), { detail: 1 })
+  expect(review.isConnected).toBe(false)
+  expect(screen.getByRole('status')).toHaveTextContent('OpenCode: Setup cancelled')
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer', 'cancel:visit'])
+  expect(controls.reviewed).toEqual([])
+  expect(controls.launches).toEqual([])
+})
+
+it('setup touch: disposal during a press leaves the next offer independent', async () => {
+  const first = await setupTouch()
+  first.page.unmount()
+  expect(first.button.isConnected).toBe(false)
+  first.pointer('pointerup')
+  expect(first.touch('touchend', [7])).toBe(true)
+  expect(first.touch('touchend', [7])).toBe(false)
+  expect(first.controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit'])
+  const next = await setupTouch()
+  expect(next.controls.setupCalls).toEqual(['list:shell:opening'])
+  next.pointer('pointerup')
+  expect(next.touch('touchend', [7])).toBe(true)
+  await screen.findByRole('region', { name: 'Review setup on Studio' })
+  expect(next.controls.setupCalls).toEqual(['list:shell:opening', 'ask:offer'])
+  expect(next.controls.reviewed).toEqual([])
+  expect(next.controls.launches).toEqual([])
+})
+
+it('setup touch: dragging off the offer leaves the release alone and disarms the listener', async () => {
+  const { button, controls, page, pointer, touch } = await setupTouch()
+  pointer('pointermove', 17, 150)
+  expect(button).not.toHaveAttribute('data-pressed')
+  pointer('pointerup', 17, 150)
+  expect(button.isConnected).toBe(true)
+  expect(touch('touchend', [7])).toBe(false)
+  fireEvent.click(button, { detail: 1 })
+  expect(controls.setupCalls).toEqual(['list:shell:opening'])
+  page.unmount()
+  expect(touch('touchend', [7])).toBe(false)
+  expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit'])
+})
+
+for (const reason of ['cancel', 'second contact', 'other identifier', 'another finger down', 'joint release', 'uncancelable'] as const) {
+  it('setup touch: drops the listener after ' + reason, async () => {
+    const { button, controls, page, pointer, touch } = await setupTouch()
+    if (reason === 'cancel') {
+      pointer('pointercancel')
+      expect(touch('touchcancel', [7])).toBe(false)
+      pointer('pointerup')
+      expect(button).not.toHaveAttribute('data-pressed')
+    }
+    if (reason === 'second contact') expect(touch('touchstart', [8], [7, 8])).toBe(false)
+    page.unmount()
+    expect(button.isConnected).toBe(false)
+    if (reason === 'other identifier') expect(touch('touchend', [8])).toBe(false)
+    if (reason === 'another finger down') expect(touch('touchend', [7], [8])).toBe(false)
+    if (reason === 'joint release') expect(touch('touchend', [7, 8])).toBe(false)
+    if (reason === 'uncancelable') expect(touch('touchend', [7], [], false)).toBe(false)
+    expect(touch('touchend', [7])).toBe(false)
+    expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:visit'])
+    expect(controls.reviewed).toEqual([])
+    expect(controls.launches).toEqual([])
+  })
+}

@@ -1242,11 +1242,25 @@ test.describe('a setup offer found on return', () => {
         }, true)
         return targets
       })
+      // The button can leave the document before touchend. Read the event after all listeners ran.
+      const release = await offer.evaluateHandle((button) => {
+        if (!(button instanceof HTMLButtonElement)) throw new Error('Missing setup offer')
+        let finger: number | undefined
+        const ends: TouchEvent[] = []
+        button.addEventListener('touchstart', (event) => {
+          if (event.isTrusted && event.touches.length === 1) finger = event.touches[0].identifier
+        }, { once: true, passive: true })
+        button.addEventListener('touchend', (event) => {
+          if (event.isTrusted && event.changedTouches.length === 1 && event.changedTouches[0].identifier === finger) ends.push(event)
+        }, { once: true, passive: true })
+        return () => ends.map((event) => event.defaultPrevented)
+      })
       await offer.tap()
+      expect(await release.evaluate((read) => read())).toEqual([true])
       const review = page.getByRole('region', { name: 'Review setup on Studio' })
       await expect(review).toContainText('kalareach/codex')
       await expect(review.getByRole('button', { name: 'Confirm with your passcode' })).toBeEnabled()
-      await page.waitForTimeout(SETTLE_MS + 100)
+      if (dismiss === 'Cancel') await page.waitForTimeout(SETTLE_MS + 100)
       expect(await clicks.jsonValue()).toEqual([])
       const effects = () => page.evaluate(() => {
         const host = window.krTestHost!
@@ -1254,7 +1268,7 @@ test.describe('a setup offer found on return', () => {
       })
       expect(await effects()).toEqual({ calls: ['cancel:empty', 'ask:offer'], reviewed: [], launches: [] })
       if (dismiss === 'Cancel') await review.getByRole('button', { name: 'Cancel', exact: true }).tap()
-      else await page.getByTestId('sheet-scrim').tap({ position: { x: 10, y: 10 } })
+      else await tapSetupBackdrop(page)
       await expect(review).toHaveCount(0)
       await expect(page.getByText('Codex CLI: Setup cancelled')).toBeVisible()
       expect(await effects()).toEqual({ calls: ['cancel:empty', 'ask:offer', 'cancel:found'], reviewed: [], launches: [] })
@@ -1335,4 +1349,16 @@ for (const event of ['foreground', 'background'] as const) {
     expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
     await page.screenshot({ path: screenshotPath('owner-' + event + '-' + test.info().project.name) })
   })
+}
+
+// The backdrop accepts a separate tap as soon as the review is open, even during the fade.
+async function tapSetupBackdrop(page: Page): Promise<void> {
+  const point = { x: 10, y: 10 }
+  const ready = await page.getByTestId('sheet-scrim').evaluate((node, { x, y }) => {
+    const sheet = node.parentElement?.querySelector('.sheet[data-open="true"]')
+    return !!sheet?.querySelector('.m-setup-review') && sheet.getAttribute('aria-modal') === 'true' &&
+      !sheet.hasAttribute('inert') && document.elementFromPoint(x, y) === node
+  }, point)
+  expect(ready).toBe(true)
+  await page.touchscreen.tap(point.x, point.y)
 }
