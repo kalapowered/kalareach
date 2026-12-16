@@ -1036,6 +1036,23 @@
   scroll-padding-block-end: max(var(--gap-6), var(--keyboard));
 }
 
+/* Android has already resized the window above the keyboard. Keep the safe
+   inset on the composer, and let the conversation itself scroll under the tabs. */
+@media (max-height: 30rem) {
+  :root[data-native-ime] .m-main:has(> .m-session[data-pane='semantic'][data-keyboard]) {
+    padding-block-end: 0;
+  }
+
+  :root[data-native-ime] .m-session[data-pane='semantic'][data-keyboard][data-low-room] {
+    --view-floor: 0px;
+    row-gap: 0;
+  }
+
+  :root[data-native-ime] .m-session[data-pane='semantic'][data-keyboard][data-low-room] > .ms-body > .ms-switch {
+    padding-block-end: 0;
+  }
+}
+
 .m-session[data-pane='semantic'] > .ms-body {
   /* The least height the body keeps, which the notices stack reads to know what it may take. */
   min-block-size: var(--switch-room);

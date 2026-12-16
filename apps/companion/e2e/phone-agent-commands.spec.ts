@@ -13,9 +13,9 @@
  * the entry and by the switch row that sticks over the top of the conversation, and the bars under the conversation
  * are found by their own boxes. No height of a bar is counted here.
  */
-
+import { platform } from 'node:os'
 import { expect, test, type Locator, type Page } from './page-errors'
-
+import { androidWindow, expectCaretInView } from './keyboard'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 import { screenshotPath } from './evidence'
 import { overrunning } from './layout'
@@ -733,5 +733,61 @@ test.describe('agent change in Chat', () => {
     await expect(page.getByRole('tab', { name: 'Chat' })).toBeFocused()
     await expect(list).toHaveAccessibleName('Codex CLI commands')
     await expect(help).not.toHaveAttribute('data-pressed')
+  })
+})
+
+test.describe('Android Chat above the keyboard', () => {
+  test.use({ hasTouch: true, reducedMotion: 'reduce' })
+
+  test('keeps /help reachable above a long draft at 320 by 300', async ({ page, browserName }) => {
+    await openSession(page, { phone: PHONES[1], size: SIZES[1], height: 568, answer: 'listed', share: false })
+    const field = page.getByRole('textbox', { name: 'Message this session' })
+    const list = page.getByTestId('palette-commands')
+    const help = list.getByRole('button', { name: /\/help/ })
+    const draft = Array.from({ length: 20 }, (_, i) => 'Line ' + String(i + 1)).join('\n')
+    const saved = () => page.evaluate(() => window.krTestHost!.drafts.all())
+    await expect(list).toHaveAccessibleName(HEADING, { timeout: READ_MS })
+    await expect(help).toHaveAccessibleDescription(SHOWS_TERMINAL)
+    await field.tap()
+    await androidWindow(page, 300, true)
+    await expect(field).toBeFocused()
+    await page.keyboard.insertText(draft)
+    await expect.poll(saved).toMatchObject([{ sessionId: SESSION, text: draft }])
+    const [{ id, applicationInstanceId, agentBindingRevision }] = await saved()
+    await expectCaretInView(field, 0)
+    await expect(field).toBeFocused()
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+
+    // Measure the exposed part of Chat before an action can scroll it into view.
+    expect((await stood(help)).room, 'Chat must expose one Android target').toBeGreaterThanOrEqual(TARGET.android)
+    for (const control of [
+      page.getByRole('button', { name: 'Send', exact: true }),
+      page.getByRole('button', { name: 'More ways to send' }),
+      page.getByRole('button', { name: /lines\. Show more of the draft$/ })
+    ]) {
+      const hit = await stood(control)
+      expect(hit.met).toBe(NOTHING_ELSE)
+      expect(Math.min(hit.width, hit.height)).toBeGreaterThanOrEqual(TARGET.android)
+      expect(Math.max(...Object.values(hit.past))).toBeLessThanOrEqual(EDGE)
+    }
+
+    const back = browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Shift+Tab' : 'Shift+Tab'
+    await page.keyboard.press(back)
+    await expect(list.getByRole('button', { name: /\/compact/ })).toBeFocused()
+    await page.keyboard.press(back)
+    await expect(help).toBeFocused()
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    expect(await standsStill(help)).toBe(true)
+    const hit = await stood(help)
+    expect(hit.met).toBe(NOTHING_ELSE)
+    expect(hit.height - hit.past.above - hit.past.below).toBeGreaterThanOrEqual(TARGET.android)
+    await page.keyboard.press('Enter')
+    await expectTerminalShownAndNothingWritten(page)
+    await expect(page.getByRole('tab', { name: 'Terminal' })).toBeFocused()
+    await androidWindow(page, 568, false)
+    await page.keyboard.press('ArrowLeft')
+    await expect(page.getByRole('tab', { name: 'Chat' })).toBeFocused()
+    await expect(field).toHaveValue(draft)
+    await expect.poll(saved).toMatchObject([{ id, sessionId: SESSION, applicationInstanceId, agentBindingRevision, text: draft }])
   })
 })
