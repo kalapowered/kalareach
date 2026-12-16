@@ -256,12 +256,13 @@ impl DraftFile {
 
     // A later bind keeps the delivery association but withdraws permission to
     // retire the draft. Only a verified refusal can then end the association.
-    fn can_resolve(&self, decision: Decision) -> bool {
+    // A bind clears the revision until its answer arrives. Check the revision
+    // only after the writer has released the draft turn.
+    fn tracks_decision(&self, decision: Decision) -> bool {
         self.discard.is_none()
             && (self.submitted_action().is_some()
                 || (decision == Decision::Refused
                     && self.submission.is_some()
-                    && self.revision.is_some()
                     && self.last_unknown_discard.is_none()))
     }
 
@@ -486,8 +487,8 @@ impl<'a> Delivery<'a> {
             }
     }
 
-    // A bind can finish between the lookup and its answer. A later revision
-    // can carry the same delivery without the authority to remove any file.
+    // A lookup can start before or during a bind. Compare known revisions
+    // when both exist. The delivery and all earlier files must still match.
     fn bound_during_read(
         &self,
         previous: &DraftFile,
@@ -502,7 +503,10 @@ impl<'a> Delivery<'a> {
         let Read::Entry(current) = Drafts::read_file(&path) else {
             return None;
         };
-        if current.revision? <= previous.revision?
+        if previous
+            .revision
+            .zip(current.revision)
+            .is_some_and(|(old, new)| new <= old)
             || current.submitted_action().is_some()
             || current.submission.as_ref()?.delivery != previous.submission.as_ref()?.delivery
             || !current.matches_receipt(&self.pairing, asked, receipt)
@@ -556,7 +560,7 @@ impl<'a> Delivery<'a> {
             .decision(&self.pairing, asked, receipt)
             .ok_or_else(Self::unverified)?;
         if !receipt.state.is_terminal()
-            || !file.can_resolve(decision)
+            || !file.tracks_decision(decision)
             || (file.submitted_action().is_none() && self.opening.is_none())
             || !self.permitted()
         {
@@ -570,9 +574,20 @@ impl<'a> Delivery<'a> {
             } else {
                 None
             };
+            let current = bound.as_deref().unwrap_or(file);
+            // A final answer stops checked reads. Keep the association and the
+            // retry if the bind or edit still lacks a confirmed revision.
+            if decision == Decision::Refused
+                && (current.revision.is_none() || drafts.edit_unconfirmed(current))
+            {
+                return Err(CommandError::new(
+                    ErrorCode::OutcomeUnknown,
+                    CHANGED_BEFORE_REMOVE,
+                ));
+            }
             // The store re-reads this exact entry under the common lock.
             drafts.resolve_submission(
-                bound.as_deref().unwrap_or(file),
+                current,
                 decision,
                 || self.current_link(link),
                 || self.permitted(),
@@ -645,7 +660,7 @@ impl Drafts {
         live: impl Fn() -> bool,
         permitted: impl Fn() -> bool,
     ) {
-        if !marked.can_resolve(decision) {
+        if marked.revision.is_none() || !marked.tracks_decision(decision) {
             return;
         }
         match decision {

@@ -7,6 +7,9 @@ enum Order {
     After,
     Restart,
     During,
+    DuringBind,
+    RefusalFirst,
+    InterruptedBind,
     PendingClear,
     Replaced,
     Left,
@@ -138,17 +141,92 @@ async fn check(order: Order) {
         serde_json::from_value(extra["transfer_id"].clone()).unwrap();
     assert_ne!(a, b);
     let lookup = json!({"params":{"session_id":session,"action_id":action},"opening":"clear-review","pairedDraft":true});
-    let during = if order == Order::During {
+    // Capture the same checked action on either side of the local revision invalidation.
+    let mut binding = None;
+    if matches!(
+        order,
+        Order::DuringBind | Order::RefusalFirst | Order::InterruptedBind
+    ) {
+        let release = Arc::new(tokio::sync::Notify::new());
+        *tap.next_bind_reply.lock().unwrap() = Some(Arc::clone(&release));
+        let params = page_bind(session, &extra);
+        let add = Method::AgentDraftAddAttachment;
+        if order == Order::InterruptedBind {
+            // Stop only the caller. The host has already bound the second file.
+            let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+            let context = paired.clone();
+            let target = net_support::on_the_session(&adopted.host, session);
+            let request = serde_json::from_value(params).unwrap();
+            let task = tokio::spawn(async move { drafts.bind(context, target, request).await });
+            tap.until_the_host_answers(2, add).await;
+            assert!(!task.is_finished());
+            task.abort();
+            assert!(task.await.is_err_and(|e| e.is_cancelled()));
+            release.notify_one();
+            let saved = draft_file(&phone);
+            let record: Value = serde_json::from_slice(&saved.1).unwrap();
+            assert!(record["revision"].is_null());
+            assert_eq!(record["submission"]["actionId"], action);
+            let host = service.draft(&actor, id).unwrap();
+            assert_eq!(host.attachments.len(), 2);
+            let (phone, tap, _paired) = reopen(phone, &tap, paired, session).await;
+            let reply = phone.companion.call("action_read", lookup);
+            assert_eq!(tap.sent(Method::ActionRead), 1);
+            assert_eq!(draft_file(&phone), saved);
+            assert_eq!(service.draft(&actor, id).unwrap(), host);
+            assert_eq!(std::fs::read(path).unwrap(), words);
+            assert_eq!(tap.sent(Method::DraftDiscard), 0);
+            assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
+            adopted.stop().await;
+            if let Ok(answer) = &reply {
+                negative(answer, &action);
+            }
+            assert!(reply.is_err(), "unresolved bind stopped receipt recovery");
+            let error = reply.unwrap_err();
+            assert_eq!(error["code"], "OUTCOME_UNKNOWN");
+            assert!(error["noPairedProof"].is_null());
+            return;
+        }
+        let task = c.start_call(
+            "draft_add_attachment",
+            json!({"subject":on_session(session),"params":params}),
+        );
+        tap.until_the_host_answers(2, add).await;
+        assert!(!task.is_finished());
+        assert!(tap.next_bind_reply.lock().unwrap().is_none());
+        let record: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
+        assert!(record["revision"].is_null());
+        assert_eq!(record["submission"]["actionId"], action);
+        assert!(record["submission"]["proof"].is_null());
+        assert_eq!(service.draft(&actor, id).unwrap().attachments.len(), 2);
+        binding = Some((task, release));
+    }
+    let during = if order == Order::During || binding.is_some() {
         let gate = Arc::new(tokio::sync::Notify::new());
-        *tap.next_action_reply.lock().unwrap() = Some(Arc::clone(&gate));
+        if order != Order::RefusalFirst {
+            *tap.next_action_reply.lock().unwrap() = Some(Arc::clone(&gate));
+        }
         let read = c.start_call("action_read", lookup.clone());
         tap.until_the_host_answers(1, Method::ActionRead).await;
-        assert!(!read.is_finished());
+        if order != Order::RefusalFirst {
+            assert!(!read.is_finished());
+        }
         Some((read, gate))
     } else {
         None
     };
-    assert_eq!(made_draft(&bind(c, session, &extra).unwrap()), id);
+    let bound = if let Some((task, release)) = binding {
+        assert!(!task.is_finished());
+        release.notify_one();
+        tokio::time::timeout(WATCHDOG, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+    } else {
+        bind(c, session, &extra).unwrap()
+    };
+    assert_eq!(made_draft(&bound), id);
     let current = kept(c, session).await;
     assert_eq!(current["revision"], "4");
     assert_eq!(kept_transfer_order(&current), [a, b]);
@@ -205,7 +283,11 @@ async fn check(order: Order) {
         return;
     }
     let mut expected: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
-    if matches!(order, Order::After | Order::Restart | Order::During) {
+    if matches!(
+        order,
+        Order::After | Order::Restart | Order::During | Order::DuringBind
+    ) || (order == Order::RefusalFirst && expected.get("submission").is_some())
+    {
         assert_eq!(expected["version"], 2);
         assert_eq!(expected["submission"]["actionId"], action);
         assert!(expected["submission"]["proof"].is_null());
@@ -308,4 +390,19 @@ async fn a_refusal_cannot_change_a_replacement_at_the_same_revision() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_refusal_cannot_change_a_draft_after_leaving_the_opening() {
     check(Order::Left).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_read_started_during_a_bind_releases_only_the_reviewed_phone_copy_after_restart() {
+    check(Order::DuringBind).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refusal_answered_before_the_bind_reply_preserves_new_files_after_restart() {
+    check(Order::RefusalFirst).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_bind_keeps_the_checked_read_recoverable_after_restart() {
+    check(Order::InterruptedBind).await;
 }
