@@ -342,6 +342,7 @@ impl Drafts {
         visit.check_files(&file, &review)?;
         visit.check_link()?;
         if let Some(condition) = after_discard {
+            let before = file.clone();
             // Keep the saved bindings. A read cannot confirm changed text or recover a grant.
             if original.revision.0.is_none() || shown != original {
                 file.revision = None;
@@ -349,7 +350,7 @@ impl Drafts {
             }
             file.discard = None;
             file.last_unknown_discard = Some(condition);
-            self.write(paired, &file)?;
+            self.write_main(paired, Some(&before), &file)?;
             self.disarm(condition.action_id);
         }
         self.reviews

@@ -1,16 +1,58 @@
 //! A connection can finish a draft write after disconnect. Forget ends that right for
 //! every connection of the pairing, including operations still waiting for an account.
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, MutexGuard, PoisonError, Weak};
 
 use kr_client::Session;
 use kr_protocol::ids::{DeviceId, EnvironmentId};
 
-use super::{Drafts, Read, unkept};
+use super::{DraftFile, Drafts, NEWER_DRAFT, Read, changed_draft, key_of_file, unkept};
 use crate::connection::{Connection, Standing};
 use crate::contact::ContactOwner;
 use crate::error::{CommandError, Result};
 use crate::open_transfers::Paired;
+
+// Compare the entry and change its name in one critical section. This file
+// lives beside open-transfers and survives removal of that directory.
+struct StoreLock(std::fs::File);
+
+impl StoreLock {
+    fn acquire(path: &Path) -> Result<Self> {
+        let root = path.parent().ok_or_else(changed_draft)?;
+        let data = root
+            .parent()
+            .filter(|dir| crate::open_transfers::kept_in(dir) == root)
+            .unwrap_or(root);
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        let file = options
+            .open(data.join("paired-drafts.lock"))
+            .map_err(unkept)?;
+        kr_flush::lock::exclusive(&file).map_err(unkept)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        if let Err(error) = kr_flush::lock::release(&self.0) {
+            tracing::warn!(%error, "could not release the paired draft lock");
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Authority<'a> {
+    Main(&'a Paired),
+    Worker(&'a dyn Fn() -> bool),
+    Forget(DeviceId),
+}
 
 struct Publisher {
     device: DeviceId,
@@ -22,6 +64,7 @@ struct Publisher {
 pub(super) struct Connections {
     live: HashMap<u64, Publisher>,
     cleaning: HashMap<DeviceId, usize>,
+    sends: HashMap<DeviceId, Arc<()>>,
 }
 
 fn withdrawn() -> CommandError {
@@ -100,34 +143,158 @@ impl Drafts {
         }
     }
 
-    pub(super) fn publish(
-        &self,
-        paired: &Paired,
-        path: &std::path::Path,
-        bytes: &[u8],
-    ) -> Result<()> {
-        drop(self.permission(paired)?);
-        if let Some(root) = path.parent() {
-            std::fs::create_dir_all(root).map_err(unkept)?;
+    // The submitter may use a dedicated session while the main link is down.
+    // Forget invalidates all pending sends for that device, including equal copies.
+    pub(super) fn pending_send(&self, device: DeviceId) -> Result<Weak<()>> {
+        let mut connections = self.connections();
+        if connections.cleaning.contains_key(&device) {
+            return Err(withdrawn());
         }
-        let staged = crate::drafts::stage(path, bytes).map_err(unkept)?;
+        connections
+            .sends
+            .retain(|_, token| Arc::weak_count(token) != 0);
+        Ok(Arc::downgrade(connections.sends.entry(device).or_default()))
+    }
+
+    // Never wait for the file lock under the publication mutex. The returned
+    // pair drops the mutex first, then the file lock, on every attempt.
+    fn guard(
+        &self,
+        path: &Path,
+        before: Option<&DraftFile>,
+        device: DeviceId,
+        authority: Authority<'_>,
+    ) -> Result<(MutexGuard<'_, Connections>, StoreLock)> {
+        let lock = StoreLock::acquire(path)?;
+        let connections = self.connections();
+        let cleaning = connections.cleaning.contains_key(&device);
+        let allowed = match authority {
+            Authority::Main(paired) => !cleaning && connections.permits(paired),
+            Authority::Worker(permitted) => !cleaning && permitted(),
+            Authority::Forget(owner) => cleaning && owner == device,
+        };
+        if !allowed {
+            return Err(withdrawn());
+        }
+        match (Self::read_file(path), before) {
+            (Read::Absent, None) => {}
+            (Read::Entry(current), Some(expected)) if current.as_ref() == expected => {}
+            (Read::Other, _) => return Err(CommandError::refused(NEWER_DRAFT)),
+            _ => return Err(changed_draft()),
+        }
+        Ok((connections, lock))
+    }
+
+    fn publish(
+        &self,
+        before: Option<&DraftFile>,
+        after: &DraftFile,
+        authority: Authority<'_>,
+    ) -> Result<()> {
+        if !after.consistent() {
+            return Err(CommandError::refused(NEWER_DRAFT));
+        }
+        let key = key_of_file(before.unwrap_or(after));
+        if key_of_file(after) != key {
+            return Err(changed_draft());
+        }
+        if let Authority::Main(paired) = authority {
+            if !after.belongs_to(&paired.who()) {
+                return Err(CommandError::refused(NEWER_DRAFT));
+            }
+            drop(self.permission(paired)?);
+        }
+        let path = self.path(key)?;
+        let bytes =
+            serde_json::to_vec(after).map_err(|error| unkept(std::io::Error::other(error)))?;
+        if before.is_none() {
+            std::fs::create_dir_all(path.parent().ok_or_else(changed_draft)?).map_err(unkept)?;
+        }
+        let staged = crate::drafts::stage(&path, &bytes).map_err(unkept)?;
         #[cfg(all(test, feature = "testing", target_os = "linux"))]
         if let Some(hold) = self.staged.get() {
             hold.arrive(true);
         }
         let mut refusal = None;
-        let placed = crate::drafts::place_if(&staged, path, || {
-            let permission = self.permission(paired).map_err(|error| {
-                refusal = Some(error);
-                std::io::ErrorKind::NotConnected.into()
-            });
+        let placed = crate::drafts::place_if(&staged, &path, || {
+            let permission = self
+                .guard(&path, before, after.device_id, authority)
+                .map_err(|error| {
+                    refusal = Some(error);
+                    std::io::Error::from(std::io::ErrorKind::NotConnected)
+                })?;
             #[cfg(all(test, feature = "testing", target_os = "linux"))]
             if let Some(hold) = self.permitted.get() {
                 hold.arrive(true);
             }
-            permission
+            Ok(permission)
         });
         placed.map_err(|fault| refusal.unwrap_or_else(|| unkept(fault.error)))
+    }
+
+    pub(super) fn write_main(
+        &self,
+        paired: &Paired,
+        before: Option<&DraftFile>,
+        after: &DraftFile,
+    ) -> Result<()> {
+        self.publish(before, after, Authority::Main(paired))
+    }
+
+    pub(super) fn replace_exact(
+        &self,
+        before: &DraftFile,
+        after: &DraftFile,
+        permitted: impl Fn() -> bool,
+    ) -> Result<()> {
+        self.publish(Some(before), after, Authority::Worker(&permitted))
+    }
+
+    fn unlink(&self, before: &DraftFile, authority: Authority<'_>) -> Result<()> {
+        let key = key_of_file(before);
+        let path = self.path(key)?;
+        let mut refusal = None;
+        kr_flush::retry_while_held(|| {
+            let _guard = self
+                .guard(&path, Some(before), before.device_id, authority)
+                .map_err(|error| {
+                    refusal = Some(error);
+                    std::io::Error::from(std::io::ErrorKind::NotConnected)
+                })?;
+            std::fs::remove_file(&path)
+        })
+        .map_err(|error| refusal.unwrap_or_else(|| unkept(error)))?;
+        self.reviews
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        kr_flush::flush_directory(
+            path.parent().ok_or_else(changed_draft)?,
+            kr_flush::NameKind::File,
+        )
+        .map_err(unkept)
+    }
+
+    pub(super) fn remove_exact(
+        &self,
+        before: &DraftFile,
+        permitted: impl Fn() -> bool,
+    ) -> Result<()> {
+        self.unlink(before, Authority::Worker(&permitted))
+    }
+
+    pub(super) fn remove_main(&self, paired: &Paired, before: &DraftFile) -> Result<()> {
+        if !before.belongs_to(&paired.who()) {
+            return Err(changed_draft());
+        }
+        self.unlink(before, Authority::Main(paired))
+    }
+
+    pub(super) fn remove_foreign(&self, paired: &Paired, before: &DraftFile) -> Result<()> {
+        if before.environment_id != paired.environment_id || before.device_id == paired.device_id {
+            return Err(changed_draft());
+        }
+        self.unlink(before, Authority::Main(paired))
     }
 
     // Contact has ended. Revoke earlier captures before the choice gate opens.
@@ -139,6 +306,7 @@ impl Drafts {
 
         let mut connections = self.connections();
         connections.live.retain(|_, owner| owner.device != device);
+        connections.sends.remove(&device);
         *connections.cleaning.entry(device).or_default() += 1;
         Withdrawal {
             drafts: self,
@@ -207,7 +375,7 @@ impl Withdrawal<'_> {
                     if let Some(hold) = self.drafts.removing.get() {
                         hold.arrive(true);
                     }
-                    crate::drafts::remove_durably(&path)
+                    self.drafts.unlink(&file, Authority::Forget(self.device))
                 }
             {
                 tracing::warn!(%error,"could not confirm removal of a paired draft");

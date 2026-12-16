@@ -687,27 +687,32 @@ impl Drafts {
         }
     }
 
+    // Keep the complete record that preceded this transition. A projected
+    // binding list loses information the final comparison must retain.
+    fn change(
+        &self,
+        paired: &Paired,
+        file: &mut DraftFile,
+        edit: impl FnOnce(&mut DraftFile),
+    ) -> Result<()> {
+        let mut next = file.clone();
+        edit(&mut next);
+        self.write_main(paired, Some(file), &next)?;
+        *file = next;
+        Ok(())
+    }
+
+    #[cfg(all(test, feature = "testing", target_os = "linux"))]
     fn write(&self, paired: &Paired, file: &DraftFile) -> Result<()> {
-        if !file.belongs_to(&paired.who()) || !file.consistent() {
-            return Err(CommandError::refused(NEWER_DRAFT));
-        }
-        let path = self.path(key_of(paired, file.session_id))?;
-        let bytes =
-            serde_json::to_vec(file).map_err(|error| unkept(std::io::Error::other(error)))?;
-        self.publish(paired, &path, &bytes)
+        let before = self.entry(paired, file.session_id)?;
+        self.write_main(paired, before.as_ref(), file)
     }
 
-    fn remove(&self, paired: &Paired, session_id: SessionId) {
-        self.remove_by_key(key_of(paired, session_id));
-    }
-
-    fn remove_by_key(&self, key: Uuid) {
-        self.reviews
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key);
-        if let Ok(path) = self.path(key) {
-            let _ = crate::drafts::remove_durably(&path);
+    // The remote verdict is final. A replacement or a withdrawn link
+    // forfeits local cleanup, without changing that verdict.
+    fn remove_gone(&self, paired: &Paired, before: &DraftFile) {
+        if let Err(error) = self.remove_main(paired, before) {
+            tracing::debug!(%error,"could not remove the old paired draft");
         }
     }
 
@@ -798,16 +803,18 @@ impl Drafts {
         );
         let _turn = self.turn_by_key(key).await;
         let path = self.path(key)?;
-        let check = || match Self::read_file(&path) {
-            Read::Entry(mut file) => Ok(file.session_id == session_id
-                && file.belongs_to(who)
-                && shown.confirmed(&mut file)),
-            Read::Absent => Ok(false),
-            Read::Other => Err(CommandError::refused(NEWER_DRAFT)),
+        let pending = self.pending_send(who.device_id)?;
+        let original = match Self::read_file(&path) {
+            Read::Entry(file)
+                if file.session_id == session_id
+                    && file.belongs_to(who)
+                    && shown.confirmed(&mut (*file).clone()) =>
+            {
+                file
+            }
+            Read::Other => return Err(CommandError::refused(NEWER_DRAFT)),
+            _ => return Err(changed_draft()),
         };
-        if !check()? {
-            return Err(changed_draft());
-        }
         let answer = submit.await?;
         // A newer entry must survive. Never take the same turn recursively or turn an
         // applied answer into a retry if local cleanup fails.
@@ -816,9 +823,8 @@ impl Drafts {
                 || answer.value.is_some(),
                 |receipt| receipt.state == kr_protocol::receipt::ReceiptState::Applied,
             )
-            && check().unwrap_or(false)
         {
-            let _ = crate::drafts::remove_durably(&path);
+            let _ = self.remove_exact(&original, || pending.strong_count() != 0);
         }
         Ok(answer)
     }
@@ -847,6 +853,20 @@ impl Drafts {
     /// ownership, so only the requested binding can introduce a transfer.
     fn save_reply(
         &self,
+        paired: &Paired,
+        file: &mut DraftFile,
+        expected: DraftRevision,
+        draft: &DraftRecord,
+        binding: Option<(&Bind, &DraftAttachment)>,
+    ) -> Result<()> {
+        let mut after = file.clone();
+        Self::apply_reply(paired, &mut after, expected, draft, binding)?;
+        self.write_main(paired, Some(file), &after)?;
+        *file = after;
+        Ok(())
+    }
+
+    fn apply_reply(
         paired: &Paired,
         file: &mut DraftFile,
         expected: DraftRevision,
@@ -905,7 +925,7 @@ impl Drafts {
             kept.failure_detail.clone_from(&actual.failure_detail);
         }
         file.revision = Some(draft.revision);
-        self.write(paired, file)
+        Ok(())
     }
 
     /// Binds a published upload to the draft kept for the session, making the draft at the first
@@ -916,10 +936,9 @@ impl Drafts {
     /// Returns the host's refusal, and [`GONE`] when the host has no such session or draft.
     pub async fn bind(&self, paired: Paired, target: ActionTarget, bind: Bind) -> Result<Bound> {
         let _turn = self.turn(&paired, bind.session_id).await;
-        let mut file = match self.entry(&paired, bind.session_id)? {
-            Some(file) => file,
-            None => self.fresh(&paired, bind.session_id, &target),
-        };
+        let stored = self.entry(&paired, bind.session_id)?;
+        let mut exists = stored.is_some();
+        let mut file = stored.unwrap_or_else(|| self.fresh(&paired, bind.session_id, &target));
         if file.create.is_some() {
             self.resolve_create(&paired, &mut file).await?;
         }
@@ -933,9 +952,11 @@ impl Drafts {
             }
             self.finish_empty(&paired, &mut file).await?;
             file = self.fresh(&paired, bind.session_id, &target);
+            exists = false;
         }
         if file.draft_id.is_none() {
-            self.make(&paired, &target, &bind, &mut file).await?;
+            self.make(&paired, &target, &bind, &mut file, exists)
+                .await?;
         }
         // Only a first bind can retry. A revision alone cannot confirm earlier files.
         let confirmed = file.revision;
@@ -945,8 +966,7 @@ impl Drafts {
                 break;
             };
             // A stop or a lost reply leaves the confirmed files at an unknown revision.
-            file.revision = None;
-            self.write(&paired, &file)?;
+            self.change(&paired, &mut file, |next| next.revision = None)?;
             let asked = paired
                 .session
                 .mutate(
@@ -966,14 +986,16 @@ impl Drafts {
             match asked {
                 Ok(settled) => {
                     let result: AgentDraftAddAttachmentResult = settled.to_typed()?;
-                    file.revision = confirmed;
-                    self.save_reply(
+                    let mut after = file.clone();
+                    after.revision = confirmed;
+                    Self::apply_reply(
                         &paired,
-                        &mut file,
+                        &mut after,
                         expected_revision,
                         &result.draft,
                         Some((&bind, &result.attachment)),
                     )?;
+                    self.write_main(&paired, Some(&file), &after)?;
                     return Ok(Bound {
                         draft_id,
                         revision: result.draft.revision,
@@ -1008,13 +1030,12 @@ impl Drafts {
                         }
                         expected = Some(current.revision);
                     } else {
-                        file.revision = confirmed;
-                        self.write(&paired, &file)?;
+                        self.change(&paired, &mut file, |next| next.revision = confirmed)?;
                         return Err(CommandError::unavailable(CHANGED_AGAIN));
                     }
                 }
                 Err(error) if gone(&error) => {
-                    self.remove(&paired, bind.session_id);
+                    self.remove_gone(&paired, &file);
                     return Err(CommandError::refused(GONE));
                 }
                 Err(
@@ -1030,8 +1051,7 @@ impl Drafts {
                 }
                 // Anything else did not change the draft: its revision is the one it was.
                 Err(error) => {
-                    file.revision = confirmed;
-                    self.write(&paired, &file)?;
+                    self.change(&paired, &mut file, |next| next.revision = confirmed)?;
                     return Err(error.into());
                 }
             }
@@ -1051,8 +1071,7 @@ impl Drafts {
         if !shown.confirmed(&mut original.clone()) {
             return Err(changed_draft());
         }
-        original.revision = None;
-        self.write(paired, &original)
+        self.change(paired, &mut original, |next| next.revision = None)
     }
 
     /// Set text only on the displayed revision. The previous press cannot confirm a later edit.
@@ -1074,7 +1093,7 @@ impl Drafts {
             .ok_or_else(|| CommandError::stated(ErrorCode::DraftConflict, NO_DRAFT))?;
         if target.environment_id != paired.environment_id
             || target.session_id.0 != Some(session_id)
-            || !shown.confirmed(&mut file)
+            || !shown.confirmed(&mut file.clone())
         {
             return Err(changed_draft());
         }
@@ -1109,18 +1128,18 @@ impl Drafts {
                 })
             }
             Err(ClientError::Host(error)) if error.code == ErrorCode::DraftConflict => {
-                self.unconfirm(&paired, session_id, &shown)?;
+                self.change(&paired, &mut file, |next| next.revision = None)?;
                 Err(changed_draft())
             }
             Err(error) if gone(&error) => {
-                self.remove(&paired, session_id);
+                self.remove_gone(&paired, &file);
                 Err(CommandError::refused(GONE_FOR_TEXT))
             }
             Err(
                 error @ (ClientError::SubmissionUncertain { .. }
                 | ClientError::OutcomeUnknown { .. }),
             ) => {
-                self.unconfirm(&paired, session_id, &shown)?;
+                self.change(&paired, &mut file, |next| next.revision = None)?;
                 Err(error.into())
             }
             Err(error) => Err(error.into()),
@@ -1136,7 +1155,9 @@ impl Drafts {
         target: &ActionTarget,
         bind: &Bind,
         file: &mut DraftFile,
+        exists: bool,
     ) -> Result<()> {
+        let mut before = exists.then(|| file.clone());
         let freed_before = self.places_freed.load(std::sync::atomic::Ordering::Acquire);
         let mut asked_for_places = false;
         loop {
@@ -1160,17 +1181,16 @@ impl Drafts {
                 .await?;
             file.target = target.clone();
             file.create = Some(KeptRequest::of(&composed)?);
-            self.write(paired, file)?;
+            self.write_main(paired, before.as_ref(), file)?;
             let action = composed.action_id();
             self.arm(action);
             return match sent_as(paired.session.send(&composed).await, false) {
                 Sent::Done(settled) => self.made(paired, file, action, &settled).await,
                 Sent::Refused(error) => {
-                    // The host decided, so nothing was made.
-                    file.create = None;
+                    // Retain the exact pending request through the final comparison.
                     paired.session.settle(action).await;
                     if gone(&error) {
-                        self.remove(paired, bind.session_id);
+                        self.remove_gone(paired, file);
                         return Err(CommandError::refused(GONE));
                     }
                     // The host counts open drafts for every account of this device, and an account
@@ -1184,16 +1204,16 @@ impl Drafts {
                                 != freed_before)
                     {
                         asked_for_places = true;
+                        before = Some(file.clone());
                         continue;
                     }
-                    self.write(paired, file)?;
+                    self.change(paired, file, |next| next.create = None)?;
                     let flag = !paired.session.transport().supports_draft_clear();
                     Err(at_the_bound(flag, &error).unwrap_or_else(|| error.into()))
                 }
                 Sent::NeverLeft(error) => {
-                    file.create = None;
                     paired.session.settle(action).await;
-                    self.write(paired, file)?;
+                    self.change(paired, file, |next| next.create = None)?;
                     Err(error.into())
                 }
                 Sent::Uncertain(error) => Err(error.into()),
@@ -1216,7 +1236,7 @@ impl Drafts {
         let Ok(listing) = std::fs::read_dir(&root) else {
             return false;
         };
-        let mut others: Vec<(Paired, SessionId)> = Vec::new();
+        let mut others = Vec::new();
         for item in listing.flatten() {
             let Read::Entry(file) = Self::read_file(&item.path()) else {
                 continue;
@@ -1241,13 +1261,14 @@ impl Drafts {
                     account,
                     ..paired.clone()
                 },
-                file.session_id,
+                file,
             ));
         }
         #[cfg(feature = "testing")]
         self.hold_after_collecting();
         let mut freed = false;
-        for (theirs, session_id) in others {
+        for (theirs, scanned) in others {
+            let session_id = scanned.session_id;
             let Some(_turn) = self.try_turn(&theirs, session_id) else {
                 continue;
             };
@@ -1255,7 +1276,11 @@ impl Drafts {
                 continue;
             };
             // A bind can finish after the scan. Check the files under the draft's turn.
-            if file.draft_id.is_none() || file.create.is_some() || !file.attachments.is_empty() {
+            if file != *scanned
+                || file.draft_id.is_none()
+                || file.create.is_some()
+                || !file.attachments.is_empty()
+            {
                 continue;
             }
             // The storage is the draft's own account's: `theirs` names it, and carries the
@@ -1287,10 +1312,11 @@ impl Drafts {
         settled: &Answered,
     ) -> Result<()> {
         let created: DraftCreateResult = settled.to_typed()?;
-        file.draft_id = Some(created.draft.draft_id);
-        file.revision = Some(created.draft.revision);
-        file.create = None;
-        self.write(paired, file)?;
+        self.change(paired, file, |next| {
+            next.draft_id = Some(created.draft.draft_id);
+            next.revision = Some(created.draft.revision);
+            next.create = None;
+        })?;
         paired.session.settle(action).await;
         Ok(())
     }
@@ -1314,8 +1340,7 @@ impl Drafts {
                 if error.code() == ErrorCode::PermissionDenied
                     && began.duration_since(armed) >= kept.bound() =>
             {
-                file.create = None;
-                self.write(paired, file)?;
+                self.change(paired, file, |next| next.create = None)?;
                 paired.session.settle(action).await;
                 Ok(())
             }
@@ -1420,8 +1445,8 @@ impl Drafts {
         }
         self.unchanged(paired, file)?;
         if kept.is_none() {
-            file.discard = Some(KeptRequest::of(&composed)?);
-            self.write(paired, file)?;
+            let pending = KeptRequest::of(&composed)?;
+            self.change(paired, file, |next| next.discard = Some(pending))?;
         }
         let _screen = if let Some((visit, _)) = press {
             match visit.check_link() {
@@ -1429,8 +1454,7 @@ impl Drafts {
                 Err(error) => {
                     if kept.is_none() {
                         self.unchanged(paired, file)?;
-                        file.discard = None;
-                        self.write(paired, file)?;
+                        self.change(paired, file, |next| next.discard = None)?;
                     }
                     return Err(error);
                 }
@@ -1549,15 +1573,9 @@ impl Drafts {
             return response;
         }
         if matches!(response, Ok(Step::Ended)) {
-            let key = key_of(paired, file.session_id);
-            crate::drafts::remove_durably(&self.path(key)?).map_err(unkept)?;
-            self.reviews
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&key);
+            self.remove_main(paired, file)?;
         } else {
-            file.discard = None;
-            self.write(paired, file)?;
+            self.change(paired, file, |next| next.discard = None)?;
         }
         self.disarm(action);
         response
@@ -1637,12 +1655,13 @@ impl Drafts {
                 // device's of this environment and this pairing is still the one in force.
                 let _turn = self.turn_by_key(key_of_file(&file)).await;
                 if let Read::Entry(again) = Self::read_file(&path)
+                    && again == file
                     && again.environment_id == paired.environment_id
                     && again.device_id != paired.device_id
                     && in_force()
                     && self.may_publish(&paired)
                 {
-                    let _ = crate::drafts::remove_durably(&path);
+                    let _ = self.remove_foreign(&paired, &again);
                 }
                 continue;
             }
@@ -1658,7 +1677,8 @@ impl Drafts {
             // Read again under the turn: another operation may have changed it meanwhile.
             if in_force()
                 && self.may_publish(&paired)
-                && let Ok(Some(mut file)) = self.entry(&paired, file.session_id)
+                && let Ok(Some(mut current)) = self.entry(&paired, file.session_id)
+                && current == *file
                 && file.attachments.is_empty()
                 && file.discard.is_none()
                 && file.last_unknown_discard.is_none()
@@ -1666,7 +1686,7 @@ impl Drafts {
                 && file.draft_id.is_some()
                 && file.revision.is_some()
             {
-                let _ = self.discard_once(&paired, &mut file, None).await;
+                let _ = self.discard_once(&paired, &mut current, None).await;
             }
         }
     }
@@ -1709,6 +1729,13 @@ impl Drafts {
     fn seed(&self, file: &DraftFile) {
         assert!(file.consistent());
         let path = self.path(key_of_file(file)).expect("the draft path");
+        // Replacing a known record exercises the same final comparison as a
+        // second application. Only the initial historical bytes are seeded.
+        if let Read::Entry(original) = Self::read_file(&path) {
+            self.replace_exact(&original, file, || true)
+                .expect("the fixture still owns this copy");
+            return;
+        }
         std::fs::create_dir_all(path.parent().expect("the draft folder")).expect("the folder");
         crate::drafts::publish(
             &path,
@@ -3375,6 +3402,208 @@ mod stored_environments {
                 Some(file.clone())
             );
             drafts.write(&paired, &file).unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_worker_must_still_have_permission_and_the_exact_copy() {
+            use kr_protocol::scalars::Digest256;
+            use std::fs::{OpenOptions, TryLockError};
+            let (root, state, _host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write_main(&paired, None, &file).unwrap();
+            let mut marked = file.clone();
+            marked.last_unknown_discard = Some(DraftReadCondition {
+                action_id: ActionId::new(kr_ipc::new_uuid()),
+                payload_digest: Digest256::from_bytes([57; 32]),
+            });
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let lock = root.path().join("paired-drafts.lock");
+            let peer = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock)
+                .unwrap();
+            let permitted = || {
+                assert!(
+                    matches!(
+                        kr_flush::lock::try_exclusive(&peer),
+                        Err(TryLockError::WouldBlock)
+                    ),
+                    "the worker changed the record outside the file lock"
+                );
+                assert!(
+                    drafts.publication.try_lock().is_err(),
+                    "the worker checked permission outside publication"
+                );
+                true
+            };
+            assert_eq!(
+                drafts
+                    .replace_exact(&file, &marked, || false)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::PermissionDenied
+            );
+            assert_eq!(
+                drafts.remove_exact(&file, || false).unwrap_err().code,
+                ErrorCode::PermissionDenied
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let different = DraftFile {
+                device_id: DeviceId::new(kr_ipc::new_uuid()),
+                ..file.clone()
+            };
+            assert!(drafts.replace_exact(&file, &different, || true).is_err());
+            assert!(!drafts.path(key_of_file(&different)).unwrap().exists());
+            drafts.replace_exact(&file, &marked, permitted).unwrap();
+            let current = std::fs::read(&path).unwrap();
+            assert_ne!(current, bytes);
+            assert!(
+                drafts.replace_exact(&file, &file, || true).is_err(),
+                "a stale worker replaced a changed mark"
+            );
+            assert!(
+                drafts.remove_exact(&file, || true).is_err(),
+                "a stale worker removed a changed mark"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), current);
+            let cleaning = drafts.withdraw(file.device_id);
+            assert!(
+                drafts.replace_exact(&marked, &file, || true).is_err(),
+                "the worker wrote during cleanup"
+            );
+            assert!(
+                drafts.remove_exact(&marked, || true).is_err(),
+                "the worker removed during cleanup"
+            );
+            drop(cleaning);
+            drafts.remove_exact(&marked, permitted).unwrap();
+            assert!(!path.exists());
+            kr_flush::lock::try_exclusive(&peer).expect("the guard ended");
+            kr_flush::lock::release(&peer).unwrap();
+            assert!(lock.is_file());
+        }
+
+        #[tokio::test]
+        async fn a_staged_writer_rechecks_the_original_after_another_app_saves() {
+            let (_root, state, _host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write_main(&paired, None, &file).unwrap();
+            let other = Drafts::default();
+            other.keep_at(drafts.root().unwrap());
+            let staged = drafts.staged.get_or_init(Default::default);
+            let writer = std::thread::spawn({
+                let store = Arc::clone(&drafts);
+                let before = file.clone();
+                let link = paired.clone();
+                move || {
+                    let after = DraftFile {
+                        revision: Some(DraftRevision::new(9)),
+                        ..before.clone()
+                    };
+                    store.write_main(&link, Some(&before), &after)
+                }
+            });
+            staged.until_passed(1).await;
+            let next = DraftFile {
+                revision: Some(DraftRevision::new(10)),
+                ..file.clone()
+            };
+            let saved = other.replace_exact(&file, &next, || true);
+            staged.release();
+            saved.unwrap();
+            let result = writer.join().unwrap();
+            assert!(
+                result.is_err(),
+                "the outdated staged rename replaced another application's draft"
+            );
+            assert_eq!(result.unwrap_err().code, ErrorCode::DraftConflict);
+            assert_eq!(drafts.entry(&paired, file.session_id).unwrap(), Some(next));
+            assert_eq!(
+                std::fs::read_dir(drafts.root().unwrap()).unwrap().count(),
+                1
+            );
+            assert!(
+                drafts.write_main(&paired, None, &file).is_err(),
+                "a first write replaced an existing file"
+            );
+        }
+
+        #[tokio::test]
+        async fn forget_does_not_delete_a_replacement_after_its_directory_read() {
+            let (_root, state, host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write_main(&paired, None, &file).unwrap();
+            let other = Drafts::default();
+            other.keep_at(drafts.root().unwrap());
+            let removing = drafts.removing.get_or_init(Default::default);
+            let pending = std::thread::spawn(move || forget(&state, &host, Ending::Gone));
+            removing.until_passed(1).await;
+            let next = DraftFile {
+                revision: Some(DraftRevision::new(17)),
+                ..file.clone()
+            };
+            let saved = other.replace_exact(&file, &next, || true);
+            removing.release();
+            saved.unwrap();
+            pending.join().unwrap();
+            assert!(
+                drafts.kept(&paired, file.session_id).unwrap().made,
+                "Forget removed a replacement after scanning"
+            );
+            assert_eq!(drafts.entry(&paired, file.session_id).unwrap(), Some(next));
+            assert!(!drafts.may_publish_for_test(&paired));
+        }
+
+        #[tokio::test]
+        async fn a_lock_open_failure_preserves_the_original_and_cleans_the_stage() {
+            let (root, state, _host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.seed(&file);
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let lock = root.path().join("paired-drafts.lock");
+            std::fs::create_dir(&lock).unwrap();
+            let next = DraftFile {
+                revision: Some(DraftRevision::new(15)),
+                ..file.clone()
+            };
+            assert!(
+                drafts.write_main(&paired, Some(&file), &next).is_err(),
+                "a write bypassed the unavailable lock"
+            );
+            assert!(
+                drafts.remove_main(&paired, &file).is_err(),
+                "a removal bypassed the unavailable lock"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            assert_eq!(
+                std::fs::read_dir(drafts.root().unwrap()).unwrap().count(),
+                1
+            );
+            std::fs::remove_dir(&lock).unwrap();
+            drafts.write_main(&paired, Some(&file), &next).unwrap();
+            drafts.remove_main(&paired, &next).unwrap();
+            assert!(!path.try_exists().unwrap());
+        }
+
+        #[tokio::test]
+        async fn a_delayed_save_cannot_overwrite_an_unrecognised_layout() {
+            let (_root, state, _host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write_main(&paired, None, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let opaque = b"future draft";
+            std::fs::write(&path, opaque).unwrap();
+            assert!(drafts.write_main(&paired, Some(&file), &file).is_err());
+            assert!(drafts.remove_main(&paired, &file).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), opaque);
         }
     }
 }
