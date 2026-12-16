@@ -1603,6 +1603,19 @@ impl Controller {
         if method == Method::DraftDiscard
             && let Err(error) = crate::transfer::check_discard(&mutation.params, draft_clear)
         {
+            // A discard stores its answer in the same transaction that removes the draft.
+            // Check arrivals first so an attempt that just finished leaves its answer to read.
+            let running = another_may_carry_it_out(&mut arrival).await;
+            let mut answer = self.transfer.retained(actor_id, &mutation, method).await;
+            if running && answer.is_none() {
+                if another_may_carry_it_out(&mut arrival).await {
+                    return the_attempt_that_holds_the_action(&standing, request_id).await;
+                }
+                answer = self.transfer.retained(actor_id, &mutation, method).await;
+            }
+            if let Some(answer) = answer {
+                return told(Settled::of(answer.copied()), &standing).await;
+            }
             let refusal = Given::fresh(error_reply(request_id, error.code, error.message));
             return told(Settled::of(refusal), &standing).await;
         }

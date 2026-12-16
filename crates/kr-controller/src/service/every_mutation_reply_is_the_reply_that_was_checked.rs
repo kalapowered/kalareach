@@ -756,7 +756,27 @@ async fn checked_clear_local_selection_is_per_connection_and_follows_retained_lo
     discard.params = checked;
     discard.request_id = RequestId::new(current.next);
     current.next += 1;
-    let answer: DraftDiscardResult = result(&current.ask(discard.clone()).await);
+    let (arrived, proceed) = controller.pause_before_a_door_effect();
+    current.send(discard.clone()).await;
+    tokio::time::timeout(REPLY, arrived)
+        .await
+        .expect("the first discard reaches the pause")
+        .expect("the first discard is admitted");
+    let during = old.ask(discard.clone()).await;
+    let fresh = old.mutation(&temp, Method::DraftDiscard, discard.params.clone());
+    let unrelated = old.ask(fresh).await;
+
+    // A second copy sees no answer at first. Let the original commit before the copy continues.
+    let (looked, resume) = controller.pause_retained_lookup();
+    old.send(discard.clone()).await;
+    tokio::time::timeout(REPLY, looked)
+        .await
+        .expect("the copy reaches the lookup")
+        .expect("the copy looked before the discard");
+    proceed.send(()).expect("the original is still waiting");
+    let answer: DraftDiscardResult = result(&current.read().await);
+    resume.send(()).expect("the copy is still waiting");
+    let raced = old.read().await;
     assert_eq!(answer.draft_id, draft_id);
     // Same action, parameters and original window. The second socket never selected Clear.
     let repeated: DraftDiscardResult = result(&old.ask(discard).await);
@@ -765,6 +785,9 @@ async fn checked_clear_local_selection_is_per_connection_and_follows_retained_lo
         code_of(&read(&mut current, &params).await),
         Some(ErrorCode::InvalidArgument)
     );
+    assert_eq!(code_of(&unrelated), Some(ErrorCode::UnsupportedCapability));
+    assert_eq!(code_of(&during), Some(ErrorCode::OutcomeUnknown));
+    assert_eq!(result::<DraftDiscardResult>(&raced), answer);
     current.serving.abort();
     old.serving.abort();
 }
