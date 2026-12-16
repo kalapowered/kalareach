@@ -2004,6 +2004,24 @@
   text-overflow: ellipsis;
 }
 
+/* Keep a plain draft error beside Dismiss so its words can use the full button height. */
+.m-shell:has(.m-attachments) > .toast:not([data-with-action]) .toast-main:has(.danger-text):not(:has(.toast-text > *)) {
+  min-width: 0;
+  --toast-line: var(--target);
+}
+
+/* A held error can wrap above the draft. Longer errors scroll within the card. */
+.m-shell:has(.m-attachments) > .toast[data-held]:not([data-with-action], [data-compact='title']) .danger-text + .toast-text:not(:has(*)) {
+  white-space: normal;
+  text-overflow: clip;
+  max-height: min(4lh, calc(var(--toast-place) * 0.4 - 20px));
+  overflow-y: auto;
+}
+
+.m-shell:has(.m-attachments) > .toast[data-compact='row']:not([data-with-action]) .danger-text + .toast-text:not(:has(*)) {
+  max-height: var(--target);
+}
+
 .toast-file {
   display: none;
 }

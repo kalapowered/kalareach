@@ -18,6 +18,7 @@ import { expect, test, type Locator, type Page } from './page-errors'
 import { screenshotPath } from './evidence'
 import { underPointer } from './hover'
 import { overrunning } from './layout'
+import { expectNoticeRoom } from './notice-room'
 
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
@@ -219,6 +220,117 @@ for (const surface of ['ios', 'android'] as const) {
       })
     })
   }
+
+  test.describe(`a refused Clear on ${surface}`, () => {
+    test.use({ hasTouch: true, isMobile: surface === 'android', deviceScaleFactor: 2, viewport: { width: 320, height: 568 } })
+
+    for (const [size, scale] of [['default', 1], ['smallest', 14 / 17], ['largest', LARGEST]] as const) {
+      test(`shows the whole host update notice on ${surface} at ${size} text`, async ({ page }) => {
+        await withSystemTextScale(page, scale)
+        await page.emulateMedia({ reducedMotion: scale === 1 ? 'reduce' : 'no-preference' })
+        await page.goto(`/harness.html?surface=${surface}`)
+        await expect(page.locator('.m-shell')).toBeVisible()
+        const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+        const message = 'Update the host to review or clear draft files.'
+        const before = await page.evaluate(async ({ session, message, rights }) => {
+          const host = window.krTestHost!
+          host.reachAsPhone({ rights: [...rights] })
+          const uploads = host.pairedUploads
+          for (const [i, name] of ['shown.pdf', `warehouse-east.${'X'.repeat(20)}.pdf`].entries()) {
+            const key = `8a7b6c50-22bb-4c3d-8e4f-00000000080${String(i)}`
+            const file = uploads.send({ name, bytes: new Uint8Array(i + 1) }, session, key)
+            uploads.finish(key)
+            uploads.keep(session, await file)
+          }
+          const kept = uploads.kept.bind(uploads)
+          uploads.kept = (id) => ({ ...kept(id), revision: null })
+          uploads.refuseNextEnd({ code: 'RESOURCE_UNAVAILABLE', message })
+          return uploads.kept(session)
+        }, { session, message, rights: RIGHTS })
+        await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Sessions', exact: true }).tap()
+        await page.locator(`button.pl-row[data-session="${session}"]`).tap()
+        await expect(page.getByRole('tab', { name: 'Chat', selected: true })).toBeVisible()
+        const field = page.getByRole('textbox', { name: 'Message this session' })
+        await field.fill('keep this message')
+        const clear = page.getByRole('button', { name: 'Clear draft files, including shown.pdf' })
+        await clear.scrollIntoViewIfNeeded()
+        await clear.tap()
+
+        const toast = page.locator('.m-shell > .toast[data-placed]')
+        const words = toast.locator('.toast-text')
+        await expect(words).toHaveText(message)
+        await toast.evaluate(async (node) => {
+          await document.fonts.ready
+          await Promise.all(node.getAnimations().map((motion) => motion.finished))
+        })
+        await expectNoticeRoom(page)
+        const dismiss = toast.getByRole('button', { name: 'Dismiss', exact: true })
+        const box = await dismiss.boundingBox()
+        expect(box?.width ?? 0).toBeGreaterThanOrEqual(TARGET[surface] - BOX_TOLERANCE)
+        expect(box?.height ?? 0).toBeGreaterThanOrEqual(TARGET[surface] - BOX_TOLERANCE)
+        const overflow = await words.evaluate((node) => ({
+          horizontal: node.scrollWidth - node.clientWidth,
+          vertical: node.scrollHeight - node.clientHeight
+        }))
+        if (scale === LARGEST) await expect(words).toHaveCSS('font-size', '24px')
+        expect(overflow, 'the entire notice fits without scrolling').toEqual({ horizontal: 0, vertical: 0 })
+        await dismiss.tap()
+        await expect(toast).toHaveCount(0)
+        await expect(field).toHaveValue('keep this message')
+        expect(await page.evaluate((id) => window.krTestHost!.pairedUploads.kept(id), session)).toEqual(before)
+
+        const files = Array.from({ length: 20 }, (_, i) => `report-${String(i + 1)}.pdf`)
+        const detail = `Could not clear these files. ${files.join(', ')}.`
+        for (const end of ['first', 'last'] as const) {
+          await page.evaluate((message) => {
+            window.krTestHost!.pairedUploads.refuseNextEnd({ code: 'RESOURCE_UNAVAILABLE', message })
+          }, detail)
+          await clear.tap()
+          await expect(words).toHaveText(detail)
+          await expect(words).toHaveAccessibleName('Message')
+          await words.focus()
+          await expect(words).toBeFocused()
+          await expectNoticeRoom(page)
+          if (scale === LARGEST) await expect(words).toHaveCSS('font-size', '24px')
+          if (end === 'last') {
+            // Taking a temporary measurement must keep both the reader's place and the last line.
+            const checkPosition = async () => {
+              const [before, after] = await words.evaluate(async (node) => {
+                const top = node.scrollTop
+                window.dispatchEvent(new Event('resize'))
+                await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+                return [top, node.scrollTop] as const
+              })
+              expect(after, 'the notice keeps its scroll position during placement').toBeCloseTo(before, 1)
+            }
+            await words.evaluate((node) => { node.scrollTop = Math.floor((node.scrollHeight - node.clientHeight) / 2) })
+            await checkPosition()
+            await words.press('End')
+            await expect.poll(() => words.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop))
+              .toBeLessThanOrEqual(1)
+            await checkPosition()
+          }
+          await expect.poll(() => words.evaluate((node, edge) => {
+            const text = node.firstChild
+            if (!(text instanceof Text) || node.scrollHeight <= node.clientHeight) return false
+            const line = document.createRange()
+            const start = edge === 'first' ? 0 : text.length - '20.pdf.'.length
+            line.setStart(text, start)
+            line.setEnd(text, edge === 'first' ? 'Could'.length : text.length)
+            const box = node.getBoundingClientRect()
+            const rect = line.getBoundingClientRect()
+            return node.scrollWidth === node.clientWidth && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1 &&
+              rect.left >= box.left - 1 && rect.right <= box.right + 1 &&
+              node.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+          }, end)).toBe(true)
+          await dismiss.tap()
+          await expect(toast).toHaveCount(0)
+          await expect(field).toHaveValue('keep this message')
+          expect(await page.evaluate((id) => window.krTestHost!.pairedUploads.kept(id), session)).toEqual(before)
+        }
+      })
+    }
+  })
 
   test(`Tab returns from both paired files to the whole draft field on ${surface}`, async ({ page }) => {
     const { added, attach, field } = await twoFiles(page, surface)

@@ -1071,7 +1071,7 @@ function ToastCard({
     if (!shell || element === null || !(frame instanceof HTMLElement)) return
     const root = document.documentElement
     let lastReach: number | null = null
-    const measure = () => {
+    const place = () => {
       const bar = frame.querySelector('.m-topbar')
       const title = bar?.querySelector('.m-sessionbar-title')
       const session = frame.querySelector('.m-main > .m-session')
@@ -1154,6 +1154,17 @@ function ToastCard({
         element.style.setProperty('--notice-width', `${String(box.width)}px`)
         element.setAttribute('data-compact', 'title')
       }
+    }
+    // Temporary layouts can enlarge the scroll area and move the words back up the list.
+    // Keep the last line in view only if the reader was already there.
+    const measure = () => {
+      const text = words.current
+      if (!text || text.scrollTop <= 0) return place()
+      const top = text.scrollTop
+      const atEnd = text.scrollHeight - text.clientHeight - top <= 1
+      place()
+      const next = atEnd ? text.scrollHeight - text.clientHeight : top
+      if (text.scrollTop !== next) text.scrollTop = next
     }
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
     const observed = new Set<Element>()
