@@ -221,3 +221,128 @@ for (const state of ['accepted', 'applied', 'refused', 'unknown'] as const) {
     await host.dispose()
   })
 }
+
+test.describe('Discard after an automatic receipt', () => {
+  test.use({ isMobile: true })
+
+  for (const input of ['touch', 'keyboard'] as const) {
+    test('keeps the final Discard press on its button with ' + input, async ({ page, browserName }) => {
+      await page.clock.install()
+      await page.goto('/harness.html?surface=ios&tab=sessions&restart-phone')
+      await expect(page.locator('.m-shell')).toBeVisible()
+      await page.evaluate(() => document.fonts.ready.then(() => undefined))
+      const { host, id, old, opening } = await reopen(page)
+      const sheet = page.getByRole('dialog', { name: review })
+      const editor = sheet.getByRole('textbox', { name: 'New message' })
+      const send = sheet.getByRole('button', { name: 'Send new message' })
+      const field = page.getByRole('textbox', { name: 'Message this session' })
+      const selection = () => editor.evaluate(n => n instanceof HTMLTextAreaElement && [n.selectionStart, n.selectionEnd])
+      await page.clock.runFor(1_100)
+      await sheet.getByRole('button', { name: 'Write a new message' }).tap()
+      await page.clock.runFor(350)
+      await expect(editor).toBeFocused()
+      await keyboard(page, 260)
+      await page.clock.runFor(350)
+      await page.keyboard.type(message)
+      await page.keyboard.press('Shift+ArrowLeft')
+      await page.keyboard.press('Shift+ArrowLeft')
+      expect(await selection()).toEqual([17, 19])
+      await expect(send).toBeEnabled()
+      expect(await host.evaluate(h => h.readActions)).toEqual([id, id])
+      await host.evaluate(h => h.readReceiptsAs('accepted'))
+      // Use the real clock for the receipt, keyboard transitions and final tap.
+      await page.clock.resume()
+      await expect(sheet.getByRole('status')).toHaveText(answers.accepted, { timeout: 10_000 })
+      await expect(send).toBeDisabled()
+      await expect(editor).toBeFocused()
+      expect(await selection()).toEqual([17, 19])
+      await page.keyboard.type('st here')
+      const question = page.getByRole('alertdialog', { name: 'Discard new message?' })
+      const keep = question.getByRole('button', { name: 'Keep editing' })
+      const discard = question.getByRole('button', { name: 'Discard', exact: true })
+      for (const visit of [1, 2]) {
+        await expect(editor).toBeFocused()
+        await expect(editor).toHaveValue(message + ' here')
+        expect(await selection()).toEqual([24, 24])
+        await expect.poll(() => page.evaluate(() => window.visualViewport?.height)).toBe(308)
+        await expect(send).toBeDisabled()
+        await sheet.getByRole('button', { name: 'Back to draft' }).tap()
+        await expect(question).toHaveAccessibleDescription('This discards only your new message.')
+        await expect(keep).toBeFocused()
+        await expectKeyboardDown(page, 'The question has focus')
+        await expect(discard).toBeEnabled()
+        if (visit === 1) {
+          if (input === 'touch') await keep.tap()
+          else await page.keyboard.press('Escape')
+        }
+      }
+
+      // Observe the original button directly. A detached touchend cannot reach the window.
+      const trace = await discard.evaluateHandle(button => {
+        const alert = button.closest('[role=alertdialog]')!
+        const behind = document.querySelector('.ms-field textarea:not([data-program-keyboard])')!
+        const events: { type: string; target: string; same: boolean; live: boolean; trusted: boolean; pointer: number | null }[] = []
+        const stop = new AbortController()
+        const record = (event: Event) => {
+          const target = event.target
+          events.push({ type: event.type, target: target instanceof Element ? target.tagName : '',
+            same: target === button, trusted: event.isTrusted,
+            live: button.isConnected && alert.contains(button) && alert.getAttribute('data-open') === 'true' &&
+              !!behind.closest('[inert]'),
+            pointer: event instanceof PointerEvent && event.pointerType === 'touch' ? event.pointerId : null })
+        }
+        for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click', 'keydown', 'keyup']) {
+          window.addEventListener(type, record, { capture: true, signal: stop.signal })
+        }
+        for (const type of ['touchstart', 'touchend', 'touchcancel']) {
+          button.addEventListener(type, record, { capture: true, passive: true, signal: stop.signal })
+        }
+        return () => { stop.abort(); return events }
+      })
+      if (input === 'touch') await discard.tap()
+      else {
+        await page.keyboard.press('Tab')
+        await expect(discard).toBeFocused()
+        await page.keyboard.down('Enter')
+        await expect(question).toBeVisible()
+        await page.keyboard.up('Enter')
+      }
+      await expect(page.locator('.sheet')).toHaveCount(0)
+      await settled(page)
+      const events = await trace.evaluate(read => read())
+      console.log('DISCARD_RELEASE', JSON.stringify({ browserName, input, events }))
+      await expect(page.locator('.ms-composer-line')).toBeFocused()
+      await expectKeyboardDown(page, 'Discard returns to the composer row')
+      await expect(field).toHaveValue(note)
+      await expect(page.getByTestId('m-upload')).toContainText('report.pdf')
+      const calls = await host.evaluate((h, sid) => ({
+        opening: h.standings.tokenOf(sid), reads: h.readActions, actions: h.standings.carried
+          .filter(c => c.command === 'actionRead').map(c => c.opening),
+        attempts: h.standings.carried.filter(c => ['composerSubmit', 'composerQueue'].includes(c.command)).map(c => c.command),
+        sent: h.submissions, prompts: h.promptParams.length, marker: h.pairedUploads.kept(sid).submittedActionId,
+        notes: h.drafts.all().map(d => d.text),
+        side: [h.queuedParams.length, h.interrupts, h.launches.length, h.terminalViews.length,
+          h.shortcutPresses.length, h.sessionCreates.length, h.reviewed.length, h.forgottenHosts.length,
+          h.releaseAttempts, h.releasedActions.length, h.pairedUploads.ended.length, h.pairedUploads.cancels.length,
+          h.pairedUploads.binds.length, h.pairedUploads.started.length, h.pairedUploads.open().length, h.account.signIns,
+          h.appLeft.count, h.standings.carried.filter(c => ['sessionClose', 'draftRead', 'draftEnd'].includes(c.command)).length]
+      }), session)
+      expect(calls).toEqual({ opening, reads: [id, id, id], actions: [old, opening, opening], attempts: ['composerSubmit'],
+        sent: 1, prompts: 1, marker: id, notes: [note], side: Array<number>(18).fill(0) })
+      if (input === 'touch') {
+        expect(events.map(e => e.type).sort()).toEqual(['click', 'pointerdown', 'pointerup', 'touchend', 'touchstart'])
+        const down = events.find(e => e.type === 'pointerdown')!
+        expect(down.pointer).not.toBeNull()
+        expect(events.find(e => e.type === 'pointerup')?.pointer).toBe(down.pointer)
+        expect(events.at(-1)?.type).toBe('click')
+        expect(events.every(e => e.trusted && e.live && e.same), 'Discard lost the original tap target').toBe(true)
+      } else {
+        expect(events.slice(-2).map(e => e.type)).toEqual(['keydown', 'keyup'])
+        expect(events.slice(-2).every(e => e.trusted && e.live && e.same)).toBe(true)
+        expect(events.some(e => e.type === 'click')).toBe(false)
+      }
+      await trace.dispose()
+      await host.dispose()
+    })
+  }
+})
