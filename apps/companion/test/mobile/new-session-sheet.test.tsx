@@ -305,8 +305,11 @@ describe('the sheet that starts a session from the phone', () => {
     const [newer, original] = within(group).getAllByRole('radio', { name: 'dashboard' })
     expect(original).toBeChecked()
     expect(newer).not.toBeChecked()
-    expect(within(group).getByText(east)).toBeVisible()
-    expect(within(group).getByText(west)).toBeVisible()
+    for (const [choice, path] of [[original, east], [newer, west]] as const) {
+      const detail = choice.closest('label')?.querySelector('.ms-row-detail')
+      expect(detail).toBeVisible()
+      expect(detail?.textContent).toBe(path)
+    }
     expect(original).toHaveAccessibleDescription(east)
     expect(newer).toHaveAccessibleDescription(west)
     await userEvent.click(newer)

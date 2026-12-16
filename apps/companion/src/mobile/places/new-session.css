@@ -99,7 +99,11 @@
 
 /* One choice is the whole row: the radio lies over it, unseen, so that a press anywhere on the row
    chooses it, and the keyboard and a screen reader still meet a radio. */
-.ns-choice {
+.ms-row.ns-choice {
+  /* Give large text the spare width. The tick has its own inset inside its 20px box. */
+  --choice-space: calc(25vw - 1.75rem);
+  padding-inline: clamp(4px, var(--choice-space), var(--ms-inset));
+  column-gap: clamp(0px, var(--choice-space), var(--ms-space));
   position: relative;
   flex-wrap: nowrap;
   cursor: pointer;
@@ -126,8 +130,9 @@ html[data-input='keyboard'] .ns-choice:focus-within,
   opacity: 0.6;
 }
 
-.ns-choice .ms-row-detail {
-  overflow-wrap: anywhere;
+/* Clip the rounded corners without making the card the check's scroll container. */
+.ns-body [role='radiogroup'] {
+  overflow: clip;
 }
 
 /* The rows are set tighter than the page's body leading, as large type wants less leading as it grows.
@@ -142,7 +147,11 @@ html[data-input='keyboard'] .ns-choice:focus-within,
   scroll-margin-block: var(--focus-ring);
 }
 
+/* A tall choice can fill the sheet. Keep its check beside the visible part of the path. */
 .ns-check {
+  position: sticky;
+  inset-block: var(--gap-2);
+  pointer-events: none;
   flex: none;
   color: var(--accent);
   opacity: 0;

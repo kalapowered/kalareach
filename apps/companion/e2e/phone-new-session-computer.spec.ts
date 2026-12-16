@@ -330,6 +330,22 @@ for (const surface of ['ios', 'android'] as const) {
     const folder = sheet.getByRole('radio', { name: 'kalareach-web' })
     await expect(folder).not.toBeChecked()
     await expect(folder).toHaveAccessibleDescription(PATH)
+    // Select the folder at its title, with the bottom of its path out of sight.
+    const title = await folder.evaluate((input) => {
+      const name = input.closest('label')?.querySelector('.ms-row-title')
+      if (!name) throw new Error('Missing folder title')
+      name.scrollIntoView({ block: 'center' })
+      const box = name.getBoundingClientRect()
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+    })
+    await page.touchscreen.tap(title.x, title.y)
+    await expect(folder).toBeChecked()
+    const check = sheet.locator('.ns-choice:has(input:checked) .ns-check')
+    await expect(check).toHaveCSS('opacity', '1')
+    await expect(check).toBeInViewport({ ratio: 1 })
+    await sheet.getByRole('radio', { name: 'notes', exact: true }).tap()
+    await expect(folder).not.toBeChecked()
+
     const subtitle = sheet.getByText(PATH, { exact: true })
     const point = await subtitle.evaluate((node) => {
       const body = node.closest('.dialog-body')
@@ -360,6 +376,7 @@ for (const surface of ['ios', 'android'] as const) {
     })
     await page.touchscreen.tap(point.x, point.y)
     await expect(folder).toBeChecked()
+    await expect(check).toBeInViewport({ ratio: 1 })
     await checkStart(sheet, surface)
     await page.screenshot({ path: screenshotPath(`new-session-folder-${surface}-${test.info().project.name}`) })
     if (surface === 'android') await page.evaluate(() => window.krTestHost?.pressBack())

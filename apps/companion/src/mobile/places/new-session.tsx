@@ -24,6 +24,7 @@ import {
 import type { SessionCreateParams } from '@kalareach/protocol'
 
 import { useApp } from '../../app/state'
+import { TechnicalWord } from '../../components/TechnicalWord'
 import { Banner, CommitButton, Sheet, Switch, type PressGuard } from '../../components/ui'
 import { FAILED_WORDS, cameThroughBoundary, failureMessage } from '../../host/port'
 import { directoryName } from '../../model/describe'
@@ -242,7 +243,7 @@ function Choice({
         <span className="ms-row-title">{name}</span>
         {path === null ? null : (
           <span className="ms-row-detail" id={id}>
-            {path.detail}
+            <TechnicalWord text={path.detail} />
           </span>
         )}
       </span>
