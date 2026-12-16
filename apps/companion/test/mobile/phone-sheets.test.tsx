@@ -125,6 +125,21 @@ function cutRows(): () => void {
   }
 }
 
+async function shownFile({ controls, frame }: Scene) {
+  controls.reachAsPhone({ rights: ['session.view', 'files.upload', 'agent.prompt', 'terminal.input'] })
+  const uploads = controls.pairedUploads
+  const keep = async (name: string, key: string) => {
+    const file = uploads.send({ name, bytes: new Uint8Array(9) }, SESSION, key)
+    uploads.finish(key)
+    uploads.keep(SESSION, await file)
+  }
+  await keep('first.pdf', '8a7b6c50-22bb-4c3d-8e4f-000000000805')
+  render(frame(<SessionScreen />))
+  const remove = await screen.findByRole('button', { name: 'Remove first.pdf from this draft' })
+  await waitFor(() => expect(remove).toBeEnabled())
+  return { keep, remove, uploads }
+}
+
 const SHEETS: readonly PhoneSheet[] = [
   {
     name: 'the setup review',
@@ -312,6 +327,53 @@ const SHEETS: readonly PhoneSheet[] = [
     }
   },
   {
+    name: 'the review before clearing draft files',
+    file: 'views/MobileSession.tsx',
+    layer: BACK_LAYER.sheet,
+    cross: 'Back to draft',
+    async show(scene) {
+      const { remove, uploads } = await shownFile(scene)
+      uploads.refuseNextEnd({ code: 'DRAFT_CONFLICT', message: 'the draft changed' })
+      await userEvent.click(remove)
+      const dialog = await screen.findByRole('dialog', { name: 'Review draft files' })
+      expect(within(dialog).getByRole('button', { name: 'Clear draft files' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('list', { name: 'Files on this draft' })).toHaveTextContent('first.pdf')
+      expect(uploads.ended).toEqual([])
+    }
+  },
+  {
+    name: 'the changed file list after Send',
+    file: 'views/MobileSession.tsx',
+    layer: BACK_LAYER.sheet,
+    cross: 'Back to draft',
+    async show(scene) {
+      const { keep } = await shownFile(scene)
+      await keep('second.pdf', '8a7b6c50-22bb-4c3d-8e4f-000000000806')
+      await userEvent.type(screen.getByLabelText('Message this session'), 'Read the file')
+      await act(async () => { await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50)) })
+      // Anchor the review clock to its mount. The entry spring can finish before the tap guard.
+      const start = performance.now()
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(start)
+      try {
+        await userEvent.click(screen.getByRole('button', { name: 'Send' }))
+        const dialog = await screen.findByRole('dialog', { name: 'Check files' })
+        const list = within(dialog).getByRole('list', { name: 'Files on this draft' })
+        expect(Array.from(list.querySelectorAll('bdi'), (file) => file.textContent)).toEqual(['first.pdf', 'second.pdf'])
+        const cross = within(dialog).getByRole('button', { name: 'Back to draft' })
+        const user = userEvent.setup()
+        clock.mockReturnValue(start + SETTLE_MS - 1)
+        await user.pointer({ target: cross, keys: '[MouseLeft>]' })
+        expect(dialog).toHaveAttribute('data-open', 'true')
+        clock.mockReturnValue(start + SETTLE_MS + 1)
+        await user.pointer({ target: cross, keys: '[/MouseLeft]' })
+        expect(dialog).toHaveAttribute('data-open', 'true')
+        expect(scene.controls.submissions).toBe(0)
+      } finally {
+        clock.mockRestore()
+      }
+    }
+  },
+  {
     name: 'the sheet that holds all the words of a message',
     file: 'session/Stream.tsx',
     layer: BACK_LAYER.sheet,
@@ -384,9 +446,10 @@ describe('the sheets that the phone draws', () => {
     const drawn = phoneSources().flatMap(({ file, text }) => sheetsIn(text).map((layer) => ({ file, layer })))
     expect(drawn.map(({ file }) => file).sort()).toEqual(SHEETS.map(({ file }) => file).sort())
     for (const sheet of SHEETS) {
-      expect(drawn.find(({ file }) => file === sheet.file)?.layer, `${sheet.name}: its layer`).toBe(
-        layerWritten(sheet.layer)
-      )
+      // A source can draw more than one sheet. Match each occurrence once, in source order.
+      const index = drawn.findIndex(({ file }) => file === sheet.file)
+      expect(drawn[index]?.layer, `${sheet.name}: its layer`).toBe(layerWritten(sheet.layer))
+      drawn.splice(index, 1)
     }
     // The shared sheet registers every sheet; a sheet that called the hook too would be in the stack twice.
     // The settings sheet's own item is for the page inside it, which stands above the sheet.
@@ -467,6 +530,11 @@ describe('each sheet of the phone', () => {
       // Closed by its own control, the sheet takes its item with it: the next Back is for what is under.
       cleanup()
       const second = await opened(sheet, false)
+      if (sheet.name === 'the changed file list after Send') {
+        await act(async () => { await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50)) })
+        expect(second.calls).toEqual([])
+        expect(second.dialog).toHaveAttribute('data-open', 'true')
+      }
       await userEvent.click(within(second.dialog).getByRole('button', { name: sheet.cross }))
       await waitFor(() => {
         expect(screen.queryByRole('dialog')).toBeNull()

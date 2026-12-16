@@ -7,7 +7,7 @@
  * the sheet's leaving must not take it from there.
  */
 
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -105,4 +105,41 @@ describe('closing the open sheets', () => {
     expect(second).toHaveBeenCalledTimes(1)
     expect(never).not.toHaveBeenCalled()
   })
+})
+
+for (const target of ['backdrop', 'close button'] as const) {
+  it(`guards an early ${target} press until release and allows a fresh press`, () => {
+    const close = vi.fn()
+    render(
+      <Sheet open title="Check files" closeLabel="Back to draft" onClose={close} dismissDelay={500}>
+        <p>File list</p>
+      </Sheet>
+    )
+    const button = screen.getByRole('button', { name: 'Back to draft' })
+    const node = target === 'backdrop' ? screen.getByTestId('sheet-scrim') : button
+    fireEvent.click(node, { detail: 1 })
+    expect(close).not.toHaveBeenCalled()
+    fireEvent.click(button, { detail: 0 })
+    expect(close).toHaveBeenCalledTimes(1)
+    close.mockClear()
+    act(() => { vi.advanceTimersByTime(499) })
+    const press = new Event('pointerdown', { bubbles: true })
+    Object.defineProperty(press, 'isPrimary', { value: true })
+    fireEvent(node, press)
+    act(() => { vi.advanceTimersByTime(2) })
+    fireEvent.pointerUp(node)
+    fireEvent.click(node, { detail: 1 })
+    expect(close).not.toHaveBeenCalled()
+    fireEvent(node, press)
+    fireEvent.pointerUp(node)
+    fireEvent.click(node, { detail: 1 })
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+}
+
+it('closes an ordinary sheet on the first backdrop tap', () => {
+  const close = vi.fn()
+  render(<Page open onClose={close} />)
+  fireEvent.click(screen.getByTestId('sheet-scrim'))
+  expect(close).toHaveBeenCalledTimes(1)
 })

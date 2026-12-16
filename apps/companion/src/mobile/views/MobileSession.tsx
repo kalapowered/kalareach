@@ -1671,14 +1671,15 @@ export function MobileSession({
         if (stillHere()) {
           const warning = account.current === mark ? readWarning : SIGN_IN_AGAIN
           if (warning !== null) say(warning, 'danger')
-          else if (current()) {
+          // The first read can fail before a successful refresh changes the files.
+          if (current()) {
             const files = book.draft(sessionId).attachments
             const found = uploads.found(sessionId, new Set(files.map((file) => file.localId)))
             const now = boundFiles(sessionId, files, uploads.snapshot(), found)
             const changed = now.length !== filesAtPress.length ||
               now.some((row, index) => row.handle?.transfer_id !== filesAtPress[index])
             if (uploads.ready(sessionId) && changed) setReview({ current })
-            else say('Check the draft and try again.', 'danger')
+            else if (warning === null) say('Check the draft and try again.', 'danger')
           }
         }
         return null
@@ -2712,6 +2713,7 @@ export function MobileSession({
       </Sheet>
       <Sheet
         open={reviewing}
+        dismissDelay={SETTLE_MS}
         title="Check files"
         closeLabel="Back to draft"
         returnTo={lineRef}

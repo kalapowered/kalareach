@@ -1825,6 +1825,7 @@ export function Sheet({
   returnTo,
   returnWithin,
   held = false,
+  dismissDelay = 0,
   layer = BACK_LAYER.sheet
 }: {
   readonly open: boolean
@@ -1858,6 +1859,8 @@ export function Sheet({
    * its own controls: it closes the surface, held or not.
    */
   readonly held?: boolean
+  /** Ignore a second tap at the opener while the sheet moves over it. */
+  readonly dismissDelay?: number
   /**
    * Where the surface stands in the phone's stack of open surfaces, which the platform's Back closes
    * from the top. Every sheet stands in it while it is open; the shell's settings sheet stands above
@@ -1868,6 +1871,12 @@ export function Sheet({
   useReviewHold(held)
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const scrimRef = useRef<HTMLDivElement | null>(null)
+  const dismissReady = useRef(0)
+  const dismissPress = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    dismissPress.current = null
+    dismissReady.current = open && dismissDelay > 0 ? performance.now() + dismissDelay : 0
+  }, [open, dismissDelay])
   const animation = useRef<Animation | null>(null)
   const tracker = useRef(new VelocityTracker())
   const dragStart = useRef<{ pointer: number; offset: number } | null>(null)
@@ -2082,6 +2091,23 @@ export function Sheet({
     returnToRest(0)
   }
 
+  // The second tap can reach the backdrop or a close button still crossing the opener.
+  // Keyboard activation and the platform Back do not depend on either position.
+  const dismissal = {
+    onPointerDown(event: React.PointerEvent<HTMLElement>) {
+      if (event.isPrimary) dismissPress.current = beganAt(event.timeStamp)
+    },
+    onPointerCancel() {
+      dismissPress.current = null
+    },
+    onClick(event: React.MouseEvent<HTMLElement>) {
+      const pointer = dismissPress.current
+      dismissPress.current = null
+      if (event.detail === 0 && event.currentTarget !== scrimRef.current) return close()
+      if ((pointer ?? beganAt(event.timeStamp)) >= dismissReady.current) close()
+    }
+  }
+
   // The scrim and the dialog are one branch of the page, so that the rest of it can be held without
   // the scrim: a press on it closes the sheet. The layer draws no box and holds no role or name.
   return (
@@ -2089,7 +2115,7 @@ export function Sheet({
       <div
         ref={scrimRef}
         className="scrim"
-        onClick={close}
+        {...dismissal}
         role="presentation"
         data-testid="sheet-scrim"
       />
@@ -2183,7 +2209,7 @@ export function Sheet({
             <h2 id={titleId}>{title}</h2>
             {description ? <p className="muted">{description}</p> : null}
           </div>
-          <IconButton label={closeLabel} onClick={close} disabled={held} data-sheet-close>
+          <IconButton label={closeLabel} {...dismissal} disabled={held} data-sheet-close>
             <CloseGlyph />
           </IconButton>
         </header>

@@ -2718,6 +2718,79 @@ describe('a paired file bound while the phone replaces its window', () => {
     expect(field).toHaveValue('keep the message')
   })
 
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const change of ['added', 'reordered', 'unchanged', 'unreadable'] as const) {
+      it(`${action} preserves the warning after a failed confirmation read with ${change} files`, async () => {
+        const reordered = change === 'reordered'
+        const { person, port, controls, drafts, ids, finish, opening } =
+          await replaceWindow(reordered ? 'before the read' : 'after confirmation')
+        await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+        const field = screen.getByRole('textbox', { name: 'Message this session' })
+        const note = 'keep this note'
+        await person.type(field, note)
+        await drafts.settled()
+        const edit = vi.spyOn(port, 'draftSetText')
+        const read = vi.spyOn(port, 'draftCreate')
+        read.mockClear()
+        read.mockImplementationOnce(async () => {
+          expect(edit).toHaveBeenCalledTimes(1)
+          if (change === 'added') await finish()
+          if (reordered) controls.pairedUploads.kept(SESSION).attachments.reverse()
+          throw new Error('Could not confirm this list.')
+        })
+        if (change === 'unreadable') read.mockRejectedValueOnce(new Error('Second read failed.'))
+        const send = () => screen.getByRole('button', { name: 'Send' })
+        const press = async () => {
+          const button = action === 'Send' ? send() : await reach(person, 'Queue')
+          await waitFor(() => expect(button).toBeEnabled())
+          await person.click(button)
+        }
+        const chosen = vi.spyOn(port, action === 'Send' ? 'composerSubmit' : 'composerQueue')
+        await press()
+        await screen.findByText('Could not confirm this list.')
+        expect(read).toHaveBeenCalledTimes(2)
+        expect(chosen).not.toHaveBeenCalled()
+        expect(controls.promptParams).toEqual([])
+        expect(controls.queuedParams).toEqual([])
+        expect(field).toHaveValue(note)
+        if (change === 'unreadable' || change === 'unchanged') {
+          expect(screen.queryByRole('dialog', { name: 'Check files' })).toBeNull()
+          if (change === 'unreadable') expect(send()).toBeDisabled()
+          else expect(send()).toBeEnabled()
+          return
+        }
+        const expected = reordered ? [...ids].reverse() : ids
+        const close = await reviewed(reordered ? ['later.pdf', 'shown.pdf'] : ['shown.pdf', 'later.pdf'])
+        expect(close).toHaveFocus()
+        await drafts.settled()
+        expect(controls.drafts.all()).toMatchObject([{ text: note }])
+        expect(controls.drafts.all()[0]?.attachments.map((file) => file.transfer_id)).toEqual(expected)
+        await afterReview()
+        const dismissed = performance.now()
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(dismissed)
+        try {
+          await person.click(close)
+          await waitFor(() => expect(close).not.toBeInTheDocument())
+          clock.mockReturnValue(dismissed + SETTLE_MS - 1)
+          await person.click(send())
+          expect(screen.getByTestId('press-dropped')).toHaveTextContent('That press did nothing')
+          expect(edit).toHaveBeenCalledTimes(1)
+          expect(controls.promptParams).toEqual([])
+          expect(controls.queuedParams).toEqual([])
+        } finally {
+          clock.mockRestore()
+        }
+        await afterReview()
+        await press()
+        await waitFor(() => expect(chosen).toHaveBeenCalledTimes(1))
+        expect(chosen.mock.calls[0]?.[1]).toBe(opening)
+        expect(chosen.mock.calls[0]?.[0]).toMatchObject({ expected: { transferIds: expected } })
+        expect(controls.promptParams.length + controls.queuedParams.length).toBe(1)
+        expect(edit).toHaveBeenCalledTimes(2)
+      }, 15000)
+    }
+  }
+
   for (const via of ['Escape', 'Back to draft'] as const) {
     it(`drops an immediate Send after closing the changed file list with ${via}`, async () => {
       const { person, controls, port, draftId, ids } = await replaceWindow('after the read')
@@ -2833,7 +2906,9 @@ describe('a paired file bound while the phone replaces its window', () => {
     await afterReview()
     controls.pairedUploads.kept(SESSION).attachments.reverse()
     await person.click(send())
-    await person.click(await reviewed(['later.pdf', 'shown.pdf']))
+    const back = await reviewed(['later.pdf', 'shown.pdf'])
+    await afterReview()
+    await person.click(back)
     expect(controls.promptParams).toEqual([])
     expect(controls.queuedParams).toEqual([])
     expect(controls.pairedUploads.ended).toEqual([])
@@ -2881,7 +2956,9 @@ describe('a paired file bound while the phone replaces its window', () => {
     // The other window has rebound the first transfer after the second one.
     controls.pairedUploads.kept(SESSION).attachments.reverse()
     await person.click(screen.getByRole('button', { name: /^Send/ }))
-    await person.click(await reviewed(['later.pdf', 'shown.pdf']))
+    const back = await reviewed(['later.pdf', 'shown.pdf'])
+    await afterReview()
+    await person.click(back)
     await afterReview()
     await drafts.settled()
     expect(drafts.draft(SESSION).attachments.map((file) => file.transferId)).toEqual([...ids].reverse())
@@ -3003,7 +3080,9 @@ describe('a paired file bound while the phone replaces its window', () => {
           expect(refresh).toHaveBeenCalledTimes(1)
           expect(refresh).toHaveBeenCalledWith(SESSION)
           if (timing === 'after the read') {
-            await person.click(await reviewed(['shown.pdf', 'later.pdf']))
+            const back = await reviewed(['shown.pdf', 'later.pdf'])
+            await afterReview()
+            await person.click(back)
             if (action === 'Send') await afterReview()
           }
           expect(chosen).not.toHaveBeenCalled()
