@@ -3633,3 +3633,306 @@ fn a_failed_rebind_keeps_the_previous_grant_and_revision() {
     assert_eq!(h.service.draft(&h.actor, first.draft_id).unwrap(), changed);
     assert_eq!(h.service.read_grant(grant.grant_id).unwrap(), *grant);
 }
+
+mod review_order {
+    use super::*;
+    use kr_protocol::ids::ActorId;
+    use kr_protocol::transfer::{DraftReadParams, DraftReadResult, DraftRecord};
+    use kr_transfer::TransferService;
+
+    fn two_files(h: &Harness) -> DraftRecord {
+        let mut file = draft(h);
+        for (name, size) in [("first.png", 65), ("second.png", 66)] {
+            let handle = h.publish(&pattern(size), "image/png", name);
+            file = h
+                .service
+                .draft_add_attachment(
+                    &h.actor,
+                    &rebind_request(&file, &handle, InsertionMethod::TypedSubmission),
+                    None,
+                    None,
+                )
+                .unwrap()
+                .draft;
+        }
+        assert!(
+            file.attachments
+                .iter()
+                .all(|item| !item.read_grant.is_present())
+        );
+        file
+    }
+
+    fn review(h: &Harness, seen: &DraftRecord) -> kr_transfer::Result<DraftReadResult> {
+        h.service.draft_read(
+            &h.actor,
+            &DraftReadParams {
+                draft_id: seen.draft_id,
+            },
+        )
+    }
+
+    fn check_list_and_text(
+        h: &Harness,
+        seen: &DraftRecord,
+        names: [usize; 2],
+        note: &str,
+    ) -> DraftReadResult {
+        let shown = review(h, seen).unwrap();
+        let record = h.service.draft(&h.actor, seen.draft_id).unwrap();
+        assert_eq!(record.text, note);
+        assert_eq!(shown.draft_id, seen.draft_id);
+        assert_eq!(shown.environment_id, seen.environment_id);
+        assert_eq!(shown.session_id, seen.session_id);
+        assert_eq!(shown.application_instance_id, seen.application_instance_id);
+        assert_eq!(shown.revision, record.revision);
+        assert_eq!(shown.state, record.state);
+        assert_eq!(shown.files.len(), 2);
+        assert_eq!(record.attachments.len(), 2);
+        for ((file, item), index) in shown.files.iter().zip(&record.attachments).zip(names) {
+            let expected = &seen.attachments[index].handle;
+            assert_eq!(file.transfer_id, expected.transfer_id);
+            assert_eq!(file.original_file_name, expected.original_file_name);
+            assert_eq!(file.byte_len, expected.byte_len);
+            assert_eq!(item.handle.transfer_id, expected.transfer_id);
+            assert!(!item.read_grant.is_present());
+        }
+        shown
+    }
+
+    #[test]
+    fn the_review_keeps_an_application_target_and_its_files_when_the_session_ends() {
+        let h = Harness::create();
+        let seen = two_files(&h);
+        let session = seen.session_id.0.unwrap();
+        assert_eq!(
+            seen.application_instance_id.0,
+            Some(support::an_application())
+        );
+        let prior = check_list_and_text(&h, &seen, [0, 1], &seen.text);
+        assert_eq!(prior.state, DraftState::Open);
+        h.service
+            .end_session_insertions(&std::collections::BTreeSet::from([session]))
+            .unwrap();
+        let after = check_list_and_text(&h, &seen, [0, 1], &seen.text);
+        assert_eq!(after.state, DraftState::Orphaned);
+        assert!(after.revision > prior.revision);
+        assert_eq!(after.files, prior.files);
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Change {
+        Clear,
+        Edit,
+        Rebind,
+        Prompt,
+    }
+    const EDIT: &str = "updated note";
+
+    impl Change {
+        fn apply(
+            self,
+            service: &TransferService,
+            actor: &ActorId,
+            draft: &DraftRecord,
+            action: Option<&Action>,
+        ) -> kr_transfer::Result<()> {
+            match self {
+                Self::Clear => {
+                    service.draft_discard(actor, &reviewed_discard(draft), action)?;
+                }
+                Self::Edit => {
+                    service.draft_update(
+                        actor,
+                        &DraftUpdateParams {
+                            draft_id: draft.draft_id,
+                            expected_revision: draft.revision,
+                            text: EDIT.to_owned(),
+                        },
+                        action,
+                    )?;
+                }
+                Self::Rebind => {
+                    let first = &draft.attachments[0].handle;
+                    service.draft_add_attachment(
+                        actor,
+                        &rebind_request(draft, first, InsertionMethod::TypedSubmission),
+                        action,
+                        None,
+                    )?;
+                }
+                Self::Prompt => {
+                    let admission = action.map_or_else(Admission::none, |a| a.admission.clone());
+                    service.record_prompt(
+                        actor,
+                        draft.draft_id,
+                        draft.revision,
+                        draft.session_id.0.unwrap(),
+                        support::an_application(),
+                        support::a_binding(),
+                        2,
+                        &admission,
+                    )?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    // Both services check the same draft. Commit the competing change on the other
+    // connection after the outer call's first read and before its write transaction.
+    struct First {
+        service: TransferService,
+        actor: ActorId,
+        seen: DraftRecord,
+        change: Change,
+    }
+
+    impl kr_transfer::service::AdmissionHook for First {
+        fn ask(&self) -> Result<(), kr_protocol::error::ProtocolError> {
+            Ok(())
+        }
+        fn run(&self, commit: &mut dyn FnMut()) -> Result<(), kr_protocol::error::ProtocolError> {
+            self.change
+                .apply(&self.service, &self.actor, &self.seen, None)
+                .expect("the first change commits");
+            commit();
+            Ok(())
+        }
+    }
+
+    fn race(first: Change, second: Change) {
+        let h = Harness::create();
+        let seen = two_files(&h);
+        let original = check_list_and_text(&h, &seen, [0, 1], &seen.text);
+        let other = TransferService::with_clock(&h.host.environment(), h.clock.clone()).unwrap();
+        let method = match second {
+            Change::Clear => "draft.discard",
+            Change::Edit => "draft.update",
+            Change::Rebind => "agent.draft.add_attachment",
+            Change::Prompt => "agent.prompt.submit",
+        };
+        let payload = match second {
+            Change::Clear => kr_cbor::to_canonical_vec(&reviewed_discard(&seen)),
+            Change::Edit => kr_cbor::to_canonical_vec(&DraftUpdateParams {
+                draft_id: seen.draft_id,
+                expected_revision: seen.revision,
+                text: EDIT.to_owned(),
+            }),
+            Change::Rebind => kr_cbor::to_canonical_vec(&rebind_request(
+                &seen,
+                &seen.attachments[0].handle,
+                InsertionMethod::TypedSubmission,
+            )),
+            // A prompt uses just the admission hook. Its worker keeps the receipt.
+            Change::Prompt => kr_cbor::to_canonical_vec(&seen.draft_id),
+        }
+        .unwrap();
+        let mut action = draft_action(&h, kr_ipc::new_uuid(), method, &payload);
+        action.admission = Admission::new(std::sync::Arc::new(First {
+            service: other,
+            actor: h.actor.clone(),
+            seen: seen.clone(),
+            change: first,
+        }));
+        let error = second
+            .apply(&h.service, &h.actor, &seen, Some(&action))
+            .expect_err("the second write must fail");
+        let code = if second == Change::Prompt {
+            ErrorCode::InvalidArgument
+        } else {
+            ErrorCode::DraftConflict
+        };
+        assert_eq!(error.code(), code, "{first:?} before {second:?}: {error:?}");
+        assert!(
+            h.service
+                .retained_action(
+                    &h.actor,
+                    action.action_id,
+                    &action.method,
+                    action.payload_digest
+                )
+                .unwrap()
+                .is_none()
+        );
+        let journal = kr_transfer::Store::open(
+            kr_transfer::StagingArea::store_path(&h.host.environment()),
+            h.environment_id(),
+        )
+        .unwrap();
+        let destination = if first == Change::Prompt {
+            seen.session_id.0
+        } else {
+            None
+        };
+        assert_eq!(journal.draft_sent_to(seen.draft_id).unwrap(), destination);
+        for item in &seen.attachments {
+            assert_eq!(
+                h.service
+                    .attachment_handle(&h.actor, item.handle.transfer_id)
+                    .unwrap()
+                    .transfer_id,
+                item.handle.transfer_id
+            );
+        }
+        if first == Change::Clear {
+            assert_eq!(
+                review(&h, &seen).unwrap_err().code(),
+                ErrorCode::InvalidArgument
+            );
+            assert_eq!(
+                h.service.draft(&h.actor, seen.draft_id).unwrap_err().code(),
+                ErrorCode::InvalidArgument
+            );
+        } else {
+            let note = if first == Change::Edit {
+                EDIT
+            } else {
+                seen.text.as_str()
+            };
+            let order = if first == Change::Rebind {
+                [1, 0]
+            } else {
+                [0, 1]
+            };
+            let current = check_list_and_text(&h, &seen, order, note);
+            if first == Change::Prompt {
+                assert_eq!(current, original);
+                assert_eq!(
+                    Change::Clear
+                        .apply(&h.service, &h.actor, &seen, None)
+                        .unwrap_err()
+                        .code(),
+                    ErrorCode::DraftConflict
+                );
+            } else {
+                assert_eq!(current.revision.get(), original.revision.get() + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn edit_before_clear() {
+        race(Change::Edit, Change::Clear);
+    }
+    #[test]
+    fn clear_before_edit() {
+        race(Change::Clear, Change::Edit);
+    }
+    #[test]
+    fn rebind_before_clear() {
+        race(Change::Rebind, Change::Clear);
+    }
+    #[test]
+    fn clear_before_rebind() {
+        race(Change::Clear, Change::Rebind);
+    }
+    #[test]
+    fn prompt_before_clear() {
+        race(Change::Prompt, Change::Clear);
+    }
+    #[test]
+    fn clear_before_prompt() {
+        race(Change::Clear, Change::Prompt);
+    }
+}

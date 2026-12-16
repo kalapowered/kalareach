@@ -5159,6 +5159,146 @@ mod tests {
     }
 
     #[test]
+    fn a_review_snapshot_keeps_the_old_order_and_note_across_two_commits() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("transfers.sqlite");
+        let mut writer = Store::open(&path, environment()).unwrap();
+        let mut reader = Store::open(&path, environment()).unwrap();
+        let draft = a_draft(1, None, None);
+        let id = draft.draft_id;
+        writer.insert_draft(&draft, None, None).unwrap();
+        let mut revision = draft.revision;
+        // These are journal rows only. No file data or read grants are needed.
+        for n in [1_u8, 2] {
+            let mut metadata = upload(n, u64::from(n));
+            metadata.original_file_name = format!("file-{n}.png");
+            writer.insert_upload(&metadata, None).unwrap();
+            let row = BindingRow {
+                draft_id: id,
+                transfer_id: metadata.transfer_id,
+                insertion_method: InsertionMethod::TypedSubmission,
+                state: InsertionState::Recorded,
+                upstream_evidence: None,
+                failure_detail: None,
+                grant_id: None,
+                external_destination: None,
+                bound_at_ms: TimestampMs::new(1001),
+                ordinal: i64::from(n),
+                claimed_by: None,
+                claim_grant: None,
+            };
+            revision = writer
+                .bind_attachment(&row, revision, None, None, None, None, None)
+                .unwrap()
+                .unwrap();
+        }
+        let before = reader.draft_read(&actor(), id).unwrap();
+        let tx = reader.connection.transaction().unwrap();
+        let header = || {
+            tx.query_row(
+                "SELECT revision, text FROM drafts WHERE draft_id = ?1",
+                params![uuid_sql(id.get())],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap()
+        };
+        // Pin the WAL snapshot before the writer commits either change.
+        assert_eq!(header(), (3, draft.text.clone()));
+        let edited = writer
+            .update_draft(id, revision, "edited note", TimestampMs::new(1002), None)
+            .unwrap()
+            .unwrap();
+        let mut first = writer.bindings(id).unwrap().remove(0);
+        first.ordinal = 3;
+        first.bound_at_ms = TimestampMs::new(1003);
+        let rebound = writer
+            .bind_attachment(&first, edited, None, None, None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(header(), (3, draft.text));
+        assert_eq!(review_draft(&tx, &actor(), id).unwrap(), before);
+        tx.commit().unwrap();
+        let current = reader.draft_read(&actor(), id).unwrap();
+        assert_eq!(current.revision, rebound);
+        assert_eq!(rebound.get(), 5);
+        assert_eq!(
+            current.files,
+            [before.files[1].clone(), before.files[0].clone()]
+        );
+        assert_eq!(current.files[0].original_file_name, "file-2.png");
+        assert_eq!(current.files[0].byte_len, U64::new(2));
+        assert_eq!(reader.draft(id).unwrap().unwrap().text, "edited note");
+    }
+
+    #[test]
+    fn a_missing_upload_fails_review_and_discard_without_shortening_the_list() {
+        // A deliberately incomplete journal. Normal bindings always have an upload.
+        let mut store = Store::in_memory(environment()).unwrap();
+        let draft = a_draft(1, None, None);
+        let id = draft.draft_id;
+        store.insert_draft(&draft, None, None).unwrap();
+        store
+            .connection
+            .execute(
+                "INSERT INTO draft_attachments
+            (draft_id, transfer_id, insertion_method, state, bound_at_ms, ordinal)
+            VALUES (?1, ?2, 'typed_submission', 'recorded', 1001, 0)",
+                params![uuid_sql(id.get()), uuid_sql(transfer(2).get())],
+            )
+            .unwrap();
+        let before = store.bindings(id).unwrap();
+        assert_eq!(before.len(), 1);
+        assert!(matches!(
+            store.draft_read(&actor(), id),
+            Err(TransferError::StoreUnavailable { .. })
+        ));
+        for ids in [Vec::new(), vec![transfer(2)]] {
+            let params = DraftDiscardParams {
+                draft_id: id,
+                expected_transfer_ids: Some(ids),
+                expected_revision: Some(draft.revision),
+            };
+            assert!(matches!(
+                store.discard_draft(&draft, &params, None),
+                Err(TransferError::StoreUnavailable { .. })
+            ));
+            assert_eq!(store.bindings(id).unwrap(), before);
+            assert_eq!(store.draft(id).unwrap().as_ref(), Some(&draft));
+        }
+    }
+
+    #[test]
+    fn a_discard_rejects_an_inconsistent_authorised_target() {
+        // A synthetic discrepancy at the store boundary. Writers cannot retarget a draft.
+        let mut store = Store::in_memory(environment()).unwrap();
+        let draft = a_draft(1, None, None);
+        store.insert_draft(&draft, None, None).unwrap();
+        let params = DraftDiscardParams {
+            draft_id: draft.draft_id,
+            expected_transfer_ids: Some(Vec::new()),
+            expected_revision: Some(draft.revision),
+        };
+        let other = Uuid::from_bytes([2; 16]);
+        for field in 0..4 {
+            let mut wrong = draft.clone();
+            match field {
+                0 => wrong.draft_id = draft_id(2),
+                1 => wrong.environment_id = EnvironmentId::new(other),
+                2 => wrong.session_id = Some(SessionId::new(other)),
+                _ => wrong.application_instance_id = Some(ApplicationInstanceId::new(other)),
+            }
+            assert!(matches!(
+                store.discard_draft(&wrong, &params, None),
+                Err(TransferError::DraftConflict { .. })
+            ));
+            assert_eq!(store.draft(draft.draft_id).unwrap().as_ref(), Some(&draft));
+        }
+        store
+            .discard_draft(&draft, &params, None)
+            .expect("exact target");
+    }
+
+    #[test]
     fn a_discarded_draft_takes_its_row_with_it() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let path = directory.path().join("transfers.sqlite");
