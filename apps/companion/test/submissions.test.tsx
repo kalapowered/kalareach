@@ -1266,6 +1266,84 @@ describe('on the phone', () => {
       if (control.isConnected) fireEvent.click(control, { detail: 1 })
     }
 
+    for (const phase of ['unchanged', 'press', 'read', 'cycle'] as const) {
+      it(`mark8561 checks the account for Send anyway during ${phase}`, async () => {
+        const change = phase !== 'unchanged'
+        vi.useFakeTimers()
+        const { port, controls } = fakeHost()
+        const account = (mark: string) => ({
+          state: 'signed_in' as const, email: null, name: null,
+          usage_readable: false, machines_readable: false, generation: 'g', mark, outcome: null
+        })
+        controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload', 'terminal.input'], organisation: phase === 'cycle' })
+        controls.account.set(account('aa'))
+        const recorded: Recorded = { state: 'unknown', revision: '3' }
+        const reads: string[] = []
+        const sent: unknown[] = []
+        const quotes: (Supersession | undefined)[] = []
+        const observed = answering(port, attempt => ({
+          ...UNCONFIRMED, action_id: [ACTION, ANOTHER_ACTION][attempt - 1]
+        }), recorded, reads, sent, quotes)
+        const submit = vi.spyOn(observed, 'composerSubmit')
+        const status = vi.spyOn(observed, 'accountStatus')
+        render(<AppProvider port={observed}><MobileApp surface="ios" storage={null} /></AppProvider>)
+        await advance()
+        fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
+        await advance()
+        fireEvent.click(screen.getByRole('button', { name: /Session 1\b/ }))
+        await advance()
+        const opening = controls.standings.tokenOf(SESSION_MAIN)
+        expect(opening).toEqual(expect.any(String))
+        fireEvent.change(field(), { target: { value: 'Earlier prompt' } })
+        await advance(SETTLE_MS + 1)
+        fireEvent.click(screen.getByRole('button', { name: 'Send' }), { detail: 0 })
+        await advance()
+        expect(sent).toMatchObject([{ text: 'Earlier prompt' }])
+        expect(submit.mock.calls[0][3]).toBe('aa')
+        fireEvent.change(field(), { target: { value: next } })
+        await advance()
+        expect(button()).toBeEnabled()
+        let resume = () => {}
+        recorded.hold = new Promise<void>(resolve => { resume = resolve })
+        const changeAccount = async (mark: string) => {
+          const prior = status.mock.calls.length
+          act(() => { controls.account.set(account(mark)) })
+          await advance()
+          expect(status.mock.calls.length).toBeGreaterThan(prior)
+          await Promise.all(status.mock.results.slice(prior).map(result => result.value as Promise<unknown>))
+        }
+        const count = reads.length
+        const target = button()
+        fireEvent.pointerDown(target, finger)
+        if (phase === 'press') await changeAccount('bb')
+        lift(target)
+        await advance()
+        expect(reads.slice(count)).toEqual(phase === 'press' ? [] : [ACTION])
+        expect(sent).toHaveLength(1)
+        if (phase === 'read' || phase === 'cycle') await changeAccount('bb')
+        if (phase === 'cycle') await changeAccount('aa')
+        expect(controls.standings.tokenOf(SESSION_MAIN)).toBe(opening)
+        expect(field()).toHaveValue(next)
+        expect(sent).toHaveLength(1)
+        resume()
+        await advance()
+        const record = {
+          phase, change, marks: submit.mock.calls.map(args => args[3]), sent: sent.length, quotes,
+          openingSame: controls.standings.tokenOf(SESSION_MAIN) === opening, firstRead: reads[count],
+          row: (field() as HTMLTextAreaElement).value, saved: controls.drafts.all().filter(r => r.text === next).length
+        }
+        console.log('MARK8561 ' + JSON.stringify(record))
+        expect(record.openingSame).toBe(true)
+        if (change) {
+          expect.soft(record.marks, 'a later account must not inherit Send anyway').toEqual(['aa'])
+          expect(record.sent).toBe(1)
+        } else {
+          expect(record.marks).toEqual(['aa', 'aa'])
+          expect(quotes[1]).toEqual({ action_id: ACTION, revision: '3' })
+        }
+      })
+    }
+
     it('does not send an edit made before a touch lifts', async () => {
       const { sent, quotes } = await pending()
       const buttonAtPress = button()

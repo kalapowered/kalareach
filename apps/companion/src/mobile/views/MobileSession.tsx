@@ -1367,7 +1367,11 @@ export function MobileSession({
       : null
 
   const send = useCallback(
-    (action: ComposerAction, text: string, anyway = false, quoting: Supersession | null = null) => {
+    (
+      action: ComposerAction,
+      text: string,
+      retry?: { readonly quote: Supersession | null; readonly mark: string | undefined; readonly cycle: number }
+    ) => {
       // A prompt, sent or queued, names the draft the device keeps when that draft holds files, so it
       // waits until the draft's files are shown: it would carry files the person has not seen. A
       // text-only prompt carries none and does not wait. A steer and an interrupt carry no files.
@@ -1467,11 +1471,11 @@ export function MobileSession({
       // later request: it names the earlier action and the revision of its record they were shown,
       // which is the one `sendAnyway` has just read. With nothing of that kind to name it names
       // nothing, and the host decides. Only a submitted prompt is quoted.
-      const quote = anyway && action === 'submit' ? quoting : null
+      const quote = action === 'submit' ? retry?.quote : undefined
       const turn = liveBinding?.turn_id ?? ''
       const wentWith = new Set(shown.map((row) => row.key))
       // The edit, the check and the prompt all use the account of the press.
-      const mark = account.current
+      const mark = retry === undefined ? account.current : retry.mark
       const marked = portUnderMark(port, mark)
       const current = () => stillHere() && account.current === mark && fileTurn?.current() === true
       let readWarning: string | null = null
@@ -1493,6 +1497,7 @@ export function MobileSession({
         // The live-screen callback must send without waiting. Check the opening again there
         // because a drag can hold the dispatch after the draft read.
         const dispatch = (draftId: string | null) => atLive(async () => {
+          if (retry && (account.current !== mark || uploads.cycle !== retry.cycle)) throw new Error(SIGN_IN_AGAIN)
           if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
           if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
           if (draftId !== null && !current()) return null
@@ -1629,7 +1634,7 @@ export function MobileSession({
           // it names the action the host holds as the newest, and the record is read again at
           // once, so the person sees what it says now and the next quote is that action's.
           if (failureCode(failure) === 'DRAFT_CONFLICT') receiptReads.noteRefusal(failureWords(failure))
-          if (anyway && failureCode(failure) === 'DRAFT_CONFLICT') receiptReads.askAgain(sessionId)
+          if (retry && failureCode(failure) === 'DRAFT_CONFLICT') receiptReads.askAgain(sessionId)
           // The host's own code, kept: an outcome the host could not establish is the one state
           // that must never be rounded up to a refusal, and rewriting the code would round it up.
           const reason = {
@@ -1799,6 +1804,8 @@ export function MobileSession({
   const sendAnyway = useCallback(() => {
     if (reading.current) return
     reading.current = true
+    const mark = account.current
+    const cycle = uploads.cycle
     const text = draft.text
     // The window's draft, which the press is compared with after the read.
     const checked = book.draft(sessionId)
@@ -1806,7 +1813,7 @@ export function MobileSession({
     // The screen's opening at the press: the read and the send are made under it, or not at all.
     const opening = openings.tokenOf(sessionId)
     void readBeforeQuoting({
-      port,
+      port: portUnderMark(port, mark),
       receiptReads,
       sessionId,
       opening,
@@ -1814,6 +1821,10 @@ export function MobileSession({
       to: draft.target
     })
       .then((outcome) => {
+        if (account.current !== mark || uploads.cycle !== cycle) {
+          say(SIGN_IN_AGAIN, 'danger')
+          return
+        }
         if (outcome.kind === 'settled') {
           settleFromRecord(outcome.localId, outcome.receipt)
           say('The host has since said what became of the earlier prompt. Nothing was sent.', 'danger')
@@ -1830,12 +1841,12 @@ export function MobileSession({
           say('The message changed while the earlier prompt was read. Nothing was sent.', 'danger')
           return
         }
-        send('submit', text, true, outcome.quote)
+        send('submit', text, { quote: outcome.quote, mark, cycle })
       })
       .finally(() => {
         reading.current = false
       })
-  }, [port, receiptReads, sessionId, openings, mine, draft, book, settleFromRecord, say, send])
+  }, [account, uploads, port, receiptReads, sessionId, openings, mine, draft, book, settleFromRecord, say, send])
   // The connection's words for contact lost. A session whose own link is being taken up again, with
   // the connection to the host still up, says the same, in the same title and first words, and, as
   // the connection's do, nothing before the shell has answered whether the host is in contact.
@@ -1930,11 +1941,14 @@ export function MobileSession({
   const releaseGuard: PressGuard = {
     begin: (button, began) => {
       const press = releasePress.begin(button, began)
-      return press === null ? null : { press, id: draft.stored?.id }
+      return press === null ? null : { press, id: draft.stored?.id, mark: account.current, cycle: uploads.cycle }
     },
     end: (button, kept) => {
-      const { press, id } = kept as { press: object; id: string | undefined }
-      return releasePress.end(button, press) && sameDraftRecord(id, draft.stored?.id)
+      const { press, id, mark, cycle } = kept as {
+        press: object; id: string | undefined; mark: string | undefined; cycle: number
+      }
+      return releasePress.end(button, press) && mark === account.current && cycle === uploads.cycle &&
+        sameDraftRecord(id, draft.stored?.id)
     }
   }
   const release = canRelease ? (
