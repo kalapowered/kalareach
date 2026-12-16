@@ -102,6 +102,16 @@ pub struct Settled<T, E = CommandError> {
     pub read: Option<Settle>,
 }
 
+/// The result of a local Forget and the list read during that same attempt.
+pub struct SettledForget {
+    /// A folder flush can fail even when the host record is gone.
+    pub act: std::result::Result<Option<CommandError>, ForgetFailure>,
+    /// The same read the choice and the command's answer use.
+    pub read: Option<Settle>,
+    /// Whether the removal or the subsequent list confirmed absence.
+    pub absent: bool,
+}
+
 /// The file chosen for the next run of the disclosed checks, and whether the dialog that may
 /// replace it is open.
 #[derive(Debug, Default)]
@@ -393,7 +403,7 @@ impl AppState {
         pairing: PairingId,
         reason: &str,
         forget: impl FnOnce(PairingId) -> std::result::Result<Removal, ForgetFailure>,
-    ) -> Settled<Option<CommandError>, ForgetFailure> {
+    ) -> SettledForget {
         let gate = self.lock_choice_gate();
         let act = forget(pairing).map(|removal| {
             let forgotten = self.contact.forget(
@@ -409,14 +419,15 @@ impl AppState {
         });
         let Settled { act, read } = self.settled(act);
         drop(gate);
+        let mut absent = false;
         let act = act.map(|(removal, withdrawal)| {
             // A failed read after the write can leave the result unknown until this settle.
-            if matches!(removal, Removal::Gone(_))
+            absent = matches!(removal, Removal::Gone(_))
                 || read
                     .as_ref()
                     .and_then(|step| step.lists(pairing.host_device_id))
-                    == Some(false)
-            {
+                    == Some(false);
+            if absent {
                 withdrawal.clean();
             }
             match removal {
@@ -424,7 +435,7 @@ impl AppState {
                 Removal::Unknown(error) => Some(error),
             }
         });
-        Settled { act, read }
+        SettledForget { act, read, absent }
     }
 
     /// Installs a live connection with no host in use, for a suite that holds a connection of its

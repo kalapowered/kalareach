@@ -7,6 +7,8 @@
 //! that ended makes that state with the records' own functions and starts the application on the
 //! folder, so no task of an older application can write to it.
 
+#[path = "phone_takeup/ancillary.rs"]
+mod ancillary;
 #[path = "../../../../crates/kr-controller/tests/net_support/mod.rs"]
 mod net_support;
 #[path = "phone_takeup/returned_drafts.rs"]

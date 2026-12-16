@@ -22,7 +22,7 @@ use crate::contact::{Publication, Target};
 use crate::device::hosts::{UNNAMED_HOST, reference_of};
 use crate::device::{ForgetFailure, Settle};
 use crate::error::{CommandError, Result};
-use crate::state::{AppState, Settled, Started};
+use crate::state::{AppState, SettledForget, Started};
 
 /// How long [`use_host`] waits for the first attempt before it answers with where things stand.
 const FIRST_ATTEMPT_WITHIN: Duration = Duration::from_secs(60);
@@ -133,7 +133,7 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
     // Before the gate, with no lock held: the attempt of this device is stopped and its end is
     // waited for, and no attempt begins until the records have been written.
     let order = device.order_forget().await?;
-    let Settled { act, read } = state.forget_host(
+    let SettledForget { act, read, absent } = state.forget_host(
         PairingId::of(host),
         "no host is in use: you forgot the one this application was reaching",
         |pairing| device.forget_host(pairing),
@@ -152,20 +152,22 @@ pub async fn forget_host<R: Runtime>(app: &AppHandle<R>, host: &PairedHost) -> R
             ));
         }
     };
-    // The feed of a host this computer no longer reaches is one it no longer reads, so a request
-    // it left there is not waited for: nothing could say it is settled.
-    if let Ok(settings) = state.settings() {
-        settings
-            .requests()
-            .forget_host(&crate::device::hosts::reference_of(host));
+    if absent {
+        // The feed of a host this computer no longer reaches is one it no longer reads, so a request
+        // it left there is not waited for: nothing could say it is settled.
+        if let Ok(settings) = state.settings() {
+            settings
+                .requests()
+                .forget_host(&crate::device::hosts::reference_of(host));
+        }
+        // What is kept of a host's notifications goes with the host. The host's own destination stays
+        // until its owner removes this device: only the host revokes an authorisation it holds.
+        if let Some(desk) = state.push() {
+            desk.forgotten(host.host_device_id);
+        }
+        // The choice step has already withdrawn draft publication for this pairing.
+        state.transfers().forgotten(host.device_id);
     }
-    // What is kept of a host's notifications goes with the host. The host's own destination stays
-    // until its owner removes this device: only the host revokes an authorisation it holds.
-    if let Some(desk) = state.push() {
-        desk.forgotten(host.host_device_id);
-    }
-    // The choice step has already withdrawn draft publication for this pairing.
-    state.transfers().forgotten(host.device_id);
     let (link, forgotten) = (Arc::clone(&device.pairing().link), host.clone());
     // A task that panics has left nothing to wait for, and the person's forgetting has been done.
     let _ = tauri::async_runtime::spawn(async move { link.forget_host(&forgotten).await }).await;
