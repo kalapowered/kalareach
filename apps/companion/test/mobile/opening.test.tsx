@@ -418,6 +418,31 @@ describe('an opening that is over', () => {
     })
   })
 
+  it('distinguishes a missing session from a refusal in the banner and its announcement', async () => {
+    const person = userEvent.setup()
+    const { port, controls } = fakeHost()
+    controls.standings.answerOpens(SESSION_MAIN, { code: 'UNKNOWN_SESSION', message: `no session ${SESSION_MAIN}` })
+    render(screenOn(port))
+
+    const banner = await screen.findByTestId('standing-banner')
+    const status = await screen.findByTestId('standing-status')
+    const detail = 'The computer could not find this session. Try again or go back.'
+    expect(banner).toHaveAccessibleName('Session unavailable')
+    expect(banner).toHaveTextContent(detail)
+    expect(banner).not.toHaveTextContent(SESSION_MAIN)
+    expect(status.textContent).toBe(`Session unavailable. ${detail}`)
+    expect(within(banner).getByRole('button', { name: 'Back' })).toBeEnabled()
+
+    const message = 'This device holds no share of that session.'
+    controls.standings.answerOpens(SESSION_MAIN, { code: 'PERMISSION_DENIED', message })
+    await person.click(within(banner).getByRole('button', { name: 'Try again' }))
+    const denied = await screen.findByRole('region', { name: 'This session is not open to you' })
+    expect(denied).toHaveTextContent(message)
+    expect(status.textContent).toBe(`This session is not open to you. ${message}`)
+    expect(controls.standings.opens).toHaveLength(2)
+    expect(controls.sessionCreates).toEqual([])
+  })
+
   it('says the host’s sentence for a refusal, and Try again opens the session as a new opening', async () => {
     const person = userEvent.setup()
     const { port, controls } = fakeHost()

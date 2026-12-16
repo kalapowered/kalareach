@@ -211,6 +211,15 @@ export function wordsFor(record: OpeningRecord): StandingWords | null {
         retry: false
       }
     case 'refused':
+      if (standing.code === 'UNKNOWN_SESSION') {
+        // A session can appear in the list before the host can open it.
+        return {
+          tone: 'warning',
+          title: 'Session unavailable',
+          detail: 'The computer could not find this session. Try again or go back.',
+          retry: true
+        }
+      }
       return {
         tone: 'danger',
         title: 'This session is not open to you',
