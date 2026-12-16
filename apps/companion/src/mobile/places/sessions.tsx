@@ -163,7 +163,7 @@ export function MobileSessions({
   readonly surface: Surface
   readonly onOpen: (visit: SessionVisit) => void
   /** Opens the screen of a session that this phone has just started. */
-  readonly onOpenStarted: (sessionId: string) => void
+  readonly onOpenStarted: (sessionId: string, number: string, environmentId: string) => void
   /** Opens the voice screen. Absent while no host is reached, when there is no one to talk to. */
   readonly onOpenVoice?: () => void
   /** Opens the list of kept drafts, which is shown only while there are some. */

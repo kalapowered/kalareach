@@ -6,6 +6,7 @@
  * the system's back all lead to where the person came from and not to one fixed list.
  */
 
+import type { ReadKey } from '../../host/port'
 import type { Where } from './where'
 
 /**
@@ -40,8 +41,11 @@ export type Place = {
   /** The list of kept drafts, over the sessions list, and left the way the voice screen is. */
   readonly drafts?: boolean
 } & (
-  | { readonly sessionId?: never; readonly grantId?: never; readonly where?: never }
-  | SessionVisit
+  | { readonly sessionId?: never; readonly grantId?: never; readonly where?: never; readonly started?: never }
+  | (SessionVisit & {
+      /** A confirmed creation number belongs only to this visit on the original computer. */
+      readonly started?: { readonly number: string; readonly environmentId: string; readonly key: ReadKey }
+    })
 )
 
 /** The place a way back leads to where the place was not opened from another: the sessions list. */

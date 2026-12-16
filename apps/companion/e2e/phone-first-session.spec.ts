@@ -114,6 +114,8 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(field).toHaveCount(0)
         const opening = await page.evaluate(() => window.krTestHost!.standings.opens)
         expect(opening).toHaveLength(1)
+        const heading = page.getByRole('heading', { level: 1 })
+        await expect(heading).toHaveAccessibleName('Session 4')
         const [{ sessionId }] = opening
         expect(await page.evaluate(() => window.krTestHost!.sessionCreates)).toMatchObject([
           { cwd: folder, environment_id: computer.environment, shell_mode: 'managed', presentation: 'invisible' }
@@ -193,6 +195,7 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(chat).toHaveAttribute('aria-selected', 'true')
         await expect(field).toHaveValue(draft)
         expect(await drafts()).toEqual(saved)
+        await expect(heading).toHaveAccessibleName('Session 4')
         await picture('return')
         const effects = await page.evaluate(() => {
           const host = window.krTestHost!
@@ -217,3 +220,54 @@ for (const surface of ['ios', 'android'] as const) {
     }
   }
 }
+
+test.describe('the number on a new session', () => {
+  for (const surface of ['ios', 'android'] as const) {
+    for (const { width, height, scale } of sizes) {
+      test(surface + ' keeps the confirmed number visible at ' + String(width), async ({ page }) => {
+        await page.setViewportSize({ width, height })
+        await withSystemTextScale(page, scale)
+        await page.goto('/harness.html?surface=' + surface + '&tab=attention&sessions=38')
+        await page.waitForSelector('.m-shell')
+        await page.evaluate(() => {
+          const host = window.krTestHost!
+          const rights = host.connectionHistory().at(-1)?.rights
+          if (!rights) throw new Error('Missing access list')
+          host.reachAsPhone({ host: 'Studio', rights })
+          host.withDefaultShell('managed', 'default')
+        })
+        const sections = page.getByRole('navigation', { name: 'Sections' })
+        await sections.getByRole('button', { name: 'Sessions', exact: true }).tap()
+        await page.getByRole('button', { name: 'New session', exact: true }).tap()
+        const sheet = page.getByRole('dialog', { name: 'New session' })
+        await expect(sheet).toHaveAttribute('data-presentation', 'here', { timeout: PRESENTATION_DEADLINE })
+        await expect(sheet.getByTestId('new-session-computer')).toHaveText('On Studio')
+        const start = sheet.getByRole('button', { name: 'Start', exact: true })
+        await start.press('Enter')
+        await expect(page.getByRole('tab', { name: 'Chat', selected: true })).toBeVisible()
+        const heading = page.getByRole('heading', { level: 1 })
+        await expect(heading).toHaveAccessibleName('Session 42')
+        expect(await heading.innerText()).toBe(scale === 1 ? 'Session 42' : '42')
+        const fits = await heading.evaluate(node => {
+          const box = node.getBoundingClientRect()
+          const line = parseFloat(getComputedStyle(node).lineHeight)
+          return node.scrollWidth <= node.clientWidth && box.height <= line + 1 &&
+            node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2))
+        })
+        expect(fits).toBe(true)
+        await page.screenshot({ path: screenshotPath(['started', test.info().project.name, surface, String(width)].join('-')) })
+        await page.getByRole('tab', { name: 'Chat' }).press('ArrowRight')
+        await expect(page.getByRole('tab', { name: 'Terminal' })).toBeFocused()
+        await expect(heading).toHaveAccessibleName('Session 42')
+        await page.getByRole('tab', { name: 'Terminal' }).press('ArrowLeft')
+        await expect(page.getByRole('tab', { name: 'Chat' })).toBeFocused()
+        await page.getByRole('button', { name: /^Back to sessions/ }).tap()
+        await expect(heading).toHaveAccessibleName('Sessions')
+        expect(await page.evaluate(() => {
+          const host = window.krTestHost!
+          return [host.sessionCreates.length, host.launches.length, host.terminalViews.flatMap(view => view.inputs).length]
+        })).toEqual([1, 0, 0])
+      })
+    }
+  }
+})

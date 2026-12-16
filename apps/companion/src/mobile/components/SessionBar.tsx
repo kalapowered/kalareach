@@ -25,6 +25,7 @@ import type { Status } from '../places/model'
 import { StatusPill } from '../places/parts'
 import { CloseSession } from '../session/CloseSession'
 import { SettingsButton, usePublishedHeight } from './chrome'
+import './started-title.css'
 
 /** The waiting count as the mark shows it: a number, and 99+ beyond that. */
 function markOf(waiting: number): string {
@@ -73,8 +74,8 @@ export function SessionBar({
 }: {
   readonly sessionId: string
   readonly visitComputerKey: SessionVisit['visitComputerKey']
-  /** The session's title, or the plain word where no list named it. */
-  readonly title: string
+  /** The list title, the plain word or the number from a confirmed start. */
+  readonly title: string | { readonly number: string }
   /** What the way back is called: the place it leads to, and how many things wait for the person. */
   readonly backName: string
   /** How many things wait for the person, which the mark on the way back shows above zero. */
@@ -95,7 +96,9 @@ export function SessionBar({
   const { rights: connectionRights } = useHeldConnection()
   const subscribe = useCallback((listener: () => void) => openings.subscribe(listener), [openings])
   const opened = useSyncExternalStore(subscribe, () => openings.get(sessionId))
-  const holdsClose = opened !== undefined && rightsOf(opened, connectionRights)?.includes('session.close') === true
+  const rights = opened === undefined ? null : rightsOf(opened, connectionRights)
+  const holdsClose = rights?.includes('session.close') === true
+  const heading = typeof title === 'string' || rights?.includes('session.view') ? title : 'Session'
   return (
     <header className="m-topbar m-sessionbar" ref={bar}>
       <span className="m-topbar-side">
@@ -115,7 +118,13 @@ export function SessionBar({
         </button>
       </span>
       <div className="m-sessionbar-title">
-        <h1>{title}</h1>
+        {typeof heading === 'string' ? (
+          <h1>{heading}</h1>
+        ) : (
+          <h1 className="m-started-title" aria-label={`Session ${heading.number}`}>
+            <span>Session </span>{heading.number}
+          </h1>
+        )}
         <div className="m-sessionbar-state">{status === null ? null : <StatusPill status={status} />}</div>
       </div>
       <span className="m-topbar-side">

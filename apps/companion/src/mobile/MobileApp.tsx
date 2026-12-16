@@ -19,7 +19,7 @@ import { ShellConnection } from '../app/rights'
 import { useApp } from '../app/state'
 import { BACK_LAYER, useBackItem } from '../components/back-stack'
 import { Toast } from '../components/ui'
-import { failureMessage, type StillReaching } from '../host/port'
+import { failureMessage, holdsFor, keyOfState, type ConnectionState, type StillReaching } from '../host/port'
 import {
   AttentionGlyph,
   HostsGlyph,
@@ -116,6 +116,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   const [connection, setConnection] = useState<{
     readonly connected: boolean
     readonly environmentId: string | null
+    readonly snapshot: ConnectionState | null
     readonly reason: string | null
     readonly reaching: StillReaching | null
     readonly rights: readonly ActionRight[] | null
@@ -216,6 +217,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
           setConnection((was) => ({
             connected: state.connected,
             environmentId: state.environment_id,
+            snapshot: state,
             reason: state.reason,
             reaching: state.still_reaching,
             rights: state.connected ? state.rights : null,
@@ -228,6 +230,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
           setConnection((was) => ({
             connected: false,
             environmentId: null,
+            snapshot: null,
             reason: failureMessage(failure),
             reaching: null,
             rights: null,
@@ -261,11 +264,16 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       from: { ...current, from: undefined }
     }))
   }, [])
-  // A start names no view and carries nothing: the session opens on the conversation like every session,
-  // and the first press of an agent's start takes control by the same rule as every press.
-  const openStarted = useCallback((sessionId: string) => {
-    setPlace({ tab: 'sessions', sessionId, visitComputerKey: null })
-  }, [])
+  // The receipt supplies a heading, never a route, folder or application caption.
+  const openStarted = useCallback((sessionId: string, number: string, environmentId: string) => {
+    const state = connection?.snapshot
+    const started = state?.connected && state.host && environmentId && environmentId === state.environment_id &&
+      typeof number === 'string' && /^[1-9][0-9]{0,19}$/.test(number) &&
+      (number.length < 20 || number <= '18446744073709551615')
+      ? { number, environmentId, key: keyOfState(state) }
+      : undefined
+    setPlace({ tab: 'sessions', sessionId, visitComputerKey: null, started })
+  }, [connection])
   const openSession = useCallback((visit: SessionVisit) => {
     setPlace((current) => ({
       tab: 'sessions',
@@ -360,6 +368,12 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
     place.where?.listedAt ?? null
   )
 
+  const started = place.started
+  const sessionTitle = started && connection?.snapshot?.connected &&
+    connection.environmentId === started.environmentId && holdsFor(started.key, connection.snapshot)
+    ? { number: started.number }
+    : titleOf(place.where)
+
   const shell = (
     <div ref={resolved === 'ios' ? iosShell : null} className="m-shell" data-surface={resolved}>
       {inSession && place.sessionId !== undefined ? (
@@ -368,7 +382,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
         <SessionBar
           sessionId={place.sessionId}
           visitComputerKey={place.visitComputerKey}
-          title={titleOf(place.where)}
+          title={sessionTitle}
           backName={backName(backTarget(place), waiting)}
           waiting={waiting}
           surface={resolved}

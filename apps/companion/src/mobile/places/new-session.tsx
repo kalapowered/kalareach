@@ -257,6 +257,7 @@ type Outcome =
       readonly kind: 'started'
       readonly sessionId: string
       readonly number: string
+      readonly environmentId: string
       /** The session is made, and the terminal window on the computer did not open. */
       readonly windowFailed: boolean
     }
@@ -349,7 +350,7 @@ export function NewSessionSheet({
   /** Goes to the computers place, as `Change` does after the sheet has closed. */
   readonly onOpenComputers: () => void
   /** Opens the screen of the session that was made. */
-  readonly onStarted: (sessionId: string) => void
+  readonly onStarted: (sessionId: string, number: string, environmentId: string) => void
   /** Called when the host did not say whether a session was made, so that the list is read again. */
   readonly onUnknown: () => void
 }): ReactNode {
@@ -517,6 +518,7 @@ export function NewSessionSheet({
             kind: 'started',
             sessionId: created.session_id,
             number: created.display_number,
+            environmentId: created.environment_id,
             windowFailed: (answer.value?.presentation_error ?? null) !== null
           }
         }
@@ -563,7 +565,7 @@ export function NewSessionSheet({
         case 'started':
           if (present) {
             onClose()
-            onStarted(outcome.sessionId)
+            onStarted(outcome.sessionId, outcome.number, outcome.environmentId)
             if (outcome.windowFailed) say(NO_WINDOW, 'danger')
           } else {
             const done = `Session ${outcome.number} started.`

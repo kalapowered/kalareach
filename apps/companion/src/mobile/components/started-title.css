@@ -1,0 +1,14 @@
+/* Keep the number on the title line. The heading retains its full accessible name. */
+.m-sessionbar h1.m-started-title {
+  container-type: inline-size;
+  display: block;
+  inline-size: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 6em) {
+  .m-started-title > span {
+    display: none;
+  }
+}
