@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef, useImperativeHandle, type Ref } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -9,7 +9,7 @@ import { AppProvider, useApp } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { restore } from '../../src/mobile/model/lifecycle'
-import { deviceStore, readRecord, SUBMISSIONS_KEY } from '../../src/mobile/model/store'
+import { deviceStore, PROCESSING_KEY, readRecord, SUBMISSIONS_KEY } from '../../src/mobile/model/store'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import type { Submission } from '../../src/model/receipts'
 import { openRow } from './open-row'
@@ -33,6 +33,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   localStorage.removeItem(SUBMISSIONS_KEY)
+  localStorage.removeItem(PROCESSING_KEY)
   localStorage.removeItem('kr.mobile.run')
 })
 
@@ -222,3 +223,149 @@ for (const kind of ['empty file text', 'same label', 'explicit Queue', 'stored n
     unchanged()
   }, 20_000)
 }
+
+it('never stores a direct or observed pending Stop as a prompt', async () => {
+  const p = phone()
+  const saved = structuredClone(p.files.kept(session))
+  const interrupt = vi.spyOn(p.port, 'composerInterrupt').mockResolvedValue({
+    action_id: cancelId, value: null, answer_lost: false,
+    receipt: { ...cancelReceipt(), state: 'received' }
+  })
+  const read = vi.spyOn(p.port, 'actionRead').mockResolvedValue({
+    receipt: { ...cancelReceipt(), state: 'accepted', revision: '2' }, result: null
+  })
+  const { person } = await p.mount()
+  await person.click(await screen.findByRole('button', { name: 'More ways to send' }))
+  const action = await screen.findByRole('button', { name: 'Stop' })
+  await new Promise(resolve => setTimeout(resolve, SETTLE_MS + 10))
+  await person.click(action)
+  await waitFor(() => expect(read).toHaveBeenCalled(), timeout)
+  await waitFor(() => expect(persisted()).toMatchObject([{
+    actionId: cancelId, composerAction: 'interrupt', revision: '2', state: 'sent'
+  }]), timeout)
+  expect(localStorage.getItem(PROCESSING_KEY)).toBeNull()
+  await usable()
+  cleanup()
+
+  read.mockRejectedValue(new Error('Stop receipt unavailable'))
+  const count = read.mock.calls.length
+  await p.mount()
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(count), timeout)
+  expect(read.mock.calls.at(-1)).toEqual([
+    { action_id: cancelId, session_id: session }, p.controls.standings.tokenOf(session)
+  ])
+  await usable()
+  expect(localStorage.getItem(PROCESSING_KEY)).toBeNull()
+  expect(p.files.kept(session)).toEqual(saved)
+  expect(interrupt).toHaveBeenCalledTimes(1)
+  expect(p.controls.submissions).toBe(0)
+}, 20_000)
+
+it('restores only the file Queue hold beside a released Stop when the host cannot answer', async () => {
+  const p = phone()
+  reload([previous(p, true)])
+  const { controls, files, port } = p
+  const send = vi.spyOn(port, 'composerSubmit')
+  const queue = vi.spyOn(port, 'composerQueue')
+  const interrupt = vi.spyOn(port, 'composerInterrupt')
+  const edit = vi.spyOn(port, 'draftSetText')
+  const settle = vi.spyOn(files, 'settlePrompt')
+  const lookup = port.actionRead.bind(port)
+  const seen: { action: string; token?: string; purpose?: string }[] = []
+  let mode: 'dispatching' | 'unavailable' | 'stale' | 'unknown' = 'dispatching'
+  vi.spyOn(port, 'actionRead').mockImplementation(async (...args) => {
+    const [{ action_id: id }, token, purpose] = args
+    seen.push({ action: id, token, purpose })
+    if (id === cancelId) {
+      return { receipt: { ...cancelReceipt(), state: 'accepted', revision: '2' }, result: null }
+    }
+    if (mode === 'unavailable') throw new Error('Queue receipt unavailable')
+    const answer = await lookup(...args)
+    const revision = mode === 'dispatching' ? '7' : mode === 'stale' ? '6' : '8'
+    return { ...answer, receipt: { ...answer.receipt, revision } }
+  })
+  const first = await p.mount()
+  await waitFor(() => expect(seen.some(entry => entry.action === cancelId)).toBe(true), timeout)
+  await usable()
+  expect(localStorage.getItem(PROCESSING_KEY)).toBeNull()
+  controls.holdSendsAsReceived()
+  controls.readReceiptsAs('dispatching')
+  await first.person.click(await screen.findByRole('button', { name: 'More ways to send' }))
+  const action = await screen.findByRole('button', { name: 'Queue' })
+  await waitFor(() => expect(action).toBeEnabled(), timeout)
+  await first.person.click(action)
+  await waitFor(() => expect(controls.queuedParams).toHaveLength(1), timeout)
+  const marker = structuredClone(files.kept(session))
+  const id = marker.submittedActionId
+  if (!id || id === cancelId) throw new Error('Missing distinct file Queue action')
+  expect(files.delivery(session)).toMatchObject({ actionId: id, method: 'agent.prompt.queue' })
+  const hold = () => readRecord<unknown>(deviceStore(localStorage), PROCESSING_KEY)
+  const pending = { kind: 'read', value: [
+    { actionId: id, method: 'agent.prompt.queue', state: 'dispatching', revision: '7' }
+  ] }
+  await waitFor(() => expect(hold()).toEqual(pending), timeout)
+  await waitFor(() => expect(persisted()).toMatchObject([
+    { localId, actionId: cancelId, text: '' },
+    { actionId: id, composerAction: 'queue', text: note, shown: { files: true, queued: true } }
+  ]), timeout)
+  const pressed = persisted()[1].localId
+  await first.drafts.settled()
+  cleanup()
+
+  mode = 'unavailable'
+  const offset = seen.length
+  const again = await p.mount()
+  const token = controls.standings.tokenOf(session)
+  const checked = () => seen.slice(offset)
+  await waitFor(() => expect(checked()).toEqual(expect.arrayContaining([
+    { action: id, token, purpose: 'pairedDraft' },
+    { action: cancelId, token, purpose: undefined }
+  ])), timeout)
+  const once = () => {
+    expect(checked().every(call => call.token === token && (call.action === cancelId
+      ? call.purpose === undefined : call.action === id && call.purpose === 'pairedDraft'))).toBe(true)
+    expect(controls.submissions).toBe(1)
+    expect(controls.queuedParams).toMatchObject([{ text: null, draft_id: marker.draftId }])
+    expect(queue).toHaveBeenCalledTimes(1)
+    expect(edit).toHaveBeenCalledTimes(1)
+    expect(send).not.toHaveBeenCalled()
+    expect(interrupt).not.toHaveBeenCalled()
+    expect(settle).not.toHaveBeenCalled()
+    expect(files.kept(session)).toEqual(marker)
+    expect(files.ended).toEqual([])
+    expect(persisted()).toMatchObject([
+      { localId, actionId: cancelId, text: '' }, { localId: pressed, actionId: id, text: note }
+    ])
+    expect(button('Send')).toBeDisabled()
+  }
+  const held = () => {
+    expect(hold()).toEqual(pending)
+    expect(screen.queryByRole('button', { name: 'Review earlier prompt' })).toBeNull()
+    expect(screen.queryByTestId('composer-send-anyway')).toBeNull()
+    expect(screen.getByText('The host is still processing the earlier prompt.')).toBeVisible()
+    once()
+  }
+  held()
+  await again.person.click(button('Send'))
+  await again.person.click(await screen.findByRole('button', { name: 'More ways to send' }))
+  const blocked = await screen.findByRole('button', { name: 'Queue' })
+  expect(blocked).toBeDisabled()
+  await again.person.click(blocked)
+  await again.person.keyboard('{Escape}')
+  await waitFor(() => expect(blocked).not.toBeInTheDocument(), timeout)
+  held()
+
+  const wake = async (next: 'stale' | 'unknown') => {
+    mode = next
+    const count = checked().filter(call => call.action === id).length
+    controls.readReceiptsAs('unknown')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(checked().filter(call => call.action === id).length).toBeGreaterThan(count), timeout)
+  }
+  await wake('stale')
+  held()
+  await wake('unknown')
+  await waitFor(() => expect(screen.getByTestId('composer-send-anyway')).toBeEnabled(), timeout)
+  expect(hold()).toEqual({ kind: 'read', value: [] })
+  once()
+}, 30_000)
