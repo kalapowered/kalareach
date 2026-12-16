@@ -1066,7 +1066,7 @@ describe('the draft the application keeps across a restart', () => {
     return { person, controls, host, prior, key, port, drafts, uploads }
   }
 
-  it('recovery8572 shows the new draft without the old Clear warning after a fresh pick', async () => {
+  it('shows the new draft without the old Clear warning after a fresh pick', async () => {
     const { person, controls, host, prior } = await interruptedFile()
     await person.click(screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' }))
     await waitFor(() => expect(host.ended).toEqual([SESSION]))
@@ -1086,7 +1086,7 @@ describe('the draft the application keeps across a restart', () => {
     expect(host.ended).toEqual([SESSION])
   })
 
-  it('recovery8572 shows files in binding order after Add again and accepts the first Remove', async () => {
+  it('shows files in binding order after Add again and accepts the first Remove', async () => {
     const { person, controls, host, drafts, uploads, port } = await interruptedFile()
     const field = screen.getByRole('textbox', { name: 'Message this session' })
     await person.type(field, 'keep the typed message')
@@ -1113,10 +1113,6 @@ describe('the draft the application keeps across a restart', () => {
     const turn = vi.spyOn(uploads, 'end')
     await person.click(lineOfFile('fresh.pdf').getByRole('button', { name: /^Remove fresh[.]pdf/ }))
     await act(async () => { await Promise.allSettled([turn.mock.results[0].value]) })
-    console.log('RETRY8572 ' + JSON.stringify({
-      kind: 'order', cards, stored, shown: end.mock.calls[0]?.[2].expected.transferIds,
-      actual: [first, retained], removed: host.ended.length === 2
-    }))
     expect.soft(cards).toEqual(['fresh.pdf', 'next.pdf'])
     expect.soft(stored).toEqual([first, retained])
     expect.soft(end.mock.calls[0]?.[2].expected).toEqual({
@@ -1130,7 +1126,7 @@ describe('the draft the application keeps across a restart', () => {
     expect(controls.queuedParams).toEqual([])
   })
 
-  it('recovery8572 reads the interrupted revision after a refused bind before the first Clear', async () => {
+  it('reads the interrupted revision after a refused bind before the first Clear', async () => {
     const { person, controls, host, port, uploads } = await shownDraft()
     const prior = host.kept(SESSION)
     expect(prior.revision).toEqual(expect.any(String))
@@ -1147,10 +1143,6 @@ describe('the draft the application keeps across a restart', () => {
     const turn = vi.spyOn(uploads, 'end')
     await person.click(clear)
     await act(async () => { await Promise.allSettled([turn.mock.results[0].value]) })
-    console.log('RETRY8572 ' + JSON.stringify({
-      kind: 'revision', reads, original: prior.revision, supplied: end.mock.calls[0]?.[2].expected.revision,
-      removed: host.ended.length === 1
-    }))
     expect.soft(reads).toBe(1)
     expect.soft(end.mock.calls[0]?.[2].expected).toEqual({
       draftId: prior.draftId, revision: null, transferIds: ['shown', 'second']
@@ -1163,7 +1155,7 @@ describe('the draft the application keeps across a restart', () => {
   })
 
   for (const visit of ['stay', 'leave', 'reopen'] as const) {
-    it(`clear8572 checks the opening after the session lookup on ${visit}`, async () => {
+    it(`checks the opening again before Clear (${visit})`, async () => {
       const { person, controls, host, prior, port, uploads, drafts } = await interruptedFile()
       const opening = controls.standings.tokenOf(SESSION)
       expect(opening).toEqual(expect.any(String))
@@ -1213,7 +1205,6 @@ describe('the draft the application keeps across a restart', () => {
         end: end.mock.calls.length, ended: host.ended.length, unchanged: host.kept(SESSION).draftId === prior,
         kept: host.open().map((item) => item.fileName), prompts: controls.promptParams.length + controls.queuedParams.length
       }
-      console.log('CLEAR8572 ' + JSON.stringify(result))
       expect(result.sameCycle).toBe(true)
       expect(result.kept).toEqual(['next.pdf'])
       expect(result.prompts).toBe(0)
@@ -1238,7 +1229,7 @@ describe('the draft the application keeps across a restart', () => {
   }
 
   for (const change of ['same draft', 'new bind', 'replacement'] as const) {
-    it(`clear8572 limits the retained warning to its draft on ${change}`, async () => {
+    it(`keeps the warning with the interrupted draft (${change})`, async () => {
       const { person, controls, host, prior, uploads, drafts, port } = await interruptedFile()
       await pick(person, 'third.pdf')
       const key = await started(controls, 2)
@@ -1276,7 +1267,6 @@ describe('the draft the application keeps across a restart', () => {
         ended: host.ended.length, open: host.open().map((item) => item.fileName),
         prompts: controls.promptParams.length + controls.queuedParams.length
       }
-      console.log('CLEAR8572 ' + JSON.stringify(result))
       expect(field).toHaveValue(message)
       expect(end).toHaveBeenCalledTimes(change === 'new bind' ? 1 : 0)
       expect(result.open).toContain('third.pdf')
@@ -2203,7 +2193,6 @@ describe('a paired file bound while the phone replaces its window', () => {
           edits: edit.mock.calls.length, added: add.mock.calls.length,
           submits: controls.promptParams.length, queues: controls.queuedParams.length, field: drafts.draft(SESSION).text
         }
-        console.log('Draft save ' + JSON.stringify(observation))
         expect.soft(observation.submits + observation.queues, 'no unconfirmed send').toBe(0)
         expect.soft(observation.field).toBe(message)
         expect.soft(observation.copies, 'the message is stored once').toHaveLength(1)

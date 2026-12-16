@@ -923,7 +923,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
   })
 
   for (const action of ['same account', 'new account', 'reset', 'replacement opening'] as const) {
-    it(`checks the account and opening after the session lookup with a ${action}`, async () => {
+    it(`checks the account and opening after the session lookup (${action})`, async () => {
       const { host, key, result, uploads, end, app, name } = await withBoundFile()
       const mark = vi.spyOn(app.account, 'current', 'get').mockReturnValue('aa')
       name.mockImplementationOnce(async () => {

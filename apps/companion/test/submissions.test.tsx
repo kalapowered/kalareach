@@ -1332,7 +1332,6 @@ describe('on the phone', () => {
           openingSame: controls.standings.tokenOf(SESSION_MAIN) === opening, firstRead: reads[count],
           row: (field() as HTMLTextAreaElement).value, saved: controls.drafts.all().filter(r => r.text === next).length
         }
-        console.log('Send anyway account ' + JSON.stringify(record))
         expect(record.openingSame).toBe(true)
         if (change) {
           expect.soft(record.marks, 'a later account must not inherit Send anyway').toEqual(['aa'])
