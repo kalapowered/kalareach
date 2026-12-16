@@ -945,7 +945,7 @@ function HeldToast({
     onDismiss()
     // The message's own action says where the focus goes, if it says.
     if (act !== undefined || !hadFocus) return
-    const dialog = dock?.element.closest<HTMLElement>('[role="dialog"]') ?? null
+    const dialog = dock?.element.closest<HTMLElement>('[role="dialog"], [role="alertdialog"]') ?? null
     const owned = back !== null && (dialog === null || dialog.contains(back)) ? back : null
     // Where it came from if that is in the card's own dialog; else the control that closes the dialog.
     focusFirst([owned, dialog?.querySelector<HTMLElement>('[data-sheet-close]') ?? null])
@@ -1832,6 +1832,7 @@ export function useModalSurface(
 export function Sheet({
   open,
   title,
+  alertDescriptionId,
   description,
   closeLabel,
   onClose,
@@ -1848,6 +1849,8 @@ export function Sheet({
   readonly open: boolean
   readonly title: string
   readonly description?: ReactNode
+  /** A confirmation in this sheet is a new screen for Back. Name the text that explains its choice. */
+  readonly alertDescriptionId?: string
   /** What the control that closes the surface is called: it names the surface, as "Close settings". */
   readonly closeLabel: string
   readonly onClose: () => void
@@ -1935,7 +1938,7 @@ export function Sheet({
 
   // The platform's Back is not held: it closes the surface even while `held` is set, and the owner of
   // what is out says its outcome in passing.
-  useBackItem(layer, open, onClose)
+  useBackItem(layer, open, onClose, alertDescriptionId)
 
   // Back to where it sits from wherever it is on the screen now, with the velocity it has.
   const returnToRest = useCallback(
@@ -2139,7 +2142,8 @@ export function Sheet({
       <div
         ref={sheetRef}
         className="sheet"
-        role="dialog"
+        role={alertDescriptionId ? 'alertdialog' : 'dialog'}
+        aria-describedby={alertDescriptionId}
         aria-modal={open ? 'true' : 'false'}
         aria-labelledby={titleId}
         data-testid="sheet"

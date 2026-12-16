@@ -241,6 +241,14 @@ for (const [boundary, lookup] of [
   }, 20_000)
 }
 
+async function confirmDiscard(person?: ReturnType<typeof userEvent.setup>) {
+  const question = screen.getByRole('alertdialog', { name: 'Discard new message?' })
+  const discard = within(question).getByRole('button', { name: 'Discard' })
+  await waitFor(() => expect(discard).toBeEnabled(), { timeout: 2500 })
+  if (person) await person.click(discard)
+  else fireEvent.click(discard, { detail: 0 })
+}
+
 async function openNew(person: ReturnType<typeof userEvent.setup>) {
   await person.click(await screen.findByRole('button', { name: 'Review earlier prompt' }, { timeout: 2500 }))
   const modal = await screen.findByRole('dialog', { name: 'Review earlier prompt' })
@@ -292,6 +300,7 @@ it('keeps the old note on Back, departure and restart from the new message', asy
   const { modal, editor } = await openNew(person)
   await person.type(editor, 'A separate draft')
   await person.click(within(modal).getByRole('button', { name: 'Back to draft' }))
+  await confirmDiscard(person)
   await waitFor(() => expect(modal).not.toBeInTheDocument())
   expect(field()).toHaveValue(NOTE)
   preserved(false)
@@ -319,6 +328,7 @@ it('withdraws the new message when the explicit receipt check returns pending', 
   expect(editor).toHaveValue('Read the log.')
   expect(submit).toBeDisabled()
   await person.click(within(modal).getByRole('button', { name: 'Back to draft' }))
+  await confirmDiscard(person)
   await waitFor(() => expect(modal).not.toBeInTheDocument(), { timeout: 3000 })
   expect(screen.getByText('The host is still processing the earlier prompt.')).toBeVisible()
   expect(review()).toBeNull()
@@ -358,6 +368,7 @@ it('keeps the interrupted note when the earlier action is applied during review'
   expect(editor).toHaveValue('Start a separate task.')
   expect(submit).toBeDisabled()
   await person.click(within(modal).getByRole('button', { name: 'Back to draft' }))
+  await confirmDiscard(person)
   await waitFor(() => expect(modal).not.toBeInTheDocument(), { timeout: 3000 })
   await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull())
   expect(field()).toHaveValue(NOTE)
@@ -424,6 +435,7 @@ it('ignores a failed check after Back and a new review of the same text', async 
   await person.click(submit)
   await waitFor(() => expect(lookup).toHaveBeenCalled())
   await person.click(within(modal).getByRole('button', { name: 'Back to draft' }))
+  await confirmDiscard(person)
   await waitFor(() => expect(modal).not.toBeInTheDocument())
   preserved(false)
   const next = await openNew(person)
@@ -453,6 +465,7 @@ it('opens and closes the review editor with assistive clicks and keeps text inpu
   expect(editor).toHaveValue('A separate note')
   expect(within(modal).getByRole('button', { name: 'Send new message' })).toBeEnabled()
   fireEvent.click(back, { detail: 0 })
+  await confirmDiscard()
   await waitFor(() => expect(modal).not.toBeInTheDocument())
   expect(document.querySelector('.ms-composer-line')).toHaveFocus()
   expect(field()).toHaveValue(NOTE)

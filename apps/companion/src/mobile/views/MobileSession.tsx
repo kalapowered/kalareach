@@ -328,6 +328,29 @@ function ClearDecision({ pending, onClear, target, local }: {
   )
 }
 
+function DiscardMessage({ target, keep, discard }: {
+  readonly target: number
+  readonly keep: () => void
+  readonly discard: () => void
+}): ReactNode {
+  const safe = useRef<HTMLButtonElement>(null)
+  const [settled, setSettled] = useState(false)
+  useLayoutEffect(() => { safe.current?.focus() }, [])
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(true), SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [])
+  const guard = useTurnPress(settled ? 'discard' : null)
+  return (
+    <div style={{ display: 'grid', gap: 'var(--gap-2)' }}>
+      <Button ref={safe} style={{ minBlockSize: target }} onClick={keep}>Keep editing</Button>
+      <CommitButton style={{ minBlockSize: target }} tone="danger" disabled={!settled} guard={guard} onCommit={discard}>
+        Discard
+      </CommitButton>
+    </div>
+  )
+}
+
 /** The session screen. */
 export function MobileSession({
   sessionId,
@@ -2348,14 +2371,49 @@ export function MobileSession({
   const newText = comparable(different ?? '')
   const duplicate = newText !== '' && (newText === comparable(draft.text) ||
     pendingPrompts.some(entry => comparable(entry.text) === newText))
-  const readyText = writeAllowed && !changed && different !== null && !duplicate &&
+  // The question replaces the field. A read begun by that field cannot send after it goes.
+  const discardHint = useId()
+  const [dismissal, setDismissal] = useState<{
+    asking: boolean; start: number; end: number; direction: HTMLTextAreaElement['selectionDirection']; top: number
+  } | null>(null)
+  if (!showingEarlier && dismissal) setDismissal(null)
+  const asking = dismissal?.asking === true
+  const readyText = !dismissal && writeAllowed && !changed && different !== null && !duplicate &&
     promptTextProblem(different) === undefined && submittable({ ...draft, text: different, attachments: [] })
   const messageKey = readyText ? JSON.stringify([reviewState, newRoute, different]) : null
   const sendNewPress = useTurnPress(messageKey)
   const startWriting = useTurnPress(writeAllowed ? JSON.stringify([reviewState, newRoute]) : null)
-  const acceptResult = useTurnPress(changed && writeAllowed ? reviewState : null)
-  const [writing] = useAfterRelease(different !== null)
+  const acceptResult = useTurnPress(!dismissal && changed && writeAllowed ? reviewState : null)
+  const [releasedWriting] = useAfterRelease(different !== null)
+  const writing = releasedWriting && !asking
   const newField = useRef<HTMLTextAreaElement>(null)
+  const closeEarlier = () => {
+    if (dismissal?.asking) {
+      setDismissal({ ...dismissal, asking: false })
+      return
+    }
+    if (!different) {
+      setEarlierReview(null)
+      return
+    }
+    const field = newField.current
+    if (field) setDismissal({
+      asking: true, start: field.selectionStart, end: field.selectionEnd,
+      direction: field.selectionDirection, top: field.scrollTop
+    })
+  }
+  useLayoutEffect(() => {
+    if (!dismissal || dismissal.asking) return
+    const field = newField.current
+    if (field) {
+      field.focus({ preventScroll: true })
+      field.setSelectionRange(dismissal.start, dismissal.end, dismissal.direction)
+      field.scrollTop = dismissal.top
+    }
+    // A second tap on Keep editing must not activate an action that takes its place.
+    const timer = window.setTimeout(() => setDismissal(null), SETTLE_MS)
+    return () => window.clearTimeout(timer)
+  }, [dismissal])
   useLayoutEffect(() => {
     const field = newField.current
     if (!writing || !field) return
@@ -3123,7 +3181,8 @@ export function MobileSession({
       </Sheet>
       <Sheet
         open={showingEarlier && releasedReview === earlierReview}
-        title="Review earlier prompt"
+        title={asking ? 'Discard new message?' : 'Review earlier prompt'}
+        alertDescriptionId={asking ? discardHint : undefined}
         description={(
           <span data-prompt-review="">
             <span role="status" className={keyboardUp || !resultText ? 'visually-hidden' : undefined}>{resultText}</span>
@@ -3134,17 +3193,22 @@ export function MobileSession({
             ) : null}
           </span>
         )}
-        closeLabel="Back to draft"
+        closeLabel={asking ? 'Cancel discard' : 'Back to draft'}
         returnTo={lineRef}
-        onClose={() => setEarlierReview(null)}
+        onClose={closeEarlier}
       >
-        {showResult ? null : (
+        {asking || showResult ? null : (
           <>
             <p data-prompt-review="">The earlier prompt may still run. Check the session before sending another message.</p>
             {restoringFiles ? <p>Your note and files stay on this draft.</p> : null}
           </>
         )}
-        {different === null || !writing ? (
+        {asking ? (
+          <>
+            <p data-prompt-review="" id={discardHint}>This discards only your new message.</p>
+            <DiscardMessage target={target} keep={closeEarlier} discard={() => setEarlierReview(null)} />
+          </>
+        ) : different === null || !writing ? (
           <CommitButton style={{ minBlockSize: target }} disabled={!writeAllowed} guard={startWriting}
             onCommit={() => {
               if (newRoute && newAction && receiptReads.version(receiptIds) === receiptVersion) {
@@ -3162,7 +3226,7 @@ export function MobileSession({
               }} />
             </label>
             {changed && writeAllowed ? (
-              <CommitButton style={{ minBlockSize: target }} guard={acceptResult}
+              <CommitButton style={{ minBlockSize: target }} disabled={!!dismissal} guard={acceptResult}
                 onCommit={() => {
                   if (editor && receiptReads.version(receiptIds) === receiptVersion) {
                     setEditor({ ...editor, reviewed: reviewState })
