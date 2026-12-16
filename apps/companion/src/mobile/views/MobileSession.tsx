@@ -1942,7 +1942,10 @@ export function MobileSession({
           // that must never be rounded up to a refusal, and rewriting the code would round it up.
           const code = failureCode(failure) ?? 'REQUEST_FAILED'
           const category = failureRetry(failure)
-          const fileRefusal = filePromptRejected && code === 'INVALID_ARGUMENT' && category === 'configuration_change'
+          const textQueue = action === 'queue' && offers.queue.offered && capabilities?.has('agent.prompt') === false &&
+            code === 'UNSUPPORTED_CAPABILITY'
+          const fileRefusal = filePromptRejected && category === 'configuration_change' &&
+            (code === 'INVALID_ARGUMENT' || textQueue)
           const reason = {
             code,
             message: fileRefusal ? 'The computer may still have a record of these files.' : failureMessage(failure),
@@ -1953,7 +1956,9 @@ export function MobileSession({
           )
           if (stillHere()) {
             say(fileRefusal && current()
-              ? 'The file prompt failed. To send text only, tap Remove. If offered, choose Remove from phone.'
+              ? textQueue
+                ? 'Queue accepts text only. Tap Remove. If offered, choose Remove from phone.'
+                : 'The file prompt failed. To send text only, tap Remove. If offered, choose Remove from phone.'
               : reason.message, 'danger')
           }
           // An outcome the host could not establish is never given back as a refusal, whether the
@@ -1977,6 +1982,8 @@ export function MobileSession({
       receiptReads,
       receiptIds,
       paired,
+      offers.queue.offered,
+      capabilities,
       pairedFiles.rows,
       pairedFiles.found,
       pairedFiles.shown,

@@ -9,6 +9,7 @@ import { SETTLE_MS } from '../../src/mobile/session/settle'
 const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const transfer = '8a7b6c50-22bb-4c3d-8e4f-000000000801'
 const note = 'Check this report.'
+const channelAdvice = 'Queue accepts text only. Tap Remove. If offered, choose Remove from phone.'
 const advice = 'The file prompt failed. To send text only, tap Remove. If offered, choose Remove from phone.'
 const file = {
   transfer_id: transfer, environment_id: '3f1a2c40-11aa-4b2c-9d3e-000000000001',
@@ -31,10 +32,14 @@ async function advance(ms = 0) {
   await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 }
 
-async function composer(withFile = true) {
+async function composer(withFile: boolean, queueOnly: boolean) {
   vi.useFakeTimers()
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
+  if (queueOnly) {
+    for (const id of ['agent.prompt', 'agent.cancel', 'agent.steer']) controls.records.withoutCapability(session, id)
+    controls.records.setCapability(session, 'agent.prompt.queue', 'qualified_available')
+  }
   const files = controls.pairedUploads
   if (withFile) files.keep(session, file)
   const draftId = files.kept(session).draftId
@@ -81,7 +86,7 @@ async function composer(withFile = true) {
 
 for (const action of ['Send', 'Queue'] as const) {
   it('offers file recovery after a rejected ' + action + ' after the host records the file draft', async () => {
-    const { controls, files, draftId, field, end, read, submit, calls } = await composer()
+    const { controls, files, draftId, field, end, read, submit, calls } = await composer(true, false)
     if (!draftId) throw new Error('Missing file draft')
     const [noteBefore] = controls.drafts.all()
     files.rejectNextFilePrompt()
@@ -179,7 +184,7 @@ for (const action of ['Send', 'Queue'] as const) {
 // Only the confirmed file command may replace the generic update instruction.
 for (const boundary of ['inline', 'edit', 'other code', 'unknown', 'missing category', 'different detail'] as const) {
   it('keeps the refusal guidance scoped at ' + boundary, async () => {
-    const { calls, controls, field } = await composer(boundary !== 'inline')
+    const { calls, controls, field } = await composer(boundary !== 'inline', false)
     const line = boundary === 'other code' ? 'Sign in to your account.'
       : boundary === 'unknown' ? 'Check whether this went through before trying it again.'
       : 'Update this app or the host: their versions do not agree.'
@@ -208,6 +213,89 @@ for (const boundary of ['inline', 'edit', 'other code', 'unknown', 'missing cate
       expect(document.querySelector('.m-own-reason')?.textContent).toBe(line)
     }
     expect(controls.submissions).toBe(0)
+    expect(controls.pairedUploads.ended).toEqual([])
+  })
+}
+
+async function queue() {
+  if (!screen.queryByRole('button', { name: 'Queue' })) {
+    click(button('More ways to send'))
+    await advance()
+    await advance(SETTLE_MS + 1)
+  }
+  expect(button('Queue')).toBeEnabled()
+  click(button('Queue'))
+  await advance()
+  await advance(SETTLE_MS + 1)
+}
+
+it('keeps a rejected channel file on the computer and queues the note separately', async () => {
+  const { files, controls, calls, field, draftId, submit, end, read } = await composer(true, true)
+  files.rejectNextChannelDraft()
+  await submit('Queue')
+  const failure = calls.Queue.mock.results[0]
+  if (failure.type !== 'return') throw new Error('Missing Queue reply')
+  await expect(failure.value).rejects.toMatchObject({
+    code: 'UNSUPPORTED_CAPABILITY', retry: 'configuration_change',
+    message: 'UNSUPPORTED_CAPABILITY: This channel accepts text only. It cannot send a draft or attachments.'
+  })
+  expect(document.querySelector('.toast .toast-text')?.textContent).toBe(channelAdvice)
+  expect(document.querySelector('.m-own-reason')?.textContent).toBe('The computer may still have a record of these files.')
+  expect(screen.queryByText(/Update this app or the host/)).toBeNull()
+  expect(screen.getByTestId('send-state')).toHaveAttribute('data-state', 'refused')
+  const recorded = files.rejectedDraft()
+  expect(recorded).toMatchObject({ draftId, transferIds: [transfer], text: note })
+  expect(files.kept(session)).toMatchObject({ draftId, submittedActionId: null, submittedLocalId: null })
+  expect(calls.receipts).not.toHaveBeenCalled()
+  click(remove())
+  await advance()
+  await advance(SETTLE_MS + 1)
+  expect(review()).toHaveTextContent('report.pdf')
+  expect(local()).toBeEnabled()
+  expect(end.mock.calls[0][2]).not.toHaveProperty('localRelease')
+  expect(read).toHaveBeenCalledTimes(1)
+  const offered = read.mock.settledResults[0]
+  if (offered.type !== 'fulfilled' || !offered.value?.localRelease) throw new Error('Missing reviewed removal')
+  click(local())
+  await advance()
+  await advance(SETTLE_MS + 1)
+  expect(end.mock.calls[1][2]).toEqual({ ...end.mock.calls[0][2], localRelease: offered.value.localRelease })
+  expect(files.kept(session).made).toBe(false)
+  expect(files.rejectedDraft()).toEqual(recorded)
+  expect(field).toHaveValue(note)
+  expect(controls.submissions).toBe(1)
+  controls.leaveNextSendUnconfirmed()
+  await queue()
+  expect(calls.Queue).toHaveBeenCalledTimes(2)
+  expect(calls.Send).not.toHaveBeenCalled()
+  const [text] = calls.Queue.mock.calls[1]
+  expect(text).toMatchObject({ draft_id: null, text: note })
+  expect(text).not.toHaveProperty('expected')
+  expect(text).not.toHaveProperty('localId')
+  expect(files.rejectionSteps).toEqual(['record', 'discard', 'review', 'remove'])
+  expect(files.ended).toEqual([])
+  expect(files.rejectedDraft()).toEqual(recorded)
+  expect(controls.submissions).toBe(2)
+})
+
+for (const scope of ['older host', 'ordinary agent', 'inline', 'edit', 'other retry'] as const) {
+  it('keeps the original advice on Queue for ' + scope, async () => {
+    const { calls, controls, field } = await composer(scope !== 'inline', scope !== 'ordinary agent')
+    const line = scope === 'older host' ? 'Update the host before sending a draft.' : 'Check this capability.'
+    const error = {
+      code: scope === 'older host' ? 'RESOURCE_UNAVAILABLE' : 'UNSUPPORTED_CAPABILITY',
+      retry: scope === 'older host' || scope === 'other retry' ? 'transient' : 'configuration_change',
+      message: line, line
+    }
+    if (scope === 'edit') calls.edit.mockRejectedValueOnce(error)
+    else calls.Queue.mockRejectedValueOnce(error)
+    await queue()
+    expect(calls.Queue).toHaveBeenCalledTimes(scope === 'edit' ? 0 : 1)
+    expect(document.querySelector('.toast .toast-text')?.textContent).toBe(line)
+    expect(document.querySelector('.m-own-reason')?.textContent).toBe(line)
+    expect(screen.queryByText(channelAdvice)).toBeNull()
+    expect(field).toHaveValue(note)
+    expect(calls.Send).not.toHaveBeenCalled()
     expect(controls.pairedUploads.ended).toEqual([])
   })
 }

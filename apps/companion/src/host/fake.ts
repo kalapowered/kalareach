@@ -2333,12 +2333,14 @@ export function fakeHost(
     if (outcome === 'interrupted') {
       return answeredWhenReleased({ action_id: action, value: null, receipt: null, answer_lost: true })
     }
-    if (outcome === 'invalid' && draftId !== null && finish) {
+    if ((outcome === 'invalid' || outcome === 'channel') && draftId !== null && finish) {
       pairedUploads.recordRejectedPrompt(session, draftId)
       finish(false)
       const failure = receivedFailure({
-        code: 'INVALID_ARGUMENT',
-        message: 'INVALID_ARGUMENT: the host could not complete this request (the request was refused); the detail is not sent to a paired device',
+        code: outcome === 'channel' ? 'UNSUPPORTED_CAPABILITY' : 'INVALID_ARGUMENT',
+        message: outcome === 'channel'
+          ? 'UNSUPPORTED_CAPABILITY: This channel accepts text only. It cannot send a draft or attachments.'
+          : 'INVALID_ARGUMENT: the host could not complete this request (the request was refused); the detail is not sent to a paired device',
         retry: 'configuration_change',
         user_action: 'update'
       })

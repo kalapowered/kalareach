@@ -1,22 +1,23 @@
 import { expect, test } from './page-errors'
 import { settled } from './keyboard'
+import { screenshotPath } from './evidence'
 import { TARGET, withSystemTextScale } from './phone-sizes'
 import { SETTLE_MS } from '../src/mobile/session/settle'
-
 const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const note = 'Keep this note.'
 const refusalLine = 'The file prompt failed. To send text only, tap Remove. If offered, choose Remove from phone.'
 
 test.use({ hasTouch: true, deviceScaleFactor: 2 })
 
-for (const surface of ['ios', 'android'] as const) for (const action of ['Send', 'Queue'] as const) {
-  test('file recovery after a rejected ' + action + ' keeps the recorded draft after phone removal on ' + surface, async ({ page }) => {
+for (const surface of ['ios', 'android'] as const) for (const action of ['Send', 'Queue', 'channel Queue'] as const) {
+  test('file recovery after a rejected ' + action + ' keeps the recorded draft after phone removal on ' + surface, async ({ page, browserName }) => {
+    const channel = action === 'channel Queue'
     await page.setViewportSize({ width: 320, height: 568 })
     await withSystemTextScale(page, surface === 'ios' ? 1 : 2)
     await page.emulateMedia({ reducedMotion: surface === 'android' ? 'reduce' : 'no-preference' })
     await page.goto(`/harness.html?surface=${surface}`)
     await expect(page.locator('.m-shell')).toBeVisible()
-    const id = await page.evaluate(sessionId => {
+    const id = await page.evaluate(({ sessionId, channel }) => {
       const host = window.krTestHost!
       host.reachAsPhone({ rights: ['session.view', 'files.upload', 'agent.prompt'] })
       const files = host.pairedUploads
@@ -26,11 +27,15 @@ for (const surface of ['ios', 'android'] as const) for (const action of ['Send',
         declared_media_type: 'application/pdf', presented_as_image: false, preview: null,
         published_at_ms: '1', expires_at_ms: '4102444800000', submitted: false
       })
-      files.rejectNextFilePrompt()
+      if (channel) {
+        for (const name of ['agent.prompt', 'agent.cancel', 'agent.steer']) host.records.withoutCapability(sessionId, name)
+        host.records.setCapability(sessionId, 'agent.prompt.queue', 'qualified_available')
+        files.rejectNextChannelDraft()
+      } else files.rejectNextFilePrompt()
       const draftId = files.kept(sessionId).draftId
       if (!draftId) throw new Error('Missing fixture draft')
       return draftId
-    }, session)
+    }, { sessionId: session, channel })
     const state = () => page.evaluate(({ sessionId, draftId }) => {
       const host = window.krTestHost!
       const files = host.pairedUploads
@@ -53,25 +58,27 @@ for (const surface of ['ios', 'android'] as const) for (const action of ['Send',
     const local = dialog.getByRole('button', { name: 'Remove from phone' })
     await expect(remove).toBeEnabled()
     await field.fill(note)
-    await expect(send).toBeEnabled()
-    if (action === 'Send') await send.tap()
-    else {
+    const queueText = async () => {
       const queue = page.getByRole('button', { name: 'Queue', exact: true })
       if (!await queue.isVisible()) await page.getByRole('button', { name: 'More ways to send' }).tap()
       await expect(queue).toBeEnabled()
       await page.waitForTimeout(SETTLE_MS)
       await queue.tap()
     }
+    if (!channel) await expect(send).toBeEnabled()
+    if (action === 'Send') await send.tap()
+    else await queueText()
     await expect(page.getByTestId('send-state')).toHaveAttribute('data-state', 'refused')
     const toast = page.locator('.toast:not([data-leaving])')
     const words = toast.locator('.toast-text')
-    await expect(words).toHaveText(refusalLine)
+    const advice = channel ? 'Queue accepts text only. Tap Remove. If offered, choose Remove from phone.' : refusalLine
+    await expect(words).toHaveText(advice)
     await expect(words).not.toContainText('Update this app')
     await expect(words).toBeVisible()
     const reason = page.locator('.m-own-reason')
     await expect(reason).toHaveText('The computer may still have a record of these files.')
     await expect(reason).not.toContainText('Update this app')
-    await expect(reason).not.toHaveText(refusalLine)
+    await expect(reason).not.toHaveText(advice)
     await settled(page)
     const measure = () => words.evaluate(node => {
       const text = node.firstChild
@@ -104,6 +111,10 @@ for (const surface of ['ios', 'android'] as const) for (const action of ['Send',
       await settled(page)
       end = await measure()
     }
+    if (channel) {
+      expect(end.visible).toBe(end.total)
+      await page.screenshot({ path: screenshotPath('channel-file-' + browserName + '-' + surface) })
+    }
     console.log('REJECT8660', JSON.stringify({ engine: test.info().project.name, surface, action, initial, end }))
     await toast.getByRole('button', { name: 'Dismiss' }).tap()
     await expect(toast).toHaveCount(0)
@@ -117,7 +128,7 @@ for (const surface of ['ios', 'android'] as const) for (const action of ['Send',
     const first = {
       local: id, mark: null, press: null, pending: false, unknown: false,
       retained: recorded, steps: ['record'], reads: [], recorded: true, ended: [], submissions: 1,
-      sent: action === 'Send' ? [request] : [], queued: action === 'Queue' ? [request] : []
+      sent: action === 'Send' ? [request] : [], queued: action !== 'Send' ? [request] : []
     }
     await expect.poll(state).toEqual(first)
     await expect(field).toHaveValue(note)
@@ -139,7 +150,7 @@ for (const surface of ['ios', 'android'] as const) for (const action of ['Send',
     await local.tap()
     await expect(dialog).toHaveCount(0)
     await expect(page.getByTestId('m-upload')).toHaveCount(0)
-    await expect(send).toBeEnabled()
+    if (!channel) await expect(send).toBeEnabled()
     await page.waitForTimeout(SETTLE_MS)
     await expect(field).not.toBeFocused()
     await expect(field).toHaveValue(note)
@@ -147,6 +158,15 @@ for (const surface of ['ios', 'android'] as const) for (const action of ['Send',
     expect(await state()).toEqual(removed)
     await settled(page)
     await expect(field).toBeInViewport()
+    if (channel) {
+      await page.evaluate(() => { window.krTestHost!.leaveNextSendUnconfirmed() })
+      await queueText()
+      const queued = [request, { draft_id: null, text: note }]
+      await expect.poll(state).toMatchObject({ ...removed, submissions: 2, queued, reads: expect.any(Array) })
+      await settled(page)
+      expect(await state()).toMatchObject({ ...removed, submissions: 2, queued, reads: expect.any(Array) })
+      return
+    }
     await expect(send).toBeInViewport()
     await send.tap()
     await expect.poll(state).toEqual({ ...removed, submissions: 2,

@@ -106,7 +106,7 @@ export class FakeUploads {
   readonly #byOwner = new Map<Owner, Map<string, HostDraft | Retired>>()
   readonly #recorded = new Set<string>()
   readonly #release = new WeakMap<HostDraft, Release>()
-  #nextPrompt: 'refused' | 'interrupted' | 'invalid' | null = null
+  #nextPrompt: 'refused' | 'interrupted' | 'invalid' | 'channel' | null = null
   #rejected: { owner: Owner; draft: HostDraft } | undefined
   readonly rejectionSteps: string[] = []
   /** The handle of each upload this host published, by transfer: a draft's attachment carries the handle it was bound with. */
@@ -480,6 +480,10 @@ export class FakeUploads {
     this.#nextPrompt = 'interrupted'
   }
 
+  rejectNextChannelDraft(): void {
+    this.#nextPrompt = 'channel'
+  }
+
   rejectNextFilePrompt(): void {
     this.#nextPrompt = 'invalid'
   }
@@ -499,7 +503,7 @@ export class FakeUploads {
     return { draftId, revision: String(revision), transferIds: attachments.map(file => file.handle.transfer_id), text }
   }
 
-  takePromptOutcome(): 'refused' | 'interrupted' | 'invalid' | null {
+  takePromptOutcome(): 'refused' | 'interrupted' | 'invalid' | 'channel' | null {
     const outcome = this.#nextPrompt
     this.#nextPrompt = null
     return outcome
