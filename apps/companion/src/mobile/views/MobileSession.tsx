@@ -67,6 +67,7 @@ import {
 import { claimWasLost, keptEntry } from '../../model/draft-book'
 import { Badge, Banner, Button, CommitButton, type PressGuard } from '../../components/ui'
 import { StandingBanner } from '../../components/StandingBanner'
+import { useAnnounced } from '../../components/announcements'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { isOver, rightsOf } from '../../model/openings'
 import {
@@ -233,6 +234,21 @@ function sameDraftRecord(before: string | undefined, after: string | undefined):
   return before === undefined || before === after
 }
 
+function StartFolderNotice({ path, onDismiss }: { readonly path: string; readonly onDismiss: () => void }): ReactNode {
+  const title = 'Different start folder'
+  const detail = 'The computer reported this path.'
+  useAnnounced(`${title}. ${detail} ${path}`)
+  return (
+    <div className="banner warning" data-testid="start-folder-notice">
+      <div className="spacer">
+        <strong>{title}</strong> {detail}{' '}
+        <bdi dir="ltr" style={{ whiteSpace: 'pre-wrap' }}><TechnicalWord text={path} /></bdi>
+      </div>
+      <Button onClick={onDismiss}>Dismiss</Button>
+    </div>
+  )
+}
+
 /** The session screen. */
 export function MobileSession({
   sessionId,
@@ -250,8 +266,8 @@ export function MobileSession({
   readonly sessionId: string
   /** The share the screen runs under, or null for the pairing. */
   readonly grantId?: string | null
-  /** What the place that opened the session knew of where it is, or nothing. */
-  readonly where?: Where
+  /** A list caption or a different start path from the creation reply. */
+  readonly where?: Where | { readonly differentFolder: string }
   /** The instance the phone knew when it asked for the foreground, absent for a list caption. */
   readonly instanceAtRequest?: ForegroundRequest
   readonly surface: Surface
@@ -337,7 +353,9 @@ export function MobileSession({
   ) {
     setSeen({ ...previous, waiting: false })
   }
-  const caption = captionOf(where && previous?.waiting ? { ...where, application: null } : where)
+  const caption = where && 'application' in where
+    ? captionOf(previous?.waiting ? { ...where, application: null } : where)
+    : null
   // The last row of the host's log: where a send that is made now stands among the rows.
   const lastRow = lastRowOf(session.conversation.nodes)
   // A new message from the agent is said once, here and not by the stream, so that it is said while the
@@ -552,6 +570,9 @@ export function MobileSession({
   )
   // Taking the program's input is the right the host checks for it; the host decides again.
   const canControl = rights?.includes('terminal.input') === true
+  const [folderDismissed, setFolderDismissed] = useState(false)
+  const showFolder = !folderDismissed && grantId === null && connected === true &&
+    standing?.state === 'open' && standing.via !== 'share' && rights?.includes('session.view') === true
   // A file needs the host on this phone's own computer and the rights, and nothing of the agent.
   const fileOffer = useMemo(
     () => phoneAttachOffer({ connected: connected === true, paired, rights: rights === null ? null : new Set(rights) }),
@@ -2490,6 +2511,15 @@ export function MobileSession({
             paneRef.current?.focus({ preventScroll: true })
           }}
         />
+        {showFolder && where && 'differentFolder' in where ? (
+          <StartFolderNotice
+            path={where.differentFolder}
+            onDismiss={() => {
+              setFolderDismissed(true)
+              paneRef.current?.focus({ preventScroll: true })
+            }}
+          />
+        ) : null}
         {lifecycle.banner ? (
           <Banner
             tone={lifecycle.banner.tone}

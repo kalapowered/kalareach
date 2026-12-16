@@ -54,7 +54,7 @@ import {
   viewsAttached,
   type Status
 } from './model'
-import { NewSessionControl, NewSessionSheet, startFolders, type StartList } from './new-session'
+import { NewSessionControl, NewSessionSheet, startFolders, type OpenStarted, type StartList } from './new-session'
 import { SessionGlyph, StatusPill } from './parts'
 import { FRESH_FOR_MS, connectionKey, useFresh, useRead } from './reach'
 
@@ -165,7 +165,7 @@ export function MobileSessions({
   readonly currentList: RefObject<StartList | null>
   readonly onOpen: (visit: SessionVisit) => void
   /** Opens the screen of a session that this phone has just started. */
-  readonly onOpenStarted: (sessionId: string, number: string, environmentId: string) => void
+  readonly onOpenStarted: OpenStarted
   /** Opens the voice screen. Absent while no host is reached, when there is no one to talk to. */
   readonly onOpenVoice?: () => void
   /** Opens the list of kept drafts, which is shown only while there are some. */

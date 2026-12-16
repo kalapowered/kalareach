@@ -43,8 +43,13 @@ export type Place = {
 } & (
   | { readonly sessionId?: never; readonly grantId?: never; readonly where?: never; readonly started?: never }
   | (SessionVisit & {
-      /** A confirmed creation number belongs only to this visit on the original computer. */
-      readonly started?: { readonly number: string; readonly environmentId: string; readonly key: ReadKey }
+      /** Only this visit on the original computer can show the creation reply. */
+      readonly started?: {
+        readonly number: string
+        readonly environmentId: string
+        readonly key: ReadKey
+        readonly differentFolder: string | null
+      }
     })
 )
 

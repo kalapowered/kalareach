@@ -257,6 +257,10 @@ interface Failure {
   readonly detail: string
 }
 
+export type OpenStarted = (
+  sessionId: string, number: string, environmentId: string, differentFolder: string | null
+) => void
+
 /** How one press of `Start` ended. */
 type Outcome =
   /** The host made the session. */
@@ -267,6 +271,7 @@ type Outcome =
       readonly environmentId: string
       /** The session is made, and the terminal window on the computer did not open. */
       readonly windowFailed: boolean
+      readonly differentFolder: string | null
     }
   /** The host did not make it, or nothing was sent: the words say why. */
   | { readonly kind: 'failed'; readonly words: string }
@@ -359,7 +364,7 @@ export function NewSessionSheet({
   /** Goes to the computers place, as `Change` does after the sheet has closed. */
   readonly onOpenComputers: () => void
   /** Opens the screen of the session that was made. */
-  readonly onStarted: (sessionId: string, number: string, environmentId: string) => void
+  readonly onStarted: OpenStarted
   /** Called when the host did not say whether a session was made, so that the list is read again. */
   readonly onUnknown: () => void
 }): ReactNode {
@@ -529,6 +534,11 @@ export function NewSessionSheet({
             sessionId: created.session_id,
             number: created.display_number,
             environmentId: created.environment_id,
+            differentFolder:
+              params.cwd !== null && created.state === 'live' && typeof created.cwd === 'string' &&
+              created.cwd.trim() !== '' && params.cwd !== created.cwd
+                ? created.cwd
+                : null,
             windowFailed: (answer.value?.presentation_error ?? null) !== null
           }
         }
@@ -575,7 +585,7 @@ export function NewSessionSheet({
         case 'started':
           if (present) {
             onClose()
-            onStarted(outcome.sessionId, outcome.number, outcome.environmentId)
+            onStarted(outcome.sessionId, outcome.number, outcome.environmentId, outcome.differentFolder)
             if (outcome.windowFailed) say(NO_WINDOW, 'danger')
           } else {
             const done = `Session ${outcome.number} started.`

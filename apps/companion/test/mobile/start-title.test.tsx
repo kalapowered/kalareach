@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
+import { BackStackProvider } from '../../src/components/back-stack'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
@@ -153,4 +154,128 @@ it.each(['empty', 'refresh failed', 'already listed'])('opens the listed session
   expect(controls.terminalViews).toEqual([])
   expect(controls.launches).toEqual([])
   expect(controls.submissions).toBe(0)
+})
+
+const OTHER_FOLDER = '/Users/rs/Other projects/studio'
+const SELECTED = '/Users/rs/work/notes'
+type FolderCase = 'different' | 'default' | 'same' | 'missing' | 'wrong computer' | 'late' | 'window'
+
+async function folderReply(mode: FolderCase) {
+  const { port, controls } = fakeHost()
+  controls.reachAsPhone({ host: 'Studio', rights: ['session.view', 'session.create'] })
+  controls.withDefaultShell('managed', 'default')
+  if (mode === 'window') controls.withCreateAnswer('window_failed')
+  if (mode === 'late') controls.withCreateAnswer('held')
+  const requested: (string | null)[] = []
+  const phone: HostPort = {
+    ...port,
+    async sessionCreate(params, subject) {
+      requested.push(params.cwd)
+      const result = await port.sessionCreate({ ...params, cwd: mode === 'same' ? params.cwd : OTHER_FOLDER }, subject)
+      if (!result.value) throw new Error('Missing start reply')
+      const session = result.value.session
+      const environment = mode === 'wrong computer' ? '3f1a2c40-11aa-4b2c-9d3e-000000000002' : session.environment_id
+      const cwd = mode === 'missing' ? '' : session.cwd
+      return { ...result, value: { ...result.value, session: { ...session, environment_id: environment, cwd } } }
+    }
+  }
+  const person = userEvent.setup()
+  render(
+    <AppProvider port={phone}>
+      <BackStackProvider source={phone}>
+        <MobileApp surface="android" storage={null} />
+      </BackStackProvider>
+    </AppProvider>
+  )
+  const tabs = await screen.findByRole('navigation', { name: 'Sections' })
+  await person.click(within(tabs).getByRole('button', { name: 'Sessions' }))
+  await screen.findByText('Session 3')
+  await person.click(screen.getByTestId('new-session-control'))
+  const sheet = within(await screen.findByRole('dialog', { name: 'New session' }))
+  expect(sheet.getByRole('radio', { name: 'notes' })).toBeChecked()
+  if (mode === 'default') await person.click(sheet.getByRole('radio', { name: 'Default folder' }))
+  if (mode === 'window') await person.click(sheet.getByRole('switch', { name: 'Window on the computer' }))
+  await person.click(sheet.getByRole('button', { name: 'Start' }))
+  await waitFor(() => expect(requested).toEqual([mode === 'default' ? null : SELECTED]))
+  if (mode !== 'late') {
+    await waitFor(() => expect(controls.standings.opens).toHaveLength(1))
+    expect(await screen.findByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+  }
+  return { controls, person }
+}
+
+function saidFolder() {
+  return Array.from(document.querySelectorAll('[aria-live] p')).filter((p) => p.textContent?.includes(OTHER_FOLDER))
+}
+
+it('shows and announces the reported start path once and returns focus to Chat on dismissal', async () => {
+  const { controls, person } = await folderReply('different')
+  const notice = await screen.findByTestId('start-folder-notice')
+  expect(within(notice).getByText('Different start folder')).toBeVisible()
+  expect(notice.querySelector('bdi')?.textContent).toBe(OTHER_FOLDER)
+  expect(notice.textContent).not.toContain(SELECTED)
+  expect(controls.sessionCreates).toHaveLength(1)
+  expect(controls.launches).toEqual([])
+  expect(controls.terminalViews).toEqual([])
+  expect(JSON.stringify(localStorage)).not.toContain(OTHER_FOLDER)
+  await waitFor(() => expect(saidFolder()).toHaveLength(1))
+  const dismiss = within(notice).getByRole('button', { name: 'Dismiss' })
+  dismiss.focus()
+  await person.keyboard('{Enter}')
+  expect(notice).not.toBeInTheDocument()
+  expect(document.querySelector('.m-pane')).toHaveFocus()
+  expect(saidFolder()).toEqual([])
+})
+
+it('keeps the window failure separate from the different folder', async () => {
+  await folderReply('window')
+  await screen.findByTestId('start-folder-notice')
+  await waitFor(() => expect(document.querySelector('.toast-text')).toHaveTextContent(
+    'The terminal window did not open on the computer.'
+  ))
+  expect(saidFolder()).toHaveLength(1)
+})
+
+it.each(['default', 'same', 'missing', 'wrong computer'] as const)('omits the folder notice for %s', async (mode) => {
+  await folderReply(mode)
+  expect(screen.queryByTestId('start-folder-notice')).toBeNull()
+  expect(saidFolder()).toEqual([])
+})
+
+it.each(['back', 'switch', 'epoch', 'link', 'view', 'revoke'] as const)('withdraws the path on %s', async (event) => {
+  const { controls, person } = await folderReply('different')
+  const notice = await screen.findByTestId('start-folder-notice')
+  const id = controls.standings.opens[0].sessionId
+  const state = controls.connectionHistory().at(-1)!
+  if (event === 'back') await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+  else act(() => {
+    if (event === 'switch') controls.setHostInUse({ kind: 'paired', reference: 'other', name: 'Studio' })
+    if (event === 'epoch') controls.tellConnection({ ...state, revision: state.revision + 1, inbox_epoch: state.inbox_epoch + 1 })
+    if (event === 'link') controls.replaceConnection()
+    if (event === 'view') controls.setRights(['session.create'])
+    if (event === 'revoke') controls.standings.say(id, { state: 'ended', reason: 'revoked' })
+  })
+  await waitFor(() => expect(notice).not.toBeInTheDocument())
+  expect(saidFolder()).toEqual([])
+  expect(document.querySelector('.toast-text')?.textContent ?? '').not.toContain(OTHER_FOLDER)
+  if (event === 'back') {
+    await person.click(await screen.findByText('Session 4'))
+    await screen.findByRole('tab', { name: 'Chat' })
+    expect(screen.queryByTestId('start-folder-notice')).toBeNull()
+    expect(saidFolder()).toEqual([])
+  }
+})
+
+it('does not announce a folder after Back while Start is pending', async () => {
+  const { controls, person } = await folderReply('late')
+  await waitFor(() => expect(controls.sessionCreates).toHaveLength(1))
+  act(() => controls.pressBack())
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const tabs = screen.getByRole('navigation', { name: 'Sections' })
+  await person.click(within(tabs).getByRole('button', { name: 'Computers' }))
+  await act(async () => { controls.answerHeldCreates() })
+  await waitFor(() => expect(document.querySelector('.toast-text')).toHaveTextContent('Session 4 started.'))
+  expect(controls.standings.opens).toEqual([])
+  expect(document.body.textContent).not.toContain(OTHER_FOLDER)
+  expect(saidFolder()).toEqual([])
 })

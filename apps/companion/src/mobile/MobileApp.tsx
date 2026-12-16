@@ -19,7 +19,7 @@ import { ShellConnection } from '../app/rights'
 import { useApp } from '../app/state'
 import { BACK_LAYER, useBackItem } from '../components/back-stack'
 import { Toast } from '../components/ui'
-import { failureMessage, holdsFor, keyOfState, type ConnectionState, type StillReaching } from '../host/port'
+import { failureMessage, holdsFor, keyOfState, sameKey, type ConnectionState, type StillReaching } from '../host/port'
 import {
   AttentionGlyph,
   HostsGlyph,
@@ -36,7 +36,7 @@ import { lostSinceOf } from './model/terminal-status'
 import { useSessionStatus } from './model/session-status'
 import { titleOf, whereNow } from './model/where'
 import { Account } from './views/Account'
-import type { StartList } from './places/new-session'
+import type { OpenStarted, StartList } from './places/new-session'
 import { Inbox } from './views/Inbox'
 import { MobileHosts, MobileSessions } from './views/Places'
 import { MobileSession } from './views/MobileSession'
@@ -267,13 +267,13 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
       from: { ...current, from: undefined }
     }))
   }, [])
-  // The receipt supplies a heading, never a route, folder or application caption.
-  const openStarted = useCallback((sessionId: string, number: string, environmentId: string) => {
+  // Keep the reply with this visit. The list supplies its own captions.
+  const openStarted = useCallback<OpenStarted>((sessionId, number, environmentId, differentFolder) => {
     const state = connection?.snapshot
     const started = state?.connected && state.host && environmentId && environmentId === state.environment_id &&
       typeof number === 'string' && /^[1-9][0-9]{0,19}$/.test(number) &&
       (number.length < 20 || number <= '18446744073709551615')
-      ? { number, environmentId, key: keyOfState(state) }
+      ? { number, environmentId, key: keyOfState(state), differentFolder }
       : undefined
     setPlace({ tab: 'sessions', sessionId, visitComputerKey: null, started })
   }, [connection])
@@ -372,10 +372,14 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
   )
 
   const started = place.started
-  const sessionTitle = started && connection?.snapshot?.connected &&
+  const currentStart = started && connection?.snapshot?.connected &&
     connection.environmentId === started.environmentId && holdsFor(started.key, connection.snapshot)
-    ? { number: started.number }
-    : titleOf(place.where)
+    ? started
+    : null
+  const sessionTitle = currentStart ? { number: currentStart.number } : titleOf(place.where)
+  const differentFolder = currentStart && connection?.snapshot && sameKey(currentStart.key, keyOfState(connection.snapshot))
+    ? currentStart.differentFolder
+    : null
 
   const shell = (
     <div ref={resolved === 'ios' ? iosShell : null} className="m-shell" data-surface={resolved}>
@@ -445,7 +449,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
               sessionId={place.sessionId}
               grantId={place.grantId ?? null}
               initialPane={place.pane}
-              where={whereNow(place.where, application)}
+              where={differentFolder === null ? whereNow(place.where, application) : { differentFolder }}
               instanceAtRequest={instanceAtRequest}
               surface={resolved}
               lifecycle={lifecycle}
