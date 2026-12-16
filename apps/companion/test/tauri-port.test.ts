@@ -15,6 +15,7 @@ import type { GrantCreateParams, RoleSelection, SessionCreateParams, SessionCrea
 
 import { READ_SUPERSEDED, type ConnectionState, type Settled } from '../src/host/port'
 import { answeredState } from '../src/model/receipts'
+import { portUnderMark, stampedPort } from '../src/host/stamped'
 import {
   CONNECTION_EVENT,
   HOST_EVENT,
@@ -184,6 +185,28 @@ describe('the desktop port and the published methods', () => {
     application_instance_id: '8a7b6c50-22bb-4c3d-8e4f-000000000201'
   }
   const target = { subject, binding_revision: '3' }
+
+  it('sends the displayed file order and nullable revision under the mark at the press', async () => {
+    const subject = { sessionId: SESSION, sessionEpoch: '1' }
+    const expected = {
+      draftId: '8a7b6c50-22bb-4c3d-8e4f-000000000009',
+      revision: null,
+      transferIds: ['8a7b6c50-22bb-4c3d-8e4f-000000000002', '8a7b6c50-22bb-4c3d-8e4f-000000000001']
+    }
+    let account = 'aa'
+    const port = stampedPort(tauriPort(), () => account)
+    const pressed = portUnderMark(port, account)
+    account = 'bb'
+    await pressed.draftEnd(subject, SESSION, expected)
+    await port.draftEnd(subject, SESSION, { ...expected, revision: '9' })
+    await portUnderMark(port, undefined).draftEnd(subject, SESSION, expected)
+    const wire: unknown = JSON.parse(JSON.stringify(shell.invoked))
+    expect(wire).toStrictEqual([
+      { command: 'draft_end', args: { subject, sessionId: SESSION, expected, mark: 'aa' } },
+      { command: 'draft_end', args: { subject, sessionId: SESSION, expected: { ...expected, revision: '9' }, mark: 'bb' } },
+      { command: 'draft_end', args: { subject, sessionId: SESSION, expected } }
+    ])
+  })
 
   it('keeps content revision, supersession and account separate from the prompt parameters', async () => {
     const port = tauriPort()

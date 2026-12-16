@@ -6,7 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef, useImperativeHandle, type Ref } from 'react'
 
@@ -20,7 +20,8 @@ import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { openRow } from './open-row'
 import { handedLimit } from '../../src/mobile/model/media'
 import type { AccountView } from '../../src/model/account'
-import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
+import { UNREADABLE_WORDS, needsDraftClear, type Phase } from '../../src/model/paired-uploads'
+import { UploadRowView } from '../../src/mobile/components/upload-row'
 import * as words from '../../src/model/transfer-words'
 import { technicalWordText } from '../technical-word-text'
 import { anyFileInput, attachControl } from './attach'
@@ -617,6 +618,92 @@ describe('the draft the application keeps across a restart', () => {
     published_at_ms: '1',
     expires_at_ms: '2',
     submitted: false
+  })
+
+  describe('the controls on a retained upload', () => {
+    const kept = { kind: 'kept', words: words.REMOVE_FIRST } as const
+    function button(phase: Phase, recovering: boolean) {
+      const add = vi.fn()
+      const remove = vi.fn()
+      const handle = handleOf('kept')
+      const row = {
+        key: 'kept', sessionId: SESSION, name: handle.original_file_name, byteLen: 9, handle, note: null, awaited: false
+      }
+      const show = (next: Phase, interrupted: boolean) => (
+        <UploadRowView
+          row={{ ...row, phase: next }}
+          attachment={null}
+          actions={{ add, remove, cancel: vi.fn() }}
+          target={44}
+          recovering={interrupted}
+          unconfirmed={interrupted}
+          others={1}
+        />
+      )
+      const view = render(show(phase, recovering))
+      return { add, remove, change: (next: Phase, interrupted: boolean) => view.rerender(show(next, interrupted)) }
+    }
+
+    it('requires the interrupted draft refusal before it offers recovery', () => {
+      expect(needsDraftClear({ kind: 'kept', words: 'not connected' })).toBe(false)
+      expect(needsDraftClear(kept)).toBe(true)
+    })
+
+    it('offers ordinary Remove for a confirmed file outside recovery', () => {
+      button({ kind: 'bound' }, false)
+      expect(screen.queryByText('Clear draft files')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Remove kept.pdf and the other files kept with this draft' })).toBeEnabled()
+    })
+
+    it('says what Clear removes and requests that action alone', () => {
+      const { remove, add } = button({ kind: 'bound' }, true)
+      const clear = screen.getByRole('button', { name: 'Clear draft files, including kept.pdf' })
+      expect(clear).toHaveAccessibleDescription('Clears all files from this draft.')
+      fireEvent.click(clear)
+      expect(remove).toHaveBeenCalledTimes(1)
+      expect(add).not.toHaveBeenCalled()
+    })
+
+    it('offers Hide for the published file without adding it', () => {
+      const { remove, add } = button(kept, true)
+      fireEvent.click(screen.getByRole('button', { name: 'Hide this file, kept.pdf' }))
+      expect(remove).toHaveBeenCalledTimes(1)
+      expect(add).not.toHaveBeenCalled()
+    })
+
+    it('withdraws Clear advice as soon as recovery ends', () => {
+      const { change } = button(kept, true)
+      expect(line()).toBe(words.REMOVE_FIRST)
+      change(kept, false)
+      expect(line()).not.toContain('Clear draft files')
+      expect(screen.getByRole('button', { name: 'Add again' })).toBeEnabled()
+    })
+
+    it('keeps focus on Add again across a retry and a refusal', () => {
+      const { change } = button(kept, true)
+      const add = screen.getByRole('button', { name: 'Add again' })
+      add.focus()
+      change({ kind: 'retrying' }, true)
+      expect(add).toHaveFocus()
+      expect(add).toHaveAttribute('aria-busy', 'true')
+      expect(add).toHaveAttribute('aria-disabled', 'true')
+      change(kept, true)
+      expect(add).toHaveFocus()
+    })
+
+    it('ignores repeated Add again during a retry', () => {
+      const { add } = button({ kind: 'retrying' }, true)
+      fireEvent.click(screen.getByRole('button', { name: 'Add again' }))
+      expect(add).not.toHaveBeenCalled()
+    })
+
+    it('keeps Hide disabled while Add again waits', () => {
+      const { remove } = button({ kind: 'retrying' }, true)
+      const hide = screen.getByRole('button', { name: 'Hide this file, kept.pdf' })
+      expect(hide).toBeDisabled()
+      fireEvent.click(hide)
+      expect(remove).not.toHaveBeenCalled()
+    })
   })
 
   const shownDraft = async () => {

@@ -845,25 +845,27 @@ describe('a stored card, when the list of uploads cannot be read', () => {
     }
     const changes: ((files: readonly DraftAttachment[]) => readonly DraftAttachment[])[] = []
     const wrapper = ({ children }: { children: ReactNode }) => <AppProvider port={port}>{children}</AppProvider>
-    const app: { uploads: ReturnType<typeof useApp>['uploads'] | null } = { uploads: null }
+    const name = vi.fn(() => Promise.resolve({ sessionId: SESSION, sessionEpoch: '1' }))
+    const context: { current: ReturnType<typeof useApp> | null } = { current: null }
     const { result, rerender } = renderHook(
       ({ busy }: { busy: boolean }) => {
-        app.uploads = useApp().uploads
+        context.current = useApp()
         return usePairedFiles({
           active: true,
           busy,
           surface: 'ios',
           sessionId: SESSION,
           draft,
-          nameSession: () => Promise.resolve({ sessionId: SESSION, sessionEpoch: '1' }),
+          nameSession: name,
           changeFiles: (change) => changes.push(change),
           removed: { current: new Set<string>() }
         })
       },
       { wrapper, initialProps: { busy: false } }
     )
-    const uploads = app.uploads
-    if (uploads === null) throw new Error('the store was not read')
+    const app = context.current
+    if (app === null) throw new Error('the store was not read')
+    const { uploads } = app
     /**
      * Asks for one more reconciliation and waits for it: the one the hook asked for is in the same
      * turn order, so when this has settled, that one has too.
@@ -872,7 +874,104 @@ describe('a stored card, when the list of uploads cannot be read', () => {
       act(async () => {
         await uploads.reconcile(SESSION)
       })
-    return { listing, add, attachments, changes, uploads, result, reconcile, controls, rerender }
+    return { listing, add, attachments, changes, uploads, result, reconcile, controls, rerender, port, name, app }
+  }
+
+  async function withBoundFile() {
+    const fixture = composerWith('t-bound')
+    const host = fixture.controls.pairedUploads
+    host.keep(SESSION, handleOf('t-bound'))
+    fixture.listing.mockResolvedValue([])
+    await fixture.reconcile()
+    const key = 'file-t-bound'
+    expect(fixture.uploads.snapshot().get(key)?.phase.kind).toBe('bound')
+    expect(fixture.uploads.ready(SESSION)).toBe(true)
+    return { ...fixture, key, host, end: vi.spyOn(fixture.port, 'draftEnd') }
+  }
+
+  it('keeps a restored file when Remove came from an earlier account cycle', async () => {
+    const { host, key, result, uploads, end, reconcile } = await withBoundFile()
+    const previous = result.current
+    await act(async () => { uploads.reset(); await tick() })
+    await reconcile()
+    expect(uploads.snapshot().get(key)?.phase.kind).toBe('bound')
+    await act(async () => { previous.remove(key); await tick() })
+    expect(end).not.toHaveBeenCalled()
+    expect(host.ended).toEqual([])
+    expect(uploads.snapshot().get(key)?.phase.kind).toBe('bound')
+  })
+
+  it('keeps a published upload when Remove came from its earlier bound card', async () => {
+    const { host, key, result, uploads, end } = await withBoundFile()
+    const previous = result.current
+    const row = uploads.snapshot().get(key)
+    if (!row) throw new Error('missing bound card')
+    await act(async () => {
+      uploads.forget(key)
+      uploads.noteFiles([{ row, bound: false }])
+      await tick()
+    })
+    await act(async () => { previous.remove(key); await tick() })
+    expect(uploads.snapshot().get(key)?.phase.kind).toBe('kept')
+    expect(end).not.toHaveBeenCalled()
+    expect(host.ended).toEqual([])
+  })
+
+  for (const action of ['same account', 'new account', 'reset', 'replacement opening'] as const) {
+    it(`checks the account and opening after the session lookup with a ${action}`, async () => {
+      const { host, key, result, uploads, end, app, name } = await withBoundFile()
+      const mark = vi.spyOn(app.account, 'current', 'get').mockReturnValue('aa')
+      app.openings.begin(SESSION, 'before', null, 1)
+      name.mockImplementationOnce(async () => {
+        if (action === 'new account') mark.mockReturnValue('bb')
+        if (action === 'reset') uploads.reset()
+        if (action === 'replacement opening') app.openings.begin(SESSION, 'after', null, 2)
+        return { sessionId: SESSION, sessionEpoch: '1' }
+      })
+      name.mockClear()
+      await act(async () => { result.current.remove(key); await tick() })
+      expect(name).toHaveBeenCalled()
+      if (action === 'same account') {
+        expect(end).toHaveBeenCalledTimes(1)
+        expect(end.mock.calls[0]?.[3]).toBe('aa')
+        expect(host.ended).toEqual([SESSION])
+      } else {
+        expect(end).not.toHaveBeenCalled()
+        expect(host.ended).toEqual([])
+      }
+      mark.mockRestore()
+    })
+  }
+
+  it('quotes the version from the rendered card even when the same files get a new revision', async () => {
+    const { host, key, result, end, reconcile } = await withBoundFile()
+    const previous = result.current
+    const shown = host.kept(SESSION)
+    host.setText(SESSION, 'newer draft')
+    await reconcile()
+    await act(async () => { previous.remove(key); await tick() })
+    expect(end.mock.calls[0]?.[2]).toEqual({ draftId: shown.draftId, revision: shown.revision, transferIds: ['t-bound'] })
+    expect(host.ended).toEqual([])
+    expect(host.textOf(SESSION)).toBe('newer draft')
+  })
+
+  for (const difference of ['draft', 'revision', 'unknown revision', 'extra file', 'order'] as const) {
+    it(`refuses to end a draft when the displayed list has a different ${difference}`, async () => {
+      const { host, port } = await withBoundFile()
+      host.keep(SESSION, handleOf('another'))
+      const shown = structuredClone(host.kept(SESSION))
+      if (!shown.draftId) throw new Error('missing draft')
+      const expected = { draftId: shown.draftId, revision: shown.revision, transferIds: ['t-bound', 'another'] }
+      if (difference === 'draft') expected.draftId = 'different'
+      if (difference === 'revision') expected.revision = '99'
+      if (difference === 'unknown revision') expected.revision = null
+      if (difference === 'extra file') expected.transferIds.push('extra')
+      if (difference === 'order') expected.transferIds.reverse()
+      await expect(port.draftEnd({ sessionId: SESSION, sessionEpoch: '1' }, SESSION, expected))
+        .rejects.toMatchObject({ code: 'DRAFT_CONFLICT' })
+      expect(host.ended).toEqual([])
+      expect(host.kept(SESSION)).toEqual(shown)
+    })
   }
 
   it('checks the current busy state even when a bound Remove callback predates the press', async () => {

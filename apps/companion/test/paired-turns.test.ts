@@ -11,7 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { fakeHost } from '../src/host/fake'
 import type { AttachmentHandle } from '../src/host/port'
 import { PairedUploads, type UploadRow } from '../src/model/paired-uploads'
-import { NEWER_DRAFT, sentence } from '../src/model/transfer-words'
+import { NEWER_DRAFT, REMOVE_FIRST, sentence } from '../src/model/transfer-words'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const subject = { sessionId: SESSION, sessionEpoch: '1' }
@@ -64,6 +64,36 @@ function window() {
   const phase = (key: string) => uploads.snapshot().get(key)?.phase.kind
   return { uploads, controls, note, phase }
 }
+
+describe('adding a retained upload after an interrupted bind', () => {
+  async function interrupted() {
+    const { note, uploads, phase } = window()
+    note('A', false)
+    await uploads.bind('A', handle('A'), () => Promise.reject(new Error(REMOVE_FIRST)))
+    expect(uploads.snapshot().get('A')?.phase).toEqual({ kind: 'kept', words: REMOVE_FIRST })
+    return { uploads, phase }
+  }
+
+  it('dispatches just one request for two presses before the first answer', async () => {
+    const { uploads, phase } = await interrupted()
+    const gate = deferred()
+    const bind = vi.fn(() => gate.promise)
+    const first = uploads.bind('A', handle('A'), bind)
+    const next = uploads.bind('A', handle('A'), bind)
+    gate.resolve()
+    await Promise.all([first, next])
+    expect(bind).toHaveBeenCalledTimes(1)
+    expect(phase('A')).toBe('bound')
+  })
+
+  it('enters the retry state before the next turn can run', async () => {
+    const { uploads, phase } = await interrupted()
+    const bound = uploads.bind('A', handle('A'), () => Promise.resolve())
+    expect(phase('A')).toBe('retrying')
+    await bound
+    expect(phase('A')).toBe('bound')
+  })
+})
 
 describe('what is asked of a session runs in the order it was asked for', () => {
   it('waits for a bind that was being added, and takes that file with the draft', async () => {
