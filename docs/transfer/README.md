@@ -871,8 +871,14 @@ folder.
 **The draft the device keeps.** For each host computer, principal, and session, when a binding is first made, the mobile
 computing device creates an unsent draft record (`<hash>.draft`) for the unsent draft. The unsent
 draft record stores an unsent draft identifier, a content revision, and an ordered list of file
-transfer identifiers. When the host computer rejects the binding and provides a current content
-revision, the mobile computing device can retry the binding once. If the edit (`draft_set_text`
+transfer identifiers.
+
+The phone can retry the first bind once after a revision mismatch. The phone must first fetch the
+draft metadata (`draft.read`) from the host. The phone must verify the absence of any bound files
+in the host’s reply and verify that the revision matches the one received in the failed bind
+response. If the phone already has a file bound to the draft, it cannot retry the bind this way.
+
+If the edit (`draft_set_text`
 through `draft.update`) is to **Send** or **Queue**, it must include the content revision the
 user was viewing, and it will fail if there is a conflict. If the response to the edit is not
 received, the content revision is set to unknown.
@@ -884,6 +890,16 @@ draft record within the same application instance are blocked. If the submission
 (an applied response or an applied receipt), the phone can delete the draft entry only if it
 still matches the submitted draft. If the outcome is unknown, the phone leaves the draft entry in
 place. Removing a bound file ends the whole unsent draft (`draft_end` through `draft.discard`).
+
+The phone checks the draft ID, the transfer identifiers in binding order and the revision when
+known. If the host reports a conflict on a discard request (`draft.discard`), the phone may
+request the current list of files on the draft. The phone must verify the user account and active
+session before displaying the list for a new decision to clear the draft files. The list does not
+replace the saved attachments or authorise a prompt.
+
+When the phone has not received the response to a discard request, it keeps the original request.
+To find out what happened, the phone may repeat that request unchanged. The phone does not start
+a new discard automatically.
 
 A draft entry this device cannot read, because another release wrote it or because it is damaged, is
 a failed read and not an absent draft: `draft_create` refuses it, and the page keeps that session's

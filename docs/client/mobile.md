@@ -257,6 +257,18 @@ and removes all the attached files from the composer. The phone will check that 
 revision and ordered transfer IDs still match what you saw before sending the removal request to
 the host.
 
+While the phone adds a file to the draft, if the phone is unable to receive confirmation that the
+file was added, the **Remove** button can be replaced with **Clear draft files**. If the phone
+cannot confirm the first binding and shows no bound files, use the **Check draft files** option
+to check the current list of draft files on the host. This does not start a new discard.
+
+If the host is able to indicate that a change has occurred, the phone stops. If the phone is able
+to check the current list of files, it starts the **Review draft files** step. Check the file
+names and sizes. Select the **Clear draft files** button to clear the list of files from the
+current draft or the **Back to draft** button to leave them as they are. If the list changes
+again, review the new list and select **Clear draft files** again to clear it. If the host is
+older, it may need to be updated to be able to review and clear draft files.
+
 Motion is a card arriving from just under the
 picker and a bar that follows the chunks; with reduced motion the card appears in place and the bar
 jumps.

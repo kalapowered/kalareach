@@ -3879,8 +3879,27 @@ draft for session retention before a current worker rejects an older paired clie
 missing revision (`INVALID_ARGUMENT`). In that case the worker writes no receipt and forwards
 nothing to the agent.
 
-`draft.discard` ends a draft of the device's own that it no longer uses. It names the draft and no
-revision, so a device that has lost the revision it last saw can still end it. One transaction under
+Only the draft’s owner can read it (`draft.read`). The draft read response includes the draft
+identifier, environment, target session and application identifiers if provided, state and
+content revision number. It also includes the transfer identifier, original file name, and file
+size for each binding, in binding order. This response does not include the contents of the
+draft, any files or file previews, or any host paths or read grants. If the draft does not exist
+or belongs to another principal, the same error (`INVALID_ARGUMENT`) is returned.
+
+A new discard request (`draft.discard`) must include the bindings' transfer identifiers
+(`expected_transfer_ids`) in the given order, without duplicates, or an empty array if the draft
+has no files. A caller that lost the content revision number (`expected_revision`) may omit it.
+If the value is provided, it must match the draft's current content revision.
+
+Both the client and daemon must agree on support for checked discard (`draft.clear`) on the
+underlying connection. The transfer service validates the transfer identifiers and, if provided,
+content revision number in the transaction ending the draft. If they do not match the draft's
+current values (`DRAFT_CONFLICT`), the draft and its read grants are unchanged. Before it admits
+a new action, the daemon can return a retained answer to an exact repeat of an older request that
+named only the draft if the caller still has sufficient permissions to receive it. The daemon
+refuses that form (`UNSUPPORTED_CAPABILITY`) for a new action.
+
+One transaction under
 the journal's write lock revokes the read grants of the draft's attachments and deletes the draft,
 which removes its attachment and prompt records with it, and the device's count drops at once, with
 no session end between. Only the draft's own principal may end it: another device's draft, the
