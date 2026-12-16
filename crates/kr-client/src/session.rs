@@ -1790,6 +1790,16 @@ impl Session {
             .await
     }
 
+    /// Sends a mutation once on the session that composed it, without retrying.
+    /// Settlement and cancellation follow [`Session::mutate`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError::Misdirected`] for another session. Other errors follow [`Session::send`].
+    pub async fn send_once(&self, composed: &ComposedMutation) -> Result<Settled> {
+        self.submit_once(composed, None).await
+    }
+
     /// The session settles this send on a definite response, even if the caller stops waiting.
     pub(crate) async fn send_once_before(
         &self,
@@ -1797,12 +1807,18 @@ impl Session {
         not_after: tokio::time::Instant,
         wanted: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<Settled> {
+        self.submit_once(composed, Some((not_after, wanted))).await
+    }
+
+    async fn submit_once(
+        &self,
+        composed: &ComposedMutation,
+        limit: Option<(tokio::time::Instant, &(dyn Fn() -> bool + Send + Sync))>,
+    ) -> Result<Settled> {
         if composed.composed_on != Some(self.id) {
             return Err(ClientError::Misdirected { repeating: false });
         }
-        self.submit_written(composed, Some((not_after, wanted)), false)
-            .await?
-            .await
+        self.submit_written(composed, limit, false).await?.await
     }
 
     /// Sends a composed mutation for the first time as [`Session::send`] does, and writes nothing

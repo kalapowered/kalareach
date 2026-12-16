@@ -1099,3 +1099,357 @@ async fn a_mutate_dropped_while_it_waits_for_its_answer_is_settled_by_the_hosts_
         "a late definite answer left the action of a dropped mutate on the book"
     );
 }
+
+mod send_once {
+    use super::*;
+    use kr_protocol::agent::{AgentMutationTarget, AgentPromptParams, AgentSubject};
+    use kr_protocol::digest::mutation_digest;
+    use kr_protocol::envelope::ControlEvent;
+    use kr_protocol::ids::{
+        ActorId, AgentBindingRevision, ApplicationInstanceId, DraftId, DraftRevision, GrantId,
+        SessionEpoch,
+    };
+    use kr_protocol::receipt::{
+        ActionReadParams, ActionReadResult, Receipt, ReceiptResponse, ReceiptState,
+    };
+    use kr_protocol::scalars::Nullable;
+
+    fn start(
+        session: &Arc<Session>,
+        mutation: &ComposedMutation,
+    ) -> tokio::task::JoinHandle<kr_client::Result<kr_client::Settled>> {
+        let session = Arc::clone(session);
+        let mutation = mutation.clone();
+        tokio::spawn(async move { session.send_once(&mutation).await })
+    }
+
+    fn receipt(mutation: &ComposedMutation, state: ReceiptState) -> Receipt {
+        let actor_id = ActorId::new("device:test").expect("a principal");
+        let request = mutation.request();
+        Receipt {
+            action_id: mutation.action_id(),
+            payload_digest: mutation_digest(request, &actor_id).expect("digest"),
+            actor_id,
+            method: request.method.clone(),
+            method_version: request.method_version,
+            revision: U64::new(1),
+            state,
+            reason: Nullable::null(),
+            accepted_deadline_ms: Nullable::null(),
+            error: Nullable::null(),
+            error_withheld: false,
+            updated_at_ms: TimestampMs::new(1),
+        }
+    }
+
+    #[tokio::test]
+    async fn draft_prompts_keep_the_recorded_request_across_window_renewal() {
+        for method in [Method::AgentPromptSubmit, Method::AgentPromptQueue] {
+            let (wire, session, mut events) = ordered(2);
+            let instance = ApplicationInstanceId::new(Uuid::from_bytes([4; 16]));
+            let revision = AgentBindingRevision::new(3);
+            let target = ActionTarget {
+                environment_id: environment(),
+                session_id: Nullable::some(session_id()),
+                session_epoch: Nullable::some(SessionEpoch::new(1)),
+                application_instance_id: Nullable::some(instance),
+                agent_binding_revision: Nullable::some(revision),
+            };
+            let params = AgentPromptParams {
+                target: AgentMutationTarget {
+                    subject: AgentSubject {
+                        session_id: session_id(),
+                        application_instance_id: instance,
+                    },
+                    binding_revision: revision,
+                },
+                draft_id: Nullable::some(DraftId::new(Uuid::from_bytes([6; 16]))),
+                text: Nullable::null(),
+            };
+            let guards = std::collections::BTreeMap::from([(
+                kr_protocol::action::DRAFT_REVISION_KEY,
+                DraftRevision::new(7),
+            )]);
+            let mutation = session
+                .compose(
+                    method,
+                    ActionId::new(Uuid::from_bytes([10; 16])),
+                    target,
+                    Some(GrantId::new(Uuid::from_bytes([11; 16]))),
+                    &guards,
+                    &params,
+                    DurationMs::new(12_345),
+                )
+                .await
+                .expect("one draft prompt");
+            let saved = mutation.request().clone();
+            let actor = ActorId::new("device:test").expect("a principal");
+            let digest = mutation_digest(&saved, &actor).expect("recorded digest");
+            assert_eq!(wire.written(), 0);
+            assert!(session.submitted_actions().await.is_empty());
+
+            let mut renewed = wire.initial_action_window();
+            renewed.action_window_id = ActionWindowId::new("window-2").expect("a window");
+            wire.feed(ControlFrame::Event(ControlEvent::ActionWindowRenewed(
+                renewed.clone(),
+            )));
+            wire.feed(notice("sentinel", 0));
+            next_notice(&mut events).await;
+            assert_eq!(session.action_window().await, renewed);
+
+            let waiting = start(&session, &mutation);
+            let id = wire.written_at_least(1).await;
+            assert_ne!(id, saved.request_id);
+            let sent = wire.sent.lock().expect("sent").clone();
+            let [ControlFrame::Mutation(actual)] = sent.as_slice() else {
+                panic!("expected one mutation");
+            };
+            assert_eq!(
+                mutation_digest(actual, &actor).expect("wire digest"),
+                digest
+            );
+            assert_eq!(mutation.request(), &saved);
+            let mut expected = saved;
+            expected.request_id = id;
+            assert_eq!(actual.as_ref(), &expected);
+
+            let value = typed(&Empty {});
+            wire.feed(answer(id, Ok(value.clone())));
+            let settled = within(waiting).await.expect("call ran").expect("result");
+            assert_eq!(settled.result(), Some(&value));
+            assert!(session.submitted_actions().await.is_empty());
+            assert_eq!(session.waiting_requests(), 0);
+            assert_eq!(wire.written(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_terminal_receipts_settle_and_an_unknown_can_be_read_later() {
+        for &state in ReceiptState::ALL {
+            let (wire, session) = plain();
+            let mutation = composed(&session, 12).await;
+            let action_id = mutation.action_id();
+            let waiting = start(&session, &mutation);
+            let request_id = wire.written_at_least(1).await;
+            let seen = receipt(&mutation, state);
+            wire.feed(ControlFrame::Receipt(Box::new(ReceiptResponse {
+                request_id,
+                receipt: seen.clone(),
+            })));
+            let settled = within(waiting).await.expect("call ran").expect("receipt");
+            assert_eq!(settled.receipt(), Some(&seen));
+            let (tracker, pending) = session.outcomes().await;
+            assert_eq!(tracker.get(&action_id), Some(&seen));
+            assert_eq!(session.waiting_requests(), 0);
+            assert_eq!(wire.written(), 1);
+            match state {
+                ReceiptState::Applied | ReceiptState::Refused | ReceiptState::Rejected => {
+                    assert!(pending.is_empty());
+                }
+                _ => {
+                    assert_eq!(pending.len(), 1);
+                    assert_eq!(pending[0].action_id, action_id);
+                    assert_eq!(pending[0].request_id, request_id);
+                    assert!(!pending[0].held);
+                    assert!(!pending[0].refused_for_now);
+                }
+            }
+            if state == ReceiptState::Unknown {
+                assert!(matches!(
+                    within(session.send_once(&mutation)).await,
+                    Err(ClientError::StillAccounting)
+                ));
+                assert_eq!(wire.written(), 1);
+                let reading = {
+                    let session = Arc::clone(&session);
+                    tokio::spawn(async move {
+                        session
+                            .read_receipt(&ActionReadParams {
+                                action_id,
+                                session_id: None,
+                            })
+                            .await
+                    })
+                };
+                let id = wire.written_at_least(2).await;
+                assert!(matches!(
+                    &wire.sent.lock().expect("sent")[1],
+                    ControlFrame::Request(r) if r.method.method() == Some(Method::ActionRead)
+                ));
+                let mut applied = receipt(&mutation, ReceiptState::Applied);
+                applied.revision = U64::new(2);
+                let result = ActionReadResult {
+                    receipt: applied.clone(),
+                    result: Nullable::null(),
+                };
+                wire.feed(answer(id, Ok(typed(&result))));
+                assert_eq!(
+                    within(reading).await.expect("read ran").expect("read"),
+                    result
+                );
+                assert!(session.submitted_actions().await.is_empty());
+                assert_eq!(session.receipts().await.get(&action_id), Some(&applied));
+                assert_eq!(wire.written(), 2);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusals_keep_their_ordinary_accounting_without_a_retry() {
+        for code in [
+            ErrorCode::InvalidArgument,
+            ErrorCode::ResourceUnavailable,
+            ErrorCode::OutcomeUnknown,
+        ] {
+            let (wire, session) = plain();
+            let mutation = composed(&session, 13).await;
+            let waiting = start(&session, &mutation);
+            let id = wire.written_at_least(1).await;
+            wire.feed(answer(id, Err(ProtocolError::new(code, "scripted"))));
+            let error = within(waiting).await.expect("call ran").expect_err("error");
+            assert_eq!(error.code(), code);
+            tokio::time::advance(Duration::from_secs(120)).await;
+            assert_eq!(wire.written(), 1);
+            assert_eq!(session.waiting_requests(), 0);
+            let pending = session.submitted_actions().await;
+            if code == ErrorCode::InvalidArgument {
+                assert!(pending.is_empty());
+                continue;
+            }
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].action_id, mutation.action_id());
+            assert!(!pending[0].held);
+            assert_eq!(
+                pending[0].refused_for_now,
+                code == ErrorCode::ResourceUnavailable
+            );
+            if code == ErrorCode::OutcomeUnknown {
+                assert!(matches!(
+                    error,
+                    ClientError::OutcomeUnknown { action_id, .. } if action_id == mutation.action_id()
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn wrong_session_and_restored_requests_never_start_a_write() {
+        let (wire, session) = plain();
+        let (other_wire, other) = plain();
+        let mutation = composed(&session, 14).await;
+        let restored = ComposedMutation::restored(
+            mutation.request().clone(),
+            mutation.window_issued_at_ms(),
+            mutation.window_valid_for_ms(),
+            mutation.reach().cloned(),
+        );
+        drop(session.send_once(&mutation));
+        // Both transports report the same connection ID and initial window.
+        assert!(matches!(
+            within(other.send_once(&mutation)).await,
+            Err(ClientError::Misdirected { repeating: false })
+        ));
+        assert!(matches!(
+            within(session.send_once(&restored)).await,
+            Err(ClientError::Misdirected { repeating: false })
+        ));
+        assert!(matches!(
+            within(session.repeat(&mutation)).await,
+            Err(ClientError::Misdirected { repeating: true })
+        ));
+        for (link, client) in [(wire, session), (other_wire, other)] {
+            assert_eq!(link.written(), 0);
+            assert_eq!(client.waiting_requests(), 0);
+            assert!(client.submitted_actions().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_keeps_the_written_action_uncertain_and_refuses_a_fresh_one() {
+        for local in [true, false] {
+            let (wire, session) = plain();
+            let mutation = composed(&session, 15).await;
+            let fresh = composed(&session, 16).await;
+            let waiting = start(&session, &mutation);
+            let id = wire.written_at_least(1).await;
+            assert_eq!(session.waiting_requests(), 1);
+            if local {
+                session.close();
+            } else {
+                wire.finish();
+            }
+            within(session.closed()).await;
+            assert!(matches!(
+                within(waiting).await.expect("call ran"),
+                Err(ClientError::SubmissionUncertain { action_id }) if action_id == mutation.action_id()
+            ));
+            assert!(matches!(
+                within(session.send_once(&fresh)).await,
+                Err(ClientError::ConnectionEnded)
+            ));
+            let pending = session.submitted_actions().await;
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].request_id, id);
+            assert_eq!(pending[0].action_id, mutation.action_id());
+            assert!(!pending[0].held);
+            assert_eq!(session.waiting_requests(), 0);
+            assert_eq!(wire.log(), ["sent", "closed"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_inside_the_write_returns_each_permit_but_keeps_the_action() {
+        let (wire, session) = plain();
+        wire.park();
+        let limit = wire.limits().max_outstanding_mutations.get();
+        for number in 0..=limit {
+            let mutation = composed(&session, u8::try_from(number).expect("small limit")).await;
+            let writing = start(&session, &mutation);
+            wire.write_entered().await;
+            assert_eq!(session.waiting_requests(), 1);
+            let before = session.submitted_actions().await;
+            assert_eq!(before.len(), 1);
+            assert_eq!(before[0].action_id, mutation.action_id());
+            assert!(!before[0].held);
+            writing.abort();
+            assert!(within(writing).await.expect_err("cancelled").is_cancelled());
+            assert_eq!(session.waiting_requests(), 0);
+            assert_eq!(session.submitted_actions().await, before);
+            session.settle(mutation.action_id()).await;
+        }
+        wire.unpark();
+        assert_eq!(wire.written(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_after_cancellation_settles_only_its_own_unheld_action() {
+        let (wire, session, mut events) = ordered(2);
+        let held = composed(&session, 17).await;
+        let mutation = composed(&session, 18).await;
+        let held_answer = within(session.send_whole(&held)).await.expect("held write");
+        let first = wire.written_at_least(1).await;
+        let held_record = session.submitted_actions().await;
+        assert_eq!(held_record.len(), 1);
+        assert!(held_record[0].held);
+        let waiting = start(&session, &mutation);
+        let second = wire.written_at_least(2).await;
+        assert_ne!(first, second);
+        assert_eq!(session.waiting_requests(), 2);
+        waiting.abort();
+        assert!(within(waiting).await.expect_err("cancelled").is_cancelled());
+        assert_eq!(session.waiting_requests(), 1);
+        assert_eq!(session.submitted_actions().await.len(), 2);
+        wire.feed(answer(second, Ok(typed(&Empty {}))));
+        wire.feed(notice("sentinel", 0));
+        next_notice(&mut events).await;
+        assert_eq!(session.submitted_actions().await, held_record);
+        assert_eq!(session.waiting_requests(), 1);
+        wire.feed(answer(first, Ok(typed(&Empty {}))));
+        within(held_answer).await.expect("held result");
+        assert_eq!(session.waiting_requests(), 0);
+        assert_eq!(session.submitted_actions().await, held_record);
+        session.settle(held.action_id()).await;
+        assert!(session.submitted_actions().await.is_empty());
+        assert_eq!(wire.written(), 2);
+    }
+}
