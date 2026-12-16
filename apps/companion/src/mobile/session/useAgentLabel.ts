@@ -2,15 +2,16 @@
  * The name that the page shows for a bound agent: the label of the control that starts that agent.
  *
  * The launch surface gives each agent that the host can start a label, and the start control says it
- * (`chipName`). This reads the surface once for the agent that is bound and takes the label of the offer
- * that its package made. There is one source of the name; a session whose surface does not name the agent
+ * (`chipName`). A rejected read can try again. A successful answer settles the label, including
+ * the absence of an offer. There is one source of the name; a session whose surface does not name the agent
  * has no name, and the page says `Commands` without one.
  */
 
 import { useEffect, useMemo, useState } from 'react'
 
+import { AGENT_READ_CADENCE_MS } from '../../app/agent'
+import { readOnCadence } from '../../app/cadence'
 import type { HostPort } from '../../host/port'
-import { ask } from '../model/call'
 
 /** The agent's name for `sessionId`'s instance recognised by `pluginId`, or null where the page has none. */
 export function useAgentLabel(
@@ -33,18 +34,17 @@ export function useAgentLabel(
     if (request === null) return
     const { port, sessionId, opening, pluginId } = request
     let current = true
-    ask(() => port.launchSurface({ session_id: sessionId }, opening)).then(
-      (reading) => {
-        if (!current) return
-        const offer = reading.state === 'served' ? reading.surface.offers.find((each) => each.plugin_id === pluginId) : undefined
-        setFound({ request, label: offer?.label ?? null })
-      },
-      () => {
-        if (current) setFound({ request, label: null })
-      }
-    )
+    const reads = readOnCadence(async () => {
+      const reading = await port.launchSurface({ session_id: sessionId }, opening)
+      if (!current) return
+      reads.stop()
+      const offer = reading.state === 'served' ? reading.surface.offers.find((each) => each.plugin_id === pluginId) : undefined
+      setFound({ request, label: offer?.label ?? null })
+    }, AGENT_READ_CADENCE_MS)
+    reads.now()
     return () => {
       current = false
+      reads.stop()
     }
   }, [request])
   return found?.request === request ? found.label : null
