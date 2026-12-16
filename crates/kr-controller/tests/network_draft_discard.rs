@@ -359,6 +359,18 @@ async fn checked_clear_paired_selection_does_not_gate_an_authorised_replay() {
         .await
         .unwrap_err();
     assert_eq!(unsupported.code, ErrorCode::UnsupportedCapability);
+    // A released phone repeats the ID-only request with its original window.
+    let prior = window.clone();
+    let without = old
+        .mutate_in(
+            prior.clone(),
+            Method::DraftDiscard,
+            action,
+            target.clone(),
+            &read,
+        )
+        .await
+        .unwrap_err();
     let repeated = old
         .mutate_in(window, Method::DraftDiscard, wrong, target.clone(), &stale)
         .await
@@ -377,6 +389,16 @@ async fn checked_clear_paired_selection_does_not_gate_an_authorised_replay() {
             .unwrap(),
         shown
     );
+    let with = current
+        .mutate_in(prior, Method::DraftDiscard, action, target.clone(), &read)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (without.code, with.code),
+        (ErrorCode::PermissionDenied, ErrorCode::PermissionDenied)
+    );
+    assert!(without.message.contains("action window"));
+    assert!(with.message.contains("action window"));
     // An id-only request has the old shape. Neither it nor the unsupported link spent the action.
     let legacy = current
         .mutate(Method::DraftDiscard, action, target.clone(), &read)

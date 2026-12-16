@@ -437,9 +437,6 @@ impl RemoteConnection {
         if entry.method == Method::SessionGlance {
             return self.session_glance(request, entry, validated, asked).await;
         }
-        // An `action.read` that names an action only is decided over the session the action was
-        // performed on, so what the decision carries at the write boundary is the authority over
-        // that session.
         if entry.method == Method::DraftRead && !self.draft_clear_negotiated {
             return failure(request.request_id, crate::transfer::clear_unsupported());
         }
@@ -451,6 +448,7 @@ impl RemoteConnection {
                 Err(error) => return failure(request.request_id, error),
             }
         } else {
+            // An action.read that names only an action uses the session where it ran.
             self.read_session(request, entry)
         };
         // A read never claims geometry: the condition on `terminal.geometry` is about a request
@@ -1122,9 +1120,6 @@ impl RemoteConnection {
             }
             Err(RouteRefusal::Conflict(error)) => return Err(error),
         }
-        if entry.method == Method::DraftDiscard {
-            crate::transfer::check_discard(&mutation.params, self.draft_clear_negotiated)?;
-        }
         if stamped.is_none() {
             crate::transfer::without_draft(mutation)?;
         }
@@ -1157,6 +1152,9 @@ impl RemoteConnection {
                 Err(refusal) => return Err(refusal),
             }
         };
+        if entry.method == Method::DraftDiscard {
+            crate::transfer::check_discard(&mutation.params, self.draft_clear_negotiated)?;
+        }
         // The last check this connection's own turn makes before the effect is admitted. It
         // guarantees nothing about what happens next: it releases the connection table before it
         // returns, a revocation runs on a task of its own, and the arms below wait — for a link to
