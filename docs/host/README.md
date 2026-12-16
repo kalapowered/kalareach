@@ -3930,12 +3930,18 @@ ends the owner's own drafts the same way and cannot end a device's. If a host do
 `draft.discard`, it refuses the method by name. If the host is an older version that only
 supports a draft ID, then it rejects the extra parameters in a checked request.
 
+The route identifies neither the method nor the draft. The caller must keep this draft’s
+original `draft.discard` request unchanged.
+
 If a paired device specifies `after_discard` in `draft.read`, the daemon verifies that the
 principal of the device matches the principal for the original controller route, along with the
 action ID and payload digest. If that route cannot be verified or the discard can still commit,
 `OUTCOME_UNKNOWN` is returned. The daemon verifies that the device is currently permitted to
 access the session recorded on the draft. The registration and session are verified again
 before the list is returned.
+
+If the initial lookup finds no draft, the daemon returns `INVALID_ARGUMENT` even if the journal
+holds the discard receipt.
 
 The transfer service examines its journal and reads the owner’s draft while the same lock is
 held. If a tentative or finalized record for the same action and principal is found, that

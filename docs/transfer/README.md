@@ -894,13 +894,36 @@ and **Queue** cannot use the draft. With **Check draft files** the host is reque
 the attachment list for the owner to check, even if the files are already displayed. The reply
 contains no text and cannot confirm an edit.
 
+Before a draft is queued or transmitted by a paired client, the saved draft entry is
+annotated with one action ID, the method, its version and a digest that links the request to
+the pairing, the draft revision and the ordered list of attachments. The draft message is not
+annotated with the prompt, and the annotation doesn't constitute evidence that the message
+was transmitted to the agent. All annotated draft entries use file version 2. Client
+implementations that only support file version 1 refuse those entries and leave them
+untouched. All non-annotated draft entries use file version 1.
+
 Before the unsent draft is submitted, it is compared to the stored unsent draft including the
 unsent draft identifier, the content revision returned by the edit, and the same file transfer
 identifiers in the same order, and while the submit is in progress, other updates to that unsent
 draft record within the same application instance are blocked. If the submission is successful
 (an applied response or an applied receipt), the phone can delete the draft entry only if it
 still matches the submitted draft. If the outcome is unknown, the phone leaves the draft entry in
-place. Removing a bound file ends the whole unsent draft (`draft_end` through `draft.discard`).
+place.
+
+The paired client may request the receipt when the session is reestablished if it still has
+access, but the prompt itself is never retransmitted automatically. The separate note on the
+phone cannot be identified from the annotation alone. A subsequent receipt that indicates the
+action was applied may be used by the paired client to delete only the matching annotated
+draft entry, as long as the worker connection is active. Failure to delete that draft entry
+does not change the outcome of the action.
+
+If the draft directory is shared between two instances of the app, the same file lock is used
+to serialize access and each client verifies that the draft entry on disk matches the entire
+entry that was read before overwriting or deleting the entry. A late response will not delete
+a newer edit or a different submission at the same revision, even if the server reports that
+the draft is missing.
+
+Removing a bound file ends the whole unsent draft (`draft_end` through `draft.discard`).
 
 The phone checks the draft ID, the transfer identifiers in binding order and the revision when
 known. If the host reports a conflict on a discard request (`draft.discard`), the phone may
@@ -974,9 +997,11 @@ draft body, file data, file previews, host paths, or the read grants.
 
 An ordinary `draft.read` provides no information about an earlier discard. The original action
 is referenced by `after_discard` for recovery on a paired connection. The host must confirm
-that the discard can no longer commit. The host does not return the file list if there is a
-matching entry in the transfer journal for the original action. The caller can then look up the
-original result.
+that the discard can no longer commit.
+If the draft message is not found in the initial lookup, `INVALID_ARGUMENT` is returned even
+if a receipt exists. If the draft message is found in the initial lookup, and the transfer
+journal contains the original action for that principal, `OUTCOME_UNKNOWN` is returned
+without a message attachments list. The caller can then look up the original result.
 
 To discard an unused draft, submit the transfer identifiers of all of the file attachments
 exactly once, in binding order in the `expected_transfer_ids` field. If there are no file

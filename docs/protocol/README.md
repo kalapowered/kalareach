@@ -375,6 +375,10 @@ Both operations use `draft.clear` and return the same draft metadata. The condit
 is only available on a paired connection, and a successful conditional read confirms that the
 original discard can no longer commit. It does not indicate whether it committed or not.
 
+The caller must keep the exact original `draft.discard` request for this draft. The guarantee
+applies only when `action_id` and `payload_digest` match that request. The controller route
+alone identifies neither the method nor the draft.
+
 An opaque value renders to JSON for diagnostics only. Byte strings become base64url and integers
 become decimal strings, so nothing loses precision, but reading that JSON back cannot tell which
 strings were byte strings or integers. The section 23 example shows small integers as JSON numbers;
