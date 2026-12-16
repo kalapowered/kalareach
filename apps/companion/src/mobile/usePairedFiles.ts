@@ -17,7 +17,7 @@ import { failureWords } from '../host/port'
 import { portUnderMark } from '../host/stamped'
 import { attachContribution } from '../model/manual-paths'
 import type { UploadRow } from '../model/paired-uploads'
-import { boundIdsOf, isReset, keptHandlesOf, lineOf } from '../model/paired-uploads'
+import { boundIdsOf, isReset, keptHandlesOf, lineOf, ResetError } from '../model/paired-uploads'
 import { CHANGED_BEFORE_REMOVE, refusalOf, wordsOf } from '../model/transfer-words'
 import { ask } from './model/call'
 import { isUnreadable, readHanded } from './model/handover'
@@ -125,7 +125,7 @@ export function usePairedFiles({
   /** The files taken off the composer while their upload went on: nothing is said of them. */
   readonly removed: { readonly current: Set<string> }
 }): PairedFiles {
-  const { port, say, uploads, account } = useApp()
+  const { port, say, uploads, account, openings } = useApp()
   const rows = useSyncExternalStore(uploads.subscribe, uploads.snapshot)
   // The cycle moves when the files of an earlier sign-in were cleared: the application is read again.
   const cycle = useSyncExternalStore(uploads.subscribe, () => uploads.cycle)
@@ -484,8 +484,11 @@ export function usePairedFiles({
           return
         }
         const expected = { draftId: shown.draftId, revision: shown.revision, transferIds }
-        const marked = portUnderMark(port, account.current)
-        const still = uploads.guard()
+        const mark = account.current
+        const marked = portUnderMark(port, mark)
+        const opening = openings.tokenOf(sessionId)
+        const screen = uploads.promptTurn(sessionId)
+        const current = () => screen.current() && openings.isCurrent(sessionId, opening) && account.current === mark
         removed.current.add(key)
         // The host keeps one draft for the session and no way to take one file off it, so the draft
         // ends and every file bound to it leaves the composer. The end takes its turn after the
@@ -493,8 +496,10 @@ export function usePairedFiles({
         // is ended: while it cannot be, they stay on the screen, and a failure says so.
         void uploads
           .end(sessionId, key, async () => {
+            // A queued Clear belongs to its own screen, including the wait for the session epoch.
+            if (!current()) throw new ResetError()
             const subject = await nameSession()
-            still()
+            if (!current()) throw new ResetError()
             await marked.draftEnd(subject, sessionId, expected)
           })
           .then((gone) => {
@@ -503,7 +508,7 @@ export function usePairedFiles({
           })
           .catch((failure: unknown) => {
             removed.current.delete(key)
-            if (isReset(failure)) return
+            if (isReset(failure) || !current()) return
             if (failureWords(failure) === CHANGED_BEFORE_REMOVE) void uploads.reconcile(sessionId)
             say(wordsOf(failure) || `${row.name} was not removed.`, 'danger')
           })
@@ -513,7 +518,7 @@ export function usePairedFiles({
       uploads.forget(key)
       changeFiles((current) => current.filter((each) => each.localId !== key))
     },
-    [account, changeFiles, cycle, files, found, nameSession, port, removed, rows, say, sessionId, shown, unlisted, uploads]
+    [account, changeFiles, cycle, files, found, nameSession, openings, port, removed, rows, say, sessionId, shown, unlisted, uploads]
   )
 
   // A pending bind can leave a visible list with no known revision. It cannot authorise an edit.

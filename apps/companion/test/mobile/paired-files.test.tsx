@@ -793,7 +793,7 @@ describe('the draft the application keeps across a restart', () => {
       const current = kept(session)
       return current.draftId === prior ? { ...current, revision: null } : current
     })
-    const { person } = await mountPhone(port, 'ios')
+    const { person, drafts, uploads } = await mountPhone(port, 'ios')
     await screen.findByText('Draft status unknown')
     await pick(person, 'next.pdf')
     const key = await started(controls)
@@ -801,7 +801,82 @@ describe('the draft the application keeps across a restart', () => {
     await waitFor(() => {
       expect(lineOfFile('next.pdf').getByTestId('upload-line')).toHaveTextContent(words.REMOVE_FIRST)
     })
-    return { person, controls, host, prior, key }
+    return { person, controls, host, prior, key, port, drafts, uploads }
+  }
+
+  for (const visit of ['stay', 'leave', 'reopen'] as const) {
+    it(`clear8572 checks the opening after the session lookup on ${visit}`, async () => {
+      const { person, controls, host, prior, port, uploads, drafts } = await interruptedFile()
+      const opening = controls.standings.tokenOf(SESSION)
+      expect(opening).toEqual(expect.any(String))
+      const cycle = uploads.cycle
+      const clear = () => screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' })
+      const field = () => screen.getByRole('textbox', { name: 'Message this session' })
+      await person.type(field(), 'keep this text')
+      await drafts.settled()
+      const before = structuredClone(host.kept(SESSION))
+      expect(before).toMatchObject({ draftId: prior, revision: null, attachments: [{ handle: { transfer_id: 'shown' } }] })
+      const end = vi.spyOn(port, 'draftEnd')
+      const turn = vi.spyOn(uploads, 'end')
+      const read = port.sessionRead.bind(port)
+      let resume = () => {}
+      const hold = new Promise<void>((resolve) => { resume = resolve })
+      let paused = false
+      vi.spyOn(port, 'sessionRead').mockImplementationOnce(async (...args) => {
+        const reply = await read(...args)
+        paused = true
+        await hold
+        return reply
+      })
+      await person.click(clear())
+      await waitFor(() => expect(paused).toBe(true))
+      expect(turn).toHaveBeenCalledTimes(1)
+      expect(end).not.toHaveBeenCalled()
+      if (visit !== 'stay') {
+        await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+        await screen.findByRole('button', { name: /Session 1/ })
+        expect(controls.standings.leaves).toContainEqual({ sessionId: SESSION, opening })
+      }
+      if (visit === 'reopen') {
+        await openRow(person)
+        await screen.findByRole('textbox', { name: 'Message this session' })
+        expect(controls.standings.tokenOf(SESSION)).not.toBe(opening)
+      }
+      expect(host.kept(SESSION)).toEqual(before)
+      expect(uploads.cycle).toBe(cycle)
+      await act(async () => {
+        resume()
+        await Promise.allSettled([turn.mock.results[0].value])
+      })
+      await drafts.settled()
+      const result = {
+        group: 'opening', visit, sameCycle: uploads.cycle === cycle,
+        sameOpening: controls.standings.tokenOf(SESSION) === opening,
+        end: end.mock.calls.length, ended: host.ended.length, unchanged: host.kept(SESSION).draftId === prior,
+        kept: host.open().map((item) => item.fileName), prompts: controls.promptParams.length + controls.queuedParams.length
+      }
+      console.log('CLEAR8572 ' + JSON.stringify(result))
+      expect(result.sameCycle).toBe(true)
+      expect(result.kept).toEqual(['next.pdf'])
+      expect(result.prompts).toBe(0)
+      if (visit === 'stay') {
+        expect(end).toHaveBeenCalledTimes(1)
+        expect(end.mock.calls[0]?.[2]).toEqual({ draftId: prior, revision: null, transferIds: ['shown'] })
+        expect(end.mock.calls[0]?.[3]).toBe('aa')
+        expect(host.ended).toEqual([SESSION])
+      } else {
+        expect(end, 'a past opening cannot clear the draft').not.toHaveBeenCalled()
+        expect(host.ended).toEqual([])
+        expect(host.kept(SESSION)).toEqual(before)
+        if (visit === 'reopen') {
+          await waitFor(() => expect(clear()).toBeEnabled())
+          expect(field()).toHaveValue('keep this text')
+          await person.click(clear())
+          await waitFor(() => expect(host.ended).toEqual([SESSION]))
+          expect(end).toHaveBeenCalledTimes(1)
+        }
+      }
+    })
   }
 
   for (const action of ['clear', 'hide', 'change account'] as const) {
