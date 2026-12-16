@@ -91,7 +91,6 @@ async function checkVisit(page: Page, start: Awaited<ReturnType<typeof terminal>
     computer: studio, changed, rights: ['session.view', 'session.close'], reads, current: true,
     visits: [session], leaves: 0, switches: 0, closes: 0, inputs: 0, launches: 0, shortcuts: 0, creates: 0, sends: 0
   })
-  console.log('PIN8546 ' + JSON.stringify(result))
 }
 
 test('shows the new manual name in Chat and the Close question on Studio', async ({ page }) => {

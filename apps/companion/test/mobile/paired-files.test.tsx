@@ -1964,7 +1964,7 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
 
   for (const action of ['Send', 'Queue'] as const) {
     for (const state of ['uncertain edit', 'missing host draft'] as const) {
-      it(`edit8567 ${action} keeps the local text on ${state}`, async () => {
+      it(`${action} keeps the local text after a draft edit fails (${state})`, async () => {
         const { controls, person, drafts, port, uploads } = await withFileAndText()
         const text = 'then read the file'
         const host = controls.pairedUploads
@@ -1998,7 +1998,6 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
           clear: screen.queryByRole('button', { name: /^Clear draft files/ }) !== null,
           text: field.getAttribute('value') ?? field.textContent
         }
-        console.log('EDIT8567 ' + JSON.stringify(info))
         expect(submit).not.toHaveBeenCalled()
         expect(queue).not.toHaveBeenCalled()
         expect(host.ended).toEqual([])
@@ -2143,7 +2142,7 @@ describe('a paired file bound while the phone replaces its window', () => {
 
   for (const action of ['Send', 'Queue'] as const) {
     for (const whileHeld of ['return', 'add', 'stay'] as const) {
-      it(`claim8561 ${action} keeps one stored copy during ${whileHeld}`, async () => {
+      it(`${action} keeps one stored copy while the draft save is pending (${whileHeld})`, async () => {
         const { person, drafts, controls, port, opening, ids } = await replaceWindow('after the read')
         const message = 'Only this draft'
         const field = () => screen.getByRole('textbox', { name: 'Message this session' })
@@ -2204,7 +2203,7 @@ describe('a paired file bound while the phone replaces its window', () => {
           edits: edit.mock.calls.length, added: add.mock.calls.length,
           submits: controls.promptParams.length, queues: controls.queuedParams.length, field: drafts.draft(SESSION).text
         }
-        console.log('CLAIM8561 ' + JSON.stringify(observation))
+        console.log('Draft save ' + JSON.stringify(observation))
         expect.soft(observation.submits + observation.queues, 'no unconfirmed send').toBe(0)
         expect.soft(observation.field).toBe(message)
         expect.soft(observation.copies, 'the message is stored once').toHaveLength(1)

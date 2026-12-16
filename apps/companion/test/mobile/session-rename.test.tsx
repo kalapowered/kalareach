@@ -155,7 +155,7 @@ it('shows the new pinned session name on return from Terminal to Chat', async ()
     creates: controls.sessionCreates.length, launches: controls.launches.length,
     shortcuts: controls.shortcutPresses.length, sends: controls.submissions, closes: close.mock.calls.length
   }
-  console.log('CAPTION8546 ' + JSON.stringify({
+  console.log('Session title reads ' + JSON.stringify({
     session, computer: port.connectionLatest()?.host, generated, first: first.label, before, immediate,
     elapsedMs: 6 * ATTENTION_READ_CADENCE_MS, summaryReads: summaryReads.length, titleReads,
     returned, next: next.label, reopened, actions

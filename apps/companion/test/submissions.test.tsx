@@ -1267,7 +1267,7 @@ describe('on the phone', () => {
     }
 
     for (const phase of ['unchanged', 'press', 'read', 'cycle'] as const) {
-      it(`mark8561 checks the account for Send anyway during ${phase}`, async () => {
+      it(`checks the account for Send anyway (${phase})`, async () => {
         const change = phase !== 'unchanged'
         vi.useFakeTimers()
         const { port, controls } = fakeHost()
@@ -1332,7 +1332,7 @@ describe('on the phone', () => {
           openingSame: controls.standings.tokenOf(SESSION_MAIN) === opening, firstRead: reads[count],
           row: (field() as HTMLTextAreaElement).value, saved: controls.drafts.all().filter(r => r.text === next).length
         }
-        console.log('MARK8561 ' + JSON.stringify(record))
+        console.log('Send anyway account ' + JSON.stringify(record))
         expect(record.openingSame).toBe(true)
         if (change) {
           expect.soft(record.marks, 'a later account must not inherit Send anyway').toEqual(['aa'])

@@ -142,7 +142,7 @@ for (const pane of ['Chat', 'Terminal']) {
         promptGeneration: String(Number(first.launches[0].promptGeneration) + 1)
       }]
     })
-    console.log('PALETTE8466', JSON.stringify({
+    console.log('Agent launches', JSON.stringify({
       pane, browserName, opens: next.opens, leaves: next.leaves, creates: next.creates,
       commands: next.launches.map(launch => launch.command), prompts: next.launches.map(launch => launch.promptGeneration),
       takes: next.takes, writes: next.writes, otherInputs: next.otherInputs, submissions: next.submissions

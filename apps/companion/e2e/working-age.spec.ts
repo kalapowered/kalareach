@@ -95,7 +95,7 @@ for (const large of [false, true]) {
     const fresh = await measure()
     await shot('fresh')
     expect(await page.evaluate(() => window.krTestHost!.standings.opens)).toEqual([])
-    console.log('SUMMARY8524 age ' + JSON.stringify({ browserName, size, before, fresh }))
+    console.log('Working row measurements ' + JSON.stringify({ browserName, size, before, fresh }))
     await expect(row).toBeInViewport({ ratio: 0.95 })
     for (const seen of [before, fresh]) {
       expect(seen.fields).toEqual(['Session 4', 'Claude Code', 'Working'])
