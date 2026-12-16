@@ -9,7 +9,7 @@
  * that the host was given, and the line.
  */
 
-import { expect, test, type Page } from './page-errors'
+import { expect, test, type Locator, type Page } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
 import { moveTheRequestOutOfTheTable, nameTheRequest } from './named-request'
@@ -131,10 +131,10 @@ test('the end of the opening motion: a press inside the time sends nothing, and 
   await page.goto('/harness.html?surface=ios&tab=attention')
   await nameTheRequest(page)
   await recordAnswers(page)
+  await watchOpening(page)
   await page.locator(`[data-attention^="${APPROVAL}"]`).first().click()
-  await page.getByTestId('sheet').waitFor()
-  await comesToRest(page)
-  await pressInsideThenAfter(page)
+  const answer = page.locator('.approval-pair [data-option]').last()
+  await pressAfterRefusal(page, answer, await pressAfterOpening(page, answer))
 })
 
 test('a stationary tap on the grip during arrival lets the answers settle', async ({ page }) => {
@@ -722,3 +722,137 @@ test('a new shape of the same request: a press inside the time sends nothing, an
   await pressIn(page, first, 'fits')
   await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
 })
+
+interface OpeningSample {
+  here: number
+  down?: { stamp: number; received: number; trusted: boolean; form?: string; settled?: string; id: string }
+  later?: { stamp: number; received: number; trusted: boolean; form?: string; settled?: string; id: string; still: boolean }
+}
+
+/** Record the end of the spring even if the browser takes time to move the pointer. */
+async function watchOpening(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const sample: OpeningSample = { here: 0 }
+    Object.assign(window, { openingSample: sample })
+    const watcher = new MutationObserver(() => {
+      if (!document.querySelector('.sheet[data-presentation="here"]')) return
+      sample.here = performance.now()
+      watcher.disconnect()
+    })
+    watcher.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-presentation'] })
+  })
+}
+
+async function pressAfterOpening(page: Page, answer: Locator): Promise<string> {
+  // WebKit can spend the whole interval on the move inside mouse.click. Move during the spring.
+  const point = await answer.evaluate((button) => {
+    const sheet = button.closest('.sheet')
+    if (!sheet) throw new Error('Missing sheet')
+    const offset = new DOMMatrix(getComputedStyle(sheet).transform).m42
+    const box = button.getBoundingClientRect()
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 - offset }
+  })
+  await page.mouse.move(point.x, point.y)
+  await comesToRest(page)
+  await answer.evaluate(async (button, { point, inside }) => {
+    const { openingSample: sample } = window as unknown as { openingSample: OpeningSample }
+    if (!sample.here) throw new Error('Missing end of opening motion')
+    const remaining = Math.ceil(sample.here + inside - performance.now())
+    if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining))
+    const box = button.getBoundingClientRect()
+    if (Math.abs(box.left + box.width / 2 - point.x) > 1 || Math.abs(box.top + box.height / 2 - point.y) > 1 ||
+        !button.contains(document.elementFromPoint(point.x, point.y))) {
+      throw new Error('The answer did not settle under the pointer')
+    }
+    const request = button.getAttribute('aria-describedby')
+    const option = button.getAttribute('data-option')
+    if (!request?.startsWith('approval-authority-') || !option) throw new Error('Missing request or option')
+    const id = request.slice('approval-authority-'.length) + ':' + option
+    button.addEventListener('pointerdown', (event) => {
+      const received = performance.now()
+      const sheet = document.querySelector<HTMLElement>('[data-testid="needs-you-sheet"]')
+      sample.down = {
+        stamp: event.timeStamp, received, trusted: event.isTrusted, id,
+        form: sheet?.dataset.fit, settled: sheet?.dataset.settled
+      }
+    }, { capture: true, once: true })
+  }, { point, inside: INSIDE })
+  await page.mouse.down()
+  await page.waitForTimeout(TAP)
+  await page.mouse.up()
+  const sample = await page.evaluate(() => (window as unknown as { openingSample: OpeningSample }).openingSample)
+  const press = sample.down
+  if (!press) throw new Error('The answer received no pointer press')
+  console.log('Opening press', JSON.stringify(sample))
+  expect(press).toMatchObject({ trusted: true, form: 'fits', settled: 'false' })
+  expect(press.stamp - sample.here).toBeGreaterThanOrEqual(INSIDE)
+  expect(press.received - sample.here).toBeGreaterThanOrEqual(INSIDE)
+  expect(press.stamp - sample.here, 'pointer down before the 500 ms settle time').toBeLessThan(500)
+  expect(press.received - sample.here, 'the page received the press inside the time').toBeLessThan(500)
+  await expect(refusedLine(page), 'the press inside the time says why nothing was sent').toBeVisible()
+  await expect(refusedLine(page)).toContainText(MOVED)
+  expect(await sent(page), 'the press inside the time sent nothing').toBe(0)
+  return press.id
+}
+
+async function pressAfterRefusal(page: Page, answer: Locator, id: string): Promise<void> {
+  const other = page.locator('.approval-pair [data-option]').first()
+  const sentence = page.getByTestId('approval-authority')
+  // A late frame can record the end of the spring after the sheet already reports settled.
+  // Start on a frame and measure the same three parts as the answer's own watch.
+  const [timing] = await Promise.all([
+    answer.evaluate(async (button, { after, same }) => {
+      const authority = button.closest('.nu-foot')?.querySelector('[data-testid="approval-authority"]')
+      const pair = button.closest('.approval-pair')?.querySelectorAll('[data-option]')
+      if (!authority || !pair || pair.length !== 2 || pair[1] !== button) throw new Error('Missing answer pair')
+      const parts = [button, authority, pair[0]]
+      const edges = () => parts.flatMap((part) => {
+        if (!part.isConnected) throw new Error('The request changed')
+        const { top, bottom, left, right } = part.getBoundingClientRect()
+        return [top, bottom, left, right]
+      })
+      let previous: number[] = []
+      const unchanged = (next: number[]) => next.every((v, i) => Math.abs(v - previous[i]) <= same)
+      const nextFrame = () => new Promise<number>((resolve) => requestAnimationFrame(resolve))
+      const first = await nextFrame()
+      let last = first
+      let frame = first
+      let frames = 1
+      previous = edges()
+      while (frame - last < after) {
+        frame = await nextFrame()
+        frames += 1
+        const now = edges()
+        if (!unchanged(now)) {
+          last = frame
+          previous = now
+        }
+        if (frame - first > 6000) throw new Error('The answers kept moving')
+      }
+      button.addEventListener('pointerdown', (event) => {
+        const received = performance.now()
+        const sheet = document.querySelector<HTMLElement>('[data-testid="needs-you-sheet"]')
+        const { openingSample } = window as unknown as { openingSample: OpeningSample }
+        const option = button.getAttribute('data-option') ?? ''
+        openingSample.later = {
+          stamp: event.timeStamp, received, trusted: event.isTrusted, still: unchanged(edges()),
+          form: sheet?.dataset.fit, settled: sheet?.dataset.settled,
+          id: authority.id.slice('approval-authority-'.length) + ':' + option
+        }
+      }, { capture: true, once: true })
+      return { first, last, frame, frames }
+    }, { after: AFTER, same: SAME_PLACE }),
+    showAnswer(page, answer, { other, sentence })
+  ])
+  expect(await sent(page), 'the refusal did not send a delayed answer').toBe(0)
+  await pressAllow(page)
+  const later = await page.evaluate(() => (window as unknown as { openingSample: OpeningSample }).openingSample.later)
+  if (!later) throw new Error('The later press did not reach the same answer')
+  console.log('Later press', JSON.stringify({ ...timing, ...later }))
+  expect(later).toMatchObject({ trusted: true, id, form: 'fits', settled: 'true', still: true })
+  expect(later.stamp - timing.last).toBeGreaterThanOrEqual(AFTER)
+  expect(later.received - timing.last).toBeGreaterThanOrEqual(AFTER)
+  await expect.poll(() => sent(page), { message: 'the press after the time sends the pressed answer once' }).toBe(1)
+  await page.waitForTimeout(AFTER)
+  expect(await page.evaluate(() => (window as unknown as { answersGiven: string[] }).answersGiven)).toEqual([id])
+}
