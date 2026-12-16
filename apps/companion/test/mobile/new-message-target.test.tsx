@@ -399,6 +399,7 @@ function holdReturn() {
   let release = () => {}
   const hold = new Promise<void>(resolve => { release = resolve })
   let waiting = false
+  let refused = false
   let entered = 0
   vi.spyOn(terminal, 'useTerminalView').mockImplementation((...args) => {
     const result = view(...args)
@@ -406,11 +407,44 @@ function holdReturn() {
       if (waiting) {
         entered++
         await hold
+        if (refused) {
+          waiting = false
+          throw Object.assign(new Error(terminal.LIVE_RETURN_FAILED_WORDS), {
+            code: terminal.LIVE_RETURN_FAILED, retry: 'transient'
+          })
+        }
       }
       return await result.atLive(send)
     } }
   })
-  return { block: () => { waiting = true }, count: () => entered, release }
+  return {
+    block: () => { waiting = true }, count: () => entered, release,
+    refuse: () => { refused = true; release() }
+  }
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  for (const action of ['Send', 'Queue'] as const) {
+    it(surface + ' keeps a moved ' + action + ' after the terminal refuses to return', async () => {
+      const gate = holdReturn()
+      const p = await openEditor(surface, action)
+      const target = await p.change('agent')
+      await click(p.button('Move new message here'))
+      gate.block()
+      fireEvent.click(p.send(), { detail: 0 })
+      await advance()
+      expect(gate.count()).toBe(1)
+      p.unsent()
+      await act(async () => { gate.refuse() })
+      await advance()
+      expect(screen.getAllByText(terminal.LIVE_RETURN_FAILED_WORDS).length).toBeGreaterThan(0)
+      expect(p.send()).toBeEnabled()
+      expect(p.send()).toHaveAccessibleDescription(action + ' to Codex CLI')
+      p.unsent()
+      await p.submitted(target)
+      expect(gate.count()).toBe(1)
+    })
+  }
 }
 
 for (const surface of ['ios', 'android'] as const) {
@@ -800,4 +834,153 @@ for (const surface of ['ios', 'android'] as const) {
     p.unsent()
     await p.submitted(p.route(), 'Queue')
   })
+}
+
+type ReviewInput = 'touch' | 'Enter'
+type ReviewMoment = 'before Move' | 'after Move'
+
+async function changedResult(surface: Surface, action: Action, moment: ReviewMoment) {
+  const p = await openEditor(surface, action)
+  if (moment === 'after Move') {
+    await p.change('binding')
+    await click(p.button('Move new message here'))
+    expect(p.send()).toBeEnabled()
+  }
+  const read = p.port.actionRead.bind(p.port)
+  vi.spyOn(p.port, 'actionRead').mockImplementation(async (...args) => {
+    const response = await read(...args)
+    return { ...response, receipt: { ...response.receipt, revision: '2' } }
+  })
+  const previous = p.controls.readActions.length
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await advance(SETTLE_MS + 1)
+  if (moment === 'after Move') p.conflict()
+  expect(p.controls.readActions.length).toBeGreaterThan(previous)
+  expect(p.send()).toBeDisabled()
+  p.unsent()
+  const review = p.button('Review result')
+  expect(review).toBeEnabled()
+  return { ...p, review }
+}
+
+function beginReviewPress(button: HTMLElement, input: ReviewInput, pointerId: number) {
+  if (input === 'Enter') {
+    act(() => { button.focus() })
+    fireEvent.keyDown(button, { key: 'Enter' })
+    return () => { fireEvent.keyUp(button, { key: 'Enter' }) }
+  }
+  const point = { ...touch, pointerId }
+  const finger = { identifier: pointerId, target: button, clientX: point.clientX, clientY: point.clientY }
+  fireEvent.pointerDown(button, point)
+  fireEvent.touchStart(button, { touches: [finger], changedTouches: [finger] })
+  return () => {
+    fireEvent.pointerUp(button, point)
+    fireEvent.touchEnd(button, { touches: [], changedTouches: [finger] })
+    fireEvent.click(button, { detail: 1 })
+  }
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const moment of ['before Move', 'after Move'] as const) {
+      for (const input of ['touch', 'Enter'] as const) {
+        const situation = surface + ' ' + action + ' ' + moment + ' by ' + input
+
+        it('rejects a second press at Review result until a fresh press after 500 ms, ' + situation, async () => {
+          const p = await changedResult(surface, action, moment)
+          const target = p.route()
+          const delivery = p.controls.holdMutation()
+          const calls = p.controls.readActions.length
+          const review = beginReviewPress(p.review, input, 41)
+          expect(p.review).toHaveAttribute('data-pressed', 'true')
+          review()
+          await advance(1)
+          expect(p.sheet.queryByRole('button', { name: 'Review result' })).toBeNull()
+          // jsdom has no layout. Deliver a second press to the action that replaces Review.
+          const repeat = beginReviewPress(p.send(), input, 42)
+          repeat()
+          await advance(498)
+          expect(p.controls.submissions).toBe(1)
+          expect(delivery.count).toBe(0)
+          expect(p.controls.readActions).toHaveLength(calls)
+          expect(p.send()).toBeDisabled()
+          p.unsent()
+          const held = beginReviewPress(p.send(), input, 43)
+          await advance(2)
+          expect(p.send()).toBeEnabled()
+          held()
+          await advance()
+          expect(p.controls.submissions).toBe(1)
+          expect(delivery.count).toBe(0)
+          const fresh = beginReviewPress(p.send(), input, 44)
+          fresh()
+          await advance()
+          expect(delivery.count).toBe(1)
+          expect(p.controls.submissions).toBe(2)
+          const press = action === 'Send' ? p.submit : p.queue
+          expect(press).toHaveBeenCalledTimes(2)
+          expect(press.mock.calls[1][0]).toMatchObject({
+            draft_id: null, text: message, target: {
+              subject: { session_id: id, application_instance_id: target.applicationInstanceId },
+              binding_revision: target.agentBindingRevision
+            }
+          })
+          p.retained()
+          await act(async () => { delivery.release() })
+          await advance(1200)
+          expect(p.controls.submissions).toBe(2)
+          p.retained()
+        })
+
+        it('retains Review result focus and cancels the old press during a delayed label, ' + situation, async () => {
+          const p = await changedResult(surface, action, moment)
+          const labels = p.controls.hold('launchSurface')
+          const review = p.review
+          const blurred = vi.fn()
+          act(() => { review.focus() })
+          review.addEventListener('blur', blurred)
+          const release = beginReviewPress(review, input, 51)
+          expect(review).toHaveAttribute('data-pressed', 'true')
+          try {
+            p.controls.records.restartAgent(id)
+            p.offer(action)
+            p.controls.records.bindPlugin(id, 'kalareach/claude-code')
+            await advance(AGENT_READ_CADENCE_MS + 1)
+            expect(labels.count).toBeGreaterThan(0)
+            expect(review).toHaveFocus()
+            expect(p.button('Review result')).toBe(review)
+            expect(review).toHaveAttribute('aria-disabled', 'true')
+            expect(p.send()).toBeDisabled()
+            expect(p.sheet.queryByRole('button', { name: 'Move new message here' })).toBeNull()
+            fireEvent.click(review, { detail: 0 })
+            expect(p.controls.submissions).toBe(1)
+          } finally {
+            await act(async () => { labels.release() })
+          }
+          await advance()
+          expect(review).toHaveFocus()
+          expect(review).not.toHaveAttribute('aria-disabled', 'true')
+          release()
+          await advance(SETTLE_MS + 1)
+          expect(blurred).not.toHaveBeenCalled()
+          expect(p.button('Review result')).toBe(review)
+          expect(review).toHaveFocus()
+          expect(p.sheet.queryByRole('button', { name: 'Move new message here' })).toBeNull()
+          expect(p.send()).toBeDisabled()
+          expect(p.controls.submissions).toBe(1)
+          const fresh = beginReviewPress(review, input, 52)
+          fresh()
+          await advance(SETTLE_MS + 1)
+          p.unsent()
+          const move = p.button('Move new message here')
+          expect(move).toHaveAccessibleDescription('New agent. ' + action + ' to Claude Code')
+          expect(p.send()).toBeDisabled()
+          await click(move)
+          expect(p.send()).toBeEnabled()
+          p.unsent()
+          await p.submitted(p.route())
+        })
+      }
+    }
+  }
 }

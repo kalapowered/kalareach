@@ -2390,24 +2390,29 @@ export function MobileSession({
   // A marker alone cannot identify an interrupted send.
   const newAction = submitOffer.offered ? 'submit' : offers.queue.offered ? 'queue' : null
   const queueOnly = newAction === 'queue' && (pendingPrompts.length > 0 || restored.held)
-  // An inline Queue needs prompt access. Any file or unclassified row keeps the full file checks.
-  const inlineQueue = newAction === 'queue' && paired && connected === true && standing?.state === 'open' &&
+  // Either method can send separate text. Any file or unclassified row keeps the full file checks.
+  const fileFree = paired && connected === true && standing?.state === 'open' &&
     standing.via === 'pairing' && grantId === null && rights?.includes('session.view') === true &&
-    !restoringFiles && !receiptId && !pairedFiles.shown && !pairedFiles.interrupted && !pairedFiles.unlisted &&
+    rights.includes('agent.prompt') && !restoringFiles && !receiptId && !pairedFiles.shown && !pairedFiles.interrupted && !pairedFiles.unlisted &&
     draft.attachments.length === 0 && pairedFiles.found.length === 0 && !holdsDraft &&
     pendingPrompts.every(row => row.grantId === null && row.shown?.files === false && !row.pairedDraft)
+  const inlineQueue = fileFree && newAction === 'queue'
   const canReviewPrompt = (authorised || inlineQueue) && filesShown && !busy && !processing && !pairedFiles.checking &&
     !pairedFiles.discardPending && !pairedFiles.checkRequired &&
     (restored.canReview || (!restored.held && (interrupted || queueOnly)) ||
-      (restored.canRelease && (!canOverride || queueOnly))) &&
+      (restored.canRelease && (!canOverride || queueOnly || draft.state === 'conflicted'))) &&
     pendingPrompts.every(row => row.state === 'unknown')
+  // Account and upload changes can arrive without a render, even if the first account returns.
+  const visitNow = () => JSON.stringify([sessionId, token, account.changes, uploads.cycle, grantId])
+  const visitKey = visitNow()
+  const editorVisitCurrent = () => visitNow() === visitKey && promptAccess.current === accessCheck &&
+    openings.isCurrent(sessionId, token)
   const earlierKey = canReviewPrompt ? JSON.stringify([
-    sessionId, token, uploads.cycle, receiptId, receiptVersion, newAction, draftMark(draft), draft.stored?.id,
+    visitKey, accessCheck, receiptId, receiptVersion, newAction, draftMark(draft), draft.stored?.id,
     liveInstance, liveBinding?.binding_revision, pendingPrompts.map(row => [row.localId, row.actionId])
   ]) : null
   const [earlierReview, setEarlierReview] = useState<string | null>(null)
   // A check can change what the person must review, never their separate text.
-  const visitKey = JSON.stringify([sessionId, token, account.changes, uploads.cycle, grantId])
   const [editor, setEditor] = useState<{
     visit: string; reviewed: string; text: string
     route: { target: DraftTarget; action: 'submit' | 'queue'; moved: boolean }
@@ -2428,7 +2433,7 @@ export function MobileSession({
   // Access can disappear and return before React renders. Retire the press immediately.
   // Only an agent read started under the new permissions can confirm the destination again.
   useLayoutEffect(() => {
-    if (!showingEarlier) return
+    if (!standingOpen || !paired || grantId !== null) return
     const access = (state = port.connectionLatest()) => {
       const record = openings.get(sessionId)
       const allowed = state?.paired && state.connected && state.contact.state !== 'out_of_contact' &&
@@ -2448,9 +2453,9 @@ export function MobileSession({
     const stopOpening = openings.subscribe(check)
     const stopConnection = port.watchConnection(check, () => check(null))
     return () => { stopOpening(); stopConnection() }
-  }, [showingEarlier, openings, port, sessionId, token])
+  }, [standingOpen, paired, grantId, openings, port, sessionId, token])
   const different = editing ? editor.text : null
-  const newRoute = (authorised || inlineQueue) && hasSuccessfulRead && turnConfirmed && newAction && !over &&
+  const newRoute = (authorised || inlineQueue || (editing && fileFree)) && hasSuccessfulRead && turnConfirmed && newAction && !over &&
     !withheld && filesShown && !pairedFiles.checkRequired && !pairedFiles.checking &&
     !pairedFiles.discardPending && currentTarget !== null
     ? JSON.stringify([visitKey, accessCheck, currentTarget, newAction])
@@ -2500,7 +2505,7 @@ export function MobileSession({
     pendingPrompts.every(row => row.state === 'unknown')
   // Keep a focused choice in place while a replacement agent's name loads. Its old guard is gone.
   const [hadChoice, setHadChoice] = useState(false)
-  const showChoice = writeAllowed && moved && (!!destinationName || hadChoice)
+  const showChoice = writeAllowed && (changed || moved) && (!moved || !!destinationName || hadChoice)
   if (showChoice !== hadChoice) setHadChoice(showChoice)
   const comparable = (text: string) => text.replace(/\r\n?/g, '\n').trim()
   const newText = comparable(different ?? '')
@@ -2609,10 +2614,8 @@ export function MobileSession({
     const mark = account.current
     const cycle = uploads.cycle
     const visit = uploads.promptTurn(sessionId)
-    const changes = account.changes
-    const current = () => visit.current() && account.current === mark &&
-      account.changes === changes && promptAccess.current === accessCheck &&
-      route.current === destination && openings.isCurrent(sessionId, token) &&
+    const current = () => visit.current() && account.current === mark && editorVisitCurrent() &&
+      editor.visit === visitKey && route.current === destination &&
       receiptReads.version(receiptIds) === receiptVersion && !receiptReads.processing(receiptIds)
     if (!current()) return
     reading.current = true
@@ -3216,7 +3219,9 @@ export function MobileSession({
             </CommitButton>
           ) : null}
           {earlierKey ? (
-            <CommitButton guard={earlierPress} style={{ minBlockSize: target }} onCommit={() => setEarlierReview(earlierKey)}>
+            <CommitButton guard={earlierPress} style={{ minBlockSize: target }} onCommit={() => {
+              if (editorVisitCurrent()) setEarlierReview(earlierKey)
+            }}>
               Review earlier prompt
             </CommitButton>
           ) : null}
@@ -3372,7 +3377,7 @@ export function MobileSession({
         ) : different === null || !writing ? (
           <CommitButton style={{ minBlockSize: target }} disabled={!writeAllowed} guard={startWriting}
             onCommit={() => {
-              if (newRoute && newAction && currentTarget && promptAccess.current === accessCheck &&
+              if (newRoute && newAction && currentTarget && editorVisitCurrent() &&
                 receiptReads.version(receiptIds) === receiptVersion) {
                 setEditor({
                   visit: visitKey, route: { target: currentTarget, action: newAction, moved: false },
@@ -3392,12 +3397,12 @@ export function MobileSession({
               }} />
             </label>
             {destinationWords ? <p id={destinationId} style={{ overflowWrap: 'anywhere' }}>{destinationWords}</p> : null}
-            {changed && writeAllowed && (!moved || showChoice) ? (
+            {changed && showChoice ? (
               <CommitButton style={{ minBlockSize: target }} disabled={!!dismissal} guard={acceptResult}
                 aria-disabled={(moved && !destinationName) || undefined}
                 onCommit={() => {
-                  if (editor && promptAccess.current === accessCheck && receiptReads.version(receiptIds) === receiptVersion) {
-                    if (moved) setSettling(true)
+                  if (editing && editorVisitCurrent() && receiptReads.version(receiptIds) === receiptVersion) {
+                    setSettling(true)
                     setEditor({ ...editor, reviewed: reviewState })
                     newField.current?.focus({ preventScroll: true })
                   }
@@ -3409,7 +3414,7 @@ export function MobileSession({
                 aria-describedby={destinationName ? destinationId : undefined} aria-disabled={!destinationName || undefined}
                 disabled={!!dismissal || (settling && accepted === editor?.route)} guard={acceptRoute}
                 onCommit={() => {
-                  if (!editor || !currentTarget || !newAction || !newRoute || !destinationName || promptAccess.current !== accessCheck ||
+                  if (!editing || !currentTarget || !newAction || !newRoute || !destinationName || !editorVisitCurrent() ||
                     receiptReads.version(receiptIds) !== receiptVersion || receiptReads.processing(receiptIds)) return
                   setSettling(true)
                   setEditor({ ...editor, route: { target: currentTarget, action: newAction, moved: true } })
