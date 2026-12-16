@@ -815,6 +815,8 @@ export interface FakeHostControls {
   readonly releasedActions: readonly string[]
   /** The actions whose receipt the page asked the host for, in order. */
   readonly readActions: readonly string[]
+  /** Fail one read of this prompt without changing its receipt or using a scripted answer. */
+  failNextReceiptRead(actionId: string): void
   /**
    * Sets what the next reads of a receipt the worker holds say, in order: a receipt still with the
    * host reads `received`, `accepted` or `dispatching` until it settles, and then unknown.
@@ -2293,6 +2295,7 @@ export function fakeHost(
   /** What the next reads of a receipt the worker holds say, in order, before it reads unknown. */
   const scriptedReceiptStates: Receipt['state'][] = []
   let releaseAttempts = 0
+  let unavailableReceipt: string | null = null
   let heldRelease: Promise<void> | null = null
   /** The actions the page released from the connection's book, in order. */
   const releasedActions: string[] = []
@@ -3279,6 +3282,10 @@ export function fakeHost(
       if (received !== undefined) {
         if (params.session_id != null && params.session_id !== received.session) {
           return refuse('INVALID_ARGUMENT', 'The prompt belongs to another session.')
+        }
+        if (unavailableReceipt === params.action_id) {
+          unavailableReceipt = null
+          refuse('RESOURCE_UNAVAILABLE', 'This host cannot be contacted right now.')
         }
         const state = scriptedReceiptStates.shift() ?? received.state
         if (retired && state !== 'applied') refuse('OUTCOME_UNKNOWN', unverified)
@@ -5117,6 +5124,9 @@ export function fakeHost(
     descriptionDownloads,
     releasedActions,
     readActions,
+    failNextReceiptRead(actionId) {
+      unavailableReceipt = actionId
+    },
     readReceiptsAs(...states) {
       scriptedReceiptStates.push(...states)
     },
