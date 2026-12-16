@@ -952,15 +952,19 @@ export function MobileSession({
       }
     }
   )
+  // A restored row stays unknown until a final result. Check the live reads as well,
+  // including inline messages and the native marker of an interrupted file prompt.
+  const receiptIds = [...pendingPrompts.map(row => row.actionId), receiptId].filter((id): id is string => !!id)
+  const receiptVersion = useSyncExternalStore(receiptReads.subscribe, () => receiptReads.version(receiptIds))
+  const processing = receiptReads.processing(receiptIds)
+  const processingWords = 'The host is still processing the earlier prompt.'
   const { remember: checkedHere } = restored
   const restoringFiles = restored.held || interrupted
   const lockFiles = restoringFiles && (!tracked || !authorised || interrupted)
   const canOverride = restored.canRelease && !interrupted && pendingPrompts.every(row => row.actionId === receiptId)
   const receiptWarning = !authorised && restoringFiles ? 'The earlier prompt is unconfirmed. Reopen with permission to check it.'
-    : restored.warning ?? (interrupted ? restored.result?.state === 'applied'
-      ? 'The host applied a file prompt. An interrupted send is still unconfirmed.'
-      : restored.result?.state === 'refused' ? 'The host refused a file prompt. An interrupted send is still unconfirmed.'
-      : 'The earlier prompt is unconfirmed. Sending again could run it twice.' : null)
+    : processing ? processingWords
+    : restored.warning ?? (interrupted ? 'The earlier prompt is unconfirmed. Sending again could run it twice.' : null)
   const checkFiles = mayCheck && (!restored.held || pairedFiles.discardPending) && (pairedFiles.checkRequired || pairedFiles.interrupted)
   const checkPress = useTurnPress(checkFiles && !busy && !pairedFiles.checking
     ? JSON.stringify([sessionId, token, pairedFiles.checkTarget]) : null)
@@ -1584,7 +1588,8 @@ export function MobileSession({
       // text-only prompt carries none and does not wait. A steer and an interrupt carry no files.
       // The new field sends its own text. It cannot claim the held note or name its files.
       const independent = retry?.independent
-      if (independent && (action !== 'submit' || !independent())) return
+      if (independent && !independent()) return
+      if ((action === 'submit' || action === 'queue') && receiptReads.processing(receiptIds)) return
       const prompts = !independent && (action === 'submit' || action === 'queue')
       if (action !== 'interrupt' && ((restoringFiles && !(retry && canOverride) && !independent) ||
         withheld || pairedFiles.checkRequired)) return
@@ -1719,6 +1724,9 @@ export function MobileSession({
         const dispatch = (confirmed: PromptDraft | null) => atLive(async () => {
           if (retry && (account.current !== mark || uploads.cycle !== retry.cycle)) throw new Error(SIGN_IN_AGAIN)
           if (independent && !independent()) throw new Error('The session changed. Nothing was sent.')
+          if ((action === 'submit' || action === 'queue') && receiptReads.processing(receiptIds)) {
+            throw new Error('The host is still processing the earlier prompt. Nothing was sent.')
+          }
           if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
           if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
           if (confirmed !== null && !current()) return null
@@ -1967,6 +1975,7 @@ export function MobileSession({
       sessionId,
       openings,
       receiptReads,
+      receiptIds,
       paired,
       pairedFiles.rows,
       pairedFiles.found,
@@ -2080,6 +2089,9 @@ export function MobileSession({
   })
   const settleFromRecord = useCallback(
     (localId: string, receipt: Parameters<typeof applyReceipt>[1], statusOnly = false, identified?: Submission) => {
+      // A pending read can be newer than the durable unknown row. An older final reply cannot clear it.
+      const latest = receiptReads.read(receipt.action_id)
+      if (latest && latest.revision !== receipt.revision) return
       const before = submissionsNow.current.find((each) => each.localId === localId)
       if (!before || (identified ? identified !== before : before.actionId !== receipt.action_id)) return
       const resolve = (entry: Submission) => applyReceipt(
@@ -2113,7 +2125,7 @@ export function MobileSession({
         sentTo: before.sentTo
       })
     },
-    [lifecycle, book, sessionId, paired, checkedHere, account, uploads, say, pairedFiles.shown?.draftId]
+    [lifecycle, book, sessionId, paired, checkedHere, account, uploads, say, pairedFiles.shown?.draftId, receiptReads]
   )
   useLayoutEffect(() => { onTrackedReceipt.current = settleFromRecord }, [settleFromRecord])
   // One reader owns the paired action. A restricted visit must not start the generic reader for it.
@@ -2130,7 +2142,7 @@ export function MobileSession({
   // under way is ignored.
   const reading = useRef(false)
   const sendAnyway = () => {
-    if (reading.current) return
+    if (reading.current || receiptReads.processing(receiptIds)) return
     reading.current = true
     const mark = account.current
     const cycle = uploads.cycle
@@ -2266,18 +2278,29 @@ export function MobileSession({
   // The check covers the draft and the unresolved actions the person saw at press time.
   // A new turn or a fresh revision of the same receipt still allows the usual read before sending.
   // A marker alone cannot identify an interrupted send.
-  const canReviewPrompt = authorised && filesShown && !busy && !pairedFiles.checking &&
+  const newAction = submitOffer.offered ? 'submit' : offers.queue.offered ? 'queue' : null
+  const queueOnly = newAction === 'queue' && (pendingPrompts.length > 0 || restored.held)
+  // An inline Queue needs prompt access. Any file or unclassified row keeps the full file checks.
+  const inlineQueue = queueOnly && paired && connected === true && standing?.state === 'open' &&
+    standing.via === 'pairing' && grantId === null && rights?.includes('session.view') === true &&
+    !restoringFiles && !receiptId && !pairedFiles.shown && !pairedFiles.interrupted && !pairedFiles.unlisted &&
+    draft.attachments.length === 0 && pairedFiles.found.length === 0 && !holdsDraft &&
+    pendingPrompts.every(row => row.grantId === null && row.shown?.files === false && !row.pairedDraft)
+  const canReviewPrompt = (authorised || inlineQueue) && filesShown && !busy && !processing && !pairedFiles.checking &&
     !pairedFiles.discardPending && !pairedFiles.checkRequired &&
-    (restored.canReview || (interrupted && !restored.held) || (restored.canRelease && !canOverride)) &&
+    (restored.canReview || (!restored.held && (interrupted || queueOnly)) ||
+      (restored.canRelease && (!canOverride || queueOnly))) &&
     pendingPrompts.every(row => row.state === 'unknown')
   const earlierKey = canReviewPrompt ? JSON.stringify([
-    sessionId, token, uploads.cycle, receiptId, draftMark(draft), draft.stored?.id,
+    sessionId, token, uploads.cycle, receiptId, receiptVersion, newAction, draftMark(draft), draft.stored?.id,
     liveInstance, liveBinding?.binding_revision, pendingPrompts.map(row => [row.localId, row.actionId])
   ]) : null
   const [earlierReview, setEarlierReview] = useState<string | null>(null)
   // A check can change what the person must review, never their separate text.
   const visitKey = JSON.stringify([sessionId, token, account.changes, uploads.cycle, grantId])
-  const [editor, setEditor] = useState<{ visit: string; target: string; reviewed: string; text: string } | null>(null)
+  const [editor, setEditor] = useState<{
+    visit: string; target: string; action: 'submit' | 'queue'; receipt: string | null; reviewed: string; text: string
+  } | null>(null)
   const editing = editor !== null && editor.visit === visitKey
   // Let the tap on Review finish before the sheet takes focus.
   const [releasedReview] = useAfterRelease(earlierReview)
@@ -2286,30 +2309,32 @@ export function MobileSession({
   const earlierPress = useTurnPress(earlierKey)
   if (!showingEarlier && editor !== null) setEditor(null)
   const different = editing ? editor.text : null
-  const newRoute = authorised && hasSuccessfulRead && turnConfirmed && submitOffer.offered && !over &&
+  const newRoute = (authorised || inlineQueue) && hasSuccessfulRead && turnConfirmed && newAction && !over &&
     !withheld && filesShown && !pairedFiles.checkRequired && !pairedFiles.checking &&
     draft.state === 'bound' && currentTarget !== null &&
     draft.target.applicationInstanceId === currentTarget.applicationInstanceId &&
     draft.target.agentBindingRevision === currentTarget.agentBindingRevision
-    ? JSON.stringify([sessionId, token, account.changes, uploads.cycle, currentTarget])
+    ? JSON.stringify([visitKey, currentTarget, newAction])
     : null
   const reviewState = JSON.stringify([
-    receiptId, restored.result?.stamp, draftMark(draft), draft.stored?.id,
+    receiptId, receiptVersion, restored.result?.stamp, draftMark(draft), draft.stored?.id,
     pendingPrompts.map(row => [row.localId, row.actionId, row.state, row.revision])
   ])
-  const changed = editing && editor.reviewed !== reviewState
+  // Keep the same button under the finger until the browser has delivered its click.
+  const [reviewed] = useAfterRelease(editor?.reviewed)
+  const changed = editing && (reviewed ?? editor.reviewed) !== reviewState
   const moved = editing && editor.target !== newRoute
-  const terminalResult = restored.result?.state === 'applied' ? 'The host applied the earlier prompt.'
-    : restored.result?.state === 'refused' ? 'The host refused the earlier prompt.' : null
-  const reviewWords = restored.warning ?? 'Check what happened to the earlier prompt.'
-  const outcome = terminalResult ?? (changed ? reviewWords : null)
+  const state = editing && editor.receipt ? restored.result?.state : undefined
+  const terminalResult = state === 'applied' ? 'The host applied the earlier prompt.'
+    : state === 'refused' ? 'The host refused the earlier prompt.' : null
+  const reviewWords = restored.warning ?? 'The earlier prompt is unconfirmed. Sending again could run it twice.'
+  const outcome = processing ? processingWords : terminalResult ?? (changed ? reviewWords : null)
   const resultText = moved ? [outcome, 'This session changed. Check where to send your message.'].filter(Boolean).join(' ') : outcome
-  const shortOutcome = restored.result?.state === 'applied' ? 'Applied.'
-    : restored.result?.state === 'refused' ? 'Refused.'
-    : restored.result?.state === 'pending' ? 'Still processing.'
+  const shortOutcome = processing ? 'Still processing.' : state === 'applied' ? 'Applied.'
+    : state === 'refused' ? 'Refused.'
     : 'Unconfirmed. Sending again could run it twice.'
   const showResult = !!resultText || (editing && keyboardUp)
-  const writeAllowed = newRoute !== null && !moved && !busy && showingEarlier &&
+  const writeAllowed = newRoute !== null && !moved && !busy && !processing && showingEarlier &&
     (!restored.held || restored.canReview || restored.canRelease) &&
     pendingPrompts.every(row => row.state === 'unknown')
   const comparable = (text: string) => text.replace(/\r\n?/g, '\n').trim()
@@ -2355,24 +2380,28 @@ export function MobileSession({
   }, [writing])
   // Returning to the same text after an edit still needs a new press.
   const currentMessage = useRef<{ key: string } | null>(null)
-  const route = useRef<string | null>(null)
+  const route = useRef<{ key: string } | null>(null)
+  useLayoutEffect(() => {
+    route.current = newRoute ? { key: newRoute } : null
+    return () => { route.current = null }
+  }, [newRoute])
   useLayoutEffect(() => {
     currentMessage.current = messageKey ? { key: messageKey } : null
-    route.current = newRoute
-    return () => {
-      currentMessage.current = null
-      route.current = null
-    }
-  }, [messageKey, newRoute])
+    return () => { currentMessage.current = null }
+  }, [messageKey])
   const sendNew = async () => {
     const editor = newField.current
     const request = currentMessage.current
-    if (!editor || !messageKey || request?.key !== messageKey || different === null || !newRoute || reading.current) return
+    const destination = route.current
+    if (!editor || !messageKey || request?.key !== messageKey || different === null || !newRoute ||
+      !newAction || destination?.key !== newRoute || reading.current) return
     const mark = account.current
     const cycle = uploads.cycle
     const visit = uploads.promptTurn(sessionId)
     const current = () => visit.current() && account.current === mark &&
-      route.current === newRoute && openings.isCurrent(sessionId, token)
+      route.current === destination && openings.isCurrent(sessionId, token) &&
+      receiptReads.version(receiptIds) === receiptVersion && !receiptReads.processing(receiptIds)
+    if (!current()) return
     reading.current = true
     try {
       const result = restored.held ? await restored.confirm() : { kind: 'unavailable' as const, stamp: undefined }
@@ -2383,15 +2412,16 @@ export function MobileSession({
         say('The message changed. Nothing was sent.', 'danger')
         return
       }
-      send('submit', different, { mark, cycle, independent: current,
-        quote: result.kind === 'quote' ? result.quote : null })
+      send(newAction, different, { mark, cycle, independent: current,
+        quote: newAction === 'submit' && result.kind === 'quote' ? result.quote : null })
       // A fast reply can clear busy before the next render.
       setEarlierReview(null)
     } finally {
       reading.current = false
     }
   }
-  const canRelease = restoringFiles ? canOverride : waiting.length > 0 && waiting.every((each) => each.state === 'unknown')
+  const canRelease = !processing && (restoringFiles ? canOverride :
+    waiting.length > 0 && waiting.every((each) => each.state === 'unknown'))
   const releaseDisabled =
     !hasSuccessfulRead || !submittable(draft, carriesFiles) || !submitOffer.offered || busy || pairedFiles.checking || heldForFiles
   // Send remounts when Check files closes. Send anyway stays in place, so give it
@@ -3046,11 +3076,13 @@ export function MobileSession({
     <div
       className="m-session"
       ref={sessionRef}
-      // WebKit can focus the session behind the sheet just before a tap becomes a click.
-      onMouseDownCapture={surface === 'ios' && showingEarlier ? (event) => {
+      // A tap can move focus off the editor just before the browser delivers its click.
+      onMouseDownCapture={showingEarlier ? (event) => {
         const node = event.target
-        if (event.button === 0 && node instanceof Element && !node.closest('textarea, input, [contenteditable]') &&
-          node.closest('.sheet-layer')?.querySelector('[data-prompt-review]')) event.preventDefault()
+        if (event.button !== 0 || !(node instanceof Element) || node.closest('textarea, input, [contenteditable]')) return
+        // On Android, Back takes focus before its click removes the editor.
+        if (surface === 'android' && node.closest('[data-sheet-close]')) return
+        if (node.closest('.sheet-layer')?.querySelector('[data-prompt-review]')) event.preventDefault()
       } : undefined}
       data-pane={pane}
       data-keyboard={keyboardUp ? '' : undefined}
@@ -3085,16 +3117,16 @@ export function MobileSession({
       <Sheet
         open={showingEarlier && releasedReview === earlierReview}
         title="Review earlier prompt"
-        description={showResult ? (
+        description={(
           <span data-prompt-review="">
-            {resultText ? <span role="status" className={keyboardUp ? 'visually-hidden' : undefined}>{resultText}</span> : null}
+            <span role="status" className={keyboardUp || !resultText ? 'visually-hidden' : undefined}>{resultText}</span>
             {keyboardUp ? (
               <span className="ms-prompt-outcome" aria-hidden={resultText ? true : undefined}>
                 {shortOutcome}{moved ? ' Session changed.' : ''}
               </span>
             ) : null}
           </span>
-        ) : undefined}
+        )}
         closeLabel="Back to draft"
         returnTo={lineRef}
         onClose={() => setEarlierReview(null)}
@@ -3102,13 +3134,15 @@ export function MobileSession({
         {showResult ? null : (
           <>
             <p data-prompt-review="">The earlier prompt may still run. Check the session before sending another message.</p>
-            <p>Your note and files stay on this draft.</p>
+            {restoringFiles ? <p>Your note and files stay on this draft.</p> : null}
           </>
         )}
         {different === null || !writing ? (
           <CommitButton style={{ minBlockSize: target }} disabled={!writeAllowed} guard={startWriting}
             onCommit={() => {
-              if (newRoute) setEditor({ visit: visitKey, target: newRoute, reviewed: reviewState, text: '' })
+              if (newRoute && newAction && receiptReads.version(receiptIds) === receiptVersion) {
+                setEditor({ visit: visitKey, target: newRoute, action: newAction, receipt: receiptId, reviewed: reviewState, text: '' })
+              }
             }}>
             Write a new message
           </CommitButton>
@@ -3122,14 +3156,19 @@ export function MobileSession({
             </label>
             {changed && writeAllowed ? (
               <CommitButton style={{ minBlockSize: target }} guard={acceptResult}
-                onCommit={() => { if (editor) setEditor({ ...editor, reviewed: reviewState }) }}>
+                onCommit={() => {
+                  if (editor && receiptReads.version(receiptIds) === receiptVersion) {
+                    setEditor({ ...editor, reviewed: reviewState })
+                    newField.current?.focus({ preventScroll: true })
+                  }
+                }}>
                 Review result
               </CommitButton>
             ) : null}
             {duplicate ? <p role="status">Write a different message.</p> : null}
             <CommitButton style={{ minBlockSize: target }} disabled={!readyText} guard={sendNewPress}
               onCommit={() => { void sendNew() }}>
-              Send new message
+              {editor?.action === 'queue' ? 'Queue new message' : 'Send new message'}
             </CommitButton>
           </>
         )}

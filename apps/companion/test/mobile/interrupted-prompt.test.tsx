@@ -732,3 +732,169 @@ for (const boundary of ['before write', 'after write'] as const) {
     unchanged(true)
   }, 30000)
 }
+
+async function withSecondAction() {
+  const { controls, port, mount, id, submit: sent } = await interrupt('before write', false)
+  const person = await mount()
+  const { editor, submit, modal } = await openNew(person)
+  controls.holdSendsAsReceived()
+  controls.readReceiptsAs('unknown')
+  await person.type(editor, 'Read the log.')
+  await person.click(submit)
+  const rows = () => restore(deviceStore(localStorage)).submissions
+  await waitFor(() => expect(modal).not.toBeInTheDocument())
+  await waitFor(() => expect(rows()[1]?.actionId).toEqual(expect.any(String)))
+  const inline = rows()[1].actionId
+  if (!inline) throw new Error('Missing second action')
+  expect(inline).not.toBe(id)
+  await waitFor(() => expect(controls.readActions).toContain(inline))
+  cleanup()
+  const savedRows = rows()
+  expect(savedRows).toMatchObject([
+    { actionId: null, state: 'unknown', text: NOTE },
+    { actionId: inline, state: 'unknown', text: 'Read the log.' }
+  ])
+  const reads = () => controls.readActions.filter(action => action === inline).length
+  const first = reads()
+  const again = await mount()
+  await waitFor(() => expect(reads()).toBeGreaterThan(first))
+  const wake = async (state: 'received' | 'accepted' | 'dispatching' | 'unknown') => {
+    const count = reads()
+    controls.readReceiptsAs(state)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(reads()).toBeGreaterThan(count))
+  }
+  const unchanged = () => {
+    expect(rows()).toEqual(savedRows)
+    expect(controls.submissions).toBe(1)
+    expect(sent).toHaveBeenCalledTimes(2)
+    expect(controls.queuedParams).toEqual([])
+    expect(controls.pairedUploads.kept(SESSION).submittedActionId).toBe(id)
+    expect(controls.drafts.all().map(draft => draft.text)).toEqual([NOTE])
+  }
+  return { again, wake, unchanged, port, id }
+}
+
+const touch = { button: 0, pointerId: 31, pointerType: 'touch', isPrimary: true, clientX: 0, clientY: 0 }
+
+for (const state of ['received', 'accepted', 'dispatching'] as const) {
+  it('holds a distinct message while the second action is ' + state, async () => {
+    const { again, wake, unchanged } = await withSecondAction()
+    const { modal, editor, submit } = await openNew(again)
+    await again.type(editor, 'Compare the totals.')
+    expect(submit).toBeEnabled()
+    fireEvent.pointerDown(submit, touch)
+    await wake(state)
+    fireEvent.pointerUp(submit, touch)
+    fireEvent.click(submit, { detail: 1 })
+    fireEvent.click(submit, { detail: 0 })
+    await act(async () => { await Promise.resolve() })
+    unchanged()
+    expect(submit).toBeDisabled()
+    expect(editor).toHaveFocus()
+    expect(editor).toHaveValue('Compare the totals.')
+    expect(within(modal).getByRole('status')).toHaveTextContent('The host is still processing the earlier prompt.')
+    expect(within(modal).queryByRole('button', { name: 'Review result' })).toBeNull()
+    await again.type(editor, ' Check both.')
+    await wake('unknown')
+    expect(submit).toBeDisabled()
+    const review = await within(modal).findByRole('button', { name: 'Review result' })
+    await again.click(review)
+    await waitFor(() => expect(submit).toBeEnabled())
+    expect(editor).toHaveValue('Compare the totals. Check both.')
+    unchanged()
+  }, 30000)
+}
+
+it('holds Review on a secondary pending result through a stale answer and a failed read', async () => {
+  const { wake, unchanged, port, id } = await withSecondAction()
+  await wake('accepted')
+  const held = () => {
+    expect(review()).toBeNull()
+    expect(retry()).toBeNull()
+    expect(send()).toBeDisabled()
+    expect(screen.getByText('The host is still processing the earlier prompt.')).toBeVisible()
+    unchanged()
+  }
+  held()
+  const original = port.actionRead.bind(port)
+  const read = vi.spyOn(port, 'actionRead').mockImplementation(async (...args) => {
+    const result = await original(...args)
+    return { ...result, receipt: { ...result.receipt, revision: '0' } }
+  })
+  await wake('unknown')
+  held()
+  read.mockImplementation(async (...args) => {
+    const result = await original(...args)
+    if (args[0].action_id !== id) throw new Error('Receipt unavailable')
+    return result
+  })
+  await wake('unknown')
+  held()
+  read.mockRestore()
+  await wake('unknown')
+  await waitFor(() => expect(review()).toBeEnabled())
+  unchanged()
+}, 30000)
+
+it('cancels a new request if the second receipt changes during the first lookup', async () => {
+  const { again, wake, unchanged, port, id } = await withSecondAction()
+  const { modal, editor, submit } = await openNew(again)
+  const live = within(modal).getByRole('status')
+  await again.type(editor, 'Compare the totals.')
+  let release = () => {}
+  const held = new Promise<void>(resolve => { release = resolve })
+  const read = vi.spyOn(port, 'actionRead').mockImplementationOnce(async () => {
+    await held
+    throw new Error('Unavailable')
+  })
+  fireEvent.click(submit, { detail: 0 })
+  await waitFor(() => expect(read.mock.calls[0]?.[0].action_id).toBe(id))
+  await wake('dispatching')
+  expect(live).toHaveTextContent('The host is still processing the earlier prompt.')
+  expect(submit).toBeDisabled()
+  await wake('unknown')
+  await act(async () => { release(); await held })
+  expect(within(modal).getByRole('status')).toBe(live)
+  expect(submit).toBeDisabled()
+  expect(editor).toHaveFocus()
+  expect(editor).toHaveValue('Compare the totals.')
+  expect(within(modal).getByRole('button', { name: 'Review result' })).toBeEnabled()
+  unchanged()
+}, 30000)
+
+it('does not show a refusal as the result of another interrupted prompt', async () => {
+  const { controls, mount, id } = await interrupt('after write', false)
+  const first = saved()
+  const other = { ...first, localId: 'local:' + SESSION + ':8a7b6c50-22bb-4c3d-8e4f-000000000998' }
+  writeRecord(deviceStore(localStorage), SUBMISSIONS_KEY, [first, other])
+  controls.readReceiptsAs('refused')
+  const person = await mount()
+  await waitFor(() => expect(controls.readActions).toContain(id))
+  await waitFor(() => expect(restore(deviceStore(localStorage)).submissions).toMatchObject([{ localId: other.localId }]))
+  const { modal, editor } = await openNew(person)
+  expect(within(modal).getByRole('status')).toBeEmptyDOMElement()
+  expect(within(modal).getByText(/The earlier prompt may still run/)).toBeVisible()
+  expect(within(modal).getByText('Your note and files stay on this draft.')).toBeVisible()
+  expect(editor).toHaveFocus()
+  expect(controls.submissions).toBe(1)
+}, 30000)
+
+it('keeps the hold when a stale final read follows a newer pending receipt', async () => {
+  const { port, wake, unchanged } = await withSecondAction()
+  const original = port.actionRead.bind(port)
+  let stale = false
+  vi.spyOn(port, 'actionRead').mockImplementation(async (...args) => {
+    const answer = await original(...args)
+    const receipt = stale ? { ...answer.receipt, revision: '2', state: 'refused' as const }
+      : { ...answer.receipt, revision: '3' }
+    return { ...answer, receipt }
+  })
+  await wake('accepted')
+  stale = true
+  await wake('unknown')
+  expect(review()).toBeNull()
+  expect(send()).toBeDisabled()
+  expect(screen.getByText('The host is still processing the earlier prompt.')).toBeVisible()
+  unchanged()
+}, 30000)

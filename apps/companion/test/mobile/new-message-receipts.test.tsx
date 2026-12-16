@@ -222,3 +222,26 @@ for (const outcome of ['applied', 'refused'] as const) {
     kept(NEW)
   }, 20000)
 }
+
+it('keeps the review target under the finger through the compatibility click', async () => {
+  const { controls, dialog, wake, field, send, submit } = await writing()
+  controls.readReceiptsAs('unknown')
+  await wake()
+  const review = await within(dialog).findByRole('button', { name: 'Review result' })
+  const touch = { button: 0, pointerId: 37, pointerType: 'touch', isPrimary: true, clientX: 0, clientY: 0 }
+  fireEvent.pointerDown(review, touch)
+  fireEvent.pointerUp(review, touch)
+  fireEvent.touchEnd(review)
+  expect(review).toBeInTheDocument()
+  expect(submit).toBeDisabled()
+  expect(fireEvent.mouseDown(review, { button: 0 })).toBe(false)
+  fireEvent.mouseUp(review, { button: 0 })
+  fireEvent.click(review, { detail: 1 })
+  await waitFor(() => expect(submit).toBeEnabled())
+  expect(field).toHaveFocus()
+  expect(field).toHaveValue(NEW)
+  expect(send).toHaveBeenCalledTimes(1)
+  fireEvent.click(submit, { detail: 0 })
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2))
+  expect(send.mock.calls[1][0]).toMatchObject({ text: NEW, draft_id: null })
+}, 20000)

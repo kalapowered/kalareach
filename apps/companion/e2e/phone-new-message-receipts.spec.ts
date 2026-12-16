@@ -114,6 +114,8 @@ for (const state of ['accepted', 'applied', 'refused', 'unknown'] as const) {
     const observer = await editor.evaluateHandle(node => {
       const area = node as HTMLTextAreaElement
       const dialog = area.closest('[role=dialog]')!
+      const status = dialog.querySelector('[role=status]')
+      if (!status) throw new Error('Missing prompt status')
       const outside: string[] = []
       const stop = new AbortController()
       let departures = 0
@@ -127,12 +129,13 @@ for (const state of ['accepted', 'applied', 'refused', 'unknown'] as const) {
       }
       return (finish: boolean) => {
         if (finish) stop.abort()
+        if (status !== dialog.querySelector('[role=status]')) throw new Error('The status region changed')
         return {
           open: dialog.isConnected && dialog.matches('[aria-modal=true][data-open=true]'),
           connected: area.isConnected, focused: document.activeElement === area, value: area.value,
           selection: [area.selectionStart, area.selectionEnd], height: window.visualViewport!.height,
           behindInert: !!document.querySelector('.ms-field textarea')?.closest('[inert]'),
-          status: dialog.querySelector('[role=status]')?.textContent ?? null, outside, departures
+          status: status.textContent, outside, departures
         }
       }
     })
@@ -163,7 +166,7 @@ for (const state of ['accepted', 'applied', 'refused', 'unknown'] as const) {
       open: true, connected: true, focused: true, behindInert: true, departures: 0, outside: [],
       height: 308, value: message, selection: [message.length - 2, message.length]
     }
-    expect(await sample('before')).toEqual({ ...writing, status: null })
+    expect(await sample('before')).toEqual({ ...writing, status: '' })
     // Supply only the answer. The application's next scheduled read must request it.
     await host.evaluate((h, { state, message }) => {
       const active = document.activeElement

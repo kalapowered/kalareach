@@ -63,7 +63,9 @@ function later(a: string, b: string): boolean {
 
 /** The reads this window made, by action, and the screens waiting to read again. */
 export class ReceiptReads {
-  readonly #reads = new Map<string, ReceiptRead>()
+  readonly #reads = new Map<string, ReceiptRead & { change: number }>()
+  readonly #listeners = new Set<() => void>()
+  #change = 0
   readonly #again = new Map<string, Set<() => void>>()
   /** The actions the host named in a refusal, and when this window kept it; the last at the end. */
   readonly #named = new Map<string, number>()
@@ -87,13 +89,31 @@ export class ReceiptReads {
   note = (receipt: Receipt): void => {
     const held = this.#reads.get(receipt.action_id)
     if (held !== undefined && later(held.revision, receipt.revision)) return
+    const same = held && held.method === receipt.method && held.revision === receipt.revision &&
+      held.state === receipt.state
     this.#reads.set(receipt.action_id, {
+      change: same ? held.change : ++this.#change,
       method: receipt.method,
       state: receipt.state,
       revision: receipt.revision,
       updatedAtMs: receipt.updated_at_ms
     })
+    if (!same) for (const listener of this.#listeners) listener()
   }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.#listeners.add(listener)
+    return () => { this.#listeners.delete(listener) }
+  }
+
+  // A pending answer followed by unknown still cancels the earlier press.
+  version = (ids: readonly string[]): number =>
+    ids.reduce((last, id) => Math.max(last, this.#reads.get(id)?.change ?? 0), 0)
+
+  processing = (ids: readonly string[]): boolean => ids.some(id => {
+    const state = this.#reads.get(id)?.state
+    return state === 'received' || state === 'accepted' || state === 'dispatching'
+  })
 
   /** What the newest read of an action's record said, when there has been one. */
   read = (actionId: string): ReceiptRead | undefined => this.#reads.get(actionId)
