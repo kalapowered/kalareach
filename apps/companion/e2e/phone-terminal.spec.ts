@@ -990,6 +990,117 @@ test.describe('the tray under a finger', () => {
 test.describe('Escape after a tray tap', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
+  for (const held of [false, true]) {
+    test('keeps Android Escape with the tray and recovers by ' + (held ? 'release' : 'touch'), async ({ page }) => {
+      await page.goto('/harness.html?surface=android&session=' + SESSION)
+      await page.getByRole('tab', { name: 'Terminal' }).tap()
+      const take = page.getByRole('switch', { name: 'Take control', exact: true })
+      const more = page.getByRole('button', { name: 'More keys and options' })
+      const field = page.getByLabel('Type to the program')
+      const terminal = page.getByTestId('mobile-terminal')
+      const sheet = page.getByRole('dialog', { name: 'Session actions' })
+      const sent = () => page.evaluate(() =>
+        window.krTestHost?.terminalViews.at(-1)?.inputs.map((item) =>
+          item.kind === 'key' ? [item.key, item.event, item.take] : item.kind
+        )
+      )
+      await take.tap()
+      await expect(take).toBeChecked()
+      await terminal.tap()
+      await expect(field).toBeFocused()
+      await more.tap()
+      await expect(more).toHaveAttribute('aria-expanded', 'true')
+      await expect(field).toBeFocused()
+      const record = await page.evaluateHandle((drop) => {
+        const origin = document.querySelector('.ms-dock')
+        const changes: string[] = []
+        const keys: (string | boolean)[][] = []
+        const intercepted: boolean[] = []
+        const contacts: boolean[][] = []
+        const releases: (string | boolean)[][] = []
+        window.addEventListener('pointerdown', event => {
+          if (event.target instanceof Element && event.target.closest('[data-sheet-close]')) {
+            contacts.push([event.pointerType === 'touch', event.isTrusted])
+          }
+        }, true)
+        window.addEventListener('keyup', event => {
+          if (event.key === 'Escape') {
+            const el = event.target instanceof Element ? event.target : null
+            releases.push([el?.closest('[role="dialog"]') ? 'dialog' : el?.matches('[data-program-keyboard]') ? 'field' : 'other', event.isTrusted])
+          }
+        }, true)
+        window.addEventListener('blur', () => changes.push('blur'))
+        document.addEventListener('visibilitychange', () => changes.push(document.visibilityState))
+        window.addEventListener('keydown', event => {
+          if (event.key !== 'Escape') return
+          const el = event.target instanceof Element ? event.target : null
+          const at = el?.closest('[role="dialog"]') ? 'dialog' : el?.matches('[data-program-keyboard]') ? 'field' : 'other'
+          keys.push([at, event.repeat, event.isTrusted])
+        }, true)
+        if (drop) window.addEventListener('keyup', event => {
+          intercepted.push(event.key === 'Escape' && event.isTrusted)
+          event.stopPropagation()
+        }, { capture: true, once: true })
+        return () => ({ changes, keys, contacts, releases, intercepted, attached: origin?.isConnected })
+      }, !held)
+      await page.keyboard.down('Escape')
+      if (!held) await page.keyboard.up('Escape')
+      await expect(more).toHaveAttribute('aria-expanded', 'false')
+      await page.getByRole('button', { name: 'Session actions', exact: true }).tap()
+      await expect(sheet).toHaveAttribute('aria-modal', 'true')
+      await expect.poll(() => sheet.evaluate(el => el.contains(document.activeElement))).toBe(true)
+      const dismiss = sheet.getByRole('button', { name: 'Dismiss the actions' })
+      await expect(dismiss).toBeFocused()
+      if (held) {
+        await page.keyboard.down('Escape')
+        await dismiss.dispatchEvent('keydown', { key: 'Escape', code: 'Escape', repeat: false, bubbles: true, cancelable: true })
+        await afterTasks(page)
+        await expect(sheet).toHaveAttribute('data-open', 'true')
+        await expect(dismiss).toBeFocused()
+        await page.keyboard.up('Escape')
+        await afterTasks(page)
+        await expect(sheet).toHaveAttribute('data-open', 'true')
+        await page.keyboard.press('Escape')
+      } else {
+        // Without a release or focus loss the next down looks like a repeat.
+        await page.keyboard.press('Escape')
+        await afterTasks(page)
+        await expect(sheet).toHaveAttribute('data-open', 'true')
+        await dismiss.tap()
+      }
+      await expect(sheet).toHaveCount(0)
+      await expect(take).toBeChecked()
+      await expect(more).toHaveAttribute('aria-expanded', 'false')
+      if (!await field.evaluate(el => el === document.activeElement)) await terminal.tap()
+      await expect(field).toBeFocused()
+      await afterTasks(page)
+      expect(await sent()).toEqual(['take'])
+      await page.keyboard.press('Escape')
+      await afterTasks(page)
+      expect(await sent()).toEqual(['take', ['Escape', 'press', 1], ['Escape', 'release', 1]])
+      const observed = await record.evaluate(read => read())
+      expect(observed.intercepted).toEqual(held ? [] : [true])
+      expect(observed.contacts).toEqual(held ? [] : [[true, true]])
+      expect(observed.changes).toEqual([])
+      expect(observed.attached).toBe(true)
+      expect(observed.releases[0]).toEqual([held ? 'dialog' : 'field', true])
+      expect(observed.releases.at(-1)).toEqual(['field', true])
+      expect(observed.releases).toHaveLength(3)
+      expect(observed.keys).toEqual([
+        ['field', false, true],
+        ...(held ? [['dialog', true, true], ['dialog', false, false]] : []),
+        ['dialog', false, true],
+        ['field', false, true]
+      ])
+      expect(await page.evaluate(() => {
+        const host = window.krTestHost!
+        return [host.terminalViews.length, host.standings.leaves.length, host.launches.length,
+          host.submissions, host.standings.carried.filter(call => call.command === 'sessionClose').length]
+      })).toEqual([1, 0, 0, 0, 0])
+      await record.dispose()
+    })
+  }
+
   for (const surface of ['android', 'ios'] as const) {
     for (const path of ['marked', 'unmarked', 'lost release on blur'] as const) {
       test(surface + ' ' + path + ' Escape after a tray tap', async ({ page }) => {
