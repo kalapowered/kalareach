@@ -376,16 +376,16 @@
 }
 
 /* Keep the recovery control with its notice in the main Chat scroll. */
-.m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above:has(.ms-reason-line[data-discard] > .btn) {
+.m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above:has(.ms-reason-line[data-recovery] > .btn) {
   max-block-size: none;
   overflow: visible;
 }
 
-.ms-reason-line[data-discard] > .m-hint {
+.ms-reason-line[data-recovery] > .m-hint {
   font-size: min(var(--text-small), 24px);
 }
 
-.ms-reason-line[data-discard] > .btn {
+.ms-reason-line[data-recovery] > .btn {
   font-size: min(var(--text-small), 20px);
 }
 

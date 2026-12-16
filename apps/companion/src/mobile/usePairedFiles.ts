@@ -21,7 +21,7 @@ import { attachContribution } from '../model/manual-paths'
 import type { UploadRow } from '../model/paired-uploads'
 import { leavesOutcomeUnknown } from '../model/receipts'
 import { boundIdsOf, isReset, keptHandlesOf, lineOf, ResetError } from '../model/paired-uploads'
-import { CHANGED_BEFORE_REMOVE, REMOVE_FIRST, UPDATE_THE_HOST_TO_END_A_DRAFT, refusalOf, wordsOf } from '../model/transfer-words'
+import { CHANGED_BEFORE_REMOVE, DISCARD_PENDING, REMOVE_FIRST, UPDATE_THE_HOST_TO_END_A_DRAFT, refusalOf, wordsOf } from '../model/transfer-words'
 import { ask } from './model/call'
 import { useAfterRelease } from './session/use-after-release'
 import { isUnreadable, readHanded } from './model/handover'
@@ -758,7 +758,11 @@ export function usePairedFiles({
       if (failureCode(failure) === 'RESOURCE_UNAVAILABLE' && failureWords(failure) === UPDATE_THE_HOST_TO_END_A_DRAFT) {
         say(UPDATE_THE_HOST_TO_END_A_DRAFT, 'danger')
       } else if (reading) {
-        say(needsClearCheck(shown) ? 'Could not confirm Clear. Check again later.' : 'Could not check the draft files.', 'danger')
+        if (shown.discardPending && failureCode(failure) === 'OUTCOME_UNKNOWN' && failureWords(failure) === DISCARD_PENDING) {
+          say('Clear is unconfirmed. Reconnect to the computer and check again.', 'danger')
+        } else {
+          say(needsClearCheck(shown) ? 'Could not confirm Clear. Check again later.' : 'Could not check the draft files.', 'danger')
+        }
       } else {
         say(wordsOf(failure) || (row ? `${row.name} was not removed.` : 'The draft files were not removed.'), 'danger')
       }

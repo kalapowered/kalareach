@@ -2695,7 +2695,7 @@ export function MobileSession({
   const aboveField = (
     <div className="ms-compose-above">
       {reasonFirst === null && release === null && retarget === null && !checkFiles && !clearNotice ? null : (
-        <div className="ms-reason-line" data-discard={clearNotice ? '' : undefined}>
+        <div className="ms-reason-line" data-recovery={clearNotice || restoringFiles ? '' : undefined}>
           {clearNotice && (!pairedFiles.checkRequired || ownIndex < 0)
             ? <p role="status" className="m-hint">{clearNotice}</p> : null}
           {reasonFirst}
