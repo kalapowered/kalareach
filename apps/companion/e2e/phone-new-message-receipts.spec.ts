@@ -1,4 +1,5 @@
 import { expect, test, type Page } from './page-errors'
+import { withSystemTextScale } from './phone-sizes'
 import { screenshotPath } from './evidence'
 import { androidWindow, expectKeyboardDown, keyboard, settled } from './keyboard'
 import { SUBMISSIONS_KEY } from '../src/mobile/model/store'
@@ -225,9 +226,13 @@ for (const state of ['accepted', 'applied', 'refused', 'unknown'] as const) {
 test.describe('Discard after an automatic receipt', () => {
   test.use({ isMobile: true })
 
-  for (const input of ['touch', 'keyboard'] as const) {
-    test('keeps the final Discard press on its button with ' + input, async ({ page, browserName }) => {
+  for (const [input, receipt] of [['touch', 'accepted'], ['keyboard', 'accepted'], ['touch', 'unknown']] as const) {
+    const large = receipt === 'unknown'
+    const name = large ? 'shows the whole discard explanation and both actions at double text size'
+      : 'keeps the final Discard press on its button with ' + input
+    test(name, async ({ page, browserName }) => {
       await page.clock.install()
+      if (large) await withSystemTextScale(page, 2)
       await page.goto('/harness.html?surface=ios&tab=sessions&restart-phone')
       await expect(page.locator('.m-shell')).toBeVisible()
       await page.evaluate(() => document.fonts.ready.then(() => undefined))
@@ -249,10 +254,10 @@ test.describe('Discard after an automatic receipt', () => {
       expect(await selection()).toEqual([17, 19])
       await expect(send).toBeEnabled()
       expect(await host.evaluate(h => h.readActions)).toEqual([id, id])
-      await host.evaluate(h => h.readReceiptsAs('accepted'))
+      await host.evaluate((h, state) => h.readReceiptsAs(state), receipt)
       // Use the real clock for the receipt, keyboard transitions and final tap.
       await page.clock.resume()
-      await expect(sheet.getByRole('status')).toHaveText(answers.accepted, { timeout: 10_000 })
+      await expect(sheet.getByRole('status')).toHaveText(answers[receipt], { timeout: 10_000 })
       await expect(send).toBeDisabled()
       await expect(editor).toBeFocused()
       expect(await selection()).toEqual([17, 19])
@@ -271,6 +276,14 @@ test.describe('Discard after an automatic receipt', () => {
         await expect(keep).toBeFocused()
         await expectKeyboardDown(page, 'The question has focus')
         await expect(discard).toBeEnabled()
+        if (large) {
+          // A tap can scroll a clipped button into view. Check the initial layout on both visits.
+          await expect(question.getByRole('status')).toHaveText(answers.unknown)
+          const explanation = question.getByText('This discards only your new message.', { exact: true })
+          for (const part of [question.getByRole('heading'), question.getByRole('status'), explanation, keep, discard]) {
+            await expect(part, 'The discard question must fit before a tap').toBeInViewport({ ratio: 1 })
+          }
+        }
         if (visit === 1) {
           if (input === 'touch') await keep.tap()
           else await page.keyboard.press('Escape')
@@ -310,7 +323,7 @@ test.describe('Discard after an automatic receipt', () => {
       await expect(page.locator('.sheet')).toHaveCount(0)
       await settled(page)
       const events = await trace.evaluate(read => read())
-      console.log('DISCARD_RELEASE', JSON.stringify({ browserName, input, events }))
+      if (!large) console.log('DISCARD_RELEASE', JSON.stringify({ browserName, input, events }))
       await expect(page.locator('.ms-composer-line')).toBeFocused()
       await expectKeyboardDown(page, 'Discard returns to the composer row')
       await expect(field).toHaveValue(note)
