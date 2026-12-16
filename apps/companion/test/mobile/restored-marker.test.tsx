@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { deviceStore, SUBMISSIONS_KEY, writeRecord } from '../../src/mobile/model/store'
+import { restore } from '../../src/mobile/model/lifecycle'
 import { openRow } from './open-row'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
@@ -11,19 +13,23 @@ const NOTE = 'Check this report.'
 const UNCONFIRMED = 'The earlier prompt is unconfirmed. Sending again could run it twice.'
 const PENDING = 'The host is still processing the earlier prompt.'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  localStorage.removeItem(SUBMISSIONS_KEY)
+  localStorage.removeItem('kr.mobile.run')
+})
 
 const field = () => screen.getByRole('textbox', { name: 'Message this session' })
 const send = () => screen.getByRole('button', { name: 'Send' })
 const retry = () => screen.queryByTestId('composer-send-anyway')
 const again = () => screen.getByRole('button', { name: 'Check again' })
 
-async function restart() {
+async function restart(storage: Storage | null = null) {
   const { controls, port } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
   const person = userEvent.setup()
   const mount = async () => {
-    render(<AppProvider port={port} uploadPollMs={10}><MobileApp surface="ios" storage={null} /></AppProvider>)
+    render(<AppProvider port={port} uploadPollMs={10}><MobileApp surface="ios" storage={storage} /></AppProvider>)
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await openRow(person)
   }
@@ -109,4 +115,55 @@ it('does not send a restored prompt after a read returns another action', async 
   act(() => { document.dispatchEvent(new Event('visibilitychange')) })
   await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull())
   expect(controls.submissions).toBe(1)
+}, 20000)
+
+for (const shape of ['older', 'wrong identity', 'duplicates', 'unbounded revision', 'unbounded list', 'invalid draft'] as const) {
+  it(`keeps the unresolved submission but ignores a projection with ${shape}`, () => {
+    const store = deviceStore(null)
+    const noteId = '00000000-0000-4000-8000-000000000100'
+    const item = {
+      draftId: SESSION, noteId, revision: '3', transferIds: [noteId]
+    }
+    const pairedDraft = shape === 'older' ? undefined : shape === 'wrong identity' ? { ...item, noteId: SESSION } :
+      shape === 'duplicates' ? { ...item, transferIds: [noteId, noteId] } :
+      shape === 'unbounded revision' ? { ...item, revision: '18446744073709551616' } :
+      shape === 'unbounded list' ? { ...item, transferIds: Array<string>(4097).fill(noteId) } :
+        { ...item, draftId: 'invalid' }
+    const row = {
+      localId: 'recovered', state: 'sent', actionId: noteId, storedDraftId: noteId,
+      text: NOTE, shown: { files: true }, pairedDraft
+    }
+    writeRecord(store, SUBMISSIONS_KEY, [row])
+    const submissions = restore(store).submissions
+    expect(submissions).toHaveLength(1)
+    expect(submissions[0]?.pairedDraft).toBeUndefined()
+    expect(submissions[0]?.text).toBe(NOTE)
+  })
+}
+
+it('requires review after an upgrade when the old submission lacked the binding list', async () => {
+  const { controls, mount, read, id } = await restart(localStorage)
+  const store = deviceStore(localStorage)
+  const original = restore(store).submissions[0]
+  if (!original?.pairedDraft) throw new Error('No proof for the initial send')
+  expect(original.actionId).toBe(id)
+  expect(original.pairedDraft.noteId).toBe(original.storedDraftId)
+  writeRecord(store, SUBMISSIONS_KEY, [{ ...original, pairedDraft: undefined }])
+  const host = controls.pairedUploads
+  host.keep(SESSION, {
+    transfer_id: '8a7b6c50-22bb-4c3d-8e4f-000000000802', environment_id: '3f1a2c40-11aa-4b2c-9d3e-000000000001',
+    original_file_name: 'next.pdf', byte_len: '2048', content_digest: 'b'.repeat(43), session_id: SESSION,
+    declared_media_type: 'application/pdf', presented_as_image: false, preview: null,
+    published_at_ms: '1', expires_at_ms: '4102444800000', submitted: false
+  })
+  host.setText(SESSION, NOTE)
+  controls.readReceiptsAs('applied')
+  await mount()
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 3000 })
+  await waitFor(() => expect(screen.queryAllByTestId('m-upload')).toHaveLength(2), { timeout: 3000 })
+  expect(field()).toHaveValue(NOTE)
+  expect(send()).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Check draft files' })).toBeEnabled()
+  expect(controls.submissions).toBe(1)
+  expect(host.ended).toEqual([])
 }, 20000)

@@ -2232,6 +2232,9 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
       if (!id) throw new Error('Missing submission marker')
       await waitFor(() => expect(saved()).toMatchObject([{ actionId: id, text: note, shown: { files: true } }]))
       expect(saved()[0].storedDraftId).toBeTruthy()
+      expect(saved()[0]).toMatchObject({
+        pairedDraft: { draftId: host.kept(SESSION).draftId, revision: '3', transferIds: [host.binds[0].transfer_id] }
+      })
       expect(controls.submissions).toBe(1)
       return { ...first, port, host, controls, id, read, end, originalRead }
     }
@@ -2450,6 +2453,62 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
     }, 30_000)
   })
 
+  for (const state of ['original note', 'newer note', 'replacement draft'] as const) {
+    it('checks an applied send after a later bind with the ' + state, async () => {
+      const { controls, person, port, drafts, uploads } = await withFileAndText()
+      const host = controls.pairedUploads
+      const field = () => screen.getByRole('textbox', { name: 'Message this session' })
+      const send = screen.getByRole('button', { name: 'Send' })
+      const read = vi.spyOn(port, 'actionRead')
+      const end = vi.spyOn(port, 'draftEnd')
+      controls.leaveNextSendUnconfirmed()
+      await person.click(send)
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+      await drafts.settled()
+      const first = host.kept(SESSION)
+      const id = read.mock.calls[0][0].action_id
+      expect(first).toMatchObject({ revision: '3', submittedActionId: id })
+      expect(first.attachments).toHaveLength(1)
+      const original = host.binds[0].transfer_id
+      const replacement = state === 'replacement draft'
+      if (replacement) host.sent(SESSION)
+      await pick(person, 'later.pdf', 17)
+      const next = await started(controls, 2)
+      act(() => { host.finish(next) })
+      await waitFor(() => expect(uploads.snapshot().get(next)?.phase.kind).toBe('bound'), { timeout: 4000 })
+      const added = host.binds[1].transfer_id
+      expect(added).not.toBe(original)
+      const expected = replacement ? [added] : [original, added]
+      const updated = structuredClone(host.kept(SESSION))
+      expect(updated.draftId === first.draftId).toBe(!replacement)
+      expect(updated).toMatchObject({
+        revision: replacement ? '2' : '4', submittedActionId: null,
+        attachments: expected.map(transfer_id => ({ handle: { transfer_id } }))
+      })
+      if (state === 'newer note') await person.type(field(), ' again')
+      await drafts.settled()
+      expect(send).toBeDisabled()
+      controls.readReceiptsAs('applied')
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(screen.queryByTestId('composer-send-anyway')).toBeNull())
+      await waitFor(() => expect(uploads.ready(SESSION)).toBe(true))
+      await drafts.settled()
+      const note = state === 'original note' ? '' : state === 'newer note' ? 'then read the file again' : 'then read the file'
+      const snapshot = () => ({
+        text: (field() as HTMLTextAreaElement).value,
+        files: drafts.draft(SESSION).attachments.map(file => file.transferId)
+      })
+      await waitFor(() => expect(snapshot()).toEqual({ text: note, files: expected }), { timeout: 2500 })
+      await drafts.settled()
+      expect(controls.drafts.all().map(row => [row.text, row.attachments.map(file => file.transfer_id)]))
+        .toContainEqual([note, expected])
+      expect(host.kept(SESSION)).toEqual(updated)
+      expect(controls.submissions).toBe(1)
+      expect(end).not.toHaveBeenCalled()
+    }, 30_000)
+  }
+
   for (const action of ['Send', 'Queue'] as const) {
     for (const scenario of ['retained', 'failed first read', 'restart', 'paused', 'unreachable', 'edited', 'new file'] as const) {
       it(`checks the marked paired draft on a later ${action} receipt with ${scenario}`, async () => {
@@ -2530,8 +2589,13 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
             expect(within(dialog).getByRole('button', { name: 'Clear draft files' })).toBeVisible()
           } else {
             expect(remaining.submittedActionId).toBeNull()
-            await waitFor(() => expect(send()).toBeEnabled())
-            if (scenario === 'new file') expect(screen.getAllByTestId('m-upload')).toHaveLength(2)
+            // A changed native note or an extra file at the same revision does not prove a later bind.
+            if (scenario === 'new file') {
+              expect(remaining.revision).toBe(saved.revision)
+              expect(screen.getAllByTestId('m-upload')).toHaveLength(2)
+            }
+            expect(send()).toBeDisabled()
+            expect(await screen.findByRole('button', { name: 'Check draft files' })).toBeEnabled()
           }
         }
         expect(controls.submissions).toBe(1)
@@ -2596,7 +2660,8 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
           check: screen.queryByRole('button', { name: 'Check draft files' })?.hasAttribute('disabled') === false
         })
         await waitFor(() => expect(Object.values(ready()).some(Boolean)).toBe(true))
-        expect(ready()).toEqual({ send: edited, check: !edited })
+        const newerNote = change === 'a native edit during refresh'
+        expect(ready()).toEqual({ send: newerNote, check: !newerNote })
         if (!edited) {
           if (during) {
             vi.spyOn(port, 'draftRead').mockRejectedValueOnce(new Error('Read failed'))

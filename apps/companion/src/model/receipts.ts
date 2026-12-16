@@ -70,6 +70,13 @@ export interface Submission {
    * applied finds the draft that holds its text: the draft, and not any draft with the same words.
    */
   readonly storedDraftId?: string
+  /** Evidence for settling the submitted phone note, never for changing native files. */
+  readonly pairedDraft?: {
+    readonly draftId: string
+    readonly revision: string
+    readonly transferIds: readonly string[]
+    readonly noteId: string
+  }
   /** The conversation the prompt was sent to: a draft that has been sent to another one is not the prompt's. */
   readonly sentTo?: { readonly applicationInstanceId: string | null; readonly agentBindingRevision: string | null }
   /**
@@ -96,6 +103,22 @@ export interface Submission {
     /** Whether the person chose to queue it behind a running turn. */
     readonly queued: boolean
   }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// Old submissions have no ordered list. They cannot establish a later bind.
+export function submittedDraft(entry: Submission): Submission['pairedDraft'] {
+  const copy = entry.pairedDraft
+  if (!copy || typeof copy !== 'object' || !entry.shown?.files ||
+    typeof copy.noteId !== 'string' || !UUID.test(copy.noteId) || copy.noteId !== entry.storedDraftId ||
+    typeof copy.draftId !== 'string' || !UUID.test(copy.draftId) ||
+    typeof copy.revision !== 'string' || !/^[1-9][0-9]{0,19}$/.test(copy.revision) ||
+    BigInt(copy.revision) >= 18446744073709551615n ||
+    !Array.isArray(copy.transferIds) || copy.transferIds.length === 0 || copy.transferIds.length > 4096 ||
+    !copy.transferIds.every((id) => typeof id === 'string' && UUID.test(id)) ||
+    new Set(copy.transferIds).size !== copy.transferIds.length) return undefined
+  return copy
 }
 
 /** Whether the row's text is, or is being, handed over: no text of it ever returns to a composer, and no later receipt acts on one. */

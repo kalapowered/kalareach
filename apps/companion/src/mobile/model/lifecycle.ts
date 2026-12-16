@@ -22,7 +22,7 @@
  */
 
 import { rebind, type Draft, type DraftTarget } from '../../model/drafts'
-import { awaitsHost, unresolved, type Submission } from '../../model/receipts'
+import { awaitsHost, submittedDraft, unresolved, type Submission } from '../../model/receipts'
 import { SUBMISSIONS_KEY, readRecord, writeRecord, type DurableStore } from './store'
 
 /** What put the application back in front of the person. */
@@ -98,6 +98,7 @@ export function restore(store: DurableStore): DurableState {
     // would rank it above the action a refusal names.
     submissions: submissions.map((submission) => ({
       ...submission,
+      pairedDraft: submittedDraft(submission),
       state: 'unknown' as const,
       createdAtMs: 0
     }))

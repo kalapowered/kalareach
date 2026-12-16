@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { useApp } from '../app/state'
+import { submittedDraft, type Submission } from '../model/receipts'
 import type { Draft, DraftAttachment } from '../model/drafts'
 import type { AttachmentHandle, HostPort, PromptDraft, SessionSubject } from '../host/port'
 import { failureCode, failureRetry, failureWords } from '../host/port'
@@ -95,6 +96,19 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
   }
 }
 
+type Kept = Awaited<ReturnType<typeof readKeptDraft>>
+
+/** The old note can leave after another bind. The native store still owns every file. */
+export function laterBind(entry: Submission, saved: Kept): boolean {
+  const sent = submittedDraft(entry)
+  return !!sent && saved.draftId === sent.draftId && saved.submittedActionId === null &&
+    !saved.discardPending && !saved.discardUnknown && saved.revision !== null &&
+    /^[1-9][0-9]{0,19}$/.test(saved.revision) && BigInt(saved.revision) > BigInt(sent.revision) &&
+    BigInt(saved.revision) <= 18446744073709551615n &&
+    saved.held.length > sent.transferIds.length && saved.held.length <= 4096 &&
+    sent.transferIds.every((id, i) => saved.held[i].transfer_id === id)
+}
+
 interface Saved {
   readonly sessionId: string
   readonly cycle: number
@@ -128,7 +142,7 @@ export interface PairedFiles {
   readonly checking: boolean
   readonly review: (ClearReview & { readonly serial: number }) | null
   readonly checkDraft: () => void
-  readonly settleApplied: (actionId: string, releaseNote: () => void) => void
+  readonly settleApplied: (actionId: string, sent: Submission | undefined, releaseNote: () => void) => void
   readonly checkRequired: boolean
   readonly checkTarget: string | null
   readonly discardPending: boolean
@@ -169,7 +183,7 @@ export function usePairedFiles({
   /** Whether the host is one this device is paired with and in contact. */
   readonly active: boolean
   /** A receipt can outlive the screen that first showed it. */
-  readonly alreadyApplied: (actionId: string) => boolean
+  readonly alreadyApplied: (saved: Kept) => boolean
   /** A bound removal would discard the whole draft while this screen checks or sends it. */
   readonly busy: boolean
   /** The phone this runs on: it decides how a picked file is read for the hand-over. */
@@ -232,12 +246,15 @@ export function usePairedFiles({
         return { listed, ...(await readKeptDraft(port, sessionId, subject)) }
       },
       apply: ({ listed, held, boundIds, draftId, revision, discardPending, discardUnknown, submittedActionId }) => {
-        const applied = submittedActionId !== null && latest.current.alreadyApplied(submittedActionId)
+        const applied = latest.current.alreadyApplied({
+          draftId, revision, held, boundIds, discardUnknown, discardPending, submittedActionId
+        })
         setShown((prior) => draftId === null ? null : {
           sessionId, cycle, draftId, revision, discardPending, discardUnknown, submittedActionId,
-          newerReview: prior?.newerReview === true && prior.sessionId === sessionId &&
-            prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision,
-          heldAfterDelivery: applied || (prior?.heldAfterDelivery === true && prior.sessionId === sessionId &&
+          newerReview: (applied && submittedActionId === null) ||
+            (prior?.newerReview === true && prior.sessionId === sessionId &&
+              prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision),
+          heldAfterDelivery: (applied && submittedActionId !== null) || (prior?.heldAfterDelivery === true && prior.sessionId === sessionId &&
             prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision &&
             prior.submittedActionId === submittedActionId)
         })
@@ -539,7 +556,7 @@ export function usePairedFiles({
   )
 
   const [settling, setSettling] = useState(0)
-  const settleApplied = useCallback((actionId: string, releaseNote: () => void) => {
+  const settleApplied = useCallback((actionId: string, sent: Submission | undefined, releaseNote: () => void) => {
     const opening = openings.tokenOf(sessionId)
     if (!opening || !active || cycle !== uploads.cycle) return
     const mark = account.current
@@ -552,7 +569,7 @@ export function usePairedFiles({
       if (!current()) return
       const saved = await readKeptDraft(portUnderMark(port, mark), sessionId, subject)
       if (!current()) return
-      if (saved.draftId === null) releaseNote()
+      if (saved.draftId === null || (sent && laterBind(sent, saved))) releaseNote()
     }).catch(() => {
       if (current()) say('Check the saved draft before sending again.', 'danger')
     }).finally(async () => {

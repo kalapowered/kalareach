@@ -51,7 +51,7 @@ import { AttachmentPaths } from '../../components/AttachmentPaths'
 import { AttachmentThumb } from '../../components/AttachmentThumb'
 import { UploadRowView, type UploadActions } from '../components/upload-row'
 import { useDraftReceipt } from '../useDraftReceipt'
-import { readKeptDraft, usePairedFiles, type PairedFiles } from '../usePairedFiles'
+import { laterBind, readKeptDraft, usePairedFiles, type PairedFiles } from '../usePairedFiles'
 import { needsDraftClear, type UploadRow } from '../../model/paired-uploads'
 import { CHANGED_BEFORE_REMOVE, DRAFT_GONE_FOR_TEXT, NO_DRAFT, SIGN_IN_AGAIN } from '../../model/transfer-words'
 import {
@@ -99,6 +99,7 @@ import {
   answeredState,
   describeState,
   queued,
+  submittedDraft,
   awaitsHost,
   outWhileLost,
   reconnectBanner,
@@ -841,7 +842,15 @@ export function MobileSession({
   const pairedFiles = usePairedFiles({
     busy,
     active: paired && connected === true,
-    alreadyApplied: (id) => mine.some((entry) => entry.actionId === id && entry.state === 'applied'),
+    alreadyApplied: (saved) => mine.some((entry) => {
+      if (entry.state !== 'applied') return false
+      if (saved.submittedActionId !== null) return entry.actionId === saved.submittedActionId
+      // An older window can leave an applied note but no proof of the subsequent files.
+      const copy = submittedDraft(entry)
+      return entry.shown?.files === true && entry.text === draft.text &&
+        entry.storedDraftId === draft.stored?.id && (!copy || copy.draftId === saved.draftId) &&
+        !laterBind(entry, saved)
+    }),
     sessionId,
     draft,
     nameSession,
@@ -874,7 +883,7 @@ export function MobileSession({
     mayCheck && rights.includes('agent.prompt') && grantId === null && !pairedFiles.discardPending &&
       (!tracked || tracked.state === 'applied'),
     tracked?.state === 'applied',
-    (id) => settleApplied(id, () => {
+    (id) => settleApplied(id, tracked, () => {
       if (tracked?.state === 'applied' && tracked.actionId === id) {
         book.sendSettled(tracked.localId, 'applied', {
           sessionId, text: tracked.text, storedDraftId: tracked.storedDraftId, sentTo: tracked.sentTo
@@ -1604,6 +1613,8 @@ export function MobileSession({
       const current = () => stillHere() && account.current === mark && fileTurn?.current() === true
       let readWarning: string | null = null
       let retained = false
+      let boundLater = false
+      let sentCopy: Submission | undefined
       const submit = async () => {
         // A prompt is sent only once the stored draft is this window's to send: another window
         // that holds the same draft claims it first, and the other one sends nothing.
@@ -1626,6 +1637,13 @@ export function MobileSession({
           if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
           if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
           if (confirmed !== null && !current()) return null
+          if (confirmed && storedDraftId !== null) {
+            const pairedDraft = { ...confirmed, noteId: storedDraftId }
+            sentCopy = { ...submission, storedDraftId, pairedDraft }
+            lifecycle.setSubmissions((entries) => entries.map((entry) =>
+              entry.localId === submission.localId ? { ...entry, pairedDraft } : entry
+            ))
+          }
           const body = confirmed === null
             ? { draft_id: null, text }
             : { draft_id: confirmed.draftId, text: null, expected: confirmed }
@@ -1689,6 +1707,7 @@ export function MobileSession({
                     if (current()) {
                       const saved = await readKeptDraft(marked, sessionId, subject)
                       retained = !current() || saved.draftId !== null
+                      boundLater = current() && !!sentCopy && laterBind(sentCopy, saved)
                     }
                   }
                 } catch {
@@ -1774,7 +1793,10 @@ export function MobileSession({
           // The receipt still blocks another press while the host is working.
           if (pairedDraft && (!performed || retained)) {
             end('unknown')
-            if (retained && current()) void uploads.reconcile(sessionId)
+            if (retained && current()) {
+              if (boundLater) book.sendSettled(submission.localId, 'applied')
+              void uploads.reconcile(sessionId)
+            }
             return
           }
           if (performed) void uploads.completeSent(sessionId, wentWith)
@@ -1967,7 +1989,7 @@ export function MobileSession({
       // A stored submission can be read before the first upload row is restored.
       if (paired && after.state === 'applied' && before.shown?.files) {
         checkedHere(receipt.action_id)
-        settleApplied(receipt.action_id, settle)
+        settleApplied(receipt.action_id, before, settle)
       } else settle()
     },
     [lifecycle, book, sessionId, paired, checkedHere, settleApplied]
