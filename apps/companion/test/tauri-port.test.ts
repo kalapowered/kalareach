@@ -11,9 +11,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { GrantCreateParams, RoleSelection, SessionCreateParams } from '@kalareach/protocol'
+import type { GrantCreateParams, RoleSelection, SessionCreateParams, SessionCreateResult } from '@kalareach/protocol'
 
-import { READ_SUPERSEDED, type ConnectionState } from '../src/host/port'
+import { READ_SUPERSEDED, type ConnectionState, type Settled } from '../src/host/port'
+import { answeredState } from '../src/model/receipts'
 import {
   CONNECTION_EVENT,
   HOST_EVENT,
@@ -486,24 +487,79 @@ describe('the desktop port and the published methods', () => {
 })
 
 describe('the desktop port and a session creation', () => {
+  const creation: SessionCreateParams = {
+    environment_id: '3f1a2c40-11aa-4b2c-9d3e-000000000001',
+    presentation: 'invisible',
+    shell: null,
+    shell_mode: 'native_compat',
+    cwd: '/Users/rs/work/notes',
+    dimensions: null,
+    worker_profile: 'desktop_bound',
+    environment_snapshot: [],
+    palette: null,
+    launch_profile: { startup: 'host_default', fenced_launch: false, command_integrations: [] },
+    terminal: null
+  }
+
   it('sends the creation to its own command, naming the environment and no session', async () => {
-    const creation: SessionCreateParams = {
-      environment_id: '3f1a2c40-11aa-4b2c-9d3e-000000000001',
-      presentation: 'invisible',
-      shell: null,
-      shell_mode: 'native_compat',
-      cwd: '/Users/rs/work/notes',
-      dimensions: null,
-      worker_profile: 'desktop_bound',
-      environment_snapshot: [],
-      palette: null,
-      launch_profile: { startup: 'host_default', fenced_launch: false, command_integrations: [] },
-      terminal: null
-    }
     await tauriPort().sessionCreate(creation, {})
     expect(shell.invoked).toEqual([
       { command: 'session_create', args: { params: creation, subject: {} } }
     ])
+  })
+
+  it('keeps the created session number exact and returns no session for a lost answer', async () => {
+    const port = tauriPort()
+    const sessionId = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+    const number = '9007199254740993'
+    const applied: Settled<SessionCreateResult> = {
+      receipt: null,
+      action_id: null,
+      answer_lost: false,
+      value: {
+        deduplicated: false,
+        endpoint: '[path withheld, 46 bytes]',
+        presentation_error: null,
+        session: {
+          session_id: sessionId,
+          session_epoch: '1',
+          display_number: number,
+          environment_id: creation.environment_id,
+          state: 'live',
+          shell_path: '/bin/sh',
+          shell_mode: 'native_compat',
+          cwd: '/Users/rs/work/notes',
+          worker_profile: 'desktop_bound',
+          desktop: { desktop_session_id: '[name withheld]', login_generation: '42' },
+          created_at_ms: '1',
+          dimensions: { columns: '80', rows: '24' },
+          attachment_count: '0',
+          application_state: null,
+          root_process: null,
+          closure: null
+        }
+      }
+    }
+    shell.answers.set('session_create', applied)
+    const answer = await port.sessionCreate(creation, {})
+    expect(answer.receipt).toBeNull()
+    expect(answeredState(answer)).toBe('applied')
+    expect(answer.value?.session).toMatchObject({
+      session_id: sessionId, environment_id: creation.environment_id, display_number: number
+    })
+
+    const lost: Settled<SessionCreateResult> = {
+      receipt: null,
+      value: null,
+      action_id: '9d43271a-1d1a-45e0-a821-000000000002',
+      answer_lost: true
+    }
+    shell.answers.set('session_create', lost)
+    const second = await port.sessionCreate({ ...creation, cwd: '/work' }, {})
+    expect(answeredState(second)).toBe('unknown')
+    expect(second).toEqual(lost)
+    expect(second.value?.session).toBeUndefined()
+    expect(shell.invoked.map((call) => call.command)).toEqual(['session_create', 'session_create'])
   })
 })
 

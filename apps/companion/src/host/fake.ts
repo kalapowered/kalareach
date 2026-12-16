@@ -2755,7 +2755,7 @@ export function fakeHost(
       if (createAnswer === 'unknown') {
         return Promise.resolve({ receipt: null, action_id: nextActionId(), value: null })
       }
-      const make = (): { receipt: Receipt; action_id: null; value: SessionCreateResult } => {
+      const make = (): Settled<SessionCreateResult> => {
         const summary = createdSession(params, created.length, stockShell)
         created.push(summary)
         records.startShell(summary.session_id)
@@ -2774,8 +2774,9 @@ export function fakeHost(
           session: summary
         }
         return {
-          receipt: receipt(nextActionId(), 'applied', 'session.create'),
+          receipt: null,
           action_id: null,
+          answer_lost: false,
           value: result
         }
       }
