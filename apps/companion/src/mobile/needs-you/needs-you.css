@@ -277,8 +277,9 @@ li:has(> .nu-line) {
 
 .nu-session {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--gap-3);
+  gap: var(--gap-1) var(--gap-3);
   inline-size: 100%;
   padding: var(--gap-2) var(--gap-4);
   border: 1px solid var(--line);

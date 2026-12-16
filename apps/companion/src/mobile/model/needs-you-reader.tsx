@@ -41,6 +41,7 @@ import { actionableItems, ATTENTION_READ_CADENCE_MS, count, readWholeInbox } fro
 import { applicationName } from '../../model/describe'
 import { useConfirmations } from '../../pairing/Confirmations'
 import type { WorkingSession } from '../needs-you/cards'
+import { useFresh } from '../places/reach'
 import { ask } from './call'
 import { useWaitingInvitationKeys, useWaitingInvitations } from './held'
 import { OtherHostsContext, useReadOtherHosts, type OtherHosts } from './hosts-inbox'
@@ -106,6 +107,7 @@ function useRead(): NeedsYouRead {
     readonly named: ReadonlyMap<string, string>
     /** The sessions whose summary says that an agent is busy. */
     readonly working: readonly WorkingSession[]
+    readonly workingAt: number | null
   } | null>(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const { latest, hosts, contacts, again: seeOthersAgain } = useReadOtherHosts()
@@ -154,6 +156,8 @@ function useRead(): NeedsYouRead {
       // The numbers are only for the words. A read of them that fails, or is dropped, clears the numbers
       // that were kept, so the rows say "A session" and never a number from an earlier read; a drop
       // is a drop like the inbox's.
+      // A slow reply can outlive the state it describes. Keep its numbers independently.
+      const askedAt = Date.now()
       const numbersRead = ask(() => port.sessionNumbers()).then(
         (answer) => {
           if (!current()) return false
@@ -176,7 +180,8 @@ function useRead(): NeedsYouRead {
           setNumbers({
             key: answer.key,
             named: new Map(answer.value.sessions.map((session) => [session.session_id, session.display_number])),
-            working: busy
+            working: busy,
+            workingAt: busy.length > 0 ? askedAt : null
           })
           return false
         },
@@ -236,10 +241,10 @@ function useRead(): NeedsYouRead {
   // The host in use's rows are those read under the host and epoch the connection holds now. A
   // refusal moves the epoch, so a host that refused shows none.
   const here = inbox !== null && latest !== null && holdsFor(inbox.key, latest) ? inbox : null
-  const numbered: ReadonlyMap<string, string> =
-    numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.named : NO_NUMBERS
-  const working: readonly WorkingSession[] =
-    numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers.working : NO_WORKING
+  const listed = numbers !== null && latest !== null && holdsFor(numbers.key, latest) ? numbers : null
+  const numbered = listed?.named ?? NO_NUMBERS
+  const fresh = useFresh(listed?.workingAt ?? null)
+  const working = fresh && listed !== null ? listed.working : NO_WORKING
 
   const actionable = useMemo(() => {
     let total = here === null ? 0 : count(here.result).actionable
