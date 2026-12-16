@@ -65,7 +65,7 @@ import {
   type ComposerOffers
 } from '../../model/agent'
 import { claimWasLost, keptEntry } from '../../model/draft-book'
-import { Badge, Banner, Button, CommitButton, type PressGuard } from '../../components/ui'
+import { Badge, Banner, Button, CommitButton, Sheet, type PressGuard } from '../../components/ui'
 import { StandingBanner } from '../../components/StandingBanner'
 import { useAnnounced } from '../../components/announcements'
 import { TechnicalWord } from '../../components/TechnicalWord'
@@ -248,6 +248,33 @@ function StartFolderNotice({ path, onDismiss }: { readonly path: string; readonl
         </span>
       </div>
       <Button onClick={onDismiss}>Dismiss</Button>
+    </div>
+  )
+}
+
+const FILES_CHANGED = 'The files changed. Check the draft and try again.'
+
+function ReviewFiles({ files }: { readonly files: readonly UploadRow[] }): ReactNode {
+  useAnnounced(FILES_CHANGED)
+  return (
+    <div className="ms-file-review" style={{ overflowWrap: 'anywhere' }}>
+      <p>{FILES_CHANGED}</p>
+      {files.length === 0 ? <p>No files are attached.</p> : (
+        <ol aria-label="Files on this draft" style={{ paddingInlineStart: 0 }}>
+          {files.map((file, index) => (
+            <li
+              key={file.key}
+              style={{ display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', columnGap: '0.4em' }}
+            >
+              <span aria-hidden="true">{index + 1}.</span>
+              <div>
+                <bdi style={{ whiteSpace: 'pre-wrap' }}><TechnicalWord text={file.name} /></bdi>
+                <div className="m-row-detail">{describeBytes(file.byteLen)}</div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
     </div>
   )
 }
@@ -780,6 +807,12 @@ export function MobileSession({
     (row) => row.sessionId === sessionId && needsDraftClear(row.phase)
   )
   const heldForFiles = holdsDraft && !filesShown
+  // A review belongs to this opening and account. Keep no copy of the file names.
+  const [review, setReview] = useState<{ current: () => boolean } | null>(null)
+  const reviewing = review !== null && review.current() && filesShown && connected === true && paired &&
+    standing?.state === 'open' && standing.via === 'pairing' &&
+    rights?.includes('session.view') === true && rights.includes('files.upload') && rights.includes('agent.prompt')
+  if (review !== null && !reviewing) setReview(null)
 
   // A draft written before the agent was read keeps the first conversation it learns, so that a
   // later move is a conflict rather than a new conversation the text follows.
@@ -1479,6 +1512,7 @@ export function MobileSession({
       const marked = portUnderMark(port, mark)
       const current = () => stillHere() && account.current === mark && fileTurn?.current() === true
       let readWarning: string | null = null
+      let changedFiles = false
       const submit = async () => {
         // A prompt is sent only once the stored draft is this window's to send: another window
         // that holds the same draft claims it first, and the other one sends nothing.
@@ -1520,12 +1554,13 @@ export function MobileSession({
           readWarning = failureMessage(failure)
           return null
         }
+        changedFiles = confirmed.held.length !== filesAtPress.length ||
+          confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
         if (
           !current() || !uploads.ready(sessionId) ||
           confirmed.draftId === null || confirmed.revision === null ||
           confirmed.draftId !== updated.draftId || confirmed.revision !== updated.revision ||
-          updated.text !== text || confirmed.held.length !== filesAtPress.length ||
-          confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
+          updated.text !== text || changedFiles
         ) return null
         rememberDraft(updated.draftId, updated.revision)
         return await dispatch(updated.draftId)
@@ -1561,7 +1596,8 @@ export function MobileSession({
         if (stillHere()) {
           const warning = account.current === mark ? readWarning : SIGN_IN_AGAIN
           if (warning !== null) say(warning, 'danger')
-          else say('The files changed. Check the draft and try again.', {
+          else if (changedFiles && current() && uploads.ready(sessionId)) setReview({ current })
+          else say(FILES_CHANGED, {
             tone: 'danger',
             held: { result: 'Check files', file: '' }
           })
@@ -2524,6 +2560,20 @@ export function MobileSession({
       data-typing={typingIn ?? undefined}
     >
       {/* The session's skeleton, the same in both views: the notices stand first, above the body that scrolls, so that the switch row does not lie over them; the body holds the switch row and the view, and the foot stands under it. Each slot is one node with one parent, and a slot with nothing in it takes no room. */}
+      <Sheet
+        open={reviewing}
+        title="Check files"
+        closeLabel="Back to draft"
+        returnTo={lineRef}
+        onClose={() => setReview(null)}
+      >
+        {reviewing ? (
+          <ReviewFiles
+            files={[...draft.attachments.map((file) => pairedFiles.rows.get(file.localId)), ...pairedFiles.found]
+              .filter((row): row is UploadRow => row?.sessionId === sessionId && row.phase.kind === 'bound')}
+          />
+        ) : null}
+      </Sheet>
       <div className="ms-notices">
         <BannerStack
           lead={contact && !contactInLine ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
@@ -2932,7 +2982,8 @@ export function MobileSession({
                 </AttachControl>
                 {showsComposer ? (
                 <SendControl
-                  key={`send:${sessionId}:${token ?? ''}`}
+                  // Returning from file review starts the same settle time as a new opening.
+                  key={`send:${sessionId}:${token ?? ''}:${reviewing ? 'review' : 'draft'}`}
                   sendId={sendId}
                   describedBy={describedBy}
                   sendDisabled={

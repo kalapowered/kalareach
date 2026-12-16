@@ -1600,13 +1600,172 @@ describe('a paired file bound while the phone replaces its window', () => {
     })
   }
 
+  const reviewed = async (names: string[]) => {
+    const dialog = await screen.findByRole('dialog', { name: 'Check files' })
+    expect(within(dialog).getByText('The files changed. Check the draft and try again.')).toBeVisible()
+    const list = within(dialog).getByRole('list', { name: 'Files on this draft' })
+    expect(Array.from(list.querySelectorAll('bdi'), (file) => file.textContent)).toEqual(names)
+    expect(within(dialog).queryByRole('button', { name: /^(Send|Queue)/ })).toBeNull()
+    return within(dialog).getByRole('button', { name: 'Back to draft' })
+  }
+
+  const afterReview = async () => {
+    await act(async () => {
+      await new Promise<void>((done) => setTimeout(done, SETTLE_MS + 50))
+    })
+  }
+
+  for (const via of ['Escape', 'Back to draft'] as const) {
+    it(`drops an immediate Send after closing the changed file list with ${via}`, async () => {
+      const { person, controls, port, draftId, ids } = await replaceWindow('after the read')
+      await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+      await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'read before sending')
+      const send = () => screen.getByRole('button', { name: /^Send/ })
+      const submit = vi.spyOn(port, 'composerSubmit')
+      const edit = vi.spyOn(port, 'draftSetText')
+      await person.click(send())
+      const close = await reviewed(['shown.pdf', 'later.pdf'])
+      expect(close).toHaveFocus()
+      expect(edit).toHaveBeenCalledTimes(1)
+      await afterReview()
+      if (via === 'Escape') await person.keyboard('{Escape}')
+      else await person.click(close)
+      await waitFor(() => expect(close).not.toBeInTheDocument())
+      expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+      await person.click(send())
+      expect(screen.getByTestId('press-dropped')).toHaveTextContent('That press did nothing')
+      expect(edit).toHaveBeenCalledTimes(1)
+      expect(submit).not.toHaveBeenCalled()
+      expect(controls.queuedParams).toEqual([])
+      expect(controls.drafts.all()).toMatchObject([{ text: 'read before sending' }])
+      expect(controls.drafts.all()[0]?.attachments.map((file) => file.transfer_id)).toEqual(ids)
+      await afterReview()
+      await person.click(send())
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
+      expect(submit.mock.calls[0]?.[0]).toMatchObject({ draft_id: draftId, text: null })
+      expect(edit).toHaveBeenCalledTimes(2)
+    })
+  }
+
+  for (const event of ['account', 'access', 'opening'] as const) {
+    it(`withdraws the changed file list when the ${event} changes`, async () => {
+      const { port, controls } = fakeHost()
+      controls.account.set(signedIn('aa'))
+      controls.reachAsPhone({ rights: RIGHTS, organisation: true })
+      const host = controls.pairedUploads
+      const seed = async (name: string, key: string) => {
+        const file = host.send({ name, bytes: new Uint8Array([1, 2]) }, SESSION, key)
+        host.finish(key)
+        return file
+      }
+      const a = await seed('shown.pdf', 'f7000000-0000-4000-8000-000000000001')
+      const b = await seed('later.pdf', 'f7000000-0000-4000-8000-000000000002')
+      host.bind({ session_id: SESSION, text: '', transfer_id: a.transfer_id })
+      const { person } = await mountPhone(port, 'ios')
+      await screen.findByText('Added to this draft')
+      await screen.findByText(/Not added to a draft yet/)
+      await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'same visible count')
+      host.bind({ session_id: SESSION, text: '', transfer_id: b.transfer_id })
+      await person.click(screen.getByRole('button', { name: /^Send/ }))
+      const close = await reviewed(['shown.pdf', 'later.pdf'])
+      act(() => {
+        if (event === 'account') controls.account.set(signedIn('bb'))
+        if (event === 'access') controls.setRights(['session.view'])
+        if (event === 'opening') controls.standings.say(SESSION, { state: 'ended', reason: 'revoked' })
+      })
+      await waitFor(() => expect(close).not.toBeInTheDocument())
+      expect(screen.queryByRole('dialog', { name: 'Check files' })).toBeNull()
+      expect(controls.promptParams).toEqual([])
+      expect(controls.queuedParams).toEqual([])
+      expect(host.ended).toEqual([])
+    })
+  }
+
+  it('waits for the confirmed list and checks it again on a fresh press in Terminal', async () => {
+    const { person, port, controls, drafts } = await replaceWindow('after the read')
+    await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'keep this draft')
+    const send = () => screen.getByRole('button', { name: /^Send/ })
+    await drafts.settled()
+    expect(screen.queryByTestId('draft-attachments')).toBeNull()
+    expect(screen.getByTestId('composer-form')).toHaveAttribute('data-files', '2')
+    const seen = vi.spyOn(port, 'draftCreate')
+    const previous = seen.mock.calls.length
+    const answer = () => ({ value: controls.pairedUploads.kept(SESSION), receipt: null, action_id: null, answer_lost: false })
+    let resume: () => void = () => undefined
+    const paused = new Promise<void>((resolve) => { resume = resolve })
+    seen.mockImplementationOnce(() => Promise.resolve(answer())).mockImplementationOnce(async () => {
+      await paused
+      return answer()
+    })
+    await person.click(send())
+    await waitFor(() => expect(seen).toHaveBeenCalledTimes(previous + 2))
+    expect(send()).toBeDisabled()
+    expect(screen.queryByRole('dialog', { name: 'Check files' })).toBeNull()
+    await act(async () => {
+      resume()
+      await paused
+    })
+    const dismiss = await reviewed(['shown.pdf', 'later.pdf'])
+    expect(dismiss).toHaveFocus()
+    expect(controls.promptParams).toEqual([])
+    await person.keyboard('{Escape}')
+    await waitFor(() => expect(dismiss).not.toBeInTheDocument())
+    expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+    expect(controls.promptParams).toEqual([])
+    await afterReview()
+    controls.pairedUploads.kept(SESSION).attachments.reverse()
+    await person.click(send())
+    await person.click(await reviewed(['later.pdf', 'shown.pdf']))
+    expect(controls.promptParams).toEqual([])
+    expect(controls.queuedParams).toEqual([])
+    expect(controls.pairedUploads.ended).toEqual([])
+    expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue('keep this draft')
+  })
+
+  it('withdraws the changed file list while the files refresh again', async () => {
+    const { person, uploads, controls, drafts, port, ids } = await replaceWindow('after the read')
+    const field = screen.getByRole('textbox', { name: 'Message this session' })
+    await person.type(field, 'hold this draft')
+    const send = () => screen.getByRole('button', { name: /^Send/ })
+    await person.click(send())
+    const close = await reviewed(['shown.pdf', 'later.pdf'])
+    controls.pairedUploads.kept(SESSION).attachments.reverse()
+    let resume: () => void = () => undefined
+    const paused = new Promise<void>((resolve) => { resume = resolve })
+    vi.spyOn(port, 'draftCreate').mockImplementationOnce(async () => {
+      await paused
+      return { value: controls.pairedUploads.kept(SESSION), receipt: null, action_id: null, answer_lost: false }
+    })
+    let refreshed: Promise<void> | undefined
+    act(() => {
+      refreshed = uploads.reconcile(SESSION)
+    })
+    await waitFor(() => expect(close).not.toBeInTheDocument())
+    expect(send()).toBeDisabled()
+    expect(screen.queryByRole('dialog', { name: 'Check files' })).toBeNull()
+    await act(async () => {
+      resume()
+      await refreshed
+    })
+    await drafts.settled()
+    expect(screen.queryByRole('dialog', { name: 'Check files' })).toBeNull()
+    expect(drafts.draft(SESSION).attachments.map((file) => file.transferId)).toEqual([...ids].reverse())
+    expect(controls.promptParams).toEqual([])
+    expect(controls.queuedParams).toEqual([])
+    expect(controls.pairedUploads.ended).toEqual([])
+    expect(field).toHaveValue('hold this draft')
+    expect(send()).toBeEnabled()
+  })
+
   it('shows a changed file order and waits for another press', async () => {
     const { person, drafts, controls, ids } = await replaceWindow('before the read')
     await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'check the order')
     // The other window has rebound the first transfer after the second one.
     controls.pairedUploads.kept(SESSION).attachments.reverse()
     await person.click(screen.getByRole('button', { name: /^Send/ }))
-    await screen.findByText('The files changed. Check the draft and try again.')
+    await person.click(await reviewed(['later.pdf', 'shown.pdf']))
+    await afterReview()
     await drafts.settled()
     expect(drafts.draft(SESSION).attachments.map((file) => file.transferId)).toEqual([...ids].reverse())
     expect(controls.promptParams).toHaveLength(0)
@@ -1718,6 +1877,9 @@ describe('a paired file bound while the phone replaces its window', () => {
           expect(other).not.toHaveBeenCalled()
           expect(refresh).toHaveBeenCalledTimes(1)
           expect(refresh).toHaveBeenCalledWith(SESSION)
+          await person.click(await reviewed(['shown.pdf', 'later.pdf']))
+          if (action === 'Send') await afterReview()
+          expect(chosen).not.toHaveBeenCalled()
           expect(field).toHaveValue('check the draft')
           expect(controls.pairedUploads.ended).toEqual([])
         }
