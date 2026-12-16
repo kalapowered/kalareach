@@ -1773,6 +1773,7 @@ impl WriterHold {
 pub struct LinkControl {
     /// Pause delivery after the controller has answered a bind.
     pub next_bind_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    pub next_review_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub without_clear: std::sync::atomic::AtomicBool,
     pub discard_frames: Mutex<Vec<kr_protocol::envelope::MutationRequest>>,
     pub setup_writer: OnceLock<WriterHold>,
@@ -3374,6 +3375,12 @@ impl Tapped {
                     .next_bind_reply
                     .lock()
                     .expect("bind reply")
+                    .take()
+            } else if method == kr_protocol::method::Method::DraftRead.as_str() {
+                self.control
+                    .next_review_reply
+                    .lock()
+                    .expect("review reply")
                     .take()
             } else {
                 None

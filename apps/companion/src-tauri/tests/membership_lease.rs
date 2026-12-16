@@ -4182,6 +4182,15 @@ async fn each_draft_command_and_a_draft_prompt_is_refused_at_its_entry_for_an_ea
 /// same member explicitly clears it on the current screen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_members_last_record_ends_only_after_a_reviewed_clear() {
+    member_clear(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_member_cannot_obtain_the_previous_members_late_reply() {
+    member_clear(true).await;
+}
+
+async fn member_clear(switch_after_answer: bool) {
     use kr_protocol::scalars::{Digest256, U64};
     use kr_protocol::transfer::{
         AgentDraftAddAttachmentParams, AttachmentContribution, DraftCreateParams, InsertionMethod,
@@ -4306,6 +4315,64 @@ async fn a_members_last_record_ends_only_after_a_reviewed_clear() {
     assert_eq!(rig.control.sent(Method::DraftDiscard), 0);
     let request = json!({"subject":subject,"sessionId":session,"opening":opening,"mark":mark,
         "expected":{"draftId":bound.draft_id,"revision":bound.revision,"transferIds":[id]}});
+    if switch_after_answer {
+        // Keep the account's actual read reply on the test transport until the
+        // membership changes. This is later than an entry or pre-send guard.
+        let bytes = std::fs::read(&path).unwrap();
+        let release = Arc::new(tokio::sync::Notify::new());
+        *rig.control.next_review_reply.lock().unwrap() = Some(Arc::clone(&release));
+        let call = c.start_call("draft_read", request.clone());
+        rig.control
+            .until_the_host_answers(1, Method::DraftRead)
+            .await;
+        assert!(rig.control.next_review_reply.lock().unwrap().is_none());
+        assert!(!call.is_finished());
+        rig.switches_to("grace").await;
+        let changed = tokio::time::timeout(WATCHDOG, async {
+            loop {
+                if let Ok(Some(other)) = state.account_of(true).await
+                    && other.to_hex() != mark
+                {
+                    break other;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        release.notify_one();
+        let rejected = tokio::time::timeout(WATCHDOG, call)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        for value in [
+            "review.bin".to_owned(),
+            id.to_string(),
+            bound.draft_id.to_string(),
+        ] {
+            assert!(!rejected.to_string().contains(&value));
+        }
+        let other = companion_tauri::open_transfers::Paired {
+            account: Some(changed),
+            ..paired.clone()
+        };
+        assert!(!drafts.kept(&other, session).unwrap().made);
+        assert!(!state.holds_transfer(&other.who(), id));
+        assert_eq!(drafts.kept(&paired, session).unwrap().attachments.len(), 1);
+        assert!(state.holds_transfer(&who, id));
+        assert!(asks_to_sign_in(&c.call("draft_end", request).unwrap_err()));
+        assert_eq!(rig.control.sent(Method::DraftRead), 1);
+        assert_eq!(rig.control.sent(Method::DraftDiscard), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(store.draft(&actor, bound.draft_id).unwrap(), bound);
+        assert_eq!(&store.read_grant(grant.grant_id).unwrap(), grant);
+        rig.stop().await;
+        println!(
+            "CLEAR_MEMBER host_answer=held switch=1 exposed=0 discard=0 bytes=same grant=live"
+        );
+        return;
+    }
     let seen = c.call("draft_read", request.clone()).unwrap();
     assert_eq!(
         seen,
