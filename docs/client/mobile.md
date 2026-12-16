@@ -246,9 +246,43 @@ accepted by the current agent connections. On rejection, the agent will not rece
 files.
 
 To send only text, use **Remove** or **Clear draft files** on an unsent session draft. Select
-**Hide this file** on the remaining uploads that offer it. When a prompt has been recorded on
-the host, the session draft is retained in the rejection case. To send the text to the same
-agent, use a different session without any files.
+**Hide this file** on the remaining uploads that offer it. If the prompt was recorded on the
+host before the agent connection rejected it, the draft remains on the host. Tap **Remove**.
+If **Review draft files** opens, check the file names and sizes. To keep the files, tap
+**Back to draft**. Otherwise, if available, tap **Remove from phone** to remove all the
+listed files from the message composer on your phone. This will not affect the record on the
+computer and your draft message remains on your phone. You can tap **Send** to send the
+message.
+
+Before removing the files from the composer, the phone will re-verify the file order and the
+draft revision. This option is unavailable while a prompt or Clear is pending or an earlier
+Clear is still unconfirmed. If an older version of the app leaves the files in place and
+offers no way to remove them, you can update it or start a different session without files.
+
+If you do not receive a response to **Send** or **Queue**, you can reopen the session with
+the same pairing as long as you still have permission to view the session, upload files and
+submit prompts. If available, tap **Check again**. If the host is still processing the
+prompt, wait. If the check fails, you cannot use that check to submit the draft again.
+
+If you cannot confirm the outcome and **Review earlier prompt** is available, tap it, then
+tap **Write a new message**. Under **New message**, type a different message than the
+current draft and every earlier message with an unresolved outcome. Tap **Send new message**
+to submit the new message without the files. Sending this separate message leaves your
+original draft in place.
+While you type, the phone can still clear the matching note and files if it verifies that
+the host applied the earlier prompt. Tap **Back to draft** to exit without
+submitting a new message.
+
+If the result changes while you type, your new text stays in the open sheet. Read the result
+and, if available, tap **Review result**. This will not send the new message. When sending
+is available, tap **Send new message** to submit it. You will not be able to submit the
+message while the earlier prompt is still being processed.
+
+Before retrying a prompt with files, check the session first. The prompt may run twice.
+Tapping **I checked; send anyway** starts a fresh check of the receipt for the original
+prompt. Only if this succeeds and confirms the result is still unknown will it submit a new
+request for the prompt. If the check fails, the phone cannot quote an earlier receipt
+revision to retry the file prompt.
 
 When you **Send** or **Queue**, your phone will check the draft ID, content revision and transfer
 IDs in the order of the files shown. The phone will save the text (`draft_set_text`) against that
@@ -265,8 +299,9 @@ the files and their ordering have not changed. If **Check draft files** is avail
 selection, tap it to query the file list on the host. This query does not occur when the
 session is reopened.
 
-The **Remove** button on a bound file removes the entire unsent draft (`draft_end`) on the host
-and removes all the attached files from the composer. The phone will check that the draft ID,
+On an unsent draft, tapping **Remove** asks the host to discard the entire session draft. If
+the host agrees, the phone removes all the files on that draft from the composer and keeps
+your text. The phone will check that the draft ID,
 revision and ordered transfer IDs still match what you saw before sending the removal request to
 the host.
 

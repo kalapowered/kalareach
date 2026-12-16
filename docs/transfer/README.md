@@ -907,6 +907,10 @@ was transmitted to the agent. All annotated draft entries use file version 2. Cl
 implementations that only support file version 1 refuse those entries and leave them
 untouched. All non-annotated draft entries use file version 1.
 
+The device may keep a local identifier for the press that submitted the draft. It stays on
+the device. If the page closed before receiving the action ID, only the matching active
+submission can supply the local identifier.
+
 A second hash value is also stored in the annotation. This enables the client to validate a
 delayed receipt for the original prompt even after an edit or a change to the attached
 files, but such a receipt cannot be used to remove the changed draft entry.
@@ -914,9 +918,9 @@ files, but such a receipt cannot be used to remove the changed draft entry.
 Before the unsent draft is submitted, it is compared to the stored unsent draft including the
 unsent draft identifier, the content revision returned by the edit, and the same file transfer
 identifiers in the same order, and while the submit is in progress, other updates to that unsent
-draft record within the same application instance are blocked. If the submission is successful
-(an applied response or an applied receipt), the phone can delete the draft entry only if it
-still matches the submitted draft. If the outcome is unknown, the phone leaves the draft entry in
+draft record within the same application instance are blocked. The device may replace the
+exact submitted draft with a delivery proof in the same local file after a confirmed applied
+response or receipt. If the outcome is unknown, the phone leaves the draft entry in
 place.
 
 A direct response is only definitive if it is sent in response to a typed request to the
@@ -928,16 +932,22 @@ know if the request succeeded. The phone keeps the original action ID.
 
 The paired client may request the receipt when the session is reestablished if it still has
 access, but the prompt itself is never retransmitted automatically. The separate note on the
-phone cannot be identified from the annotation alone. A subsequent receipt that indicates the
-action was applied may be used by the paired client to delete only the matching annotated
-draft entry, as long as the worker connection is active. Failure to delete that draft entry
-does not change the outcome of the action.
+phone cannot be identified from the annotation alone. The device may retire only the
+matching draft in the same local file after a confirmed applied receipt, when the connection
+to the worker is live. If writing that file fails, the outcome on the host does not change.
 
-The phone verifies the current opening of the session, the pairing and account, and the
-worker connection before deleting the native draft entry. If the phone still has the marked
+The device checks the current session opening, worker connection, account and pairing before
+retiring the draft. It replaces the draft entry atomically. The version 2 delivery proof
+identifies the device, account, target, draft and action. It contains the delivery digest,
+but not the message content or files. As far as the composer page is concerned, there is no
+current draft for that action. The local proof can be replaced with a new draft and is
+discarded when the host is forgotten. If the phone still has the marked
 entry, it can check the receipt again when the session is reopened. A failed lookup or a
-pending receipt cannot confirm success. In order to run a new check on a file prompt in a
-paired session, the client must have the action ID and a corresponding local record. Open
+pending receipt cannot confirm success. The device can verify a new applied receipt for the
+same action against the saved proof after an app restart. The fact that there is no current
+draft is not enough on its own to show the action was delivered. The action ID and a
+corresponding entry in the local file are necessary for verifying the applied receipt for
+the file prompt. Reading the action status alone cannot clear the note. Open
 the session through the pairing with permission to view the session, upload files and send
 prompts. On failure or unknown result, check the session because the previous prompt may
 have been or may still be run.
@@ -946,8 +956,9 @@ When the WebView has an unresolved Send or Queue request, it may remember the no
 ID, draft revision and the ordered list of transfer IDs to help it recognise the note that
 was originally submitted. This information cannot be used to modify the native draft.
 
-If the phone confirms that the action was applied and the native draft no longer exists, it
-may delete the corresponding note. If the draft has files that were added after it was
+Once the device has verified the applied result and confirmed that it
+retired the matching draft,
+it may clear the corresponding note. If the draft has files that were added after it was
 submitted, it must be a higher revision of the same draft and the extended ordered list of
 transfer IDs must still start with the original ordered list of transfer IDs. The newer
 draft must not have an active submission ID or a pending or unconfirmed Clear request. The
@@ -975,6 +986,19 @@ known. If the host reports a conflict on a discard request (`draft.discard`), th
 request the current list of files on the draft. The phone must verify the user account and active
 session before displaying the list for a new decision to clear the draft files. The list does not
 replace the saved attachments or authorise a prompt.
+
+If the host declines a new discard because it has already recorded the prompt, the device
+can prompt the user to **Remove from phone** once it has verified that it has the same draft
+with the same revision and files in the same order. A revision conflict alone is
+insufficient. The user can only be offered the option for the same account and session
+opening while both connections are still live. The option must not be offered if the draft
+has an annotation to indicate it has been submitted, or when Clear is pending or hasn’t been
+verified yet.
+
+If the user chooses to **Remove from phone**, the device reads the ordered file list and
+draft revision from the host again. If the revision and ordered files still match the
+review, it can remove the local draft entry. The device does not remove the note or send
+another discard action. On the host, the record of the prompt and files remains unchanged.
 
 If there is no response to `draft.discard`, the phone retains the exact request with the
 original action window. Reopening the session does not repeat the request. When the owner
