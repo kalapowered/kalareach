@@ -10176,6 +10176,151 @@ fn remove_shown(session: kr_protocol::ids::SessionId, shown: &Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn exact_remove_contract() {
+    use kr_protocol::method::Method;
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let c = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    bind(c, session, &handed(c)).unwrap();
+    bind(c, session, &handed(c)).unwrap();
+    let seen = kept(c, session).await;
+    let expected = remove_shown(session, &seen);
+    let bytes = draft_file(&phone).1;
+    let probe = |mut req: Value, why: &str| {
+        let expected = req["expected"].as_object_mut().unwrap();
+        match why {
+            "extra" => {
+                expected.insert("unexpected".into(), json!(1));
+            }
+            "different_id" => {
+                expected.insert("draftId".into(), json!(kr_ipc::new_uuid()));
+            }
+            "revision" => {
+                expected.insert("revision".into(), json!("2"));
+            }
+            "null_revision" => {
+                expected.insert("revision".into(), Value::Null);
+            }
+            "missing" => {
+                expected
+                    .get_mut("transferIds")
+                    .unwrap()
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
+            }
+            "extra_file" => expected
+                .get_mut("transferIds")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .push(json!(kr_ipc::new_uuid())),
+            "other_file" => expected.get_mut("transferIds").unwrap()[0] = json!(kr_ipc::new_uuid()),
+            "order" => expected
+                .get_mut("transferIds")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+                .reverse(),
+            _ => unreachable!(),
+        }
+        let r = c.call("draft_end", req);
+        assert!(r.is_err(), "MUTATION {why}");
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        assert_eq!(draft_file(&phone).1, bytes);
+    };
+    for kind in [
+        "extra",
+        "different_id",
+        "revision",
+        "null_revision",
+        "missing",
+        "extra_file",
+        "other_file",
+        "order",
+    ] {
+        probe(expected.clone(), kind);
+    }
+    c.call("draft_end", expected.clone()).expect("matched");
+    assert!(c.call("draft_end", expected).is_err(), "MUTATION absent");
+    assert_eq!(control.sent(Method::DraftDiscard), 1);
+    assert_eq!(kept(c, session).await["made"], false);
+    adopted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn legacy_remove_contract() {
+    let (adopted, phone, previous, expected) = rebound_draft().await;
+    let c = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    let (path, b) = draft_file(&phone);
+    let mut old: Value = serde_json::from_slice(&b).unwrap();
+    old["attachments"] = json!([previous, expected[0], expected[1]]);
+    let legacy = serde_json::to_vec(&old).unwrap();
+    std::fs::write(&path, &legacy).unwrap();
+    let seen = kept(c, session).await;
+    assert_eq!(seen["attachments"], expected);
+    assert_eq!(std::fs::read(&path).unwrap(), legacy);
+    assert!(
+        c.call("draft_end", remove_shown(session, &seen)).is_ok(),
+        "MUTATION legacy"
+    );
+    assert_eq!(kept(c, session).await["made"], false);
+    adopted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn serial_remove_contract() {
+    use kr_protocol::method::Method;
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+    let adopted = Adopted::start(1).await;
+    let (phone, control) = phone_for(&adopted).await;
+    let c = &phone.companion;
+    let session = adopted.workers[0].session_id;
+    bind(c, session, &handed(c)).expect("first file");
+    let paired = paired_of(c).await;
+    let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+    let shown = shown_entry(&drafts, &paired, session);
+    let target = net_support::on_the_session(&adopted.host, session);
+    let params = serde_json::from_value(page_bind(session, &handed(c))).unwrap();
+    control.hold_next_request(Method::AgentDraftAddAttachment);
+    let adding = {
+        let desk = Arc::clone(&drafts);
+        let who = paired.clone();
+        let where_to = target.clone();
+        tokio::spawn(async move { desk.bind(who, where_to, params).await })
+    };
+    control.until_request_held().await;
+    // Poll once while the bind holds the turn. A stale comparison now would see a null revision.
+    let mut removing = Box::pin(drafts.end(paired.clone(), target, session, shown));
+    let blocked = poll_fn(|cx| Poll::Ready(removing.as_mut().poll(cx))).await;
+    let sent_before = control.sent(Method::DraftDiscard);
+    control.release_request();
+    let added = tokio::time::timeout(WATCHDOG, adding)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("second file");
+    assert!(blocked.is_pending(), "MUTATION turn");
+    assert_eq!(sent_before, 0);
+    let bytes = draft_file(&phone).1;
+    let refusal = tokio::time::timeout(WATCHDOG, removing)
+        .await
+        .unwrap()
+        .expect_err("the reviewed list changed");
+    assert_eq!(refusal.code, kr_protocol::error::ErrorCode::DraftConflict);
+    assert_eq!(control.sent(Method::DraftDiscard), 0);
+    assert_eq!(draft_file(&phone).1, bytes);
+    let after = drafts.kept(&paired, session).unwrap();
+    assert_eq!(after.draft_id, Some(added.draft_id));
+    assert_eq!(after.revision, Some(added.revision));
+    assert_eq!(after.attachments.len(), 2);
+    adopted.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn remove_shown_cannot_discard_the_replacement_draft() {
     use kr_protocol::method::Method;
     let adopted = Adopted::start(1).await;
