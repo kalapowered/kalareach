@@ -1290,11 +1290,29 @@ describe('paired account cache', () => {
   }
 
   for (const action of ['Send', 'Queue'] as const) {
-    for (const state of ['unchanged', 'edited', 'extended', 'received', 'unconfirmed'] as const) {
+    for (const state of ['unchanged', 'edited', 'extended', 'received', 'unconfirmed', 'replacement', 'applied receipt'] as const) {
       it(`settles a delayed ${action} against the original draft only: ${state}`, async () => {
-        const { port, controls, paste, read } = fixture()
-        const { expected, view } = await paste('first', 'aa')
+        const { port, controls, paste, bind, read } = fixture()
+        const { expected, view, handle: original } = await paste('first', 'aa')
         const prompt = await promptFor(port, expected)
+        if (state === 'applied receipt') {
+          const perform = controls.records.prompt.bind(controls.records)
+          vi.spyOn(controls.records, 'prompt').mockImplementationOnce((params, queued) => {
+            const answer = perform(params, queued)
+            const actionId = '8a7b6c50-22bb-4c3d-8e4f-000000000303'
+            return {
+              ...answer,
+              action_id: actionId,
+              value: null,
+              receipt: {
+                action_id: actionId, actor_id: 'device-1', state: 'applied', revision: '1',
+                method: queued ? 'agent.prompt.queue' : 'agent.prompt.submit', method_version: 1,
+                payload_digest: '0'.repeat(64), error: null, reason: null,
+                accepted_deadline_ms: null, updated_at_ms: '0'
+              }
+            }
+          })
+        }
         if (state === 'received') controls.holdSendsAsReceived()
         if (state === 'unconfirmed') controls.leaveNextSendUnconfirmed()
         const held = controls.holdMutation()
@@ -1313,6 +1331,14 @@ describe('paired account cache', () => {
             const handle = handleOf('second')
             controls.pairedUploads.keep(SESSION, handle)
             next.attachments.push({ handle })
+          } else if (state === 'replacement') {
+            // Reuse the file and revision so only the draft ID changes.
+            controls.pairedUploads.sent(SESSION)
+            await bind(original, 'aa')
+            const replacement = controls.pairedUploads.kept(SESSION)
+            if (!replacement.draftId) throw new Error('Missing replacement draft')
+            expect(replacement.draftId).not.toBe(expected.draftId)
+            next.draftId = replacement.draftId
           }
           expect(await read('aa')).toEqual(next)
         } finally {
@@ -1321,18 +1347,23 @@ describe('paired account cache', () => {
         const answer = await pending
         if (state === 'received') expect(answer.receipt?.state).toBe('received')
         else if (state === 'unconfirmed') expect(answer).toMatchObject({ value: null, receipt: null })
-        else expect(answer.value).not.toBeNull()
-        expect(await read('aa'), 'late prompt removed a changed draft').toEqual(state === 'unchanged' ? empty : next)
+        else if (state === 'applied receipt') {
+          expect(answer).toMatchObject({ value: null, receipt: { state: 'applied' } })
+        } else expect(answer.value).not.toBeNull()
+        const released = state === 'unchanged' || state === 'applied receipt'
+        expect(await read('aa'), 'draft after the delayed reply').toEqual(released ? empty : next)
       })
     }
   }
 
-  it('applies a delayed answer to the original owner alone', async () => {
+  async function checkOriginalOwner(action: 'Send' | 'Queue') {
     const { port, controls, select, paste, read } = fixture()
     const a = await paste('earlier', 'aa')
     const prompt = await promptFor(port, a.expected)
     const held = controls.holdMutation()
-    const pending = port.composerSubmit(prompt, undefined, undefined, 'aa')
+    const pending = action === 'Send'
+      ? port.composerSubmit(prompt, undefined, undefined, 'aa')
+      : port.composerQueue(prompt, undefined, 'aa')
     expect(held.count).toBe(1)
     select('bb')
     const b = await paste('current', 'bb')
@@ -1341,7 +1372,10 @@ describe('paired account cache', () => {
     expect(await read('bb'), 'late answer removed the current draft').toEqual(b.view)
     select('aa')
     expect(await read('aa')).toEqual(empty)
-  })
+  }
+
+  it('applies a delayed answer to the original owner alone', () => checkOriginalOwner('Send'))
+  it('applies a delayed Queue answer to the original owner alone', () => checkOriginalOwner('Queue'))
 
   for (const operation of ['read', 'upload', 'cancel', 'bind', 'edit', 'clear', 'review', 'send', 'queue'] as const) {
     it('refuses a stale account mark before ' + operation, async () => {
