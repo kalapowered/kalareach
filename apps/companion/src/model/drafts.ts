@@ -163,7 +163,7 @@ export function againstCurrent(draft: Draft, current: DraftTarget | null): Draft
 }
 
 /** Whether two targets are the same session, instance and binding revision. */
-function sameTarget(a: DraftTarget, b: DraftTarget): boolean {
+export function sameTarget(a: DraftTarget, b: DraftTarget): boolean {
   return (
     a.sessionId === b.sessionId &&
     a.applicationInstanceId === b.applicationInstanceId &&

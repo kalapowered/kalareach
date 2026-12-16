@@ -50,6 +50,7 @@ import type { ShelfSnapshot } from './channel-messages'
 import {
   connectionLost,
   retarget as retargeted,
+  sameTarget,
   startDraft,
   type Draft,
   type DraftAttachment,
@@ -338,7 +339,7 @@ interface Flight {
    * it: the older version the composer held (null when there was none).
    */
   returnedTo?: string | null
-  /** Without a stored ID, only the revision that received the text belongs to this send. */
+  /** The edit that took this prompt back, before any further typing. */
   returnedRevision?: number
 }
 
@@ -446,12 +447,7 @@ function holdsWhatWasSent(composer: Draft | undefined, sent: Draft): boolean {
 function holdsTextSent(composer: Draft | undefined, sent: Draft): boolean {
   if (composer === undefined || composer.text !== sent.text) return false
   // A draft the person has since sent to another conversation is theirs, whatever its words.
-  if (
-    composer.target.applicationInstanceId !== sent.target.applicationInstanceId ||
-    composer.target.agentBindingRevision !== sent.target.agentBindingRevision
-  ) {
-    return false
-  }
+  if (!sameTarget(composer.target, sent.target)) return false
   const held = new Set(storable(composer).map((handle) => handle.transfer_id))
   return storable(sent).every((handle) => held.has(handle.transfer_id))
 }
@@ -476,9 +472,10 @@ function matchesPairedNote(composer: Draft, flight: Flight, proof?: EarlierPromp
     : files.every((id, i) => held[i]?.transfer_id === id)
 }
 
-/** What a write of this draft would store: two drafts with one key need no write between them. */
+/** A claim suppresses a write only for that edit. While offline, no intermediate write records a change. */
 function contentKey(draft: Draft): string {
   return JSON.stringify([
+    draft.revision,
     draft.text,
     draft.target,
     markOf(draft),
@@ -1029,7 +1026,12 @@ export class DraftBook {
    */
   #takenEarlier(localId: string, earlier: EarlierPrompt): void {
     // A prompt the store held no draft for left nothing to come back.
-    if (earlier.storedDraftId === undefined || earlier.text === '') return
+    if (!earlier.storedDraftId || earlier.text === '') return
+    // A phone submission must identify the conversation at the press. A session-only
+    // record without a destination can match only an unbound draft.
+    const phone = localId.startsWith('local:')
+    if (phone && !localId.startsWith(`local:${earlier.sessionId}:`)) return
+    if ((phone || earlier.sentTo !== undefined) && !hasSentTarget(earlier.sentTo)) return
     if (this.#earlier.some((each) => each.localId === localId)) return
     this.#earlier.push({ ...earlier, localId, storedDraftId: earlier.storedDraftId, upTo: this.#sends })
     this.#settleEarlier()
@@ -1047,10 +1049,11 @@ export class DraftBook {
       const key = composerKey(each.sessionId)
       this.#enqueue(key, async () => {
         const composer = this.#find(key)
-        // The conversation it was sent to: a draft the person has since sent to another one is theirs.
-        const there = (instance: string | null, binding: string | null): boolean =>
-          each.sentTo === undefined ||
-          (each.sentTo.applicationInstanceId === instance && each.sentTo.agentBindingRevision === binding)
+        const target: DraftTarget = {
+          sessionId: each.sessionId,
+          applicationInstanceId: each.sentTo?.applicationInstanceId ?? null,
+          agentBindingRevision: each.sentTo?.agentBindingRevision ?? null
+        }
         // The draft the prompt was sent from, and the drafts that the prompts of this window which held
         // it have put its text in since: the text moves when such a prompt ends.
         const names = [each.storedDraftId]
@@ -1064,7 +1067,7 @@ export class DraftBook {
           if (
             composer?.stored?.id === name &&
             composer.text === each.text &&
-            there(composer.target.applicationInstanceId, composer.target.agentBindingRevision)
+            sameTarget(composer.target, target)
           ) {
             record = composer.stored
             break
@@ -1072,9 +1075,8 @@ export class DraftBook {
           const listed = this.#others.find((other) => other.id === name)
           if (
             listed !== undefined &&
-            listed.sessionId === each.sessionId &&
             listed.text === each.text &&
-            there(listed.applicationInstanceId, listed.agentBindingRevision)
+            sameTarget(listed, target)
           ) {
             record = { id: listed.id, revision: listed.revision }
             listedAs = listed
@@ -1096,13 +1098,6 @@ export class DraftBook {
           }
           return
         }
-        const target = composer?.stored?.id === record.id
-          ? composer.target
-          : {
-              sessionId: each.sessionId,
-              applicationInstanceId: listedAs?.applicationInstanceId ?? null,
-              agentBindingRevision: listedAs?.agentBindingRevision ?? null
-            }
         // A listed paired record may still contain the files named by the submission.
         const files = each.pairedDraft?.transferIds
         const listed = listedAs?.attachments ?? []
@@ -1152,7 +1147,9 @@ export class DraftBook {
     // A deliberate repeat can hold the submitted record until it answers. Rewriting
     // the same text without another send gives the composer no claim on the receipt.
     const ownsNote = (sent: Flight): boolean => {
-      if (!composer || composer.target.sessionId !== sent.sent.target.sessionId) return false
+      if (!composer || !sameTarget(composer.target, sent.sent.target)) return false
+      if (sent.pairedNoteId === undefined && sent.returnedRevision !== undefined &&
+        sent.returnedRevision !== composer.revision) return false
       if (composer.stored) return composer.stored.id === (sent.record?.id ?? sent.returnedTo)
       if (sent.keyed || sent.pairedNoteId !== undefined) return false
       return sent.returnedRevision === composer.revision ||
@@ -1207,7 +1204,9 @@ export class DraftBook {
     const now = this.#find(key)
     // What the person typed while the store was answering is theirs. An upload that went on or ended
     // meanwhile is not the person writing: the files are taken as they are now.
-    if (now !== undefined && (now.text !== composer.text || now.revision !== composer.revision)) {
+    if (now !== undefined && (
+      now.text !== composer.text || now.revision !== composer.revision || !sameTarget(now.target, composer.target)
+    )) {
       this.#say('The composer keeps what you wrote while this was being done.')
       this.#letGo(key)
       return stored?.id ?? null
@@ -1638,7 +1637,7 @@ export class DraftBook {
   /**
    * Keeps the text of a prompt the host did not take, and says whether the store holds it.
    *
-   * It goes back to the composer when the composer holds nothing, or holds exactly this text. When
+   * It goes back to an empty composer or to the same edit in the original conversation. When
    * the composer holds something else, the text of the prompt stays a stored draft of its own and
    * is listed with the kept drafts. The record set apart for the prompt is out of reach of every
    * read of the store until this has decided, so no composer takes it meanwhile.
@@ -1663,32 +1662,31 @@ export class DraftBook {
       flight.record = record
     }
     const composer = this.#find(key)
-    const same = composer !== undefined && composer.text === sent.text && sameFiles(composer, sent)
-    if (composer === undefined || (composer.stored === null && (isEmpty(composer) || same))) {
+    const same = composer !== undefined && sameTarget(composer.target, sent.target) &&
+      composer.text === sent.text && sameFiles(composer, sent)
+    const original = same && composer.revision === sent.revision
+    if (composer === undefined || (composer.stored === null && (isEmpty(composer) || original))) {
       if (record !== null) {
         this.#clearFailure(flight.id)
-        this.#adopt(key, sent, composer, record)
+        flight.returnedRevision = this.#adopt(key, sent, composer, record)
         return true
       }
       // Nothing stores it. The composer shows it, and what the store held of this draft before is
       // the record the next write goes over, so that it says all of the text once the store takes it.
       // The failure is the composer's from here: its next good write clears it.
       this.#handOverFailure(flight.id, key)
-      this.#adopt(key, sent, composer, flight.earlier)
+      flight.returnedRevision = this.#adopt(key, sent, composer, flight.earlier)
       flight.returnedTo = flight.earlier?.id ?? null
-      flight.returnedRevision = this.#find(key)?.revision
       flight.earlier = null
       return true
     }
-    // A file read can finish while an inline claim waits. If the composer saved that
-    // same revision with its files, keep that record and release only the refused claim.
-    const savedInlineNote =
-      flight.endedAs === 'refused' && sent.attachments.length === 0 &&
-      composer.revision === sent.revision && holdsTextSent(composer, sent) &&
-      composer.stored !== null && this.#track(key).savedKey === contentKey(composer)
-    // Do not let an unconfirmed send adopt a later note with the same text.
-    const sameRecord = flight.endedAs !== 'unknown' || record?.id === composer.stored?.id
-    if (flight.pairedNoteId === undefined && ((same && sameRecord) || savedInlineNote)) {
+    // A refusal is final. The screen may already have saved the returned text under
+    // its own ID, or a file read may have added cards to the original edit.
+    const savedReturn = flight.endedAs === 'refused' && composer.stored !== null &&
+      this.#track(key).savedKey === contentKey(composer) &&
+      (same || (sent.attachments.length === 0 && composer.revision === sent.revision && holdsTextSent(composer, sent)))
+    const sameRecord = original && record !== null && record.id === composer.stored?.id
+    if (flight.pairedNoteId === undefined && (sameRecord || savedReturn)) {
       // The screen put the text back and it was stored under the composer's own record. The record
       // set apart for the prompt says the same thing, and goes.
       this.#clearFailure(flight.id)
@@ -1921,7 +1919,7 @@ export class DraftBook {
    * may have changed it, or removed it, while the prompt was on its way, and a write names the version
    * it replaces, so what the store holds is then kept beside and not written over.
    */
-  #adopt(key: string, sent: Draft, composer: Draft | undefined, record: StoredRef | null): void {
+  #adopt(key: string, sent: Draft, composer: Draft | undefined, record: StoredRef | null): number {
     if (composer) this.#retire(composer)
     // A file the composer gained since the press is the person's, and goes on the draft beside the
     // files that were sent.
@@ -1948,6 +1946,7 @@ export class DraftBook {
     this.#track(key).savedKey = null
     this.#changed()
     this.#schedule(key)
+    return back.revision
   }
 
   /**
