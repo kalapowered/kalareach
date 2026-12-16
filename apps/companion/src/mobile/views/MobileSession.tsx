@@ -2209,6 +2209,8 @@ export function MobileSession({
     liveInstance, liveBinding?.binding_revision, pendingPrompts.map(row => [row.localId, row.actionId])
   ]) : null
   const [earlierReview, setEarlierReview] = useState<string | null>(null)
+  // Let the tap on Review finish before the sheet takes focus.
+  const [releasedReview] = useAfterRelease(earlierReview)
   const showingEarlier = earlierReview !== null && earlierReview === earlierKey
   if (earlierReview !== null && !showingEarlier) setEarlierReview(null)
   const earlierPress = useTurnPress(earlierKey)
@@ -2896,7 +2898,7 @@ export function MobileSession({
         ) : null}
       </Sheet>
       <Sheet
-        open={showingEarlier}
+        open={showingEarlier && releasedReview === earlierReview}
         title="Review earlier prompt"
         closeLabel="Back to draft"
         returnTo={lineRef}
