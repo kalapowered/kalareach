@@ -3,6 +3,7 @@ import type { Locator } from '@playwright/test'
 import { expect, test, type Page } from './page-errors'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 import { screenshotPath } from './evidence'
+import { androidWindow, settled } from './keyboard'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 
 const reply = 'The first agent replied.'
@@ -396,5 +397,90 @@ for (const { name, scale } of TEXTS) {
     await expect(page.getByTestId('mobile-terminal')).toBeVisible()
     expect(await state(page)).toEqual(launched)
     expect(await setup()).toEqual(completed)
+  })
+}
+
+// The keyboard can still cover the window when focus leaves the field for a command.
+for (const surface of ['ios', 'android'] as const) {
+  test('keeps commands and shell starts readable above the keyboard on ' + surface, async ({ page }) => {
+    test.setTimeout(45_000)
+    await withSystemTextScale(page, TEXTS[1].scale)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto('/harness.html?surface=' + surface + '&tab=attention')
+    const id = await page.evaluate(() => {
+      const host = window.krTestHost!
+      const id = host.addShellSession()
+      host.offerAgents(2)
+      host.setForeground(id, 'Claude Code')
+      host.records.restartAgent(id)
+      host.records.bindPlugin(id, 'kalareach/claude-code')
+      host.records.setTerminalCommands(id, 'listed')
+      document.dispatchEvent(new Event('visibilitychange'))
+      return id
+    })
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).tap()
+    await page.locator('.pl-row[data-session="' + id + '"]').tap()
+    const commands = page.getByTestId('palette-commands')
+    await expect(commands).toHaveAccessibleName('Claude Code commands', read)
+    const field = page.getByRole('textbox', { name: 'Message this session' })
+    await field.tap()
+    if (surface === 'android') await androidWindow(page, 308, true)
+    else await page.evaluate(() => {
+      const viewport = window.visualViewport!
+      Object.defineProperty(viewport, 'height', { configurable: true, value: 308 })
+      viewport.dispatchEvent(new Event('resize'))
+    })
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    const readable = async (button: Locator) => {
+      await expect(button).toBeFocused()
+      await settled(page)
+      const whole = await button.evaluate(node => {
+        const label = node.querySelector('code, span')!
+        const range = document.createRange()
+        range.selectNodeContents(label)
+        const lines = [...range.getClientRects()].filter(r => r.width && r.height)
+        return lines.length > 0 && lines.every(r => r.top >= 0 && r.bottom <= window.visualViewport!.height &&
+          [r.top + 1, r.bottom - 1].every(y => node.contains(document.elementFromPoint(r.left + r.width / 2, y))))
+      })
+      expect(whole, 'The focused label must clear the tabs and the keyboard').toBe(true)
+    }
+    await page.keyboard.insertText('A')
+    const before = await state(page)
+    const send = page.getByRole('button', { name: 'Send', exact: true })
+    await expect(send).toBeEnabled()
+    await page.keyboard.press('Shift+Tab')
+    await readable(commands.getByRole('button', { name: /\/compact/ }))
+    await page.keyboard.press('Shift+Tab')
+    await readable(commands.getByRole('button', { name: /\/help/ }))
+    expect(await send.evaluate(node => node.getBoundingClientRect().bottom)).toBeLessThanOrEqual(308.5)
+    await page.keyboard.press('Enter')
+    const terminal = page.getByRole('tab', { name: 'Terminal', exact: true })
+    await expect(terminal).toHaveAttribute('aria-selected', 'true')
+    expect(await state(page)).toEqual(before)
+    await page.evaluate(id => {
+      const host = window.krTestHost!
+      const list = host.records.sessionAgents.bind(host.records)
+      host.records.sessionAgents = session => {
+        const current = list(session)
+        return session !== id ? current : { ...current, instances: {
+          sequence: String(BigInt(current.instances.sequence) + 1n), instances: []
+        } }
+      }
+      host.setForeground(id, null)
+    }, id)
+    const chat = page.getByRole('tab', { name: 'Chat', exact: true })
+    await chat.tap()
+    const starts = page.getByRole('group', { name: 'Terminal shortcuts' })
+    const first = starts.getByRole('button', { name: 'Try Claude Code' })
+    await expect(first).toBeEnabled(read)
+    await chat.focus()
+    for (let step = 0; step < 20 && !await first.evaluate(n => document.activeElement === n); step++) {
+      await page.keyboard.press('Tab')
+    }
+    await readable(first)
+    await page.keyboard.press('Tab')
+    await readable(starts.getByRole('button', { name: 'Try Codex CLI' }))
+    await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
+    expect(await state(page)).toEqual(before)
   })
 }
