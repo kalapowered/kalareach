@@ -1696,6 +1696,7 @@ export function MobileSession({
       const submittedUnder = { changes: account.changes, cycle: uploads.cycle }
       let noteUnread = false
       let sentCopy: Submission | undefined
+      let filePromptRejected = false
       const submit = async () => {
         // A prompt is sent only once the stored draft is this window's to send: another window
         // that holds the same draft claims it first, and the other one sends nothing.
@@ -1729,8 +1730,14 @@ export function MobileSession({
           const body = confirmed === null
             ? { draft_id: null, text }
             : { draft_id: confirmed.draftId, text: null, expected: confirmed, localId: submission.localId }
-          if (action === 'queue') return await marked.composerQueue({ target, ...body }, opening)
-          return await marked.composerSubmit({ target, ...body }, opening, quote ?? undefined)
+          try {
+            if (action === 'queue') return await marked.composerQueue({ target, ...body }, opening)
+            return await marked.composerSubmit({ target, ...body }, opening, quote ?? undefined)
+          } catch (failure) {
+            // An edit or a read can fail with the same code before we submit the prompt.
+            filePromptRejected = confirmed !== null
+            throw failure
+          }
         })
         if (fileTurn === null) return await dispatch(null)
 
@@ -1923,15 +1930,22 @@ export function MobileSession({
           if (retry && failureCode(failure) === 'DRAFT_CONFLICT') receiptReads.askAgain(sessionId)
           // The host's own code, kept: an outcome the host could not establish is the one state
           // that must never be rounded up to a refusal, and rewriting the code would round it up.
+          const code = failureCode(failure) ?? 'REQUEST_FAILED'
+          const category = failureRetry(failure)
+          const fileRefusal = filePromptRejected && code === 'INVALID_ARGUMENT' && category === 'configuration_change'
           const reason = {
-            code: failureCode(failure) ?? 'REQUEST_FAILED',
-            message: failureMessage(failure),
-            retry: failureRetry(failure)
+            code,
+            message: fileRefusal ? 'The computer may still have a record of these files.' : failureMessage(failure),
+            retry: category
           }
           lifecycle.setSubmissions((current) =>
             current.map((each) => (each.localId === submission.localId ? failed(each, reason) : each))
           )
-          if (stillHere()) say(failureMessage(failure), 'danger')
+          if (stillHere()) {
+            say(fileRefusal && current()
+              ? 'The file prompt failed. To send text only, tap Remove. If offered, choose Remove from phone.'
+              : reason.message, 'danger')
+          }
           // An outcome the host could not establish is never given back as a refusal, whether the
           // host says it by the code or by the category.
           end(leavesOutcomeUnknown(reason) ? 'unknown' : 'refused')

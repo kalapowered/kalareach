@@ -2333,6 +2333,18 @@ export function fakeHost(
     if (outcome === 'interrupted') {
       return answeredWhenReleased({ action_id: action, value: null, receipt: null, answer_lost: true })
     }
+    if (outcome === 'invalid' && draftId !== null && finish) {
+      pairedUploads.recordRejectedPrompt(session, draftId)
+      finish(false)
+      const failure = receivedFailure({
+        code: 'INVALID_ARGUMENT',
+        message: 'INVALID_ARGUMENT: the host could not complete this request (the request was refused); the detail is not sent to a paired device',
+        retry: 'configuration_change',
+        user_action: 'update'
+      })
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- native commands reject with data
+      return Promise.reject(failure)
+    }
     const refused = outcome === 'refused'
     let answer
     try {

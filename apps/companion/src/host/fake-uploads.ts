@@ -106,7 +106,9 @@ export class FakeUploads {
   readonly #byOwner = new Map<Owner, Map<string, HostDraft | Retired>>()
   readonly #recorded = new Set<string>()
   readonly #release = new WeakMap<HostDraft, Release>()
-  #nextPrompt: 'refused' | 'interrupted' | null = null
+  #nextPrompt: 'refused' | 'interrupted' | 'invalid' | null = null
+  #rejected: { owner: Owner; draft: HostDraft } | undefined
+  readonly rejectionSteps: string[] = []
   /** The handle of each upload this host published, by transfer: a draft's attachment carries the handle it was bound with. */
   readonly #handles = new Map<string, { readonly owner: Owner; readonly handle: AttachmentHandle }>()
   readonly #make: (file: HandedFile) => AttachmentHandle
@@ -407,6 +409,7 @@ export class FakeUploads {
     this.#checkShown(sessionId, expected)
     const draft = this.#active(sessionId)
     if (!draft) this.#throw({ code: 'DRAFT_CONFLICT', message: NO_DRAFT })
+    if (this.#rejected?.draft === draft) this.rejectionSteps.push('review')
     const offer = this.#takeOffer(sessionId, draft, opening)
     if (offer) this.#release.set(draft, { ...offer, reviewed: true })
     return {
@@ -421,6 +424,7 @@ export class FakeUploads {
     this.#checkShown(sessionId, expected)
     const draft = this.#active(sessionId)
     if (!draft) this.#throw({ code: 'DRAFT_CONFLICT', message: NO_DRAFT })
+    if (this.#rejected?.draft === draft) this.rejectionSteps.push(localRelease === undefined ? 'discard' : 'remove')
     if (localRelease !== undefined) {
       // Check the current owner list again. A local release never asks the host to discard.
       const offer = this.#takeOffer(sessionId, draft, opening)
@@ -476,7 +480,26 @@ export class FakeUploads {
     this.#nextPrompt = 'interrupted'
   }
 
-  takePromptOutcome(): 'refused' | 'interrupted' | null {
+  rejectNextFilePrompt(): void {
+    this.#nextPrompt = 'invalid'
+  }
+
+  // Keep a reference to the recorded host draft even when the phone drops its entry.
+  recordRejectedPrompt(sessionId: string, draftId: string): void {
+    const draft = this.#active(sessionId)
+    if (!draft || draft.draftId !== draftId || !this.#matching(draft)) throw new Error('Missing staged file prompt')
+    this.recordPrompt(draftId)
+    this.#rejected = { owner: this.#owner(), draft }
+    this.rejectionSteps.push('record')
+  }
+
+  rejectedDraft() {
+    if (!this.#rejected || this.#rejected.owner !== this.#owner()) return null
+    const { draftId, revision, attachments, text } = this.#rejected.draft
+    return { draftId, revision: String(revision), transferIds: attachments.map(file => file.handle.transfer_id), text }
+  }
+
+  takePromptOutcome(): 'refused' | 'interrupted' | 'invalid' | null {
     const outcome = this.#nextPrompt
     this.#nextPrompt = null
     return outcome
