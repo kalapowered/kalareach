@@ -140,6 +140,7 @@ function needsCheck(saved: Saved) {
 }
 
 interface Decision extends ClearReview {
+  readonly localRelease?: string
   readonly key: string | null
   readonly current: () => boolean
   readonly local: object
@@ -150,7 +151,7 @@ interface Decision extends ClearReview {
 export interface PairedFiles {
   readonly removal: { readonly target: string; readonly owner: () => string }
   readonly checking: boolean
-  readonly review: (ClearReview & { readonly serial: number }) | null
+  readonly review: (ClearReview & Pick<Decision, 'serial' | 'localRelease'>) | null
   readonly checkDraft: () => void
   readonly checkNotes: (entries: readonly Submission[], decide: (saved: Kept) => void) => () => void
   readonly settleApplied: (actionId: string, sent: Submission | undefined, releaseNote: (pairedRemoved: boolean) => void) => void
@@ -652,14 +653,16 @@ export function usePairedFiles({
   const review = decision && live(decision) && (finishing || (offered && decision.local === shown)) ? decision : null
   if (offered && (!live(offered) || offered.local !== shown)) setDecision(null)
 
-  // Drop the review as it leaves. Only its serial reaches the page announcer.
-  const [notice, setNotice] = useState(0)
+  // Drop the review as it leaves. Keep the file names out of the announcement.
+  const [notice, setNotice] = useState<{ local: boolean } | null>(null)
   if (refused && !review) {
     setRefused(null)
-    if (!offered && shown === refused.local && live(refused.choice)) setNotice(refused.choice.serial)
+    if (!offered && shown === refused.local && live(refused.choice)) setNotice({ local: refused.choice.localRelease !== undefined })
   }
   useEffect(() => {
-    if (notice !== 0) say('Clear failed. The files are still on this draft.', 'danger')
+    if (notice) say(notice.local
+      ? 'Could not confirm removal from this phone. Check the files again.'
+      : 'Clear failed. The files are still on this draft.', 'danger')
   }, [notice, say])
 
   const actOnDraft = useCallback((key: string | null, action: 'read' | 'remove' | Decision) => {
@@ -687,8 +690,10 @@ export function usePairedFiles({
       : { draftId: shown.draftId, revision: shown.revision, transferIds }
     const mark = account.current
     const marked = portUnderMark(port, mark)
+    const changes = account.changes
     const screen = uploads.promptTurn(sessionId)
-    const current = () => screen.current() && openings.isCurrent(sessionId, opening) && account.current === mark
+    const current = () => screen.current() && openings.isCurrent(sessionId, opening) &&
+      account.current === mark && account.changes === changes
     const press = { expected, opening }
     pending.current = true
     setChecking(true)
@@ -715,11 +720,18 @@ export function usePairedFiles({
       }
       if (!reading) {
         try {
-          await marked.draftEnd(subject, sessionId, press)
+          const localRelease = typeof action === 'object' ? action.localRelease : undefined
+          await marked.draftEnd(subject, sessionId, localRelease === undefined ? press : { ...press, localRelease })
           if (!current()) throw new ResetError()
           return true
         } catch (failure) {
           if (!current()) throw new ResetError()
+          // A failed phone-only decision must never turn into another host Clear.
+          if (typeof action === 'object' && action.localRelease !== undefined) {
+            setDecision(null)
+            setRefused({ choice: action, local: shown })
+            return false
+          }
           if (leavesOutcomeUnknown({ code: failureCode(failure) ?? '', retry: failureRetry(failure) })) {
             unconfirmed = true
             setShown({ ...shown, discardPending: true })
@@ -764,6 +776,19 @@ export function usePairedFiles({
         }
       }
       if (recovery) setShown(local)
+      // Equality by itself cannot distinguish a recorded refusal from an ordinary conflict.
+      const { localRelease } = result
+      if (localRelease !== undefined) {
+        if (typeof localRelease !== 'string' || !localRelease.trim() || local.submittedActionId !== null ||
+          local.discardPending || local.discardUnknown || local.heldAfterDelivery ||
+          local.revision !== list.expected.revision || expected.revision !== list.expected.revision ||
+          transferIds.length !== list.files.length || expected.transferIds.length !== list.files.length ||
+          list.files.some((file, i) => file.key !== transferIds[i] || file.key !== expected.transferIds[i])) {
+          throw new Error(CHANGED_BEFORE_REMOVE)
+        }
+        next = { ...list, current, local, key, localRelease, serial: ++serial.current }
+        return false
+      }
       // A refused Clear can return exactly the list the person just reviewed.
       if (typeof action === 'object' && expected.revision === list.expected.revision &&
         expected.transferIds.length === list.files.length &&

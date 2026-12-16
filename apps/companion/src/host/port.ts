@@ -2203,6 +2203,8 @@ export interface DraftPress {
 
 /** Only native code verifies which files this account may review. The result is for Clear alone. */
 export interface DraftReview {
+  /** The refused discard that native code matched to this exact list. */
+  readonly localRelease?: string
   readonly draftId: string
   readonly revision: string
   readonly attachments: readonly {
@@ -2741,7 +2743,7 @@ export interface HostPort {
    */
   uploadCancel(transferKey: string, mark?: string): Promise<UploadCancelled>
   /** Ends the draft this device keeps for the session on a paired host, because its files were dropped. */
-  draftEnd(subject: SessionSubject, sessionId: string, press: DraftPress, mark?: string): Promise<void>
+  draftEnd(subject: SessionSubject, sessionId: string, press: DraftPress & { readonly localRelease?: string }, mark?: string): Promise<void>
   /** A null reply confirms completion of a previously submitted Clear. */
   draftRead(subject: SessionSubject, sessionId: string, press: DraftPress, mark?: string): Promise<DraftReview | null>
   /**
