@@ -1473,7 +1473,9 @@ export function MobileSession({
       // The edit, the check and the prompt all use the account of the press.
       const mark = account.current
       const marked = portUnderMark(port, mark)
-      ask(async () => {
+      const current = () => stillHere() && account.current === mark && fileTurn?.current() === true
+      let readWarning: string | null = null
+      const submit = async () => {
         // A prompt is sent only once the stored draft is this window's to send: another window
         // that holds the same draft claims it first, and the other one sends nothing.
         const storedDraftId = sending === null ? null : await sending.claimed
@@ -1490,7 +1492,6 @@ export function MobileSession({
         const target = { subject: subjectOf(sessionId, instance), binding_revision: revision }
         // The live-screen callback must send without waiting. Check the opening again there
         // because a drag can hold the dispatch after the draft read.
-        const current = () => stillHere() && account.current === mark && fileTurn?.current() === true
         const dispatch = (draftId: string | null) => atLive(async () => {
           if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
           if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
@@ -1503,40 +1504,50 @@ export function MobileSession({
 
         // A native bind can finish after the window read the files. An edit can already have
         // changed the text. The host still admits an ID without a content revision.
-        let readWarning: string | null = null
+        if (!stillHere()) return null
+        const subject = await nameSession()
+        if (!stillHere()) return null
+        const updated = await marked.draftSetText(subject, sessionId, text)
+        let confirmed
+        try {
+          confirmed = await readKeptDraft(marked, sessionId, subject)
+        } catch (failure) {
+          readWarning = failureMessage(failure)
+          return null
+        }
+        if (
+          !current() || !uploads.ready(sessionId) ||
+          confirmed.draftId === null || confirmed.revision === null ||
+          confirmed.draftId !== updated.draftId || confirmed.revision !== updated.revision ||
+          updated.text !== text || confirmed.held.length !== filesAtPress.length ||
+          confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
+        ) return null
+        rememberDraft(updated.draftId, updated.revision)
+        return await dispatch(updated.draftId)
+      }
+      ask(async () => {
+        if (fileTurn === null) return await submit()
+        // Reserve this session before the stored claim waits. A reopened screen can
+        // reconcile its files only after the book has the refused claim back.
         const result = await fileTurn.run(async () => {
-          const subject = await nameSession()
-          const updated = await marked.draftSetText(subject, sessionId, text)
-          let confirmed
-          try {
-            confirmed = await readKeptDraft(marked, sessionId, subject)
-          } catch (failure) {
-            readWarning = failureMessage(failure)
-            return null
+          const answer = await submit()
+          if (answer !== null) return answer
+
+          // No prompt left the device. Return the claim before changing the files. Otherwise
+          // the book keeps the old file list and its text as a separate draft.
+          lifecycle.setSubmissions((entries) => entries.filter((entry) => entry.localId !== submission.localId))
+          if (sending !== null && !ended.done) {
+            ended.done = true
+            // This press alone owns the token until holdSend. The book calls back in #end's
+            // finally, even on a reset. Waiting for the whole book would block on other sessions.
+            await new Promise<void>((resolve) => {
+              book.endSend(sending, 'refused', submission.localId, () => resolve())
+            })
           }
-          if (
-            !current() || !uploads.ready(sessionId) ||
-            confirmed.draftId === null || confirmed.revision === null ||
-            confirmed.draftId !== updated.draftId || confirmed.revision !== updated.revision ||
-            updated.text !== text || confirmed.held.length !== filesAtPress.length ||
-            confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
-          ) return null
-          rememberDraft(updated.draftId, updated.revision)
-          return await dispatch(updated.draftId)
+          return null
         })
         if (result !== null) return result
 
-        // No prompt left the device. Return the claim before changing the files. Otherwise
-        // the book keeps the old file list and its text as a separate draft.
-        lifecycle.setSubmissions((entries) => entries.filter((entry) => entry.localId !== submission.localId))
-        if (sending !== null && !ended.done) {
-          ended.done = true
-          // This press alone owns the token until holdSend. The book calls back in #end's
-          // finally, even on a reset. Waiting for the whole book would block on other sessions.
-          await new Promise<void>((resolve) => {
-            book.endSend(sending, 'refused', submission.localId, () => resolve())
-          })
-        }
         // Reconciliation takes its own turn. No send follows it without another press.
         if (current()) {
           rememberField()
@@ -3091,15 +3102,13 @@ function boundOthers(rows: ReadonlyMap<string, UploadRow>, sessionId: string, ke
 }
 
 /** What a person can do to the file a row stands for. */
-function actionsFor(files: PairedFiles, row: UploadRow, canEnd: boolean): UploadActions {
+function actionsFor(files: PairedFiles, row: UploadRow, canChange: boolean): UploadActions {
   return {
     cancel: () => {
       files.cancel(row.key)
     },
-    remove: row.phase.kind === 'bound' && !canEnd ? undefined : () => files.remove(row.key),
-    add: () => {
-      files.add(row)
-    }
+    remove: row.phase.kind === 'bound' && !canChange ? undefined : () => files.remove(row.key),
+    add: canChange ? () => files.add(row) : undefined
   }
 }
 

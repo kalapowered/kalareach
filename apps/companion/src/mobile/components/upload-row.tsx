@@ -27,7 +27,7 @@ export interface UploadActions {
   readonly cancel: () => void
   readonly remove: (() => void) | undefined
   /** Adds a file that was sent in full to the draft. */
-  readonly add: () => void
+  readonly add: (() => void) | undefined
 }
 
 /** The label of Remove for a file on the draft: it names the files that go with it. */
@@ -123,6 +123,7 @@ export function UploadRowView({
         {adds ? (
           <Button
             style={sizing}
+            disabled={!retrying && actions.add === undefined}
             onClick={retrying ? undefined : actions.add}
             aria-busy={retrying || undefined}
             aria-disabled={retrying || undefined}

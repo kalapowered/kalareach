@@ -410,6 +410,8 @@ export function usePairedFiles({
 
   const add = useCallback(
     (row: UploadRow) => {
+      if (latest.current.busy || cycle !== uploads.cycle || !uploads.ready(sessionId)) return
+      if (uploads.snapshot().get(row.key)?.phase.kind !== 'kept') return
       const { handle } = row
       if (handle === null) return
       // The card that stands for this file takes its handle: a file a restart found is not on the
@@ -446,7 +448,7 @@ export function usePairedFiles({
           if (!isReset(failure)) throw failure
         })
     },
-    [bind, changeFiles, files, say, uploads]
+    [bind, changeFiles, cycle, files, say, sessionId, uploads]
   )
 
   const remove = useCallback(

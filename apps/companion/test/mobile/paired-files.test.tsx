@@ -1419,6 +1419,84 @@ describe('a paired file bound while the phone replaces its window', () => {
     return { ...current, controls, port, opening, ids, draftId: initial.draftId }
   }
 
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const whileHeld of ['return', 'add', 'stay'] as const) {
+      it(`claim8561 ${action} keeps one stored copy during ${whileHeld}`, async () => {
+        const { person, drafts, controls, port, opening, ids } = await replaceWindow('after the read')
+        const message = 'Only this draft'
+        const field = () => screen.getByRole('textbox', { name: 'Message this session' })
+        const files = () => drafts.draft(SESSION).attachments.map(f => f.name)
+        const copies = () => controls.drafts.all().filter(r => r.text === message)
+        await person.type(field(), message)
+        await drafts.settled()
+        expect(files()).toEqual(['shown.pdf'])
+        expect(copies()).toHaveLength(1)
+        const write = port.deviceDraftSave.bind(port)
+        let resume = () => {}
+        const gate = new Promise<void>(resolve => { resume = resolve })
+        let blocked = false
+        const claim = vi.spyOn(port, 'deviceDraftSave').mockImplementationOnce(async request => {
+          const result = await write(request)
+          blocked = true
+          await gate
+          return result
+        })
+        const edit = vi.spyOn(port, 'draftSetText')
+        const add = vi.spyOn(port, 'draftAddAttachment')
+        const button = action === 'Send' ? screen.getByRole('button', { name: /^Send/ }) : await reach(person, 'Queue')
+        await person.click(button)
+        await waitFor(() => expect(blocked).toBe(true))
+        expect(claim.mock.calls[0][0].text).toBe(message)
+        expect(edit).not.toHaveBeenCalled()
+        let enabled = false
+        let during: string[]
+        try {
+          if (whileHeld === 'return') {
+            await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
+            await openRow(person)
+            expect(controls.standings.tokenOf(SESSION)).not.toBe(opening)
+            await screen.findByRole('textbox', { name: 'Message this session' })
+          }
+          if (whileHeld === 'add') {
+            const attach = screen.queryByRole('button', { name: 'Add to draft' })
+            enabled = attach instanceof HTMLButtonElement && !attach.disabled
+            if (attach) await person.click(attach)
+          }
+          await act(async () => { await new Promise<void>(done => setTimeout(done, 0)) })
+          during = files()
+          expect(controls.promptParams).toEqual([])
+          expect(controls.queuedParams).toEqual([])
+          expect(edit).not.toHaveBeenCalled()
+        } finally {
+          await act(async () => {
+            resume()
+            await gate
+          })
+        }
+        await drafts.settled()
+        await act(async () => { await new Promise<void>(done => setTimeout(done, 0)) })
+        await drafts.settled()
+        const observation = {
+          action, whileHeld, during, enabled, sameOpening: controls.standings.tokenOf(SESSION) === opening,
+          after: files(), copies: copies().map(r => ({ id: r.id, files: r.attachments.map(f => f.transfer_id) })),
+          edits: edit.mock.calls.length, added: add.mock.calls.length,
+          submits: controls.promptParams.length, queues: controls.queuedParams.length, field: drafts.draft(SESSION).text
+        }
+        console.log('CLAIM8561 ' + JSON.stringify(observation))
+        expect.soft(observation.submits + observation.queues, 'no unconfirmed send').toBe(0)
+        expect.soft(observation.field).toBe(message)
+        expect.soft(observation.copies, 'the message is stored once').toHaveLength(1)
+        if (whileHeld === 'return') expect.soft(observation.edits, 'no edit under the replaced opening').toBe(0)
+        if (whileHeld === 'add') expect.soft(observation.enabled, 'Add waits for the claim').toBe(false)
+        expect(observation.during).toEqual(['shown.pdf'])
+        expect(observation.after).toEqual(['shown.pdf', 'later.pdf'])
+        expect(observation.copies[0]?.files).toEqual(ids)
+        expect(drafts.draft(SESSION).attachments.map(file => file.transferId)).toEqual(ids)
+        expect(controls.pairedUploads.kept(SESSION).attachments).toMatchObject(ids.map(transfer_id => ({ handle: { transfer_id } })))
+      })
+    }
+  }
+
   it('does not end an unseen draft from Remove while the post-edit read waits', async () => {
     const { controls, drafts, port, person } = await replaceWindow('after the read')
     const field = screen.getByRole('textbox', { name: 'Message this session' })
