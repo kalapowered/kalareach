@@ -855,7 +855,6 @@ export function MobileSession({
   // A complete list can still have no revision after a lost answer. It can be cleared, never sent.
   const recovering = holdsDraft && filesShown && pairedFiles.interrupted
   const storedFiles = paired && draft.attachments.some((file) => file.upload === 'uploaded' && file.handle !== null)
-  const heldForFiles = pairedFiles.checkRequired || (holdsDraft && pairedFiles.shown === null) || ((holdsDraft || storedFiles) && !filesShown)
   const mayCheck = paired && filesShown && connected === true && standing?.state === 'open' &&
     standing.via === 'pairing' && rights?.includes('session.view') === true && rights.includes('files.upload')
   const checkFiles = mayCheck && (pairedFiles.checkRequired || pairedFiles.interrupted)
@@ -869,10 +868,15 @@ export function MobileSession({
 
   // A review belongs to this opening and account. Keep no copy of the file names.
   const [review, setReview] = useState<{ current: () => boolean } | null>(null)
-  const reviewing = review !== null && review.current() && filesShown && connected === true && paired &&
-    standing?.state === 'open' && standing.via === 'pairing' &&
-    rights?.includes('session.view') === true && rights.includes('files.upload') && rights.includes('agent.prompt')
-  if (review !== null && !reviewing) setReview(null)
+  const currentReview = review !== null && review.current() && filesShown && connected === true && paired &&
+    standing?.state === 'open' && rights?.includes('session.view') === true
+  const reviewing = currentReview && standing.via === 'pairing' && grantId === null &&
+    rights.includes('files.upload') && rights.includes('agent.prompt')
+  // A share or a restricted pairing cannot review the other opening's list.
+  const withheld = currentReview && !reviewing
+  if (review !== null && !currentReview) setReview(null)
+  const heldForFiles = withheld || pairedFiles.checkRequired || (holdsDraft && pairedFiles.shown === null) ||
+    ((holdsDraft || storedFiles) && !filesShown)
 
   // A draft written before the agent was read keeps the first conversation it learns, so that a
   // later move is a conflict rather than a new conversation the text follows.
@@ -1467,7 +1471,7 @@ export function MobileSession({
       // waits until the draft's files are shown: it would carry files the person has not seen. A
       // text-only prompt carries none and does not wait. A steer and an interrupt carry no files.
       const prompts = action === 'submit' || action === 'queue'
-      if (action !== 'interrupt' && pairedFiles.checkRequired) return
+      if (action !== 'interrupt' && (withheld || pairedFiles.checkRequired)) return
       // The file cards are drawn in composer order, followed by the uploads found on this device.
       const shown = prompts && paired
         ? boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)
@@ -1680,6 +1684,8 @@ export function MobileSession({
               now.some((row, index) => row.handle?.transfer_id !== filesAtPress[index])
             if (uploads.ready(sessionId) && changed) setReview({ current })
             else if (warning === null) say('Check the draft and try again.', 'danger')
+          } else if (warning === null) {
+            say('Check the draft and try again.', 'danger')
           }
         }
         return null
@@ -1793,6 +1799,7 @@ export function MobileSession({
       pairedFiles.shown,
       pairedFiles.checking,
       pairedFiles.checkRequired,
+      withheld,
       rememberDraft,
       uploads,
       nameSession,
@@ -2022,7 +2029,8 @@ export function MobileSession({
         : 'To send text only, choose Hide this file for each remaining upload.'
       : 'Files still block text-only messages.'
     : notSubmittableBecause(draft, carriesFiles, connected !== false)
-  const draftReason = pairedFiles.checkRequired ? clearNotice : checkFiles && !holdsDraft ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
+  const draftReason = withheld ? 'The files changed. Check your file access.' :
+    pairedFiles.checkRequired ? clearNotice : checkFiles && !holdsDraft ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
     ? recovering
       ? 'Reopen the session or use Clear draft files.'
       : 'Reopen this session to check the draft files.'
@@ -2419,8 +2427,8 @@ export function MobileSession({
   // text size, and nothing in the foot has a bound. The short form shows their count on the control
   // that opens the whole form, and that control stands wherever the dock does, so where the host offers no send the
   // whole form still holds the cards: a file on the draft can always be seen and taken off.
-  const draftFileCount = draft.attachments.length + pairedFiles.found.length
-  const showsFiles = pane !== 'terminal' || (showsFacts && composerOpen)
+  const draftFileCount = withheld ? 0 : draft.attachments.length + pairedFiles.found.length
+  const showsFiles = !withheld && (pane !== 'terminal' || (showsFacts && composerOpen))
   // With a keyboard up one of the two stands, and a press that changes which does not move the controls under it:
   // the change waits for the pointer's release.
   const [typingIn, finishTouch] = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
@@ -2742,6 +2750,13 @@ export function MobileSession({
           lead={contact && !contactInLine ? <Banner tone={contact.tone} title={contact.title} detail={contact.detail} /> : null}
           fallback={paneRef}
         >
+        {withheld ? (
+          <Banner
+            tone="warning"
+            title="Files changed"
+            detail={standing.via === 'share' ? 'Review the draft outside this share.' : 'Ask the owner for file access.'}
+          />
+        ) : null}
         <StandingBanner
           record={opened}
           screen={sessionRef}
@@ -3113,7 +3128,7 @@ export function MobileSession({
                 <AttachControl
                   session={sessionId}
                   drawn={showsComposer || fileOffer.offered}
-                  disabled={!fileOffer.offered || pairedFiles.checkRequired}
+                  disabled={!fileOffer.offered || withheld || pairedFiles.checkRequired}
                   target={target}
                   leaveField={leaveField}
                   onPress={guard.pressed}
@@ -3123,13 +3138,13 @@ export function MobileSession({
                     <AttachmentPicker
                       surface={surface}
                       camera={camera}
-                      disabled={!fileOffer.offered || pairedFiles.checkRequired}
+                      disabled={!fileOffer.offered || withheld || pairedFiles.checkRequired}
                       onPicked={(files) => {
                         close()
                         // A file belongs to the session that asked for it, and goes to no other session's draft,
                         // however long the system's picker stayed open. The same session under a new opening takes
                         // it as it takes any picked file, whether attaching is offered again yet or not.
-                        if (asked !== sessionId || pairedFiles.checkRequired) return
+                        if (asked !== sessionId || withheld || pairedFiles.checkRequired) return
                         for (const { picked, file } of files) {
                           const admission = admit(picked, surface)
                           if (!admission.admitted) {

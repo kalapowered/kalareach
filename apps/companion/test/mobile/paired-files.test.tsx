@@ -3036,6 +3036,54 @@ describe('a paired file bound while the phone replaces its window', () => {
     }
   }
 
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const scope of ['no upload', 'share'] as const) {
+      it(`blocks a second ${action} and withholds the changed list under ${scope}`, async () => {
+        const { person, port, controls, drafts, ids } = await replaceWindow('after the read')
+        act(() => {
+          if (scope === 'no upload') controls.setRights(['session.view', 'agent.prompt'])
+          else controls.standings.say(SESSION, {
+            state: 'open', via: 'share', grant_id: '5d0e2a40-77aa-4b2c-9d3e-000000000901',
+            actions: ['session.view', 'agent.prompt', 'files.upload'], includes_live_screen: true,
+            history_from_ms: null, ends_at_ms: null
+          })
+        })
+        await person.click(screen.getByRole('tab', { name: 'Terminal' }))
+        const field = screen.getByRole('textbox', { name: 'Message this session' })
+        await person.type(field, 'keep the note')
+        const edit = vi.spyOn(port, 'draftSetText')
+        const read = vi.spyOn(port, 'draftRead')
+        const send = () => screen.getByRole('button', { name: 'Send' })
+        await person.click(action === 'Send' ? send() : await reach(person, 'Queue'))
+        await waitFor(() => {
+          expect(edit).toHaveBeenCalledTimes(1)
+          expect(screen.getByText('Files changed')).toBeVisible()
+        }, { timeout: 3000 })
+        expect(screen.queryByRole('dialog', { name: 'Check files' })).toBeNull()
+        expect(document.body).not.toHaveTextContent('later.pdf')
+        expect(send()).toBeDisabled()
+        expect(field).toHaveValue('keep the note')
+        await person.click(send())
+        expect(await reach(person, 'Queue')).toBeDisabled()
+        await person.keyboard('{Escape}')
+        await person.click(screen.getByRole('tab', { name: 'Chat' }))
+        expect(screen.queryByTestId('m-upload')).toBeNull()
+        expect(screen.getByRole('button', { name: 'Attach a photo or file' })).toBeDisabled()
+        expect(send()).toBeDisabled()
+        await drafts.settled()
+        expect(controls.drafts.all()[0]?.attachments.map(file => file.transfer_id)).toEqual(ids)
+        expect(edit).toHaveBeenCalledTimes(1)
+        expect(controls.submissions).toBe(0)
+        expect(read).not.toHaveBeenCalled()
+        if (scope === 'no upload') {
+          act(() => { controls.setRights(RIGHTS) })
+          await reviewed(['shown.pdf', 'later.pdf'])
+          expect(controls.submissions).toBe(0)
+        }
+      }, 15000)
+    }
+  }
+
   for (const via of ['Escape', 'Back to draft'] as const) {
     it(`drops an immediate Send after closing the changed file list with ${via}`, async () => {
       const { person, controls, port, draftId, ids } = await replaceWindow('after the read')
