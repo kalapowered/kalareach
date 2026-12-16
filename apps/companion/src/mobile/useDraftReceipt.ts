@@ -63,11 +63,13 @@ export function useDraftReceipt(
       const here = asRead()
       if (busy || !here() || document.visibilityState === 'hidden') return
       busy = true
+      const changes = account.changes
+      const currentRead = () => here() && changes === account.changes
       try {
         const { receipt, statusOnly } = await readFilePrompt(
-          port, { session_id: session, action_id: action }, token, () => identified && here()
+          port, { session_id: session, action_id: action }, token, () => identified && currentRead()
         )
-        if (!here()) return
+        if (!currentRead()) return
         if (receipt.action_id !== action || receipt.method_version !== 1 ||
           (receipt.method !== PROMPT_METHOD && receipt.method !== 'agent.prompt.queue')) throw new Error('Invalid prompt receipt')
         const previous = receiptReads.read(action)
@@ -100,7 +102,7 @@ export function useDraftReceipt(
           settle.current(receipt, statusOnly)
         }
       } catch (failure) {
-        if (!here()) return
+        if (!currentRead()) return
         if (applied) finish()
         else {
           // The host's refusal is final while the phone still checks the draft: the host is not working.

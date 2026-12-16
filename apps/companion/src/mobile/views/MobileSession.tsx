@@ -2274,12 +2274,17 @@ export function MobileSession({
       opening,
       submissions: mine,
       to: draft.target,
-      current: () => account.current === mark && account.changes === changes && uploads.cycle === cycle
+      current: () => account.current === mark && account.changes === changes && uploads.cycle === cycle &&
+        openings.isCurrent(sessionId, opening)
     }))
       .then((outcome) => {
         if (!outcome || outcome.kind === 'unavailable') return
-        if (account.current !== mark || uploads.cycle !== cycle) {
+        if (account.current !== mark || account.changes !== changes || uploads.cycle !== cycle) {
           say(SIGN_IN_AGAIN, 'danger')
+          return
+        }
+        if (!openings.isCurrent(sessionId, opening)) {
+          say('This session was left or opened again while the earlier prompt was read. Nothing was sent.', 'danger')
           return
         }
         if (outcome.kind === 'unread') {
@@ -2289,10 +2294,6 @@ export function MobileSession({
         if (outcome.kind === 'settled') {
           settleFromRecord(outcome.localId, outcome.receipt)
           say('The host has since said what became of the earlier prompt. Nothing was sent.', 'danger')
-          return
-        }
-        if (!openings.isCurrent(sessionId, opening)) {
-          say('This session was left or opened again while the earlier prompt was read. Nothing was sent.', 'danger')
           return
         }
         // What the person typed while the record was read is not what the press was made on: it
@@ -2716,14 +2717,16 @@ export function MobileSession({
     begin: (button, began) => {
       if (paired && began < releaseReadyFrom.current) return null
       const press = releasePress.begin(button, began)
-      return press === null ? null : { press, id: draft.stored?.id, mark: account.current, cycle: uploads.cycle }
+      return press === null ? null : {
+        press, id: draft.stored?.id, mark: account.current, changes: account.changes, cycle: uploads.cycle
+      }
     },
     end: (button, kept) => {
-      const { press, id, mark, cycle } = kept as {
-        press: object; id: string | undefined; mark: string | undefined; cycle: number
+      const { press, id, mark, changes, cycle } = kept as {
+        press: object; id: string | undefined; mark: string | undefined; changes: number; cycle: number
       }
-      return releasePress.end(button, press) && mark === account.current && cycle === uploads.cycle &&
-        sameDraftRecord(id, draft.stored?.id)
+      return releasePress.end(button, press) && mark === account.current && changes === account.changes &&
+        cycle === uploads.cycle && sameDraftRecord(id, draft.stored?.id)
     }
   }
   const release = canRelease ? (

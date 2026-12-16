@@ -197,8 +197,8 @@ export type QuoteAfterReading =
  * decides. A host that cannot be asked now leaves the last read as the quote, which the host admits
  * only while its record is still that one.
  *
- * `current` says whether the account and the screen are still those of the press: nothing a read
- * answers is kept after it says no.
+ * `current` says whether the account, the sign-in and the screen's opening are still those of the
+ * press: nothing a read answers is kept after it says no.
  */
 export async function readBeforeQuoting({
   port,
