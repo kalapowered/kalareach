@@ -64,9 +64,12 @@ export interface Read<T> {
   readonly failure: { readonly message: string; readonly refused: boolean } | null
   /** Reads the list now, as the cadence would next, and goes on reading from here. */
   readonly reload: () => void
+  /** The last answer predates an explicit reload. */
+  readonly beforeReload: boolean
 }
 
 interface Held<T> {
+  readonly turn: number
   readonly at: string
   readonly value: T
   readonly readAt: number
@@ -100,7 +103,7 @@ export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>
       return ask(read).then(
         (answer) => {
           if (!live) return
-          setHeld({ at: key, value: answer, readAt: askedAt })
+          setHeld({ at: key, value: answer, readAt: askedAt, turn })
           setProblem(null)
         },
         (failure: unknown) => {
@@ -126,7 +129,8 @@ export function useRead<T>(key: string, enabled: boolean, read: () => Promise<T>
     value: current?.value ?? null,
     readAt: current?.readAt ?? null,
     failure: failure === null ? null : { message: failure.message, refused: failure.refused },
-    reload
+    reload,
+    beforeReload: current !== null && current.turn !== turn
   }
 }
 

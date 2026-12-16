@@ -211,10 +211,12 @@ export function MobileSessions({
     [port]
   )
   const listed = useRead(key, connected !== false, readList)
-  const rows = useMemo<readonly Row[] | null>(
+  const listedRows = useMemo<readonly Row[] | null>(
     () => (listed.value === null ? null : (listed.value.sessions ?? []).map(rowOf)),
     [listed.value]
   )
+  // After an uncertain start the old rows remain useful, but an old empty list cannot rule out a new session.
+  const rows = listed.beforeReload && listedRows?.length === 0 ? null : listedRows
   // A status is drawn only from a read that is still young.
   const fresh = useFresh(listed.readAt)
   const readAt = listed.readAt
