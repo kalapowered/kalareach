@@ -2341,7 +2341,7 @@ export function MobileSession({
   const newAction = submitOffer.offered ? 'submit' : offers.queue.offered ? 'queue' : null
   const queueOnly = newAction === 'queue' && (pendingPrompts.length > 0 || restored.held)
   // An inline Queue needs prompt access. Any file or unclassified row keeps the full file checks.
-  const inlineQueue = queueOnly && paired && connected === true && standing?.state === 'open' &&
+  const inlineQueue = newAction === 'queue' && paired && connected === true && standing?.state === 'open' &&
     standing.via === 'pairing' && grantId === null && rights?.includes('session.view') === true &&
     !restoringFiles && !receiptId && !pairedFiles.shown && !pairedFiles.interrupted && !pairedFiles.unlisted &&
     draft.attachments.length === 0 && pairedFiles.found.length === 0 && !holdsDraft &&
@@ -2359,7 +2359,8 @@ export function MobileSession({
   // A check can change what the person must review, never their separate text.
   const visitKey = JSON.stringify([sessionId, token, account.changes, uploads.cycle, grantId])
   const [editor, setEditor] = useState<{
-    visit: string; target: string; action: 'submit' | 'queue'; receipt: string | null; reviewed: string; text: string
+    visit: string; target: string; action: 'submit' | 'queue'; reviewed: string; text: string
+    receipts: readonly string[]; openedAt: number
   } | null>(null)
   const editing = editor !== null && editor.visit === visitKey
   // Let the tap on Review finish before the sheet takes focus.
@@ -2368,6 +2369,11 @@ export function MobileSession({
   if (earlierReview !== null && !showingEarlier) setEarlierReview(null)
   const earlierPress = useTurnPress(earlierKey)
   if (!showingEarlier && editor !== null) setEditor(null)
+  if (showingEarlier && editing && receiptIds.some(id => !editor.receipts.includes(id))) {
+    // A newly identified action needs its own answer. Do not repeat the previous result.
+    const receipts = [...new Set([...editor.receipts, ...receiptIds])]
+    setEditor({ ...editor, receipts, openedAt: receiptReads.version(receipts) })
+  }
   const different = editing ? editor.text : null
   const newRoute = (authorised || inlineQueue) && hasSuccessfulRead && turnConfirmed && newAction && !over &&
     !withheld && filesShown && !pairedFiles.checkRequired && !pairedFiles.checking &&
@@ -2384,14 +2390,23 @@ export function MobileSession({
   const [reviewed] = useAfterRelease(editor?.reviewed)
   const changed = editing && (reviewed ?? editor.reviewed) !== reviewState
   const moved = editing && editor.target !== newRoute
-  const state = editing && editor.receipt ? restored.result?.state : undefined
-  const terminalResult = state === 'applied' ? 'The host applied the earlier prompt.'
-    : state === 'refused' ? 'The host refused the earlier prompt.' : null
+  // A final read removes its row from the pending list. Keep the actions under review
+  // and use the last change observed since this editor opened, including inline Queue.
+  const lastChange = editing ? receiptReads.version(editor.receipts) : 0
+  const actionId = editing && lastChange > editor.openedAt
+    ? editor.receipts.find(id => receiptReads.version([id]) === lastChange) : undefined
+  const answer = actionId ? receiptReads.read(actionId) : undefined
+  const state = answer?.state === 'rejected' ? 'refused' : answer?.state
+  const competing = editing && editor.receipts.length > 1
+  const subject = !competing ? 'the earlier prompt'
+    : answer?.method === 'agent.prompt.queue' ? 'a queued message' : 'an earlier prompt'
+  const terminalResult = state === 'applied' || state === 'refused' ? `The host ${state} ${subject}.` : null
   const reviewWords = restored.warning ?? 'The earlier prompt is unconfirmed. Sending again could run it twice.'
   const outcome = processing ? processingWords : terminalResult ?? (changed ? reviewWords : null)
   const resultText = moved ? [outcome, 'This session changed. Check where to send your message.'].filter(Boolean).join(' ') : outcome
-  const shortOutcome = processing ? 'Still processing.' : state === 'applied' ? 'Applied.'
-    : state === 'refused' ? 'Refused.'
+  const shortOutcome = processing ? 'Still processing.'
+    : state === 'applied' ? competing ? 'One applied.' : 'Applied.'
+    : state === 'refused' ? competing ? 'One refused.' : 'Refused.'
     : 'Unconfirmed. Sending again could run it twice.'
   const showResult = !!resultText || (editing && keyboardUp)
   const writeAllowed = newRoute !== null && !moved && !busy && !processing && showingEarlier &&
@@ -3242,7 +3257,10 @@ export function MobileSession({
           <CommitButton style={{ minBlockSize: target }} disabled={!writeAllowed} guard={startWriting}
             onCommit={() => {
               if (newRoute && newAction && receiptReads.version(receiptIds) === receiptVersion) {
-                setEditor({ visit: visitKey, target: newRoute, action: newAction, receipt: receiptId, reviewed: reviewState, text: '' })
+                setEditor({
+                  visit: visitKey, target: newRoute, action: newAction, reviewed: reviewState, text: '',
+                  receipts: [...new Set(receiptIds)], openedAt: receiptVersion
+                })
               }
             }}>
             Write a new message
