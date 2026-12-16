@@ -1776,12 +1776,29 @@ export function useModalSurface(
         const back = asked.returnTo.current
         const within = asked.returnWithin?.current ?? null
         // Where a scroller is named, the focus makes no scroll and goes only to a control that is in its box.
-        const quiet: FocusOptions | undefined = asked.returnWithin === undefined ? undefined : { preventScroll: true }
+        const restore = (target: HTMLElement | null | undefined) => {
+          if (!target) return
+          // The engine can centre an already visible line, moving the next tap off Send.
+          const main = target.closest('.m-session[data-pane="terminal"] .ms-composer-line')?.closest('.m-main')
+          if (main) {
+            const room = main.getBoundingClientRect()
+            const box = target.getBoundingClientRect()
+            const view = window.visualViewport
+            const top = Math.max(room.top, view?.offsetTop ?? 0)
+            const bottom = Math.min(room.bottom, view ? view.offsetTop + view.height : window.innerHeight)
+            if (box.width > 0 && box.height > 0 && box.top >= top && box.bottom <= bottom &&
+              box.left >= room.left && box.right <= room.right) {
+              target.focus({ preventScroll: true })
+              return
+            }
+          }
+          target.focus(asked.returnWithin === undefined ? undefined : { preventScroll: true })
+        }
         if (back !== null && back.isConnected && (asked.returnWithin === undefined || (within !== null && inBox(back, within)))) {
-          back.focus(quiet)
-          if (document.activeElement !== back) asked.whenGone?.()?.focus(quiet)
+          restore(back)
+          if (document.activeElement !== back) restore(asked.whenGone?.())
         } else {
-          ;(asked.whenGone?.() ?? restoreFocus.current)?.focus(quiet)
+          restore(asked.whenGone?.() ?? restoreFocus.current)
         }
       }
     }

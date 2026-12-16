@@ -687,6 +687,37 @@ describe('where the focus goes as a surface is removed, when it was told where',
     expect(document.activeElement).toBe(view.getByTestId('fallback'))
   })
 
+  for (const fallback of [false, true]) {
+    for (const box of ['visible', 'above', 'keyboard', 'chat'] as const) {
+      it(`returns focus to the ${fallback ? 'fallback' : 'opener'} without scrolling only for a visible terminal control (${box})`, () => {
+        const frame = (open: boolean) => (
+          <div className="m-main" data-testid="frame">
+            <div className="m-session" data-pane={box === 'chat' ? 'semantic' : 'terminal'}>
+              <div className="ms-composer-line">
+                <Told open={open} hasOpener={open || !fallback} hasFallback />
+              </div>
+            </div>
+          </div>
+        )
+        const view = render(frame(true))
+        const area = view.getByTestId('frame')
+        const target = view.getByTestId(fallback ? 'fallback' : 'opener')
+        vi.spyOn(area, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 77, 320, 223))
+        vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(16, box === 'above' ? 60 : 149, 288, 115))
+        const focus = vi.spyOn(target, 'focus')
+        vi.stubGlobal('visualViewport', { offsetTop: 0, height: box === 'keyboard' ? 240 : 300 })
+        try {
+          view.getByTestId('inside').focus()
+          view.rerender(frame(false))
+          expect(document.activeElement).toBe(target)
+          expect(focus).toHaveBeenCalledWith(box === 'visible' ? { preventScroll: true } : undefined)
+        } finally {
+          vi.unstubAllGlobals()
+        }
+      })
+    }
+  }
+
   it('is as it is with no returnTo, when the opener has gone and the page names no fallback', () => {
     const view = openedInside(false)
     view.rerender(<Told open={false} hasOpener={false} hasFallback={false} />)
