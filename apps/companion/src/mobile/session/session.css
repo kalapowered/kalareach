@@ -875,12 +875,32 @@
   max-height: min(max(88dvh, 12rem), var(--message-room) - max(8px, var(--safe-top)));
 }
 
-/* The outcome stays with the sheet title while the editor scrolls. */
+/* The result can add a button below the field. Keep the sheet at its
+   keyboard height so the extra row scrolls without moving Back. */
+.m-session[data-keyboard] .sheet:has(.ms-new-message) {
+  block-size: 100%;
+}
+
+/* Reserve the warning's actual wrapped height when a shorter answer arrives.
+   The visible label and the live region keep their own text. */
+.m-session[data-keyboard] .dialog-header [data-prompt-review] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.m-session[data-keyboard] .dialog-header [data-prompt-review]::before,
 .ms-prompt-outcome {
+  grid-area: 1 / 1;
   display: block;
   color: var(--text);
   font-size: max(14px, calc(var(--chrome-unit) * 0.75));
   line-height: 1.25;
+}
+
+.m-session[data-keyboard] .dialog-header [data-prompt-review]::before {
+  content: attr(data-prompt-review);
+  visibility: hidden;
+  pointer-events: none;
 }
 
 .ms-new-message textarea {

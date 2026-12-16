@@ -207,6 +207,7 @@ const EDITED_WORDS = 'The draft changed, so this press sent nothing.'
  * What a send says where no agent is bound to the session: nothing from the phone reaches it. The screen
  * draws no field for it, and no hint beside one, so the words are only a send's refusal.
  */
+const UNCONFIRMED_SUMMARY = 'Unconfirmed. Sending again could run it twice.'
 const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
@@ -2407,7 +2408,7 @@ export function MobileSession({
   const shortOutcome = processing ? 'Still processing.'
     : state === 'applied' ? competing ? 'One applied.' : 'Applied.'
     : state === 'refused' ? competing ? 'One refused.' : 'Refused.'
-    : 'Unconfirmed. Sending again could run it twice.'
+    : UNCONFIRMED_SUMMARY
   const showResult = !!resultText || (editing && keyboardUp)
   const writeAllowed = newRoute !== null && !moved && !busy && !processing && showingEarlier &&
     (!restored.held || restored.canReview || restored.canRelease) &&
@@ -3229,7 +3230,7 @@ export function MobileSession({
         title={asking ? 'Discard new message?' : 'Review earlier prompt'}
         alertDescriptionId={asking ? discardHint : undefined}
         description={(
-          <span data-prompt-review="">
+          <span data-prompt-review={keyboardUp ? UNCONFIRMED_SUMMARY : ''}>
             <span role="status" className={keyboardUp || !resultText ? 'visually-hidden' : undefined}>{resultText}</span>
             {keyboardUp ? (
               <span className="ms-prompt-outcome" aria-hidden={resultText ? true : undefined}>
