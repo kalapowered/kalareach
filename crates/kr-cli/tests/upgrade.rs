@@ -33,6 +33,9 @@ mod public_majors;
 // release the check holds this commit to.
 #[path = "../../kr-protocol-gen/src/releases.rs"]
 mod releases;
+// A paired draft on the installed releases, across an update.
+#[path = "upgrade/checked_clear.rs"]
+mod checked_clear;
 // A device pairs with the installed host's daemon over the network. The pairing calls are the ones
 // the control daemon's own network suites make.
 #[path = "upgrade/door.rs"]
