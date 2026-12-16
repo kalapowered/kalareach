@@ -9,6 +9,8 @@
 
 #[path = "../../../../crates/kr-controller/tests/net_support/mod.rs"]
 mod net_support;
+#[path = "phone_takeup/returned_drafts.rs"]
+mod returned_drafts;
 mod support;
 
 use std::collections::BTreeSet;
