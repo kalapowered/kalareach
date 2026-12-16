@@ -62,6 +62,63 @@ for (const surface of ['ios', 'android'] as const) {
     await expect(local).toBeVisible()
     await expect(dialog).toContainText('The computer keeps its record of these files.')
     await expect(dialog.getByRole('button', { name: 'Clear draft files' })).toHaveCount(0)
+    const browserName = test.info().project.name
+    const body = dialog.locator('.dialog-body')
+    const measure = () => dialog.evaluate(sheet => {
+      const element = (selector: string) => {
+        const node = sheet.querySelector<HTMLElement>(selector)
+        if (!node) throw new Error('Missing review element ' + selector)
+        return node
+      }
+      const pane = element('.dialog-body')
+      const clip = pane.getBoundingClientRect()
+      const visible = (node: Element, box: DOMRect, inPane: boolean) => {
+        if (box.width <= 0 || box.height <= 0 || box.top < -0.5 || box.bottom > innerHeight + 0.5 ||
+          box.left < -0.5 || box.right > innerWidth + 0.5) return false
+        if (inPane && (box.top < clip.top - 0.5 || box.bottom > clip.bottom + 0.5 ||
+          box.left < clip.left - 0.5 || box.right > clip.right + 0.5)) return false
+        return [0.15, 0.5, 0.85].every(x => [0.15, 0.5, 0.85].every(y =>
+          node.contains(document.elementFromPoint(box.x + box.width * x, box.y + box.height * y))))
+      }
+      const lines = (selector: string) => {
+        const node = element(selector)
+        const text = document.createTreeWalker(node, NodeFilter.SHOW_TEXT)
+        const rects: DOMRect[] = []
+        for (let part = text.nextNode(); part; part = text.nextNode()) {
+          const range = document.createRange()
+          range.selectNodeContents(part)
+          rects.push(...[...range.getClientRects()].filter(rect => rect.width > 0.5))
+        }
+        return rects.map(rect => visible(node, rect, true))
+      }
+      const back = element('[data-sheet-close]')
+      const option = element('.dialog-body button')
+      const notice = sheet.querySelector('.toast-dock > .toast')?.getBoundingClientRect()
+      const header = element('.dialog-header').getBoundingClientRect()
+      return {
+        top: pane.scrollTop, x: clip.x + clip.width / 2, y: clip.bottom - 15, height: clip.height,
+        back: visible(back, back.getBoundingClientRect(), false),
+        option: visible(option, option.getBoundingClientRect(), true),
+        warning: lines('.ms-file-review > p'), name: lines('.ms-file-review bdi'),
+        notice: notice ? [notice.top, notice.bottom] : null,
+        headerEnd: header.bottom, bodyEnd: clip.bottom
+      }
+    })
+    const picture = (stage: string) => page.screenshot({
+      scale: 'device', path: screenshotPath(`local-release-${test.info().project.name}-${surface}-${stage}`)
+    })
+    await expect(dialog).toHaveAttribute('data-presentation', 'here')
+    const initial = await measure()
+    console.log('INITIAL8660', JSON.stringify({ browserName, surface, initial }))
+    await picture('initial')
+    expect(initial.top).toBe(0)
+    expect(initial.back).toBe(true)
+    expect(initial.warning[0]).toBe(true)
+    if (surface === 'android') {
+      expect(initial.notice).not.toBeNull()
+      expect(initial.notice![0]).toBeGreaterThanOrEqual(initial.headerEnd)
+      expect(initial.notice![0]).toBeGreaterThanOrEqual(initial.bodyEnd - 1)
+    }
     await dialog.getByRole('button', { name: 'Back to draft' }).tap()
     await expect(dialog).toHaveCount(0)
     await expect(remove).toBeEnabled()
@@ -69,6 +126,68 @@ for (const surface of ['ios', 'android'] as const) {
 
     await remove.tap()
     await expect(local).toBeEnabled()
+    if (surface === 'android') {
+      await expect(dialog).toHaveAttribute('data-presentation', 'here')
+      const start = await measure()
+      const seen = [...start.warning, ...start.name]
+      expect(start.top).toBe(0)
+      expect(start.warning.length).toBeGreaterThan(0)
+      expect(start.name.length).toBeGreaterThan(0)
+      const input = await body.evaluateHandle(node => {
+        const trusted: string[] = []
+        for (const type of ['touchmove', 'wheel']) {
+          node.addEventListener(type, event => {
+            if (event.isTrusted) trusted.push(type)
+          }, { passive: true })
+        }
+        return trusted
+      })
+      const client = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
+      let position = start
+      let captured = false
+      try {
+        for (let turn = 0; turn < 12 && !position.option; turn++) {
+          const { x, y, height } = position
+          expect(height).toBeGreaterThan(80)
+          const distance = Math.min(60, height * 0.45)
+          if (client) {
+            for (let i = 0; i <= 6; i++) {
+              await client.send('Input.dispatchTouchEvent', {
+                type: i === 0 ? 'touchStart' : 'touchMove',
+                touchPoints: [{ x, y: y - i * distance / 6, id: 1 }]
+              })
+            }
+            // Pause with the finger down so momentum cannot skip a line of the explanation.
+            await settled(page)
+            await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+          } else {
+            await page.mouse.move(x, y)
+            await page.mouse.wheel(0, distance)
+          }
+          await settled(page)
+          position = await measure()
+          console.log('SCROLL8660', JSON.stringify({ browserName, surface, turn, position }))
+          expect(position.back).toBe(true)
+          const now = [...position.warning, ...position.name]
+          expect(now).toHaveLength(seen.length)
+          now.forEach((hit, i) => { if (hit) seen[i] = true })
+          if (!captured && position.name.every(Boolean)) {
+            await picture('filename')
+            captured = true
+          }
+        }
+        expect(await input.jsonValue()).toContain(client ? 'touchmove' : 'wheel')
+      } finally {
+        await input.dispose()
+        if (client) await client.detach()
+      }
+      expect(position.top).toBeGreaterThan(start.top)
+      expect(seen.every(Boolean)).toBe(true)
+      expect(captured).toBe(true)
+      expect(position.option).toBe(true)
+      expect(await state()).toEqual(first)
+      console.log('REACHED8660', JSON.stringify({ browserName, surface, lines: seen.length, top: position.top }))
+    }
     await local.scrollIntoViewIfNeeded()
     await settled(page)
     const size = await local.evaluate(node => {
