@@ -68,6 +68,7 @@ async function composer() {
   await waitFor(() => expect(screen.getByTestId('upload-line')).toHaveTextContent('Added to this draft'), timeout)
   await stores.person.type(field(), NOTE)
   await stores.drafts.settled()
+  const lookup = port.actionRead.bind(port)
   const read = vi.spyOn(port, 'actionRead')
   const submit = vi.spyOn(port, 'composerSubmit')
   const end = vi.spyOn(port, 'draftEnd')
@@ -77,7 +78,7 @@ async function composer() {
     expect(end).not.toHaveBeenCalled()
     expect(host.ended).toEqual([])
   }
-  return { controls, host, port, mount, person: stores.person, stores, read, once }
+  return { controls, host, port, mount, person: stores.person, stores, read, lookup, once }
 }
 
 for (const mode of ['direct', 'delayed'] as const) {
@@ -267,13 +268,30 @@ it('reports the applied marker without claiming the independent note', async () 
 
 for (const copy of ['replacement', 'later bind'] as const) {
   it(`distinguishes a ${copy} after the first read fails`, async () => {
-    const { controls, host, port, person, stores, once } = await composer()
+    const { controls, host, port, person, stores, read: receipt, lookup, once } = await composer()
     controls.leaveNextSendUnconfirmed()
     await person.click(send())
     await waitFor(() => expect(controls.readActions.length).toBeGreaterThan(0), timeout)
     await stores.drafts.settled()
     const first = host.kept(SESSION)
-    if (copy === 'replacement') host.sent(SESSION)
+    const apply = () => {
+      controls.readReceiptsAs('applied')
+      act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    }
+    // Verify before the replacement takes the slot. Hold only the reply to the page.
+    const gate = hold()
+    if (copy === 'replacement') {
+      receipt.mockImplementationOnce(async (...args) => {
+        const result = await lookup(...args)
+        await gate.waiting
+        return result
+      })
+      apply()
+      await waitFor(() => expect(host.delivery(SESSION)).toMatchObject({
+        retired: true, actionId: first.submittedActionId
+      }), timeout)
+      expect(receipt.mock.calls.at(-1)?.[2]).toBe('pairedDraft')
+    }
     host.keep(SESSION, {
       transfer_id: '8a7b6c50-22bb-4c3d-8e4f-000000000802', environment_id: '3f1a2c40-11aa-4b2c-9d3e-000000000001',
       original_file_name: 'next.pdf', byte_len: '1024', content_digest: 'a'.repeat(43), session_id: SESSION,
@@ -285,8 +303,10 @@ for (const copy of ['replacement', 'later bind'] as const) {
     expect(next.draftId === first.draftId).toBe(copy === 'later bind')
     expect(next.submittedActionId).toBeNull()
     const read = vi.spyOn(port, 'draftCreate').mockRejectedValueOnce(new Error('First read unavailable'))
-    controls.readReceiptsAs('applied')
-    act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+    if (copy === 'replacement') {
+      expect(host.delivery(SESSION)).toBeUndefined()
+      await act(async () => { gate.release(); await gate.waiting })
+    } else apply()
     await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(1), timeout)
     await waitFor(() => expect(stores.uploads.ready(SESSION)).toBe(true), timeout)
     await stores.drafts.settled()

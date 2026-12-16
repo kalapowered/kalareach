@@ -52,9 +52,37 @@ function phone() {
   const applied = new Set<string>()
   const original = port.actionRead.bind(port)
   const reads = vi.spyOn(port, 'actionRead').mockImplementation(async (...args) => {
-    controls.readReceiptsAs(applied.has(args[0].action_id) ? 'applied' : 'unknown')
+    const id = args[0].action_id
+    // An absent proof consumes no scripted answer. Only the subsequent status read does.
+    if (args[2] !== 'pairedDraft' || host.delivery(session)?.actionId === id) {
+      controls.readReceiptsAs(applied.has(id) ? 'applied' : 'unknown')
+    }
     return original(...args)
   })
+
+  // Verify while the older request is still on the phone. Only this test delays the
+  // answer across the simulated restart. The next press replaces the one native proof.
+  async function holdVerified(id: string) {
+    const token = controls.standings.tokenOf(session)
+    if (!token || host.delivery(session)?.actionId !== id) throw new Error('Missing original proof')
+    expect(host.kept(session).submittedActionId).toBeNull()
+    controls.readReceiptsAs('applied')
+    const answer = await original({ session_id: session, action_id: id }, token, 'pairedDraft')
+    expect(answer.receipt).toMatchObject({ state: 'applied', action_id: id, method: 'agent.prompt.submit' })
+    const normal = reads.getMockImplementation()
+    if (!normal) throw new Error('Missing receipt reader')
+    let release = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    reads.mockImplementation(async (...args) => {
+      if (args[0].action_id !== id || args[2] !== 'pairedDraft') return normal(...args)
+      if (args[0].session_id !== session || !args[1] || args[1] !== controls.standings.tokenOf(session)) {
+        throw new Error('Wrong opening')
+      }
+      await held
+      return answer
+    })
+    return release
+  }
   async function mount(count: number, storage = localStorage) {
     const stores = createRef<Stores>()
     render(<AppProvider port={port} uploadPollMs={10}>
@@ -85,7 +113,7 @@ function phone() {
     expect(end).not.toHaveBeenCalled()
     expect(host.ended).toEqual([])
   }
-  return { mount, controls, host, store, reads, applied, extend, noRepeat, edit }
+  return { mount, controls, host, store, reads, applied, holdVerified, extend, noRepeat, edit }
 }
 
 type Phone = ReturnType<typeof phone>
@@ -159,16 +187,20 @@ for (const mode of ['direct', 'delayed'] as const) {
 }
 
 // Compose two independent WebView records from the actual caller. Only the fixture presses Send.
-for (const order of ['older', 'newer'] as const) {
-  it(`releases the ${order} paired note first after restart without consuming the other`, async () => {
+for (const order of ['older', 'newer', 'status only'] as const) {
+  const title = order === 'status only'
+    ? 'keeps the older note when only the newer proof survived a restart'
+    : `releases the ${order} paired note first after restart without consuming the other`
+  it(title, async () => {
     const p = phone()
     const one = await replace(p, false)
     await waitFor(() => expect(saved()[0]?.actionId).toBe(one.id), timeout)
     await one.drafts.settled()
     const [a] = saved()
     expect(a.storedDraftId).toBe(one.a)
-    cleanup()
     p.extend(2)
+    const release = order === 'status only' ? null : await p.holdVerified(one.id)
+    cleanup()
     const two = await p.mount(2, sessionStorage)
     expect(two.drafts.draft(session).stored?.id).toBe(one.b)
     expect(field()).toHaveValue(words)
@@ -193,18 +225,47 @@ for (const order of ['older', 'newer'] as const) {
     p.noRepeat(2)
     p.extend(3)
     const native = structuredClone(p.host.kept(session))
+    expect(p.host.delivery(session)?.actionId).toBe(b.actionId)
+    expect(native.submittedActionId).toBeNull()
     expect(writeRecord(deviceStore(localStorage), SUBMISSIONS_KEY, [a, b])).toBe(true)
     const [first, last] = order === 'older' ? [a, b] : [b, a]
     const current = await p.mount(3)
     const { drafts, settled } = current
     await waitFor(() => expect(field()).toHaveValue(words), timeout)
     expect(drafts.draft(session).stored?.id).toBe(one.b)
+    if (release === null) {
+      if (!a.actionId || !b.actionId) throw new Error('Missing paired actions')
+      const notes = structuredClone(p.store.all())
+      const before = p.reads.mock.calls.length
+      p.applied.add(a.actionId)
+      wake()
+      await waitFor(() => expect(saved().map(r => r.localId)).toEqual([b.localId]), timeout)
+      const older = p.reads.mock.calls.slice(before).filter(([request]) => request.action_id === a.actionId)
+      expect(older.map(call => call[2])).toEqual(['pairedDraft', undefined])
+      await drafts.settled()
+      expect(settled()).toEqual([])
+      expect(p.store.all()).toEqual(notes)
+      expect(field()).toHaveValue(words)
+      p.applied.add(b.actionId)
+      wake()
+      await waitFor(() => expect(settled().map(([id]) => id)).toEqual([b.localId]), timeout)
+      await waitFor(() => expect(saved()).toEqual([]), timeout)
+      await drafts.settled()
+      expect(p.store.all().find(row => row.id === one.a)).toEqual(notes.find(row => row.id === one.a))
+      expect(p.store.all().find(row => row.id === one.a)?.text).toBe(words)
+      expect(field()).toHaveValue('')
+      expect(p.host.kept(session)).toEqual(native)
+      expect(screen.queryAllByTestId('m-upload')).toHaveLength(3)
+      p.noRepeat(2)
+      return
+    }
     const untouched = structuredClone(p.store.all().find(row => row.id === last.storedDraftId))
     expect(untouched?.text).toBe(words)
     const expected: string[] = []
     for (const row of [first, last]) {
       if (!row.actionId || !row.pairedDraft) throw new Error('Missing stored receipt evidence')
-      p.applied.add(row.actionId)
+      if (row === a) await act(async () => { release(); await Promise.resolve() })
+      else p.applied.add(row.actionId)
       expected.push(row.localId)
       wake()
       await waitFor(() => expect(settled().map(([id]) => id)).toEqual(expected), timeout)
@@ -225,6 +286,7 @@ for (const order of ['older', 'newer'] as const) {
     wake()
     await act(async () => { await drafts.settled() })
     expect(settled().map(([id]) => id)).toEqual(expected)
+    expect(p.reads.mock.calls.every(call => call[2] === 'pairedDraft')).toBe(true)
     expect(p.store.all().map(row => [row.id, row.text])).toEqual([[one.b, '']])
     expect(p.edit).toHaveBeenCalledTimes(2)
     p.noRepeat(2)
@@ -253,7 +315,7 @@ it('keeps the inline receipt outside paired note settlement', async () => {
   p.noRepeat(1)
 }, 15000)
 
-it('settles the original live note after reopen drops its old card before the receipt', async () => {
+async function reopenAfterRemoval(retired: boolean) {
   const p = phone()
   p.host.keep(session, file(1))
   const { person, drafts, uploads, settled } = await p.mount(1)
@@ -270,7 +332,13 @@ it('settles the original live note after reopen drops its old card before the re
   expect(entry.pairedDraft).toMatchObject({ noteId: note, transferIds: [file(1).transfer_id] })
   await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
   await waitFor(() => expect(p.controls.standings.tokenOf(session)).toBeUndefined(), timeout)
-  p.host.sent(session)
+  if (retired) {
+    p.host.settlePrompt(session, entry.actionId, true)
+    expect(p.host.delivery(session)).toMatchObject({ retired: true, actionId: entry.actionId })
+  } else {
+    p.host.sent(session)
+    expect(p.host.delivery(session)).toBeUndefined()
+  }
   await openRow(person)
   await waitFor(() => expect(uploads.ready(session)).toBe(true), timeout)
   await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull(), timeout)
@@ -279,9 +347,21 @@ it('settles the original live note after reopen drops its old card before the re
   expect(drafts.draft(session).stored?.id).toBe(note)
   expect(p.store.all()).toMatchObject([{ id: note, text: words, attachments: [] }])
   expect(settled()).toHaveLength(0)
+  const before = p.reads.mock.calls.length
   p.applied.add(entry.actionId)
   wake()
+  if (!retired) {
+    await waitFor(() => expect(saved()).toEqual([]), timeout)
+    expect(p.reads.mock.calls.slice(before).map(call => call[2])).toEqual(['pairedDraft', undefined])
+    await drafts.settled()
+    expect(settled()).toHaveLength(0)
+    expect(field()).toHaveValue(words)
+    expect(p.store.all()).toMatchObject([{ id: note, text: words, attachments: [] }])
+    p.noRepeat(1)
+    return
+  }
   await waitFor(() => expect(settled()).toHaveLength(1), timeout)
+  expect(p.reads.mock.calls.slice(before).map(call => call[2])).toEqual(['pairedDraft'])
   expect(settled()[0][2]).toMatchObject({ storedDraftId: note, pairedDraft: entry.pairedDraft })
   await act(async () => { await drafts.settled() })
   expect(field()).toHaveValue('')
@@ -289,6 +369,14 @@ it('settles the original live note after reopen drops its old card before the re
   expect(saved()).toEqual([])
   expect(settled()).toHaveLength(1)
   p.noRepeat(1)
+}
+
+it('settles the original live note after reopen drops its old card before the receipt', async () => {
+  await reopenAfterRemoval(true)
+}, 20000)
+
+it('keeps the live note after reopen when the earlier prompt has no proof', async () => {
+  await reopenAfterRemoval(false)
 }, 20000)
 
 it('keeps the full confirmed binding list when the direct answer releases the original note', async () => {
