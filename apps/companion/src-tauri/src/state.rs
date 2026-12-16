@@ -8,12 +8,13 @@
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, TryLockError};
 
 use kr_client::Session;
+use kr_client::pairing::checkpoint::PairingId;
 use kr_protocol::error::ErrorCode;
 use kr_protocol::ids::EnvironmentId;
 
 use crate::connection::{Connection, Standing};
 use crate::contact::{ContactOwner, Publication, Target};
-use crate::device::{Device, ForgetFailure, Settle};
+use crate::device::{Device, ForgetFailure, Removal, Settle};
 use crate::error::{CommandError, Result};
 use crate::owner::Owner;
 use crate::pairing::IntakePlatform;
@@ -372,7 +373,7 @@ impl AppState {
         work()
     }
 
-    /// Forgets the host `host` under the lock a choice of host is made under, and ends the
+    /// Forgets `pairing` under the lock a choice of host is made under, and ends the
     /// connection to it when it was the one in use.
     ///
     /// `forget` removes this computer's record of the host. It runs inside the lock, so a choice
@@ -381,31 +382,44 @@ impl AppState {
     /// have been in the middle of reaching the host, and its result is dropped because its choice
     /// is no longer the current one.
     ///
-    /// Answers what `forget` answered. An answer that says the removal is not proved (the file may
-    /// or may not hold it) still ends the connection and runs the clean-up, and sets no `reason`:
-    /// the settle step's read says what stands, and the answer tells the person. The `reason` is
-    /// set only where the removal is proved.
+    /// An uncertain removal still ends contact and withdraws draft writes. Only a confirmed
+    /// absence permits deletion. The reason is set only for a durable removal.
     ///
     /// The settle step ends the act whatever `forget` answered: where `forget` failed, what the
     /// file and the records then say decides which choice stands, and the answer says that the act
     /// failed.
     pub fn forget_host(
         &self,
-        host: kr_protocol::ids::DeviceId,
+        pairing: PairingId,
         reason: &str,
-        forget: impl FnOnce() -> std::result::Result<Option<CommandError>, ForgetFailure>,
+        forget: impl FnOnce(PairingId) -> std::result::Result<Removal, ForgetFailure>,
     ) -> Settled<Option<CommandError>, ForgetFailure> {
-        let _gate = self.lock_choice_gate();
-        let act = forget().inspect(|unproved| {
-            let forgotten = self
-                .contact
-                .forget(host, unproved.is_none().then_some(reason));
+        let gate = self.lock_choice_gate();
+        let mut cleanup = None;
+        let act = forget(pairing).map(|removal| {
+            let forgotten = self.contact.forget(
+                pairing.host_device_id,
+                matches!(removal, Removal::Gone(None)).then_some(reason),
+            );
+            let withdrawal = self.paired_drafts.withdraw(pairing.device_id);
             if forgotten.value {
                 self.plugin_setup.clear();
                 self.paired_links.close_all();
             }
+            match removal {
+                Removal::Gone(error) => {
+                    cleanup = Some(withdrawal);
+                    error
+                }
+                Removal::Unknown(error) => Some(error),
+            }
         });
-        self.settled(act)
+        let settled = self.settled(act);
+        drop(gate);
+        if let Some(withdrawal) = cleanup {
+            withdrawal.clean();
+        }
+        settled
     }
 
     /// Installs a live connection with no host in use, for a suite that holds a connection of its
@@ -501,6 +515,18 @@ impl AppState {
         Ok((device_id, environment_id, session, link))
     }
 
+    pub(crate) fn capture_sweep(
+        &self,
+        device: kr_protocol::ids::DeviceId,
+        environment: EnvironmentId,
+        link: u64,
+        session: &Arc<Session>,
+    ) -> bool {
+        self.paired_snapshot().is_ok_and(|(id, env, held, number)| {
+            id == device && env == environment && number == link && Arc::ptr_eq(&held, session)
+        })
+    }
+
     /// The device, the environment and the session of the connection to a paired host, read
     /// together, whether the host's grant answers to an organisation, and the number the contact
     /// owner installed the connection as.
@@ -513,10 +539,7 @@ impl AppState {
         bool,
         u64,
     )> {
-        let (link, connection) = self
-            .contact
-            .installed()
-            .ok_or_else(CommandError::not_connected)?;
+        let (link, connection) = self.paired_drafts.capture(&self.contact)?;
         match connection.standing() {
             Standing::Paired {
                 device_id, host, ..
@@ -664,6 +687,10 @@ impl AppState {
         &self,
         organisation: bool,
     ) -> Result<Option<kr_client::services::AccountMark>> {
+        #[cfg(all(test, feature = "testing", target_os = "linux"))]
+        if let Some(hold) = self.paired_drafts.before_account.get() {
+            hold.arrive(true);
+        }
         if !organisation {
             return Ok(None);
         }
@@ -1382,6 +1409,18 @@ pub mod testing {
 mod tests {
     use super::*;
 
+    fn pairing_for_test() -> PairingId {
+        let host = kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]));
+        PairingId {
+            host_device_id: host,
+            host_endpoint_id: kr_crypto::keys::DeviceKeys::generate()
+                .unwrap()
+                .public_keys()
+                .transport,
+            device_id: host,
+        }
+    }
+
     /// How long a thread or a task of a case is given to reach its place or to end once what held
     /// it is let go.
     const ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
@@ -1560,13 +1599,9 @@ mod tests {
                 async move {
                     match leg {
                         0 => state.under_the_choice_gate(|| ()),
-                        1 => drop(state.forget_host(
-                            kr_protocol::ids::DeviceId::new(
-                                kr_protocol::scalars::Uuid::from_bytes([7; 16]),
-                            ),
-                            "forgetting",
-                            || Ok(None),
-                        )),
+                        1 => drop(state.forget_host(pairing_for_test(), "forgetting", |_| {
+                            Ok(Removal::Gone(None))
+                        })),
                         _ => drop(state.choose_host("reaching", || {
                             Err(CommandError::local_failure("the choice is not made"))
                         })),
@@ -1619,7 +1654,7 @@ mod tests {
         const SAID: &str = "this phone could not choose a computer and will try again by itself.";
         let state = Arc::new(AppState::new());
         let standing = state.contact_owner().snapshot().reason.clone();
-        let host = kr_protocol::ids::DeviceId::new(kr_protocol::scalars::Uuid::from_bytes([7; 16]));
+        let host = pairing_for_test();
         let mut waiting = Vec::new();
         let decided = state.decide_host(
             || None,
@@ -1631,7 +1666,7 @@ mod tests {
                 state.contact_owner().say_takeup(Some(SAID));
                 waiting.push(std::thread::spawn({
                     let state = Arc::clone(&state);
-                    move || drop(state.forget_host(host, "forgotten", || Ok(None)))
+                    move || drop(state.forget_host(host, "forgotten", |_| Ok(Removal::Gone(None))))
                 }));
                 waiting.push(std::thread::spawn({
                     let state = Arc::clone(&state);

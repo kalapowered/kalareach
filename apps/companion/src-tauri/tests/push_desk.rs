@@ -626,8 +626,17 @@ impl Desk {
         let app = self._phone.companion.app.handle().clone();
         let device = Arc::clone(&self.device);
         let removed = support::on_thread(move || {
+            let pairing = device
+                .paired_hosts()
+                .expect("the hosts")
+                .iter()
+                .find(|p| p.host_device_id == host)
+                .map(PairingId::of)
+                .expect("the pairing");
             app.state::<AppState>()
-                .forget_host(host, "the host was forgotten", || device.forget_host(host))
+                .forget_host(pairing, "the host was forgotten", |id| {
+                    device.forget_host(id)
+                })
                 .act
         });
         let unproved = tokio::time::timeout(WATCHDOG, removed)

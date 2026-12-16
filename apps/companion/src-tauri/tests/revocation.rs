@@ -1192,6 +1192,7 @@ async fn kr_req_20_05_a_host_this_computer_forgot_is_no_sender() {
     record.host_endpoint_id = *other.transport.public();
     record.host_keys = other.public_keys();
     record.name = Some("the other host".to_owned());
+    let other_pairing = kr_client::pairing::checkpoint::PairingId::of(&record);
     rig.app
         .device()
         .pairing()
@@ -1205,7 +1206,7 @@ async fn kr_req_20_05_a_host_this_computer_forgot_is_no_sender() {
 
     rig.app
         .device()
-        .forget_host(other_id)
+        .forget_host(other_pairing)
         .expect("the host is forgotten");
     rig.leaves_an_item(&other.stored_envelope, AuthorityFeedChange, 2)
         .await;
@@ -1545,7 +1546,7 @@ async fn a_computer_that_owns_no_host_to_read_a_feed_of_asks_the_mailbox_nothing
         .remove(0);
     rig.app
         .device()
-        .forget_host(host.host_device_id)
+        .forget_host(kr_client::pairing::checkpoint::PairingId::of(&host))
         .expect("the host is forgotten");
     let asked = rig.served.web().requests_to("/api/mailbox/read");
 

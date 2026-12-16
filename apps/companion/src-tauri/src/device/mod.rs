@@ -687,6 +687,15 @@ impl UseWrite {
     }
 }
 
+/// What the records show after the removal ran.
+#[derive(Debug)]
+pub enum Removal {
+    /// The record is absent. The folder flush may still have failed.
+    Gone(Option<CommandError>),
+    /// The records could not be read after the write failed.
+    Unknown(CommandError),
+}
+
 /// How a forget that did not come to proof failed, as the act itself tells it: a failure or a
 /// refusal of the forget, one of its unproved removal among them.
 #[derive(Debug)]
@@ -1744,9 +1753,7 @@ impl Device {
     ///
     /// The caller holds the choice gate, which is the file's one lock against another writer.
     ///
-    /// Answers `None` when the removal ran and the records prove it durable, and the failure when
-    /// the write ran and the records could not prove what it left: it does not say that the file
-    /// lists no host, since no read here shows it.
+    /// Reports separately whether the host is absent and whether that change is durable.
     ///
     /// # Errors
     ///
@@ -1756,10 +1763,8 @@ impl Device {
     /// it, with no host in use where the host was. Where the file held the state already and only
     /// the flush of its folder failed, no change was tried. The settle step that ends the act reads
     /// the list.
-    pub fn forget_host(
-        &self,
-        host: DeviceId,
-    ) -> std::result::Result<Option<CommandError>, ForgetFailure> {
+    pub fn forget_host(&self, original: PairingId) -> std::result::Result<Removal, ForgetFailure> {
+        let host = original.host_device_id;
         let listed = self
             .pairing
             .hosts
@@ -1769,6 +1774,12 @@ impl Device {
             .iter()
             .find(|each| each.host_device_id == host)
             .map(PairingId::of);
+        if target != Some(original) {
+            return Err(CommandError::refused(
+                "this computer's pairing with that host changed: try again",
+            )
+            .into());
+        }
         let (before, readable) = match usefile::read(&self.use_file) {
             UseRead::State(state) => (state, true),
             UseRead::Absent => (
@@ -1789,12 +1800,12 @@ impl Device {
         };
         let cached = self.pairing_in_use(&before, &listed);
         let was_in_use = cached.is_some_and(|id| id.host_device_id == host)
-            || target.is_some_and(|id| before.in_use == Some(usefile::Mark::of(&id)));
+            || before.in_use == Some(usefile::Mark::of(&original));
         let mut first = before.clone();
         if was_in_use {
             first.in_use = None;
         }
-        if was_in_use || !target.is_some_and(|id| before.seen.contains(&usefile::Mark::of(&id))) {
+        if was_in_use || !before.seen.contains(&usefile::Mark::of(&original)) {
             first.seen.extend(marks_of(&listed));
         }
         let mut refusal = None;
@@ -1820,48 +1831,34 @@ impl Device {
                 Err(failure) => refusal = Some(failure.into()),
             }
         }
-        // What the records could not prove of a forget that removed the host: the new file stands,
-        // and it is durable only once its folder is flushed.
-        let mut unproved = None;
-        if refusal.is_none() {
-            let pairing = target.map_or(host, |id| id.device_id);
-            refusal = match self.pairing.hosts.forget_if(host, pairing) {
-                Ok(ForgetOutcome::Gone { write_error, .. }) => {
-                    unproved = write_error.map(|error| {
-                        CommandError::local_failure(format!(
-                            "the removal of the host could not be proved durable: {error}"
-                        ))
-                    });
-                    None
-                }
-                Ok(ForgetOutcome::Changed) => Some(
-                    CommandError::refused(
-                        "this computer's pairing with that host changed: try again",
-                    )
-                    .into(),
-                ),
-                Ok(ForgetOutcome::Unproved { error, .. }) => {
-                    unproved = Some(failed(&error));
-                    None
-                }
-                Ok(
-                    ForgetOutcome::Kept { error, .. } | ForgetOutcome::Unprotected { error, .. },
-                )
-                | Err(error) => Some(failed(&error).into()),
-            };
-        }
         if let Some(refusal) = refusal {
-            // No record is removed, and the file is not written again: it stands as the first
-            // write left it, and the settle step that ends the act reads it.
             return Err(refusal);
         }
+        let removal = match self.pairing.hosts.forget_if(host, original.device_id) {
+            Ok(ForgetOutcome::Gone { write_error, .. }) => {
+                Removal::Gone(write_error.map(|error| {
+                    CommandError::local_failure(format!(
+                        "the removal of the host could not be proved durable: {error}"
+                    ))
+                }))
+            }
+            Ok(ForgetOutcome::Changed) => {
+                return Err(CommandError::refused(
+                    "this computer's pairing with that host changed: try again",
+                )
+                .into());
+            }
+            Ok(ForgetOutcome::Unproved { error, .. }) => Removal::Unknown(failed(&error)),
+            Ok(ForgetOutcome::Kept { error, .. } | ForgetOutcome::Unprotected { error, .. })
+            | Err(error) => return Err(failed(&error).into()),
+        };
         lock(&self.contact).remove(&host);
         // A lease kept for a host this computer forgot is not one a later pairing with it may reuse.
         if let Some(leases) = &self.leases {
             leases.forget(host);
         }
         (self.changed)();
-        Ok(unproved)
+        Ok(removal)
     }
 
     /// The hosts this computer is an owner of.

@@ -5220,7 +5220,9 @@ impl Unwatched {
     fn seeded_under_an_earlier_pairing(&self, checkpoints: &[HostCheckpoint]) -> PairedHost {
         let earlier = self.host.record.clone();
         assert!(
-            self.device.forget_host(earlier.host_device_id).is_ok(),
+            self.device
+                .forget_host(kr_client::pairing::checkpoint::PairingId::of(&earlier))
+                .is_ok(),
             "the earlier pairing is forgotten"
         );
         let settles = self.device.pairing().hosts.checkpoints();
@@ -5621,7 +5623,9 @@ async fn w7_an_answer_that_comes_after_the_pairing_was_replaced_settles_nothing_
     assert_eq!(held.len(), 1, "the earlier pairing's ask is held: {held:?}");
     let attempt = held[0].connection;
     assert!(
-        device.forget_host(host.record.host_device_id).is_ok(),
+        device
+            .forget_host(kr_client::pairing::checkpoint::PairingId::of(&host.record))
+            .is_ok(),
         "the earlier pairing is forgotten"
     );
     let later_id = DeviceId::new(kr_ipc::new_uuid());

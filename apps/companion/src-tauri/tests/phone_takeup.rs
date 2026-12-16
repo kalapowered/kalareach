@@ -654,6 +654,113 @@ async fn a_host_forgotten_while_another_is_paired_leaves_none_in_use() {
     second.stop().await;
 }
 
+/// Keep the original link alive to test its permission even after the contact ends.
+struct DraftAtForget {
+    desk: Arc<companion_tauri::paired_drafts::Drafts>,
+    paired: companion_tauri::open_transfers::Paired,
+    path: std::path::PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl DraftAtForget {
+    async fn seed(phone: &Phone, host: &Host) -> Self {
+        assert!(until_connected(&phone.companion, TAKEN_WITHIN).await);
+        let state = phone.companion.app.state::<companion_tauri::AppState>();
+        let paired = state.paired().await.expect("the active pairing");
+        let desk = state.paired_drafts();
+        let session = kr_protocol::ids::SessionId::new(kr_ipc::new_uuid());
+        // An unconfirmed revision prevents the ordinary reach sweep from ending this draft.
+        desk.keep_for_test(
+            &paired,
+            session,
+            &net_support::on_the_session(host, session),
+            Some(kr_protocol::ids::DraftId::new(kr_ipc::new_uuid())),
+            None,
+        );
+        let root = companion_tauri::open_transfers::kept_in(phone.data.path());
+        let mut entries = std::fs::read_dir(root)
+            .expect("open the test draft directory")
+            .map(|entry| entry.expect("read a directory entry").path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "draft"));
+        let path = entries.next().expect("a draft was stored");
+        assert!(entries.next().is_none());
+        let bytes = std::fs::read(&path).expect("the original draft");
+        assert!(!bytes.is_empty());
+        assert!(desk.may_publish_for_test(&paired));
+        Self {
+            desk,
+            paired,
+            path,
+            bytes,
+        }
+    }
+
+    fn preserved(&self, permitted: bool) {
+        assert_eq!(
+            self.desk.may_publish_for_test(&self.paired),
+            permitted,
+            "publication on the original link"
+        );
+        assert_eq!(
+            std::fs::read(&self.path).expect("the draft remains"),
+            self.bytes
+        );
+    }
+
+    fn removed(&self) {
+        assert!(
+            !self.desk.may_publish_for_test(&self.paired),
+            "a forgotten link cannot publish"
+        );
+        assert!(
+            !self.path.try_exists().expect("check the original draft"),
+            "the draft was left behind"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forget_that_names_an_earlier_endpoint_keeps_the_current_pairing_and_draft() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host))
+    );
+    until_no_choice_is_under_way(companion).await;
+    let draft = DraftAtForget::seed(&phone, &host).await;
+    let current = listed_by(companion).pop().expect("a paired host");
+    let mut stale = current.clone();
+    let mut endpoint = *current.host_endpoint_id.as_bytes();
+    endpoint[0] ^= 1;
+    stale.host_endpoint_id = kr_protocol::scalars::EndpointKey::from_bytes(endpoint);
+    assert_ne!(PairingId::of(&stale), PairingId::of(&current));
+    let answered = tokio::time::timeout(
+        TAKEN_WITHIN,
+        companion_tauri::hosts::forget_host(companion.app.handle(), &stale),
+    )
+    .await
+    .expect("the stale request finishes");
+    assert!(
+        answered.is_err(),
+        "a stale pairing cannot forget the current one"
+    );
+    let after = listed_by(companion);
+    assert_eq!(after.len(), 1);
+    assert_eq!(PairingId::of(&after[0]), PairingId::of(&current));
+    assert_eq!(in_use(companion), Some(current.host_device_id));
+    let state = companion.app.state::<companion_tauri::AppState>();
+    assert_eq!(
+        state.paired().await.expect("the current connection").link,
+        draft.paired.link
+    );
+    draft.preserved(true);
+    host.stop().await;
+}
+
 /// A forget whose write of the records fails after the rename that removed the host is told when
 /// the forgetting is done: the host is no longer listed and none is in use, so no connection is
 /// brought back to it, and the failure says that the change is not confirmed saved.
@@ -670,6 +777,7 @@ async fn a_forget_whose_records_fail_after_the_rename_is_told_and_brings_no_conn
         "the host is taken up"
     );
 
+    let draft = DraftAtForget::seed(&phone, &first).await;
     let reference = reference_for(companion, &first);
     let device = companion.device();
     let fault = device.pairing().hosts.fail_hosts_flush();
@@ -700,6 +808,7 @@ async fn a_forget_whose_records_fail_after_the_rename_is_told_and_brings_no_conn
         None,
         "no connection is brought back to the host that was forgotten"
     );
+    draft.removed();
     first.stop().await;
 }
 
@@ -1196,6 +1305,7 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
         until_connected(companion, TAKEN_WITHIN).await,
         "the connection is up"
     );
+    let draft = DraftAtForget::seed(&phone, &host).await;
     let blocked = phone.data.path().join("command-host.new");
     std::fs::create_dir(&blocked).expect("the staged file's place is taken");
 
@@ -1223,11 +1333,13 @@ async fn a_forget_whose_first_write_fails_removes_nothing() {
         "its connection stays"
     );
 
+    draft.preserved(true);
     std::fs::remove_dir(&blocked).expect("the place is free");
     companion
         .call("hosts_forget", json!({ "reference": reference }))
         .expect("the forget goes through once the file can be written");
     assert_eq!(in_use(companion), None);
+    draft.removed();
     host.stop().await;
 }
 
@@ -1627,6 +1739,7 @@ async fn a_forget_whose_records_cannot_be_read_again_ends_the_connection_and_lea
         "the connection is up"
     );
 
+    let draft = DraftAtForget::seed(&phone, &first).await;
     let reference = reference_for(companion, &first);
     let before = views_of(companion);
     let device = companion.device();
@@ -1660,6 +1773,7 @@ async fn a_forget_whose_records_cannot_be_read_again_ends_the_connection_and_lea
         "the session links were let go with the host"
     );
 
+    draft.preserved(false);
     waiting.release();
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
@@ -1692,6 +1806,7 @@ async fn an_unproved_forget_whose_read_still_lists_the_host_says_nothing_of_a_ho
         "the connection is up"
     );
 
+    let draft = DraftAtForget::seed(&phone, &first).await;
     let reference = reference_for(companion, &first);
     let before = views_of(companion);
     let device = companion.device();
@@ -1727,6 +1842,7 @@ async fn an_unproved_forget_whose_read_still_lists_the_host_says_nothing_of_a_ho
         after.words
     );
 
+    draft.preserved(false);
     waiting.release();
     first.stop().await;
 }

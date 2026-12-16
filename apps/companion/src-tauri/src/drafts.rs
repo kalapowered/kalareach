@@ -194,6 +194,15 @@ pub(crate) fn stage(to: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
 /// Gives the file `staged` the name `to` by a rename, and flushes the directory. A rename that
 /// fails removes the staged file. Every error is returned, and one made after the rename says so.
 pub(crate) fn place(staged: &Path, to: &Path) -> std::result::Result<(), PublishFault> {
+    place_if(staged, to, || Ok(()))
+}
+
+// Take a fresh guard for each attempt. Release it before a retry, cleanup or directory flush.
+pub(crate) fn place_if<Guard>(
+    staged: &Path,
+    to: &Path,
+    mut permit: impl FnMut() -> std::io::Result<Guard>,
+) -> std::result::Result<(), PublishFault> {
     let before = |error| PublishFault {
         renamed: false,
         error,
@@ -201,7 +210,10 @@ pub(crate) fn place(staged: &Path, to: &Path) -> std::result::Result<(), Publish
     let directory = to
         .parent()
         .ok_or_else(|| before(std::io::Error::other("a file with no directory")))?;
-    if let Err(error) = kr_flush::retry_while_held(|| std::fs::rename(staged, to)) {
+    if let Err(error) = kr_flush::retry_while_held(|| {
+        let _guard = permit()?;
+        std::fs::rename(staged, to)
+    }) {
         let _ = std::fs::remove_file(staged);
         return Err(before(error));
     }

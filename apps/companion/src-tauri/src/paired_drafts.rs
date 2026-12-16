@@ -19,6 +19,7 @@
 //!   operations that would need it say so.
 
 mod clear;
+mod publication;
 pub use clear::{Review, Visit};
 
 use std::collections::{HashMap, HashSet};
@@ -434,8 +435,22 @@ enum Step {
 /// The drafts this device keeps on the hosts it is paired with.
 #[derive(Default)]
 pub struct Drafts {
+    #[cfg(all(test, feature = "testing", target_os = "linux"))]
+    pub(crate) before_account: std::sync::OnceLock<crate::open_transfers::testing::Hold>,
+    #[cfg(all(test, feature = "testing", target_os = "linux"))]
+    staged: std::sync::OnceLock<crate::open_transfers::testing::Hold>,
+    #[cfg(all(test, feature = "testing", target_os = "linux"))]
+    permitted: std::sync::OnceLock<crate::open_transfers::testing::Hold>,
+    #[cfg(all(test, feature = "testing", target_os = "linux"))]
+    withdrawing: std::sync::OnceLock<crate::open_transfers::testing::Hold>,
+    #[cfg(all(test, feature = "testing", target_os = "linux"))]
+    scanning: std::sync::OnceLock<crate::open_transfers::testing::Hold>,
+    #[cfg(all(test, feature = "testing", target_os = "linux"))]
+    removing: std::sync::OnceLock<crate::open_transfers::testing::Hold>,
+
     root: Mutex<Option<PathBuf>>,
     reviews: Mutex<HashMap<Uuid, clear::Reviewed>>,
+    publication: Mutex<publication::Connections>,
     /// The turn each draft's operations take.
     turns: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
     /// When this process first sent or repeated each kept request.
@@ -617,7 +632,10 @@ impl Drafts {
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Absent,
-            Err(_) => return Read::Other,
+            Err(error) => {
+                tracing::warn!(%error,"could not read a paired draft");
+                return Read::Other;
+            }
         };
         let Ok(file) = serde_json::from_slice::<DraftFile>(&bytes) else {
             return Read::Other;
@@ -651,12 +669,9 @@ impl Drafts {
             return Err(CommandError::refused(NEWER_DRAFT));
         }
         let path = self.path(key_of(paired, file.session_id))?;
-        if let Some(root) = path.parent() {
-            std::fs::create_dir_all(root).map_err(unkept)?;
-        }
         let bytes =
             serde_json::to_vec(file).map_err(|error| unkept(std::io::Error::other(error)))?;
-        crate::drafts::publish(&path, &bytes, || Ok(())).map_err(|fault| unkept(fault.error))
+        self.publish(paired, &path, &bytes)
     }
 
     fn remove(&self, paired: &Paired, session_id: SessionId) {
@@ -1543,6 +1558,7 @@ impl Drafts {
                     && again.environment_id == paired.environment_id
                     && again.device_id != paired.device_id
                     && in_force()
+                    && self.may_publish(&paired)
                 {
                     let _ = crate::drafts::remove_durably(&path);
                 }
@@ -1559,6 +1575,7 @@ impl Drafts {
             let _turn = self.turn(&paired, file.session_id).await;
             // Read again under the turn: another operation may have changed it meanwhile.
             if in_force()
+                && self.may_publish(&paired)
                 && let Ok(Some(mut file)) = self.entry(&paired, file.session_id)
                 && file.attachments.is_empty()
                 && file.discard.is_none()
@@ -1567,22 +1584,6 @@ impl Drafts {
                 && file.revision.is_some()
             {
                 let _ = self.discard_once(&paired, &mut file, None).await;
-            }
-        }
-    }
-
-    /// The host this device knows as `device_id` was forgotten: every draft kept for it goes.
-    pub fn forgotten(&self, device_id: DeviceId) {
-        let Ok(root) = self.root() else { return };
-        let Ok(listing) = std::fs::read_dir(&root) else {
-            return;
-        };
-        for item in listing.flatten() {
-            let path = item.path();
-            if let Read::Entry(file) = Self::read_file(&path)
-                && file.device_id == device_id
-            {
-                let _ = crate::drafts::remove_durably(&path);
             }
         }
     }
@@ -1621,6 +1622,19 @@ impl Drafts {
         }
     }
 
+    // Seed an earlier process's record without granting any connection permission.
+    fn seed(&self, file: &DraftFile) {
+        assert!(file.consistent());
+        let path = self.path(key_of_file(file)).expect("the draft path");
+        std::fs::create_dir_all(path.parent().expect("the draft folder")).expect("the folder");
+        crate::drafts::publish(
+            &path,
+            &serde_json::to_vec(file).expect("the record"),
+            || Ok(()),
+        )
+        .expect("the entry is kept");
+    }
+
     /// Keeps an entry for the draft of `session_id`, as an earlier process left it.
     ///
     /// # Panics
@@ -1637,7 +1651,7 @@ impl Drafts {
         let mut file = self.fresh(paired, session_id, target);
         file.draft_id = draft_id;
         file.revision = revision;
-        self.write(paired, &file).expect("the entry is kept");
+        self.seed(&file);
     }
 
     /// Keeps an entry whose `draft.create` went out as `composed` and whose answer was lost.
@@ -1654,7 +1668,7 @@ impl Drafts {
     ) {
         let mut file = self.fresh(paired, session_id, target);
         file.create = Some(KeptRequest::of(composed).expect("the request encodes"));
-        self.write(paired, &file).expect("the entry is kept");
+        self.seed(&file);
     }
 
     /// Makes this process's first send of `action` `age` ago, so that a case reaches the end of the
@@ -1692,7 +1706,7 @@ impl Drafts {
         file.draft_id = Some(draft_id);
         file.revision = Some(revision);
         file.discard = Some(KeptRequest::of(composed).expect("the request encodes"));
-        self.write(paired, &file).expect("the entry is kept");
+        self.seed(&file);
     }
 }
 
@@ -1861,6 +1875,7 @@ mod stored_environments {
             drafts
         };
         let original = open("original");
+        original.admit_fixture(&paired);
         original.keep_for_test(&paired, session, &target, Some(draft), Some(revision));
         let key = key_of(&paired, session);
         let path = original.path(key).unwrap();
@@ -2137,6 +2152,7 @@ mod stored_environments {
             let app = crate::AppState::new();
             let drafts = app.paired_drafts();
             drafts.keep_at(root.path().to_owned());
+            drafts.admit_fixture(&paired);
             drafts.write(&paired, &file).unwrap();
             let path = drafts.path(key_of_file(&file)).unwrap();
             let before = std::fs::read(&path).unwrap();
@@ -2197,6 +2213,7 @@ mod stored_environments {
             assert_eq!(now.attachments, saved);
             let reopened = Drafts::default();
             reopened.keep_at(root.path().to_owned());
+            reopened.admit_fixture(&paired);
             let again = reopened.kept(&paired, file.session_id).unwrap();
             assert_eq!(again.revision, Some(reply.revision));
             assert_eq!(again.attachments, saved);
@@ -2267,6 +2284,7 @@ mod stored_environments {
         let root = tempfile::tempdir().unwrap();
         let drafts = Drafts::default();
         drafts.keep_at(root.path().to_owned());
+        drafts.admit_fixture(&paired);
         drafts.write(&paired, &file).unwrap();
         let path = drafts.path(key_of_file(&file)).unwrap();
         let original = std::fs::read(&path).unwrap();
@@ -2317,7 +2335,7 @@ mod stored_environments {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         drafts.sweep(other.clone(), &[], &|| true).await;
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        drafts.forgotten(file.device_id);
+        drafts.withdraw(file.device_id).clean();
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         let mut displaced = file.clone();
         displaced.device_id = other.device_id;
@@ -2360,6 +2378,7 @@ mod stored_environments {
         let root = tempfile::tempdir().unwrap();
         let drafts = Drafts::default();
         drafts.keep_at(root.path().to_owned());
+        drafts.admit_fixture(&paired);
         drafts.write(&paired, &file).unwrap();
         let path = drafts.path(key_of_file(&file)).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -2401,6 +2420,7 @@ mod stored_environments {
         let root = tempfile::tempdir().unwrap();
         let drafts = Drafts::default();
         drafts.keep_at(root.path().to_owned());
+        drafts.admit_fixture(&paired);
         drafts.write(&paired, &file).unwrap();
         let path = drafts.path(key_of_file(&file)).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -2479,6 +2499,7 @@ mod stored_environments {
         let root = tempfile::tempdir().unwrap();
         let drafts = Drafts::default();
         drafts.keep_at(root.path().to_owned());
+        drafts.admit_fixture(&paired);
         let shown = confirmation(&file);
         drafts.write(&paired, &file).unwrap();
         drafts
@@ -2490,6 +2511,7 @@ mod stored_environments {
         drop(drafts);
         let reopened = Drafts::default();
         reopened.keep_at(root.path().to_owned());
+        reopened.admit_fixture(&paired);
         for revision in [None, Some(DraftRevision::new(5))] {
             let mut changed = file.clone();
             changed.revision = revision;
@@ -2514,6 +2536,7 @@ mod stored_environments {
         let root = tempfile::tempdir().unwrap();
         let drafts = Drafts::default();
         drafts.keep_at(root.path().to_owned());
+        drafts.admit_fixture(&paired);
         drafts.write(&paired, &file).unwrap();
         let path = drafts.path(key_of_file(&file)).unwrap();
         let bytes = std::fs::read(&path).unwrap();
@@ -2566,6 +2589,7 @@ mod stored_environments {
         let root = tempfile::tempdir().unwrap();
         let drafts = Drafts::default();
         drafts.keep_at(root.path().to_owned());
+        drafts.admit_fixture(&paired);
         drafts.write(&paired, &file).unwrap();
         let shown = confirmation(&file);
         let who = paired.who();
@@ -2591,5 +2615,683 @@ mod stored_environments {
             std::fs::read(path).unwrap(),
             serde_json::to_vec(&file).unwrap()
         );
+    }
+
+    mod publication {
+        use super::*;
+        use crate::AppState;
+        use crate::connection::{Connection, Standing};
+        use crate::contact::{Cause, Outcome, Target};
+        use kr_client::pairing::{checkpoint::PairingId, paired::PairedHost};
+        use kr_protocol::grant::{EnvironmentSelector, GrantExpiry, HistoryScope, SessionSelector};
+        use kr_protocol::ids::DeviceKeyRevision;
+        use kr_protocol::pairing::{NetworkConfig, ProposedGrant};
+        use kr_protocol::rights::ActionRight;
+        use kr_protocol::scalars::CanonicalSet;
+        fn paired() -> PairedHost {
+            let keys = kr_crypto::keys::DeviceKeys::generate()
+                .expect("keys")
+                .public_keys();
+            PairedHost {
+                host_device_id: DeviceId::new(kr_ipc::new_uuid()),
+                host_key_revision: DeviceKeyRevision::new(1),
+                host_endpoint_id: keys.transport,
+                host_keys: keys,
+                network_config: NetworkConfig::empty(),
+                device_id: DeviceId::new(kr_ipc::new_uuid()),
+                grant_id: GrantId::new(kr_ipc::new_uuid()),
+                proposed_grant: ProposedGrant {
+                    parent_grant_id: Nullable::null(),
+                    environment_selector: EnvironmentSelector::Any,
+                    session_selector: SessionSelector::Any,
+                    actions: [ActionRight::HostManage].into_iter().collect(),
+                    history: HistoryScope {
+                        lower_bound_ms: Nullable::null(),
+                        include_live_screen: true,
+                        named_questions: CanonicalSet::new(),
+                        named_approvals: CanonicalSet::new(),
+                    },
+                    expiry: GrantExpiry::Never,
+                    organisation: Nullable::null(),
+                },
+                name: None,
+                paired_at_ms: 0,
+                device_key_revision: DeviceKeyRevision::new(1),
+            }
+        }
+
+        use crate::drafts::{DraftDesk, SaveParams};
+
+        fn desk(data: &Path) -> DraftDesk {
+            let notes = DraftDesk::default();
+            notes.keep_at(data.to_path_buf());
+            notes
+        }
+
+        fn note(
+            data: &Path,
+            id: Option<(DraftId, DraftRevision)>,
+            session: SessionId,
+            text: &str,
+        ) -> (DraftId, DraftRevision) {
+            let saved = desk(data)
+                .save(
+                    SaveParams {
+                        id: id.map(|p| p.0),
+                        expected_revision: id.map(|p| p.1),
+                        session_id: session,
+                        application_instance_id: None,
+                        agent_binding_revision: None,
+                        state: DraftState::Open,
+                        text: text.to_owned(),
+                        attachments: vec![],
+                    },
+                    TimestampMs::new(1000),
+                )
+                .unwrap()
+                .draft;
+            (saved.id, saved.revision)
+        }
+
+        fn original_note(data: &Path, id: (DraftId, DraftRevision), text: &str) {
+            let stored = desk(data).read().unwrap();
+            assert_eq!(stored.drafts.len(), 1);
+            let saved = &stored.drafts[0];
+            assert_eq!((saved.id, saved.revision), id);
+            assert_eq!(saved.text, text);
+            assert!(stored.pending_removals.is_empty());
+        }
+
+        fn reply(file: &DraftFile) -> DraftRecord {
+            let mut kept = file.clone();
+            kept.keep_latest();
+            DraftRecord {
+                draft_id: file.draft_id.unwrap(),
+                environment_id: file.environment_id,
+                device_id: Nullable::null(),
+                session_id: Nullable::some(file.session_id),
+                application_instance_id: Nullable::null(),
+                revision: DraftRevision::new(file.revision.unwrap().get() + 1),
+                state: DraftState::Open,
+                text: "host side".to_owned(),
+                attachments: kept.attachments,
+                created_at_ms: TimestampMs::new(10),
+                updated_at_ms: TimestampMs::new(11),
+            }
+        }
+
+        fn host() -> PairedHost {
+            let mut host = paired();
+            host.device_id = DeviceId::new(Uuid::from_bytes([2; 16]));
+            host
+        }
+
+        fn connect(state: &AppState, host: &PairedHost, number: u8) {
+            let (source, _, _) = crate::contact::tests::connection_of_an_account(number);
+            let session = source.session();
+            let environment = source.environment_id();
+            drop(source);
+            let connection = Connection::assembled(
+                Arc::try_unwrap(session).ok().expect("one session"),
+                environment,
+                Standing::Paired {
+                    device_id: host.device_id,
+                    rights: Vec::new(),
+                    host: Box::new(host.clone()),
+                },
+                None,
+                None,
+            );
+            drop(state.contact_owner().choose(
+                &Target::Paired {
+                    id: PairingId::of(host),
+                    reference: "fixture".into(),
+                    name: "silent".into(),
+                },
+                "fixture",
+            ));
+            state.connected(connection);
+        }
+
+        fn setup() -> (tempfile::TempDir, Arc<AppState>, PairedHost, DraftFile) {
+            let (_, file) = example(false);
+            let root = tempfile::tempdir().unwrap();
+            let state = Arc::new(AppState::new());
+            let host = host();
+            state
+                .paired_drafts()
+                .keep_at(crate::open_transfers::kept_in(root.path()));
+            connect(&state, &host, 21);
+            (root, state, host, file)
+        }
+
+        enum Ending {
+            Gone,
+            Flush,
+            Unknown,
+            Refused,
+        }
+        fn forget(state: &AppState, host: &PairedHost, ending: Ending) {
+            use crate::device::Removal;
+            let result = state.forget_host(PairingId::of(host), "forgotten", |original| {
+                assert_eq!(original, PairingId::of(host));
+                match ending {
+                    Ending::Gone => Ok(Removal::Gone(None)),
+                    Ending::Flush => {
+                        Ok(Removal::Gone(Some(CommandError::local_failure("storage"))))
+                    }
+                    Ending::Unknown => Ok(Removal::Unknown(CommandError::local_failure("storage"))),
+                    Ending::Refused => Err(CommandError::refused("kept").into()),
+                }
+            });
+            match ending {
+                Ending::Gone => assert!(result.act.unwrap().is_none()),
+                Ending::Flush | Ending::Unknown => assert!(result.act.unwrap().is_some()),
+                Ending::Refused => assert!(result.act.is_err()),
+            }
+        }
+
+        #[tokio::test]
+        async fn an_add_reply_cannot_restore_a_forgotten_file() {
+            let (root, state, host, mut file) = setup();
+            let paired = state.paired_for(None).await.unwrap();
+            let drafts = state.paired_drafts();
+            let note_id = note(root.path(), None, file.session_id, "original");
+            let note_path =
+                crate::drafts::drafts_in(root.path()).join(format!("{}.draft", note_id.0));
+            let note_bytes = std::fs::read(&note_path).unwrap();
+            file.keep_latest();
+            let added = file.attachments.pop().unwrap();
+            let expected = file.revision.unwrap();
+            let request = Bind {
+                session_id: file.session_id,
+                text: String::new(),
+                transfer_id: added.handle.transfer_id,
+                contribution: AttachmentContribution {
+                    operation_id: "attach".to_owned(),
+                    accepted_media_types: vec![added.handle.declared_media_type.clone()],
+                    max_byte_len: added.handle.byte_len,
+                    max_count: kr_protocol::scalars::U64::new(4),
+                    insertion_method: added.insertion_method,
+                    external_destination: added.external_destination.clone(),
+                    model_media_capability: false,
+                },
+            };
+            let answer = DraftRecord {
+                draft_id: file.draft_id.unwrap(),
+                environment_id: file.environment_id,
+                session_id: Nullable::some(file.session_id),
+                application_instance_id: Nullable::null(),
+                device_id: Nullable::null(),
+                state: DraftState::Open,
+                revision: DraftRevision::new(expected.get() + 1),
+                text: "reply".to_owned(),
+                created_at_ms: TimestampMs::new(10),
+                updated_at_ms: TimestampMs::new(11),
+                attachments: vec![file.attachments[0].clone(), added.clone()],
+            };
+
+            let turn = drafts.turn(&paired, file.session_id).await;
+            file.revision = None;
+            drafts.write(&paired, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let cleanup = state.paired_drafts();
+            assert!(Arc::ptr_eq(&cleanup, &drafts));
+            assert!(cleanup.try_turn(&paired, file.session_id).is_none());
+            forget(&state, &host, Ending::Gone);
+            assert!(!path.exists());
+            file.revision = Some(expected);
+            let saved = drafts.save_reply(
+                &paired,
+                &mut file,
+                expected,
+                &answer,
+                Some((&request, &added)),
+            );
+            drop(turn);
+            original_note(root.path(), note_id, "original");
+            assert_eq!(std::fs::read(&note_path).unwrap(), note_bytes);
+            assert!(!path.exists(), "a late Add restored the forgotten draft");
+            assert_eq!(saved.unwrap_err().code, ErrorCode::PermissionDenied);
+            assert_eq!(
+                std::fs::read_dir(drafts.root().unwrap()).unwrap().count(),
+                0
+            );
+        }
+
+        #[tokio::test]
+        async fn a_first_write_cannot_recreate_the_folder() {
+            let (_root, state, host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            assert!(!drafts.root().unwrap().exists());
+            forget(&state, &host, Ending::Gone);
+            let saved = drafts.write(&paired, &file);
+            assert!(
+                !drafts.root().unwrap().exists(),
+                "a stale first write created a directory"
+            );
+            assert_eq!(saved.unwrap_err().code, ErrorCode::PermissionDenied);
+        }
+
+        #[tokio::test]
+        async fn a_returned_identity_accepts_only_its_new_link() {
+            let (_root, state, host, mut file) = setup();
+            let first = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&first, &file).unwrap();
+            connect(&state, &host, 22);
+            let second = state.paired().await.unwrap();
+            assert!(second.link > first.link);
+            drafts.write(&second, &file).unwrap();
+            forget(&state, &host, Ending::Gone);
+            connect(&state, &host, 23);
+            let fresh = state.paired().await.unwrap();
+            assert!(fresh.link > second.link);
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            assert!(!path.exists());
+            let old = file.clone();
+            file.revision = Some(DraftRevision::new(11));
+            drafts.write(&fresh, &file).unwrap();
+            let now = std::fs::read(&path).unwrap();
+            for stale in [
+                first.clone(),
+                second,
+                Paired {
+                    link: fresh.link,
+                    ..first
+                },
+            ] {
+                assert!(
+                    drafts.write(&stale, &old).is_err(),
+                    "a returned identity admitted an older owner"
+                );
+                assert_eq!(std::fs::read(&path).unwrap(), now);
+            }
+        }
+
+        #[tokio::test]
+        async fn disconnect_preserves_a_delivered_reply() {
+            let (_root, state, _host, mut file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&paired, &file).unwrap();
+            let answer = reply(&file);
+            let expected = file.revision.unwrap();
+            assert!(
+                state
+                    .contact_owner()
+                    .ended(&paired.session, Outcome::Lost, Cause::Unreached, "offline")
+                    .value
+            );
+            assert!(state.paired_snapshot().is_err());
+            drafts
+                .save_reply(&paired, &mut file, expected, &answer, None)
+                .unwrap();
+            assert_eq!(
+                drafts.kept(&paired, file.session_id).unwrap().revision,
+                Some(answer.revision)
+            );
+        }
+
+        #[tokio::test]
+        async fn refused_removal_preserves_bytes_and_permission() {
+            let (_root, state, host, mut file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&paired, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let prior = std::fs::read(&path).unwrap();
+            forget(&state, &host, Ending::Refused);
+            assert_eq!(std::fs::read(&path).unwrap(), prior);
+            file.revision = Some(DraftRevision::new(8));
+            drafts.write(&paired, &file).unwrap();
+            assert_ne!(std::fs::read(&path).unwrap(), prior);
+        }
+
+        #[tokio::test]
+        async fn unknown_removal_preserves_bytes_and_revokes_writes() {
+            let (_root, state, host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&paired, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let prior = std::fs::read(&path).unwrap();
+            forget(&state, &host, Ending::Unknown);
+            assert!(path.exists(), "unknown removal destroyed the record");
+            assert!(drafts.write(&paired, &file).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), prior);
+        }
+
+        #[tokio::test]
+        async fn unproved_flush_after_rename_cannot_restore_the_file() {
+            let (_root, state, host, mut file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&paired, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let root = drafts.root().unwrap();
+            let refused = kr_flush::testing::refuse_flushes_of(&root);
+            file.revision = Some(DraftRevision::new(8));
+            assert_eq!(
+                drafts.write(&paired, &file).unwrap_err().code,
+                ErrorCode::ResourceUnavailable
+            );
+            assert_eq!(
+                drafts.entry(&paired, file.session_id).unwrap(),
+                Some(file.clone())
+            );
+            forget(&state, &host, Ending::Flush);
+            assert!(!path.exists());
+            drop(refused);
+            assert!(
+                drafts.write(&paired, &file).is_err(),
+                "a failed flush left permission to publish"
+            );
+        }
+
+        #[tokio::test]
+        async fn other_pairings_and_unknown_layouts_keep_their_bytes() {
+            let (_root, state, host, file) = setup();
+            let first = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&first, &file).unwrap();
+            let other_account = Paired {
+                account: Some(AccountMark::from_bytes([19; 32])),
+                ..first.clone()
+            };
+            let account_copy = DraftFile {
+                account: other_account.account_id(),
+                ..file.clone()
+            };
+            drafts.write(&other_account, &account_copy).unwrap();
+            let mut other = host.clone();
+            other.host_device_id = DeviceId::new(Uuid::from_bytes([77; 16]));
+            other.device_id = DeviceId::new(Uuid::from_bytes([78; 16]));
+            connect(&state, &other, 22);
+            let second = state.paired().await.unwrap();
+            let kept = DraftFile {
+                device_id: other.device_id,
+                ..file.clone()
+            };
+            drafts.write(&second, &kept).unwrap();
+            let path = drafts.path(key_of_file(&kept)).unwrap();
+            let prior = std::fs::read(&path).unwrap();
+            let unknown = drafts.root().unwrap().join("unknown.draft");
+            std::fs::write(&unknown, b"unrecognised").unwrap();
+            forget(&state, &host, Ending::Gone);
+            assert!(!drafts.path(key_of_file(&file)).unwrap().exists());
+            assert!(!drafts.path(key_of_file(&account_copy)).unwrap().exists());
+            assert_eq!(std::fs::read(&unknown).unwrap(), b"unrecognised");
+            assert_eq!(std::fs::read(&path).unwrap(), prior);
+            drafts.write(&second, &kept).unwrap();
+        }
+        #[tokio::test]
+        async fn forget_after_staging_rejects_the_rename_and_cleans_the_private_copy() {
+            let (_root, state, host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            let hold = drafts.staged.get_or_init(Default::default);
+            let writer = std::thread::spawn({
+                let drafts = Arc::clone(&drafts);
+                move || drafts.write(&paired, &file)
+            });
+            hold.until_passed(1).await;
+            let root = drafts.root().unwrap();
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+            assert!(drafts.publication.try_lock().is_ok());
+            forget(&state, &host, Ending::Gone);
+            hold.release();
+            assert_eq!(
+                writer.join().unwrap().unwrap_err().code,
+                ErrorCode::PermissionDenied
+            );
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+        }
+
+        #[tokio::test]
+        async fn forget_waits_for_the_permitted_rename_then_finds_its_file() {
+            let (_root, state, host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            let hold = drafts.permitted.get_or_init(Default::default);
+            let waiting = drafts.withdrawing.get_or_init(Default::default);
+            let writer = std::thread::spawn({
+                let drafts = Arc::clone(&drafts);
+                let paired = paired.clone();
+                let file = file.clone();
+                move || drafts.write(&paired, &file)
+            });
+            hold.until_passed(1).await;
+            assert!(drafts.publication.try_lock().is_err());
+            let forgetter = std::thread::spawn(move || forget(&state, &host, Ending::Gone));
+            waiting.until_passed(1).await;
+            assert!(!forgetter.is_finished());
+            hold.release();
+            writer.join().unwrap().unwrap();
+            forgetter.join().unwrap();
+            assert_eq!(
+                std::fs::read_dir(drafts.root().unwrap()).unwrap().count(),
+                0
+            );
+            assert!(drafts.write(&paired, &file).is_err());
+        }
+
+        #[tokio::test]
+        async fn same_id_must_wait_for_cleanup_without_blocking_another_device() {
+            let (_root, state, mut host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&paired, &file).unwrap();
+            let hold = drafts.scanning.get_or_init(Default::default);
+            let forgetting = std::thread::spawn({
+                let state = Arc::clone(&state);
+                let host = host.clone();
+                move || forget(&state, &host, Ending::Gone)
+            });
+            hold.until_passed(1).await;
+            assert!(drafts.publication.try_lock().is_ok());
+            state.under_the_choice_gate(|| connect(&state, &host, 24));
+            assert!(state.paired_snapshot().is_err());
+            let original = host.clone();
+            host.device_id = DeviceId::new(Uuid::from_bytes([88; 16]));
+            connect(&state, &host, 25);
+            let other = state.paired().await.unwrap();
+            let unrelated = DraftFile {
+                device_id: other.device_id,
+                ..file.clone()
+            };
+            drafts.write(&other, &unrelated).unwrap();
+            hold.release();
+            forgetting.join().unwrap();
+            assert_eq!(
+                drafts.entry(&other, file.session_id).unwrap(),
+                Some(unrelated)
+            );
+            connect(&state, &original, 26);
+            let returned = state.paired().await.unwrap();
+            drafts.write(&returned, &file).unwrap();
+            assert!(drafts.write(&paired, &file).is_err());
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn account_wait_cannot_register_a_forgotten_connection() {
+            let (_root, state, host, file) = setup();
+            let drafts = state.paired_drafts();
+            let hold = drafts.before_account.get_or_init(Default::default);
+            let waiting = tokio::spawn({
+                let state = Arc::clone(&state);
+                async move { state.paired_for(None).await }
+            });
+            hold.until_passed(1).await;
+            assert_eq!(drafts.registered_links(), 1);
+            forget(&state, &host, Ending::Gone);
+            assert_eq!(drafts.registered_links(), 0);
+            hold.release();
+            let stale = waiting.await.unwrap().unwrap();
+            assert!(drafts.write(&stale, &file).is_err());
+            assert_eq!(drafts.registered_links(), 0);
+            assert!(!drafts.root().unwrap().exists());
+        }
+
+        #[tokio::test]
+        async fn sweep_checks_the_actual_installed_connection_and_prunes_expired_links() {
+            let (_root, state, host, file) = setup();
+            let drafts = state.paired_drafts();
+            let (link, conn) = state.contact_owner().installed().unwrap();
+            let session = conn.session();
+            assert_eq!(drafts.registered_links(), 0);
+            assert!(state.capture_sweep(host.device_id, file.environment_id, link, &session));
+            assert_eq!(drafts.registered_links(), 1);
+            let weak = Arc::downgrade(&session);
+            drop(session);
+            drop(conn);
+            connect(&state, &host, 22);
+            assert!(weak.upgrade().is_none());
+            let next = state.paired().await.unwrap();
+            assert_eq!(drafts.registered_links(), 1);
+            forget(&state, &host, Ending::Gone);
+            connect(&state, &host, 23);
+            assert!(!state.capture_sweep(
+                next.device_id,
+                next.environment_id,
+                next.link,
+                &next.session
+            ));
+            assert!(drafts.write(&next, &file).is_err());
+            let fresh = state.paired().await.unwrap();
+            drafts.write(&fresh, &file).unwrap();
+            assert_eq!(drafts.registered_links(), 1);
+        }
+
+        #[tokio::test]
+        async fn rejection_before_rename_preserves_the_previous_file() {
+            let (_root, state, _host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&paired, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let prior = std::fs::read(&path).unwrap();
+            let staged = crate::drafts::stage(&path, b"rejected").unwrap();
+            let failure = crate::drafts::place_if(&staged, &path, || {
+                Err::<(), _>(std::io::ErrorKind::NotConnected.into())
+            })
+            .unwrap_err();
+            assert!(!failure.renamed);
+            assert_eq!(std::fs::read(&path).unwrap(), prior);
+            assert!(!staged.exists());
+        }
+
+        #[tokio::test]
+        async fn a_failed_delete_cannot_restore_publication() {
+            let (_root, state, host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&paired, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let hold = drafts.removing.get_or_init(Default::default);
+            let forgetting = std::thread::spawn(move || forget(&state, &host, Ending::Gone));
+            hold.until_passed(1).await;
+            let backup = path.with_extension("backup");
+            std::fs::rename(&path, &backup).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            hold.release();
+            forgetting.join().unwrap();
+            assert!(path.is_dir());
+            assert!(backup.exists());
+            assert_eq!(
+                drafts.write(&paired, &file).unwrap_err().code,
+                ErrorCode::PermissionDenied
+            );
+        }
+
+        #[test]
+        fn the_rename_guard_ends_before_the_directory_flush() {
+            struct UntilRename {
+                destination: PathBuf,
+                _refusal: kr_flush::testing::RefusedFlushes,
+            }
+            impl Drop for UntilRename {
+                fn drop(&mut self) {
+                    assert_eq!(std::fs::read(&self.destination).unwrap(), b"after");
+                }
+            }
+            let root = tempfile::tempdir().unwrap();
+            let destination = root.path().join("publication.draft");
+            std::fs::write(&destination, b"before").unwrap();
+            let staged = crate::drafts::stage(&destination, b"after").unwrap();
+            let result = crate::drafts::place_if(&staged, &destination, || {
+                assert_eq!(std::fs::read(&destination).unwrap(), b"before");
+                Ok(UntilRename {
+                    destination: destination.clone(),
+                    _refusal: kr_flush::testing::refuse_flushes_of(root.path()),
+                })
+            });
+            assert!(result.is_ok(), "the flush still held the publication guard");
+        }
+
+        #[tokio::test]
+        async fn a_delayed_sweep_cannot_rely_on_a_restored_pairing_id() {
+            let (_root, state, host, file) = setup();
+            let old = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            assert!(state.capture_sweep(old.device_id, old.environment_id, old.link, &old.session));
+            forget(&state, &host, Ending::Gone);
+            connect(&state, &host, 24);
+            let fresh = state.paired().await.unwrap();
+            let other = DraftFile {
+                device_id: DeviceId::new(Uuid::from_bytes([99; 16])),
+                ..file
+            };
+            drafts.seed(&other);
+            let path = drafts.path(key_of_file(&other)).unwrap();
+            let prior = std::fs::read(&path).unwrap();
+            // The records again list this device ID. Only the new link may act on that read.
+            drafts.sweep(old, &[], &|| true).await;
+            assert_eq!(std::fs::read(&path).unwrap(), prior);
+            drafts.sweep(fresh, &[], &|| true).await;
+            assert!(!path.exists());
+        }
+
+        #[tokio::test]
+        async fn removing_the_directory_after_forget_does_not_reauthorise_a_writer() {
+            let (_root, state, host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            drafts.write(&paired, &file).unwrap();
+            forget(&state, &host, Ending::Gone);
+            let directory = drafts.root().unwrap();
+            std::fs::remove_dir(&directory).unwrap();
+            assert!(drafts.write(&paired, &file).is_err());
+            assert!(!directory.exists());
+            connect(&state, &host, 25);
+            let fresh = state.paired().await.unwrap();
+            drafts.write(&fresh, &file).unwrap();
+            assert_eq!(drafts.entry(&fresh, file.session_id).unwrap(), Some(file));
+        }
+
+        #[tokio::test]
+        async fn a_reopened_store_requires_the_new_session_even_when_link_numbers_repeat() {
+            let (root, state, host, file) = setup();
+            let original = state.paired().await.unwrap();
+            state.paired_drafts().write(&original, &file).unwrap();
+            let path = state.paired_drafts().path(key_of_file(&file)).unwrap();
+            let before = std::fs::read(&path).unwrap();
+            drop(state);
+            let next = AppState::new();
+            let drafts = next.paired_drafts();
+            drafts.keep_at(crate::open_transfers::kept_in(root.path()));
+            connect(&next, &host, 21);
+            let paired = next.paired().await.unwrap();
+            assert_eq!(original.link, paired.link);
+            assert!(!Arc::ptr_eq(&original.session, &paired.session));
+            assert!(drafts.write(&original, &file).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(
+                drafts.entry(&paired, file.session_id).unwrap(),
+                Some(file.clone())
+            );
+            drafts.write(&paired, &file).unwrap();
+        }
     }
 }
