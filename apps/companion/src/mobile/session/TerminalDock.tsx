@@ -41,20 +41,21 @@ interface Drag {
   offset: number
 }
 
-/**
- * Takes the rest of a held Escape, its repeats and its release, so that none of it reaches the program.
- * A new press of Escape ends it (the release of the old one was lost, the page having lost the focus
- * between) and goes its way. Returns the end of it.
- */
-function consumeHeldEscape(): () => void {
+// Android WebView can omit the repeat flag. Keep Escape with the tray until
+// the key comes up or the window loses focus. A hidden page can miss keyup.
+function consumeHeldEscape(surface: Surface): () => void {
+  function hidden(): void {
+    if (document.visibilityState === 'hidden') end()
+  }
   function end(): void {
     document.removeEventListener('keydown', down, true)
     document.removeEventListener('keyup', up, true)
     window.removeEventListener('blur', end)
+    document.removeEventListener('visibilitychange', hidden)
   }
   function down(event: KeyboardEvent): void {
     if (event.key !== 'Escape') return
-    if (!event.repeat) {
+    if (surface !== 'android' && !event.repeat) {
       end()
       return
     }
@@ -70,6 +71,7 @@ function consumeHeldEscape(): () => void {
   document.addEventListener('keydown', down, true)
   document.addEventListener('keyup', up, true)
   window.addEventListener('blur', end)
+  if (surface === 'android') document.addEventListener('visibilitychange', hidden)
   return end
 }
 
@@ -311,14 +313,14 @@ export function TerminalDock({
       event.preventDefault()
       event.stopPropagation()
       heldEscape.current?.()
-      heldEscape.current = consumeHeldEscape()
+      heldEscape.current = consumeHeldEscape(surface)
       closeTray(false)
     }
     document.addEventListener('keydown', close, true)
     return () => {
       document.removeEventListener('keydown', close, true)
     }
-  }, [trayOpen, closeTray])
+  }, [trayOpen, closeTray, surface])
 
   return (
     <div ref={dock} className="ms-dock" data-held={control.held ? '' : undefined}>

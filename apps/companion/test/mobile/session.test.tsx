@@ -31,12 +31,15 @@ const SESSION_MAIN = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const SESSION_BUILD = '8a7b6c50-22bb-4c3d-8e4f-000000000102'
 
 /** The session view on its own, for one session, as the phone's shell renders it. */
-function OnSession({ sessionId }: { readonly sessionId: string }): ReactNode {
+function OnSession({ sessionId, android = false }: {
+  readonly sessionId: string
+  readonly android?: boolean
+}): ReactNode {
   const lifecycle = useLifecycle(null)
   return (
     <MobileSession
       sessionId={sessionId}
-      surface="ios"
+      surface={android ? 'android' : 'ios'}
       lifecycle={lifecycle}
       connected={true}
       onBack={() => undefined}
@@ -823,12 +826,12 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
    */
   async function onTerminal(
     port: Parameters<typeof AppProvider>[0]['port'],
-    { terminalShows = true, byRoute = false } = {}
+    { terminalShows = true, byRoute = false, android = false } = {}
   ) {
     const person = userEvent.setup()
     render(
       <AppProvider port={port}>
-        {byRoute ? <OnFirstPane sessionId={SESSION_MAIN} /> : <OnSession sessionId={SESSION_MAIN} />}
+        {byRoute ? <OnFirstPane sessionId={SESSION_MAIN} /> : <OnSession sessionId={SESSION_MAIN} android={android} />}
       </AppProvider>
     )
     if (!byRoute) {
@@ -3278,6 +3281,46 @@ describe("the phone's raw terminal view (KR-REQ-08.02, 13.18)", () => {
       compose(field, 'compositionend', 'left')
       await afterTask()
       expect(textInputs(controls)).toEqual([])
+    })
+  }
+
+  for (const recovery of ['release', 'hidden'] as const) {
+    it('keeps unmarked Escape repeats out of the Android program and recovers on ' + recovery, async () => {
+      const { port, controls } = fakeHost()
+      const person = await onTerminal(port, { android: true })
+      await takeControl(person, controls)
+      const field = programKeyboard()
+      if (field === null) throw new Error('no program keyboard')
+      act(() => { field.focus() })
+      const more = screen.getByRole('button', { name: 'More keys and options' })
+      expect(more).toHaveAttribute('aria-expanded', 'true')
+      const escape = { key: 'Escape', code: 'Escape', repeat: false }
+      fireEvent.keyDown(field, escape)
+      await waitFor(() => { expect(more).toHaveAttribute('aria-expanded', 'false') })
+      expect(field).toHaveFocus()
+      for (const repeat of [false, true, false]) {
+        expect(fireEvent.keyDown(field, { ...escape, repeat })).toBe(false)
+      }
+      if (recovery === 'release') {
+        expect(fireEvent.keyUp(document, escape)).toBe(false)
+      } else {
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+        try {
+          fireEvent(document, new Event('visibilitychange'))
+        } finally {
+          visibility.mockRestore()
+        }
+        fireEvent(document, new Event('visibilitychange'))
+      }
+      await afterTask()
+      expect(programInputs(controls)).toEqual([])
+      fireEvent.keyDown(field, escape)
+      fireEvent.keyUp(field, escape)
+      await afterTask()
+      expect(programInputs(controls)).toMatchObject([
+        { kind: 'key', key: 'Escape', event: 'press', take: 1 },
+        { kind: 'key', key: 'Escape', event: 'release', take: 1 }
+      ])
     })
   }
 

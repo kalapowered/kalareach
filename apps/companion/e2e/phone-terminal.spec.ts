@@ -987,6 +987,63 @@ test.describe('the tray under a finger', () => {
   })
 })
 
+test.describe('Escape after a tray tap', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  for (const surface of ['android', 'ios'] as const) {
+    for (const path of ['marked', 'unmarked', 'lost release on blur'] as const) {
+      test(surface + ' ' + path + ' Escape after a tray tap', async ({ page }) => {
+        await page.goto('/harness.html?surface=' + surface + '&session=' + SESSION)
+        await page.getByRole('tab', { name: 'Terminal' }).tap()
+        const take = page.getByRole('switch', { name: 'Take control', exact: true })
+        const more = page.getByRole('button', { name: 'More keys and options' })
+        const field = page.getByLabel('Type to the program')
+        const sent = () => page.evaluate(() =>
+          window.krTestHost?.terminalViews.at(-1)?.inputs.map((item) =>
+            item.kind === 'key' ? [item.key, item.event, item.take] : item.kind
+          )
+        )
+        const pair = [['Escape', 'press', 1], ['Escape', 'release', 1]]
+        await take.tap()
+        await expect(take).toBeChecked()
+        await page.getByTestId('mobile-terminal').tap()
+        await expect(field).toBeFocused()
+        await more.tap()
+        await expect(more).toHaveAttribute('aria-expanded', 'true')
+        await expect(field).toBeFocused()
+        const escape = { code: 'Escape', key: 'Escape', repeat: false, bubbles: true, cancelable: true }
+        if (path === 'lost release on blur') await field.dispatchEvent('keydown', escape)
+        else await page.keyboard.down('Escape')
+        await expect(more).toHaveAttribute('aria-expanded', 'false')
+        await expect(field).toBeFocused()
+        expect(await sent()).toEqual(['take'])
+        if (path === 'lost release on blur') {
+          await page.evaluate(() => { window.dispatchEvent(new Event('blur')) })
+        } else {
+          for (let i = 0; i < 3; i++) {
+            if (path === 'marked') await page.keyboard.down('Escape')
+            else await field.dispatchEvent('keydown', escape)
+          }
+          await page.keyboard.up('Escape')
+        }
+        await afterTasks(page)
+        const interrupted = await sent()
+        await expect(field).toBeFocused()
+        await page.keyboard.press('Escape')
+        await afterTasks(page)
+        const fresh = await sent()
+        await expect(take).toBeChecked()
+        await expect(more).toHaveAttribute('aria-expanded', 'false')
+        // On iOS each unmarked down is a new press. The previous release may have been lost.
+        const expected = path === 'unmarked' && surface === 'ios'
+          ? ['take', pair[0], pair[0], ...pair]
+          : ['take']
+        expect({ interrupted, fresh }).toEqual({ interrupted: expected, fresh: [...expected, ...pair] })
+      })
+    }
+  }
+})
+
 test.describe('Android terminal switch state', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
