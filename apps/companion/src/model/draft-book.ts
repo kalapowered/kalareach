@@ -1611,7 +1611,13 @@ export class DraftBook {
       flight.earlier = null
       return true
     }
-    if (same) {
+    // A file read can finish while an inline claim waits. If the composer saved that
+    // same revision with its files, keep that record and release only the refused claim.
+    const savedInlineNote =
+      flight.endedAs === 'refused' && sent.attachments.length === 0 &&
+      composer.revision === sent.revision && holdsTextSent(composer, sent) &&
+      composer.stored !== null && this.#track(key).savedKey === contentKey(composer)
+    if (same || savedInlineNote) {
       // The screen put the text back and it was stored under the composer's own record. The record
       // set apart for the prompt says the same thing, and goes.
       this.#clearFailure(flight.id)

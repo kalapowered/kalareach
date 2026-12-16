@@ -2444,6 +2444,109 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
   })
 })
 
+describe('a file restored during an inline claim', () => {
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const change of ['unchanged', 'edited', 'other window'] as const) {
+      it(`${action} keeps the note once after a refused inline claim (${change})`, async () => {
+        const { port, controls } = fakeHost()
+        controls.reachAsPhone({ rights: [...RIGHTS] })
+        const host = controls.pairedUploads
+        const key = '8a7b6c50-22bb-4c3d-8e4f-000000000813'
+        const pending = host.send({ name: 'restored.pdf', bytes: new Uint8Array([1]) }, SESSION, key)
+        host.finish(key)
+        const file = await pending
+        host.keep(SESSION, file)
+        host.leave([])
+
+        let restore = () => {}
+        const first = new Promise<void>((resolve) => { restore = resolve })
+        const read = port.draftCreate.bind(port)
+        const opening = vi.spyOn(port, 'draftCreate').mockImplementationOnce(async (...args) => {
+          const reply = await read(...args)
+          await first
+          return reply
+        })
+        const { person, drafts } = await mountPhone(port, 'ios')
+        await waitFor(() => expect(opening).toHaveBeenCalledTimes(1))
+        const note = 'keep this note'
+        const field = screen.getByRole('textbox', { name: 'Message this session' })
+        await person.type(field, note)
+        await drafts.settled()
+        expect(controls.drafts.all()).toHaveLength(1)
+        expect(drafts.draft(SESSION).attachments).toEqual([])
+
+        let resume = () => {}
+        const claim = new Promise<void>((resolve) => { resume = resolve })
+        let held = false
+        const write = port.deviceDraftSave.bind(port)
+        const save = vi.spyOn(port, 'deviceDraftSave').mockImplementationOnce(async (request) => {
+          const answer = await write(request)
+          held = true
+          await claim
+          return answer
+        })
+        const refusal = receivedFailure({
+          code: 'PERMISSION_DENIED', message: 'The prompt was refused.', retry: 'no_retry', user_action: 'none'
+        })
+        const send = vi.spyOn(port, 'composerSubmit').mockRejectedValueOnce(refusal)
+        const queue = vi.spyOn(port, 'composerQueue').mockRejectedValueOnce(refusal)
+        const edit = vi.spyOn(port, 'draftSetText')
+        const add = vi.spyOn(port, 'draftAddAttachment')
+        try {
+          const button = action === 'Send' ? screen.getByRole('button', { name: /^Send/ }) : await reach(person, 'Queue')
+          await person.click(button)
+          await waitFor(() => expect(held).toBe(true))
+          expect(save.mock.calls[0][0]).toMatchObject({ text: note, attachments: [] })
+          await act(async () => {
+            restore()
+            await first
+          })
+          await waitFor(() => expect(drafts.draft(SESSION).attachments.map((a) => a.transferId)).toEqual([file.transfer_id]))
+          if (change === 'edited') await person.type(field, ' too')
+          if (change === 'other window') {
+            const claimed = controls.drafts.all()[0]
+            await write({
+              ...save.mock.calls[0][0], id: claimed.id, expectedRevision: claimed.revision, text: 'another note'
+            })
+          }
+          expect(send).not.toHaveBeenCalled()
+          expect(queue).not.toHaveBeenCalled()
+        } finally {
+          restore()
+          await act(async () => {
+            resume()
+            await claim
+          })
+        }
+        const chosen = action === 'Send' ? send : queue
+        await waitFor(() => expect(chosen).toHaveBeenCalledTimes(1))
+        await act(async () => { await drafts.settled() })
+        expect(chosen.mock.calls[0][0]).toMatchObject({ text: note, draft_id: null })
+        expect(chosen.mock.calls[0][0].expected).toBeUndefined()
+        expect(action === 'Send' ? queue : send).not.toHaveBeenCalled()
+        expect(edit).not.toHaveBeenCalled()
+        expect(add).not.toHaveBeenCalled()
+        expect(host.ended).toEqual([])
+        const expected = change === 'edited' ? note + ' too' : note
+        expect(field).toHaveValue(expected)
+        const saved = () => controls.drafts.all().map((d) => [d.text, d.attachments.map((a) => a.transfer_id)])
+        const records = [[expected, [file.transfer_id]]]
+        if (change === 'edited') records.push([note, []])
+        if (change === 'other window') records.push(['another note', []])
+        expect(saved()).toEqual(expect.arrayContaining(records))
+        expect(saved()).toHaveLength(records.length)
+        cleanup()
+        const reopened = await mountPhone(port, 'ios')
+        await waitFor(() => expect(reopened.drafts.draft(SESSION).attachments.map((a) => a.transferId)).toEqual([file.transfer_id]))
+        await act(async () => { await reopened.drafts.settled() })
+        expect(saved()).toEqual(expect.arrayContaining(records))
+        expect(saved()).toHaveLength(records.length)
+        expect(chosen).toHaveBeenCalledTimes(1)
+      })
+    }
+  }
+})
+
 describe('a paired file bound while the phone replaces its window', () => {
   async function replaceWindow(timing: 'before the read' | 'after the read' | 'during the write' | 'after confirmation') {
     const { controls, port, person, drafts } = await open()
