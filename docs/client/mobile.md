@@ -274,6 +274,10 @@ indefinitely in that session. The hold will not time out. (The phone will not au
 resend the prompt.) If, after reviewing any pending actions, you are unable to send or queue a
 separate message, you can start a new session.
 
+The phone can check the request using an action ID. After you queue a message on Claude Code's
+channel, **Queue** can stay disabled in that session. Claude Code will not acknowledge the
+message. Restarting the application may leave **Queue** disabled.
+
 If you cannot confirm the outcome and **Review earlier prompt** is available, tap it, then
 tap **Write a new message**. Under **New message**, type a different message than the
 current draft and every earlier message with an unresolved outcome. Tap **Send new message** to

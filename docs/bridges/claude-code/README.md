@@ -390,7 +390,13 @@ grant. Neither value proves who is typing. The channel holds at most eight messa
 written, so they never take the room an answer needs.
 
 Claude Code acknowledges no message, so a message ends as an outcome nobody can establish and is
-never recorded as applied. This message's unknown outcome does not hold back the next message.
+never recorded as applied. The worker can accept another message for the channel. **Queue** may
+remain disabled on the paired phone for the remainder of the session, even if you restart the
+app. An action ID does not guarantee that the message has been delivered.
+
+If the phone offers **Review earlier prompt**, tap it and choose **Write a new message**.
+Ensure that the new message differs from the current draft and all outstanding messages. Tap
+**Queue new message**. If unable to queue a separate message, begin a new session.
 
 The worker refuses text shaped like an approval answer. It also checks a Unicode-normalised copy of
 each message against the channel tag grammar. A dropped character can disappear inside the tag name
