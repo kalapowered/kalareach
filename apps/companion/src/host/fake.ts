@@ -163,6 +163,7 @@ import { AGENT_DRAFT_ADD_ATTACHMENT_PARAMS, DRAFT_CREATE_PARAMS, decodeParams } 
 import { FakeChannelMessageStore } from './fake-channel-messages'
 import { FakeDraftStore } from './fake-drafts'
 import { FakeUploads } from './fake-uploads'
+import { answeredState } from '../model/receipts'
 import { SIGN_IN_AGAIN } from '../model/transfer-words'
 import {
   ScriptedLaunchCommands,
@@ -2310,8 +2311,7 @@ export function fakeHost(
     const release = draftId === null ? null : pairedUploads.releaseOnApply(params.target.subject.session_id, draftId)
     return answeredWhenReleased(answeredOrReceived(answer)).then((result) => {
       // Like native code, release only the named draft once the application sees it applied.
-      const applied = result.value !== null || result.receipt?.state === 'applied'
-      if (applied && !result.answer_lost) release?.()
+      if (!result.answer_lost && answeredState(result) === 'applied') release?.()
       return result
     })
   }

@@ -340,8 +340,16 @@ export class FakeUploads {
   /** Keep the original account and draft while the answer is in flight. */
   releaseOnApply(sessionId: string, draftId: string): () => void {
     const drafts = this.#drafts
+    const draft = drafts.get(sessionId)
+    if (draft?.draftId !== draftId) return () => undefined
+    const revision = draft.revision
+    const files = draft.attachments.map(({ handle }) => handle.transfer_id)
     return () => {
-      if (drafts.get(sessionId)?.draftId === draftId) drafts.delete(sessionId)
+      if (
+        drafts.get(sessionId) === draft && draft.revision === revision &&
+        draft.attachments.length === files.length &&
+        draft.attachments.every(({ handle }, i) => handle.transfer_id === files[i])
+      ) drafts.delete(sessionId)
     }
   }
 

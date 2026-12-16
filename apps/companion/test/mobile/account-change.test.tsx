@@ -1289,6 +1289,44 @@ describe('paired account cache', () => {
     return { target, draft_id: expected.draftId, expected, text: null }
   }
 
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const state of ['unchanged', 'edited', 'extended', 'received', 'unconfirmed'] as const) {
+      it(`settles a delayed ${action} against the original draft only: ${state}`, async () => {
+        const { port, controls, paste, read } = fixture()
+        const { expected, view } = await paste('first', 'aa')
+        const prompt = await promptFor(port, expected)
+        if (state === 'received') controls.holdSendsAsReceived()
+        if (state === 'unconfirmed') controls.leaveNextSendUnconfirmed()
+        const held = controls.holdMutation()
+        const pending = action === 'Send'
+          ? port.composerSubmit(prompt, undefined, undefined, 'aa')
+          : port.composerQueue(prompt, undefined, 'aa')
+        const next = { ...view, attachments: [...view.attachments] }
+        try {
+          expect(held.count).toBe(1)
+          if (state === 'edited') {
+            const edit = await port.draftSetText(subject, SESSION, { expected, text: 'later' }, 'aa')
+            expect(edit.revision).not.toBe(expected.revision)
+            next.revision = edit.revision
+          } else if (state === 'extended') {
+            // Change the files independently of the revision.
+            const handle = handleOf('second')
+            controls.pairedUploads.keep(SESSION, handle)
+            next.attachments.push({ handle })
+          }
+          expect(await read('aa')).toEqual(next)
+        } finally {
+          held.release()
+        }
+        const answer = await pending
+        if (state === 'received') expect(answer.receipt?.state).toBe('received')
+        else if (state === 'unconfirmed') expect(answer).toMatchObject({ value: null, receipt: null })
+        else expect(answer.value).not.toBeNull()
+        expect(await read('aa'), 'late prompt removed a changed draft').toEqual(state === 'unchanged' ? empty : next)
+      })
+    }
+  }
+
   it('applies a delayed answer to the original owner alone', async () => {
     const { port, controls, select, paste, read } = fixture()
     const a = await paste('earlier', 'aa')
