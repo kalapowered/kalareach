@@ -2118,6 +2118,48 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
   }
 
   for (const action of ['Send', 'Queue'] as const) {
+    it(`${action} keeps an edit during delivery and only the later file after the host applies the prompt`, async () => {
+      const { controls, person, port, drafts, uploads } = await withFileAndText()
+      const host = controls.pairedUploads
+      const original = host.kept(SESSION).draftId
+      const field = screen.getByRole('textbox', { name: 'Message this session' })
+      const sent = drafts.draft(SESSION).attachments[0]
+      const pending = controls.holdMutation()
+      await person.click(action === 'Send' ? screen.getByRole('button', { name: 'Send' }) : await reach(person, 'Queue'))
+      await waitFor(() => expect(pending.count).toBe(1))
+      expect(host.textOf(SESSION)).toBe('then read the file')
+      await person.clear(field)
+      await person.type(field, 'the next note')
+      await pick(person, 'later.pdf', 17)
+      const later = await started(controls, 2)
+      act(() => { host.finish(later) })
+      await waitFor(() => expect(uploads.snapshot().get(later)?.phase.kind).toBe('adding'))
+      act(() => { pending.release() })
+      await waitFor(() => expect(uploads.snapshot().get(later)?.phase.kind).toBe('bound'))
+      await waitFor(() => expect(uploads.snapshot().has(sent.localId)).toBe(false))
+      await act(async () => { await drafts.settled() })
+      const id = uploads.snapshot().get(later)?.handle?.transfer_id
+      expect(id).toEqual(expect.any(String))
+      expect(host.kept(SESSION).draftId).not.toBe(original)
+      expect(drafts.draft(SESSION).attachments.map(file => file.transferId), 'the applied prompt released its file').toEqual([id])
+      const check = () => {
+        expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue('the next note')
+        expect(screen.queryAllByTestId('m-upload')).toHaveLength(1)
+        expect(lineOfFile('later.pdf').getByTestId('upload-line')).toHaveTextContent('Added to this draft')
+        expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+        expect(controls.drafts.all().map(d => [d.text, d.attachments.map(file => file.transfer_id)])).toEqual([['the next note', [id]]])
+      }
+      await waitFor(check)
+      cleanup()
+      const reopened = await mountPhone(port, 'ios')
+      await waitFor(() => expect(reopened.uploads.ready(SESSION)).toBe(true))
+      await act(async () => { await reopened.drafts.settled() })
+      await waitFor(check)
+      expect(controls.promptParams).toHaveLength(action === 'Send' ? 1 : 0)
+      expect(controls.queuedParams).toHaveLength(action === 'Queue' ? 1 : 0)
+      expect(controls.submissions).toBe(1)
+    }, 20000)
+
     for (const final of ['applied', 'refused', 'unknown', 'edited'] as const) {
       it(`keeps the paired note while ${action} awaits a receipt until ${final}`, async () => {
         const { controls, person, port, drafts } = await withFileAndText()

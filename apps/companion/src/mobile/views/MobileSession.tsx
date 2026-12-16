@@ -1727,21 +1727,15 @@ export function MobileSession({
             return
           }
           if (performed) void uploads.completeSent(sessionId, wentWith)
-          // The composer is cleared only when it still holds what was submitted. A person who
-          // typed the next thing while this one was in flight keeps what they typed, whichever
-          // opening they typed it under.
+          // Keep later edits. The files that went with an applied prompt still leave the composer.
           book.setDrafts((drafts) =>
-            drafts.map((each) =>
-              each.draftId === draft.draftId && each.revision === submittedRevision
-                ? {
-                    ...edit(each, '', Date.now()),
-                    // The files that went with the prompt are the session's now.
-                    attachments: performed
-                      ? each.attachments.filter((file) => !wentWith.has(file.localId))
-                      : each.attachments
-                  }
-                : each
-            )
+            drafts.map((each) => {
+              if (each.draftId !== draft.draftId) return each
+              const next = each.revision === submittedRevision ? edit(each, '', Date.now()) : each
+              if (!performed) return next
+              const attachments = each.attachments.filter((file) => !wentWith.has(file.localId))
+              return attachments.length === each.attachments.length ? next : { ...next, attachments }
+            })
           )
           // A prompt the host has only accepted is not yet taken: it ends when a receipt says how.
           const final = sendOutcomeOf(state)
