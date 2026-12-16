@@ -254,6 +254,17 @@ impl DraftFile {
         }
     }
 
+    // A later bind keeps the delivery association but withdraws permission to
+    // retire the draft. Only a verified refusal can then end the association.
+    fn can_resolve(&self, decision: Decision) -> bool {
+        self.discard.is_none()
+            && (self.submitted_action().is_some()
+                || (decision == Decision::Refused
+                    && self.submission.is_some()
+                    && self.revision.is_some()
+                    && self.last_unknown_discard.is_none()))
+    }
+
     fn matches_receipt(&self, pairing: &PairingId, asked: ActionId, receipt: &Receipt) -> bool {
         let Some(sent) = &self.submission else {
             return false;
@@ -475,6 +486,45 @@ impl<'a> Delivery<'a> {
             }
     }
 
+    // A bind can finish between the lookup and its answer. A later revision
+    // can carry the same delivery without the authority to remove any file.
+    fn bound_during_read(
+        &self,
+        previous: &DraftFile,
+        asked: ActionId,
+        receipt: &Receipt,
+    ) -> Option<Box<DraftFile>> {
+        let path = self
+            .state
+            .paired_drafts()
+            .path(key_of_file(previous))
+            .ok()?;
+        let Read::Entry(current) = Drafts::read_file(&path) else {
+            return None;
+        };
+        if current.revision? <= previous.revision?
+            || current.submitted_action().is_some()
+            || current.submission.as_ref()?.delivery != previous.submission.as_ref()?.delivery
+            || !current.matches_receipt(&self.pairing, asked, receipt)
+        {
+            return None;
+        }
+        let mut earlier = previous.clone();
+        earlier.keep_latest();
+        earlier.detach_submission();
+        if earlier.submission != current.submission
+            || !earlier.attachments.iter().all(|old| {
+                current
+                    .attachments
+                    .iter()
+                    .any(|new| same_file(&old.handle, &new.handle))
+            })
+        {
+            return None;
+        }
+        Some(current)
+    }
+
     pub(crate) async fn retire(
         &self,
         link: &Arc<Link>,
@@ -506,8 +556,8 @@ impl<'a> Delivery<'a> {
             .decision(&self.pairing, asked, receipt)
             .ok_or_else(Self::unverified)?;
         if !receipt.state.is_terminal()
-            || file.submitted_action().is_none()
-            || file.discard.is_some()
+            || !file.can_resolve(decision)
+            || (file.submitted_action().is_none() && self.opening.is_none())
             || !self.permitted()
         {
             return Ok(());
@@ -515,9 +565,14 @@ impl<'a> Delivery<'a> {
         let drafts = self.state.paired_drafts();
         let _turn = drafts.turn_by_key(key_of_file(file)).await;
         if self.owner(link).await {
+            let bound = if decision == Decision::Refused && self.opening.is_some() {
+                self.bound_during_read(file, asked, receipt)
+            } else {
+                None
+            };
             // The store re-reads this exact entry under the common lock.
             drafts.resolve_submission(
-                file,
+                bound.as_deref().unwrap_or(file),
                 decision,
                 || self.current_link(link),
                 || self.permitted(),
@@ -590,7 +645,7 @@ impl Drafts {
         live: impl Fn() -> bool,
         permitted: impl Fn() -> bool,
     ) {
-        if marked.discard.is_some() || marked.submitted_action().is_none() {
+        if !marked.can_resolve(decision) {
             return;
         }
         match decision {
@@ -604,7 +659,11 @@ impl Drafts {
                 if decision == Decision::Conflict {
                     next.revision = None;
                 }
-                let _ = self.replace_exact(marked, &next, permitted);
+                // A detached record belongs to a later edit. Recheck its opening
+                // under the same lock that compares the full record.
+                let _ = self.replace_exact(marked, &next, || {
+                    permitted() && (marked.submitted_action().is_some() || live())
+                });
             }
         }
     }
@@ -1617,5 +1676,58 @@ mod tests {
             drafts.slot(&paired, file.session_id).unwrap(),
             Read::Absent
         ));
+    }
+    #[tokio::test]
+    async fn detached_negative_requires_a_live_owner_and_the_exact_record() {
+        let (paired, file) = example(true);
+        let identity = pairing(&file);
+        let (sent, receipt) = prompt(&paired, &file, Method::AgentPromptQueue).await;
+        let mut detached = file.marked(&identity, &sent).unwrap();
+        detached.detach_submission();
+        detached.revision = Some(DraftRevision::new(file.revision.unwrap().get() + 1));
+        let mut plain = detached.clone();
+        plain.set_submission(None);
+        let (_root, drafts) = storage(&paired, &detached);
+        for &state in ReceiptState::ALL {
+            let mut response = receipt.clone();
+            response.state = state;
+            let decision = detached
+                .decision(&identity, sent.action_id(), &response)
+                .unwrap();
+            assert!(
+                detached
+                    .decision(&identity, ActionId::new(kr_ipc::new_uuid()), &response)
+                    .is_none()
+            );
+            let mut bad = response.clone();
+            bad.payload_digest = Digest256::from_bytes([0; 32]);
+            assert!(
+                detached
+                    .decision(&identity, sent.action_id(), &bad)
+                    .is_none()
+            );
+            for (live, allowed) in [(false, true), (true, false), (true, true)] {
+                drafts.write(&paired, &detached).unwrap();
+                drafts.resolve_submission(&detached, decision, || live, || allowed);
+                let removed = allowed
+                    && live
+                    && matches!(state, ReceiptState::Refused | ReceiptState::Rejected);
+                let wanted = if removed { &plain } else { &detached };
+                assert_eq!(
+                    drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+                    Some(wanted),
+                    "detached receipt {state:?} live={live} allowed={allowed}"
+                );
+            }
+        }
+        let mut replacement = detached.clone();
+        replacement.attachments.swap(0, 1);
+        assert_ne!(detached, replacement);
+        drafts.write(&paired, &replacement).unwrap();
+        drafts.resolve_submission(&detached, Decision::Refused, || true, || true);
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap(),
+            Some(replacement)
+        );
     }
 }

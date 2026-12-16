@@ -1,0 +1,311 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Order {
+    Direct,
+    Before,
+    After,
+    Restart,
+    During,
+    PendingClear,
+    Replaced,
+    Left,
+}
+
+async fn reopen(
+    phone: Phone,
+    tap: &LinkControl,
+    paired: Paired,
+    session: SessionId,
+) -> (Phone, Arc<LinkControl>, Paired) {
+    let (boot, next) = stop_phone(phone, tap, paired, session);
+    let restarted = boot();
+    let c = &restarted.companion;
+    support::took_up(c.app.handle()).await;
+    connected(c).await;
+    let paired = paired_of(c).await;
+    first_sweep_ended(&paired).await;
+    clear_screen(c, session);
+    (restarted, next, paired)
+}
+
+fn check_receipt(c: &Companion, session: SessionId, action: &Value) {
+    let reply=c.call("action_read",json!({"params":{"session_id":session,"action_id":action},"opening":"clear-review","pairedDraft":true})).unwrap();
+    negative(&reply, action);
+}
+
+fn negative(reply: &Value, action: &Value) {
+    assert_eq!(reply["receipt"]["action_id"], *action);
+    assert!(
+        matches!(
+            reply["receipt"]["state"].as_str(),
+            Some("rejected" | "refused")
+        ),
+        "expected a terminal negative: {:?}",
+        reply["receipt"]["state"]
+    );
+}
+
+async fn check(order: Order) {
+    let adopted = Adopted::start(1).await;
+    let worker = &adopted.workers[0];
+    let session = worker.session_id;
+    let upstream = Arc::new(TextOnly::default());
+    let instance = worker.register_agent_on(upstream.clone());
+    let (phone, tap) = phone_for(&adopted).await;
+    let c = &phone.companion;
+    let paired = paired_of(c).await;
+    first_sweep_ended(&paired).await;
+    let opening = if order == Order::Direct {
+        "clear-review"
+    } else {
+        "initial-submit"
+    };
+    open_as(c, session, opening);
+    let actor = kr_transport::listener::device_principal(&paired.device_id);
+    let service = adopted.host.controller().transfer().service();
+    let id = made_draft(&bind(c, session, &handed(c)).unwrap());
+    set_text(c, session, "confirmed").unwrap();
+    let first = kept(c, session).await;
+    let a = kept_transfer_order(&first)[0];
+    let note = c
+        .app
+        .state::<companion_tauri::AppState>()
+        .drafts()
+        .save(
+            companion_tauri::drafts::SaveParams {
+                id: None,
+                expected_revision: None,
+                session_id: session,
+                application_instance_id: None,
+                agent_binding_revision: None,
+                state: kr_protocol::transfer::DraftState::Open,
+                text: "a separate note".to_owned(),
+                attachments: vec![],
+            },
+            kr_ipc::now_ms(),
+        )
+        .unwrap()
+        .draft;
+    let path =
+        companion_tauri::drafts::drafts_in(phone.data.path()).join(format!("{}.draft", note.id));
+    let words = std::fs::read(&path).unwrap();
+    let body = json!({"params":draft_prompt(session,instance,id),"opening":opening,"expected":current_shown(c,session).unwrap()});
+    let action = if order == Order::Direct {
+        let error = c.call("agent_prompt_submit", body).unwrap_err();
+        assert_eq!(error["code"], "INVALID_ARGUMENT");
+        assert_eq!(kept(c, session).await, first);
+        json!(tap.sent_actions(Method::AgentPromptSubmit)[0])
+    } else {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *tap.next_prompt_reply.lock().unwrap() = Some(Arc::clone(&gate));
+        let sending = c.start_call("agent_prompt_submit", body);
+        tap.until_the_host_answers(1, Method::AgentPromptSubmit)
+            .await;
+        assert!(!sending.is_finished());
+        c.app
+            .state::<companion_tauri::AppState>()
+            .paired_links()
+            .lose_connection(session);
+        gate.notify_one();
+        let reply = tokio::time::timeout(WATCHDOG, sending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply["answer_lost"], true);
+        let action = reply["action_id"].clone();
+        c.call(
+            "session_leave",
+            json!({"sessionId":session,"opening":opening}),
+        )
+        .unwrap();
+        clear_screen(c, session);
+        assert_eq!(kept(c, session).await["submittedActionId"], action);
+        if order == Order::Before {
+            check_receipt(c, session, &action);
+        }
+        action
+    };
+    assert_eq!(
+        tap.sent_actions(Method::AgentPromptSubmit),
+        [action.as_str().unwrap()]
+    );
+    assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
+    assert!(service.attachment_handle(&actor, a).unwrap().submitted);
+    let extra = handed(c);
+    let b: kr_protocol::ids::TransferId =
+        serde_json::from_value(extra["transfer_id"].clone()).unwrap();
+    assert_ne!(a, b);
+    let lookup = json!({"params":{"session_id":session,"action_id":action},"opening":"clear-review","pairedDraft":true});
+    let during = if order == Order::During {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *tap.next_action_reply.lock().unwrap() = Some(Arc::clone(&gate));
+        let read = c.start_call("action_read", lookup.clone());
+        tap.until_the_host_answers(1, Method::ActionRead).await;
+        assert!(!read.is_finished());
+        Some((read, gate))
+    } else {
+        None
+    };
+    assert_eq!(made_draft(&bind(c, session, &extra).unwrap()), id);
+    let current = kept(c, session).await;
+    assert_eq!(current["revision"], "4");
+    assert_eq!(kept_transfer_order(&current), [a, b]);
+    let before = service.draft(&actor, id).unwrap();
+    if order == Order::PendingClear {
+        let press = remove_shown(session, &current);
+        tap.lose_only_the_answer_after(0, Method::DraftDiscard);
+        let error = c.call("draft_end", press.clone()).unwrap_err();
+        assert_eq!(error["code"], "OUTCOME_UNKNOWN");
+        let saved = draft_file(&phone);
+        let file: Value = serde_json::from_slice(&saved.1).unwrap();
+        assert!(file["discard"].is_object());
+        assert_eq!(file["submission"]["actionId"], action);
+        check_receipt(c, session, &action);
+        assert_eq!(draft_file(&phone), saved);
+        assert_eq!(service.draft(&actor, id).unwrap(), before);
+        assert_eq!(std::fs::read(path).unwrap(), words);
+        assert_eq!(tap.sent(Method::DraftDiscard), 1);
+        adopted.stop().await;
+        return;
+    }
+    if matches!(order, Order::Replaced | Order::Left) {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *tap.next_action_reply.lock().unwrap() = Some(Arc::clone(&gate));
+        let read = c.start_call("action_read", lookup);
+        tap.until_the_host_answers(1, Method::ActionRead).await;
+        assert!(!read.is_finished());
+        let (file, bytes) = draft_file(&phone);
+        if order == Order::Replaced {
+            let mut saved: Value = serde_json::from_slice(&bytes).unwrap();
+            let grant = &mut saved["attachments"][1]["read_grant"];
+            assert!(grant.is_object());
+            grant["grant_id"] = json!(kr_ipc::new_uuid());
+            std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+            assert_ne!(std::fs::read(&file).unwrap(), bytes);
+        } else {
+            c.call(
+                "session_leave",
+                json!({"sessionId":session,"opening":"clear-review"}),
+            )
+            .unwrap();
+        }
+        let saved = draft_file(&phone);
+        gate.notify_one();
+        let read = tokio::time::timeout(WATCHDOG, read).await.unwrap().unwrap();
+        if order == Order::Replaced {
+            negative(&read.unwrap(), &action);
+        }
+        assert_eq!(draft_file(&phone), saved);
+        assert_eq!(service.draft(&actor, id).unwrap(), before);
+        assert_eq!(std::fs::read(path).unwrap(), words);
+        assert_eq!(tap.sent(Method::DraftDiscard), 0);
+        adopted.stop().await;
+        return;
+    }
+    let mut expected: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
+    if matches!(order, Order::After | Order::Restart | Order::During) {
+        assert_eq!(expected["version"], 2);
+        assert_eq!(expected["submission"]["actionId"], action);
+        assert!(expected["submission"]["proof"].is_null());
+        expected.as_object_mut().unwrap().remove("submission");
+        expected["version"] = json!(1);
+    } else {
+        assert!(expected.get("submission").is_none());
+    }
+    if let Some((read, gate)) = during {
+        gate.notify_one();
+        negative(
+            &tokio::time::timeout(WATCHDOG, read)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            &action,
+        );
+    }
+    let (phone, tap, paired) = if order == Order::Restart {
+        reopen(phone, &tap, paired, session).await
+    } else {
+        (phone, tap, paired)
+    };
+    let c = &phone.companion;
+    if matches!(order, Order::After | Order::Restart) {
+        check_receipt(c, session, &action);
+    }
+    assert_eq!(
+        tap.sent(Method::ActionRead),
+        usize::from(order != Order::Direct)
+    );
+    assert_eq!(kept(c, session).await, current);
+    assert_eq!(service.draft(&actor, id).unwrap(), before);
+    assert_eq!(std::fs::read(&path).unwrap(), words);
+    let (phone, tap, _paired) = reopen(phone, &tap, paired, session).await;
+    let c = &phone.companion;
+    assert_eq!(kept(c, session).await, current);
+    let press = remove_shown(session, &current);
+    assert_eq!(
+        c.call("draft_end", press.clone()).unwrap_err()["code"],
+        "DRAFT_CONFLICT"
+    );
+    let review = c.call("draft_read", press.clone()).unwrap();
+    assert_eq!(kept_transfer_order(&review), [a, b]);
+    assert_eq!(review["revision"], "4");
+    assert_eq!(tap.sent(Method::DraftDiscard), 1);
+    let discard = tap.discard_frames.lock().unwrap()[0].action_id;
+    assert_eq!(
+        review["localRelease"],
+        json!(discard),
+        "recorded refusal left the phone copy blocked"
+    );
+    let disk: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
+    assert_eq!(disk, expected);
+    let mut local = press;
+    local["localRelease"] = json!(discard);
+    c.call("draft_end", local).unwrap();
+    assert_eq!(tap.sent(Method::DraftRead), 2);
+    assert_eq!(tap.sent(Method::DraftDiscard), 1);
+    assert_eq!(tap.sent(Method::AgentPromptSubmit), 0);
+    assert_eq!(kept(c, session).await["made"], false);
+    assert_eq!(service.draft(&actor, id).unwrap(), before);
+    assert_eq!(std::fs::read(path).unwrap(), words);
+    assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
+    adopted.stop().await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_direct_refusal_then_a_bind_preserves_the_host_after_restart() {
+    check(Order::Direct).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_verified_refusal_before_a_bind_preserves_the_host_after_restart() {
+    check(Order::Before).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_verified_refusal_after_a_bind_releases_only_the_phone_copy() {
+    check(Order::After).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_verified_refusal_after_a_bind_and_restart_releases_only_the_phone_copy() {
+    check(Order::Restart).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_bind_during_the_receipt_read_keeps_the_current_files_and_allows_review() {
+    check(Order::During).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refusal_cannot_change_a_pending_clear() {
+    check(Order::PendingClear).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refusal_cannot_change_a_replacement_at_the_same_revision() {
+    check(Order::Replaced).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refusal_cannot_change_a_draft_after_leaving_the_opening() {
+    check(Order::Left).await;
+}

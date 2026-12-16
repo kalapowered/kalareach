@@ -1,6 +1,7 @@
 // The worker refuses draft prompts. Its controller has already recorded the
 // draft, so a checked Clear and a stale list have different host responses.
 use super::*;
+mod detached;
 use kr_protocol::envelope::{ControlFrame, Outcome};
 use kr_worker::broker::{
     BrokerError, PendingTransmission, UpstreamBody, UpstreamDispatch, UpstreamRequest,
