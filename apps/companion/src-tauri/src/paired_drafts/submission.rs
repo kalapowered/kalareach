@@ -19,7 +19,9 @@ pub(super) struct Submission {
     pub(super) action_id: ActionId,
     method: MethodName,
     method_version: MethodVersion,
-    proof: Digest256,
+    // Delivery survives a later edit. Only a current copy can be retired.
+    delivery: Digest256,
+    proof: Nullable<Digest256>,
 }
 
 // Absence is the v1 representation. An explicit null is not a marker.
@@ -36,10 +38,16 @@ impl DraftFile {
             Some(sent) => {
                 self.version == MARKED_VERSION
                     && self.draft_id.is_some()
-                    && self.revision.is_some_and(|r| r.get() > 0)
+                    && self.revision.is_none_or(|r| r.get() > 0)
+                    && (!sent.proof.is_present() || self.revision.is_some())
                     && self.create.is_none()
                     && self.discard.as_ref().is_none_or(|pending| {
-                        pending.action_id != sent.action_id && pending.checked_for_submission(self)
+                        pending.action_id != sent.action_id
+                            && if sent.proof.is_present() {
+                                pending.checked_for_submission(self)
+                            } else {
+                                pending.for_discard(self).is_ok()
+                            }
                     })
                     && matches!(
                         sent.method.method(),
@@ -57,6 +65,56 @@ impl DraftFile {
             DRAFT_VERSION
         };
         self.submission = submission;
+    }
+
+    pub(super) fn submitted_action(&self) -> Option<ActionId> {
+        self.submission
+            .as_ref()
+            .filter(|sent| sent.proof.is_present())
+            .map(|sent| sent.action_id)
+    }
+
+    pub(super) fn detach_submission(&mut self) {
+        if let Some(sent) = &mut self.submission {
+            sent.proof = Nullable::null();
+        }
+    }
+
+    // Only the stable scope and the original request identify a later receipt.
+    // The request digest already covers the binding, grant, window and preconditions.
+    fn delivery_proof(
+        &self,
+        pairing: &PairingId,
+        action: ActionId,
+        method: &MethodName,
+        version: MethodVersion,
+        payload: Digest256,
+    ) -> Result<Digest256> {
+        let bytes = kr_cbor::to_canonical_vec(&(
+            "kr-paired-draft-delivery/1",
+            (
+                pairing.host_device_id,
+                pairing.host_endpoint_id,
+                pairing.device_id,
+            ),
+            (
+                self.environment_id,
+                self.device_id,
+                &self.account,
+                self.session_id,
+                &self.target,
+                self.draft_id,
+            ),
+            (
+                action,
+                device_principal(&self.device_id),
+                method,
+                version,
+                payload,
+            ),
+        ))
+        .map_err(|_| mismatch())?;
+        Ok(Digest256::from_bytes(kr_cbor::sha256(&bytes)))
     }
 
     // Hash only the ordered projection the owner confirmed. Keep every binding on disk.
@@ -131,7 +189,14 @@ impl DraftFile {
             action_id: request.action_id,
             method: request.method.clone(),
             method_version: request.method_version,
-            proof,
+            delivery: self.delivery_proof(
+                pairing,
+                request.action_id,
+                &request.method,
+                request.method_version,
+                payload,
+            )?,
+            proof: Nullable::some(proof),
         }));
         if !next.consistent() {
             return Err(changed_draft());
@@ -161,7 +226,7 @@ impl DraftFile {
             && receipt.method == sent.method
             && receipt.method_version == sent.method_version
             && self
-                .proof(
+                .delivery_proof(
                     pairing,
                     asked,
                     &receipt.method,
@@ -169,7 +234,18 @@ impl DraftFile {
                     receipt.payload_digest,
                 )
                 .ok()
-                == Some(sent.proof)
+                == Some(sent.delivery)
+            && sent.proof.0.is_none_or(|proof| {
+                self.proof(
+                    pairing,
+                    asked,
+                    &receipt.method,
+                    receipt.method_version,
+                    receipt.payload_digest,
+                )
+                .ok()
+                    == Some(proof)
+            })
     }
 }
 
@@ -286,16 +362,18 @@ impl<'a> Delivery<'a> {
 
     // An edit during the read must not turn a bad receipt into a valid one.
     // Capture only the requested action. Other actions need no draft turn.
-    pub(crate) fn observe(&mut self, link: &Link, asked: ActionId) {
+    pub(crate) fn observe(&mut self, link: &Link, asked: ActionId) -> bool {
+        self.observed = None;
         let mut who = self.who.clone();
         if who
             .environment_id
             .is_some_and(|id| id != link.ids.environment_id)
         {
-            return;
+            return false;
         }
         who.environment_id = Some(link.ids.environment_id);
         if let Ok((_, file)) = self.state.paired_drafts().for_prompt(&who, self.session)
+            && file.target == link.target(None, None)
             && file
                 .submission
                 .as_ref()
@@ -303,6 +381,22 @@ impl<'a> Delivery<'a> {
         {
             self.observed = Some(file);
         }
+        self.observed.is_some()
+    }
+
+    pub(crate) fn unverified() -> CommandError {
+        CommandError::new(
+            ErrorCode::OutcomeUnknown,
+            "The receipt does not match the request.",
+        )
+    }
+
+    pub(crate) fn verifies(&self, asked: ActionId, receipt: &Receipt) -> bool {
+        self.permitted()
+            && self
+                .observed
+                .as_ref()
+                .is_some_and(|file| file.matches_receipt(&self.pairing, asked, receipt))
     }
 
     pub(crate) async fn retire(
@@ -311,22 +405,15 @@ impl<'a> Delivery<'a> {
         asked: ActionId,
         receipt: &Receipt,
     ) -> Result<()> {
-        let unverified = || {
-            CommandError::new(
-                ErrorCode::OutcomeUnknown,
-                "The receipt does not match the request.",
-            )
-        };
-        if receipt.action_id != asked {
-            return Err(unverified());
-        }
-        let Some(file) = self.observed.as_deref() else {
-            return Ok(());
-        };
+        let file = self.observed.as_deref().ok_or_else(Self::unverified)?;
         let decision = file
             .decision(&self.pairing, asked, receipt)
-            .ok_or_else(unverified)?;
-        if !receipt.state.is_terminal() || file.discard.is_some() || !self.permitted() {
+            .ok_or_else(Self::unverified)?;
+        if !receipt.state.is_terminal()
+            || file.submitted_action().is_none()
+            || file.discard.is_some()
+            || !self.permitted()
+        {
             return Ok(());
         }
         let drafts = self.state.paired_drafts();
@@ -407,7 +494,7 @@ impl Drafts {
         live: impl Fn() -> bool,
         permitted: impl Fn() -> bool,
     ) {
-        if marked.discard.is_some() {
+        if marked.discard.is_some() || marked.submitted_action().is_none() {
             return;
         }
         match decision {
@@ -713,12 +800,16 @@ mod tests {
         unmarked.set_submission(None);
         assert_eq!(serde_json::to_vec(&unmarked).unwrap(), original);
         let m = json!(marked);
-        assert_eq!(m["submission"].as_object().unwrap().len(), 4);
+        assert_eq!(m["submission"].as_object().unwrap().len(), 5);
+        let delivery: Digest256 =
+            serde_json::from_value(m["submission"]["delivery"].clone()).unwrap();
+        let proof: Digest256 = serde_json::from_value(m["submission"]["proof"].clone()).unwrap();
+        assert_ne!(delivery, proof);
         assert_eq!(m["version"], 2);
-        for field in ["actionId", "proof", "method", "methodVersion"] {
+        for field in ["actionId", "delivery", "proof", "method", "methodVersion"] {
             assert!(m["submission"].get(field).is_some());
         }
-        for case in 0..10 {
+        for case in 0..14 {
             let mut bad = m.clone();
             match case {
                 0 => bad["version"] = json!(1),
@@ -732,6 +823,17 @@ mod tests {
                 6 => bad["submission"]["body"] = json!("unexpected"),
                 7 => bad["revision"] = Value::Null,
                 8 => bad["submission"]["proof"] = json!("broken"),
+                9 => bad["submission"]["delivery"] = json!("broken"),
+                10 => bad["submission"]["delivery"] = Value::Null,
+                11 => {
+                    bad["submission"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("delivery");
+                }
+                12 => {
+                    bad["submission"].as_object_mut().unwrap().remove("proof");
+                }
                 _ => {
                     bad["version"] = json!(1);
                     bad["submission"] = Value::Null;
@@ -947,10 +1049,22 @@ mod tests {
             }
             let next = drafts.entry(&paired, file.session_id).unwrap().unwrap();
             assert!(drafts.try_turn(&paired, file.session_id).is_some());
-            assert_eq!(next.version, DRAFT_VERSION);
-            assert!(next.submission.is_none() && next.revision.is_none());
+            assert_eq!(next.version, MARKED_VERSION);
+            assert!(next.revision.is_none());
+            assert_eq!(next.submitted_action(), None);
+            let saved = next.submission.as_ref().unwrap();
+            assert!(!saved.proof.is_present());
+            assert_eq!(saved.delivery, marked.submission.as_ref().unwrap().delivery);
             assert_eq!(next.attachments, file.attachments);
-            assert!(!next.matches_receipt(&identity, receipt.action_id, &receipt));
+            assert!(next.matches_receipt(&identity, receipt.action_id, &receipt));
+            drafts.resolve_submission(&next, Decision::Applied, || true, || true);
+            assert_eq!(
+                drafts.entry(&paired, file.session_id).unwrap().unwrap(),
+                next
+            );
+            let mut wrong = receipt.clone();
+            wrong.payload_digest = Digest256::from_bytes([0; 32]);
+            assert!(!next.matches_receipt(&identity, receipt.action_id, &wrong));
             assert!(drafts.remove_exact(&marked, || true).is_err());
         }
     }
@@ -1204,5 +1318,102 @@ mod tests {
             assert_eq!(copies.drafts[0].text, "personal edit");
             assert_eq!(copies.drafts[0].revision, saved.revision);
         }
+    }
+
+    // Same original action and wrong digest. Only the time of the local lookup changes.
+    #[tokio::test]
+    async fn a_saved_edit_before_lookup_must_not_validate_a_bad_prompt_receipt() {
+        use crate::drafts::{DraftDesk, SaveParams};
+
+        let (paired, file) = example(false);
+        let identity = pairing(&file);
+        let (sent, mut bad) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let marked = file.marked(&identity, &sent).unwrap();
+        let action = sent.action_id();
+        assert!(marked.matches_receipt(&identity, action, &bad));
+        bad.payload_digest = Digest256::from_bytes([0; 32]);
+        assert!(!marked.matches_receipt(&identity, action, &bad));
+
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new();
+        let drafts = state.paired_drafts();
+        drafts.keep_at(crate::open_transfers::kept_in(root.path()));
+        drafts.admit_fixture(&paired);
+        drafts.write(&paired, &marked).unwrap();
+        let link = crate::standing::tests::setup_worker(file.environment_id, file.session_id, None);
+        let lookup = || {
+            let mut delivery = Delivery::new(
+                &state,
+                identity,
+                state.paired_links().generation(),
+                None,
+                paired.who(),
+                file.session_id,
+            )
+            .unwrap();
+            delivery.observe(&link, action);
+            delivery
+        };
+        let earlier = lookup();
+        let notes = DraftDesk::default();
+        notes.keep_at(root.path().to_owned());
+        let note = notes
+            .save(
+                SaveParams {
+                    id: None,
+                    expected_revision: None,
+                    session_id: file.session_id,
+                    application_instance_id: None,
+                    agent_binding_revision: None,
+                    state: DraftState::Open,
+                    text: "independent edit".to_owned(),
+                    attachments: vec![],
+                },
+                TimestampMs::new(100),
+            )
+            .unwrap()
+            .draft;
+        let mut current = drafts.entry(&paired, file.session_id).unwrap().unwrap();
+        let revision = current.revision.unwrap();
+        let edited = DraftRecord {
+            draft_id: current.draft_id.unwrap(),
+            environment_id: current.environment_id,
+            revision: DraftRevision::new(revision.get() + 1),
+            device_id: Nullable::some(paired.device_id),
+            session_id: Nullable::some(current.session_id),
+            application_instance_id: Nullable::null(),
+            state: DraftState::Open,
+            text: note.text.clone(),
+            attachments: drafts.kept(&paired, file.session_id).unwrap().attachments,
+            created_at_ms: TimestampMs::new(10),
+            updated_at_ms: TimestampMs::new(101),
+        };
+        drafts
+            .save_reply(&paired, &mut current, revision, &edited, None)
+            .unwrap();
+        let saved = drafts.kept(&paired, file.session_id).unwrap();
+        assert_eq!(saved.revision, Some(edited.revision));
+        assert_eq!(saved.attachments, edited.attachments);
+        assert!(saved.submitted_action_id.is_none());
+        let path = drafts.path(key_of_file(&file)).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+
+        let later = lookup();
+        let control = earlier.retire(&link, action, &bad).await.unwrap_err();
+        assert_eq!(control.code, ErrorCode::OutcomeUnknown);
+        let verdict = later.retire(&link, action, &bad).await;
+
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let copies = notes.read().unwrap();
+        assert_eq!(copies.drafts.len(), 1);
+        assert_eq!(copies.drafts[0].id, note.id);
+        assert_eq!(copies.drafts[0].revision, note.revision);
+        assert_eq!(copies.drafts[0].text, note.text);
+        assert!(paired.session.submitted_actions().await.is_empty());
+        assert!(link.session.submitted_actions().await.is_empty());
+        assert_eq!(
+            verdict.expect_err("bad digest passed after edit").code,
+            ErrorCode::OutcomeUnknown
+        );
     }
 }

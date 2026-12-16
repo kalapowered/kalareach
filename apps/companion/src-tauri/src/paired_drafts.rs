@@ -854,7 +854,7 @@ impl Drafts {
                 Ok(KeptView {
                     discard_pending: file.discard.is_some(),
                     discard_unknown: file.last_unknown_discard.is_some(),
-                    submitted_action_id: file.submission.as_ref().map(|sent| sent.action_id),
+                    submitted_action_id: file.submitted_action(),
                     made: true,
                     draft_id: file.draft_id,
                     revision: file.revision,
@@ -960,7 +960,7 @@ impl Drafts {
             kept.upstream_evidence.clone_from(&actual.upstream_evidence);
             kept.failure_detail.clone_from(&actual.failure_detail);
         }
-        file.set_submission(None);
+        file.detach_submission();
         file.revision = Some(draft.revision);
         Ok(())
     }
@@ -1005,7 +1005,7 @@ impl Drafts {
             };
             // A stop or a lost reply leaves the confirmed files at an unknown revision.
             self.change(&paired, &mut file, |next| {
-                next.set_submission(None);
+                next.detach_submission();
                 next.revision = None;
             })?;
             let asked = paired
@@ -1128,12 +1128,12 @@ impl Drafts {
         }
         let draft_id = shown.draft_id;
         let expected_revision = shown.revision_for(draft_id)?;
-        // A cancelled edit can have reached the host. Retire its old proof before the write.
+        // A cancelled edit can have reached the host. Detach the copy before the write.
         let original = Self::edit_stamp(&file)?;
-        let marked = file.submission.as_ref().map(|_| file.clone());
+        let marked = file.submitted_action().map(|_| file.clone());
         if marked.is_some() {
             self.change(&paired, &mut file, |next| {
-                next.set_submission(None);
+                next.detach_submission();
                 next.revision = None;
             })?;
         }
@@ -1159,7 +1159,7 @@ impl Drafts {
                     return Err(mismatch());
                 }
                 if let Some(mut after) = marked {
-                    after.set_submission(None);
+                    after.detach_submission();
                     Self::apply_reply(&paired, &mut after, expected_revision, &result.draft, None)?;
                     self.write_main(&paired, Some(&file), &after)?;
                 } else {

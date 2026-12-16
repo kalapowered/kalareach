@@ -255,28 +255,42 @@ impl WorkerLinks {
         session_id: SessionId,
         opening: Option<&str>,
         params: &kr_protocol::receipt::ActionReadParams,
+        paired_draft: bool,
     ) -> Result<kr_protocol::receipt::ActionReadResult> {
-        let mut delivery =
-            crate::paired_drafts::Delivery::for_read(state, session_id, opening).await;
+        use crate::paired_drafts::Delivery;
+        let delivery = if paired_draft {
+            Some(
+                Delivery::for_read(state, session_id, opening)
+                    .await
+                    .ok_or_else(Delivery::unverified)?,
+            )
+        } else {
+            None
+        };
         let link = self
             .link_of_action(state, session_id, opening, params.action_id)
             .await?;
-        if let Some(delivery) = &mut delivery {
-            delivery.observe(&link, params.action_id);
-        }
-        let answer = link.session.read_receipt(params).await;
-        let read = self.settle(state, session_id, link.link(), answer)?;
-        if let Some(delivery) = delivery
-            && params.session_id == Some(session_id)
-        {
-            // Keep the identity, not the lease, while an edit or bind owns the draft turn.
+        if let Some(mut delivery) = delivery {
+            if params.session_id != Some(session_id) || !delivery.observe(&link, params.action_id) {
+                return Err(Delivery::unverified());
+            }
+            let answer = link
+                .session
+                .read_receipt_checked(params, |receipt| {
+                    delivery.verifies(params.action_id, receipt)
+                })
+                .await;
+            let read = self.settle(state, session_id, link.link(), answer)?;
+            // Release the lease before a later edit or bind can delay local cleanup.
             let worker = Arc::clone(link.link());
             drop(link);
             delivery
                 .retire(&worker, params.action_id, &read.receipt)
                 .await?;
+            return Ok(read);
         }
-        Ok(read)
+        let answer = link.session.read_receipt(params).await;
+        self.settle(state, session_id, link.link(), answer)
     }
 
     /// Lets the link that answered `action_id` stop counting it as unresolved.

@@ -2121,8 +2121,13 @@ pub async fn action_read(
     links: State<'_, crate::agent::WorkerLinks>,
     params: Value,
     opening: Option<String>,
+    paired_draft: bool,
 ) -> Result<Value> {
     let typed: kr_protocol::receipt::ActionReadParams = decode(params)?;
+    // A local requirement, never part of the host request.
+    if paired_draft && typed.session_id.is_none() {
+        return Err(crate::paired_drafts::Delivery::unverified());
+    }
     // Over a host this device is paired with, a receipt is read on the session's own link: the
     // connection for the host alone resolves no session. The read names its session, and the link
     // is the one the action was answered on: the opening's when the call names one, and otherwise
@@ -2131,7 +2136,7 @@ pub async fn action_read(
     // screen that opened since does not take the read, and a screen holds no opening only to read
     // it. A read that names no session is refused here, because the host would otherwise resolve
     // the session itself from the route it recorded, under whichever grant that connection holds.
-    if state.paired_context()?.is_some() {
+    if paired_draft || state.paired_context()?.is_some() {
         let Some(session_id) = typed.session_id else {
             return Err(CommandError::invalid(
                 "a receipt read on a host this device is paired with names the session the \
@@ -2139,13 +2144,15 @@ pub async fn action_read(
             ));
         };
         let answer = links
-            .read_receipt(&state, session_id, opening.as_deref(), &typed)
+            .read_receipt(&state, session_id, opening.as_deref(), &typed, paired_draft)
             .await?;
         return encode(&answer);
     }
     let answer = match typed.session_id {
         Some(session_id) if links.serves(session_id)? => {
-            links.read_receipt(&state, session_id, None, &typed).await?
+            links
+                .read_receipt(&state, session_id, None, &typed, false)
+                .await?
         }
         _ => state.session()?.read_receipt(&typed).await?,
     };

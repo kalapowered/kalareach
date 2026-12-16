@@ -345,7 +345,7 @@ impl Drafts {
             let before = file.clone();
             // Keep the saved bindings. A read cannot confirm changed text or recover a grant.
             if original.revision.0.is_none() || shown != original {
-                file.set_submission(None);
+                file.detach_submission();
                 file.revision = None;
                 original.revision = Nullable::null();
             }

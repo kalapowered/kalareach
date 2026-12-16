@@ -119,7 +119,7 @@ async fn a_check_needs_another_main_connection_and_only_a_fresh_read_can_retire_
     let receipt = |opening: &str| {
         c.call(
             "action_read",
-            json!({"params":{"session_id":session,"action_id":action},"opening":opening}),
+            json!({"params":{"session_id":session,"action_id":action},"opening":opening,"pairedDraft":true}),
         )
         .unwrap()["receipt"]
             .clone()

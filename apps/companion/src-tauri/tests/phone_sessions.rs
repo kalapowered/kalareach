@@ -1020,7 +1020,7 @@ async fn kr_req_19_08_a_prompt_the_host_cannot_establish_reaches_the_page_with_i
     let read = companion
         .call(
             "action_read",
-            json!({
+            json!({"pairedDraft":false,
                 "params": { "action_id": action_id, "session_id": session.to_string() },
                 "opening": "unknown-screen",
             }),
@@ -1088,7 +1088,7 @@ async fn kr_req_12_18_a_paired_host_reads_and_releases_an_action_on_the_ambient_
     // The receipt is read with the session named and no opening: on the link the prompt used.
     let read = companion.call(
         "action_read",
-        json!({ "params": { "action_id": action_id, "session_id": session.to_string() } }),
+        json!({"pairedDraft":false, "params": { "action_id": action_id, "session_id": session.to_string() } }),
     );
     assert!(
         read.is_ok(),
@@ -1114,7 +1114,7 @@ async fn kr_req_12_18_a_paired_host_reads_and_releases_an_action_on_the_ambient_
     let missing = companion
         .call(
             "action_read",
-            json!({ "params": {
+            json!({"pairedDraft":false, "params": {
                 "action_id": ActionId::new(kr_ipc::new_uuid()).to_string(),
                 "session_id": session.to_string(),
             } }),
@@ -1132,7 +1132,7 @@ async fn kr_req_12_18_a_paired_host_reads_and_releases_an_action_on_the_ambient_
     let unnamed = companion
         .call(
             "action_read",
-            json!({ "params": { "action_id": action_id, "session_id": null } }),
+            json!({"pairedDraft":false, "params": { "action_id": action_id, "session_id": null } }),
         )
         .expect_err("a paired host's receipt is read for a session");
     assert_eq!(code(&unnamed), "INVALID_ARGUMENT", "{unnamed}");
@@ -1201,7 +1201,7 @@ async fn kr_req_12_18_a_paired_host_reads_and_releases_an_action_on_the_link_tha
     // The receipt is read with the session named and no opening, on the link the prompt went on.
     let read = companion.call(
         "action_read",
-        json!({ "params": { "action_id": action_id, "session_id": session.to_string() } }),
+        json!({"pairedDraft":false, "params": { "action_id": action_id, "session_id": session.to_string() } }),
     );
     assert!(
         read.is_ok(),
@@ -1272,7 +1272,7 @@ async fn kr_req_23_24_a_later_prompt_after_an_unknown_one_is_admitted_only_with_
     let read = companion
         .call(
             "action_read",
-            json!({
+            json!({"pairedDraft":false,
                 "params": { "action_id": action_id, "session_id": session.to_string() },
                 "opening": "screen",
             }),
@@ -2541,9 +2541,10 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
     // A receipt the worker does not hold is the worker's own answer: the read reached it on the
     // session's link and was not refused on the way.
     let unheld = ActionId::new(kr_ipc::new_uuid()).to_string();
-    let unknown = about(
+    let unknown = call(
         "action_read",
-        json!({ "action_id": unheld, "session_id": session }),
+        json!({"pairedDraft":false, "params": { "action_id": unheld, "session_id": session },
+                "opening": "tour-share" }),
     )
     .expect_err("the worker holds no such receipt");
     assert!(
@@ -2556,7 +2557,7 @@ async fn kr_req_19_08_every_command_that_reaches_a_session_goes_by_the_route_the
     // the session itself, under whichever grant the main connection holds.
     let unnamed = call(
         "action_read",
-        json!({ "params": { "action_id": unheld, "session_id": null } }),
+        json!({"pairedDraft":false, "params": { "action_id": unheld, "session_id": null } }),
     )
     .expect_err("a receipt is read for the session it belongs to");
     assert_eq!(code(&unnamed), "INVALID_ARGUMENT", "{unnamed}");

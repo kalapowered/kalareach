@@ -87,6 +87,11 @@ async fn overlap(method: Method, late: Option<ReceiptState>) {
     assert_eq!(saved, serde_json::to_vec(&next).unwrap());
     assert_ne!(saved, original);
     assert_eq!(next.version, 2);
+    assert_eq!(next.submitted_action(), Some(y.action_id()));
+    let entry = serde_json::to_value(&next).unwrap();
+    let slot = entry["submission"].as_object().unwrap();
+    assert_eq!(slot.len(), 5);
+    assert!(slot["delivery"].is_string() && slot["proof"].is_string());
     let mut plain = next.clone();
     plain.set_submission(None);
     assert_eq!(serde_json::to_vec(&plain).unwrap(), original);

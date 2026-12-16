@@ -1187,14 +1187,14 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "DraftFile::submission_valid",
                 kinds: &[SightKind::Names],
-                now: "f9b6b0ac43a3c463ec498512ff80aaa54dfaac3fe90b6071bfac7d4e926d350e",
+                now: "fbfd0c5fd46bd2df92a75a139f31c56b79984a558523450adde308cf1820017f",
                 why: "Checks that the saved action names Submit or Queue at version 1. It builds no request.",
             },
             Account {
                 krate: "companion_tauri",
                 name: "DraftFile::marked",
                 kinds: &[SightKind::Request, SightKind::Target],
-                now: "e77e8e36e897a51c0ecd30c319ec9ba84867ddbae83af0d0f52bf176502694c4",
+                now: "02207e613c2942944fb14c01029f661d841ea778079f505e2480972a7b7b5a9b",
                 why: "Checks the composed prompt against the draft and the instance and binding revision in its parameters. It records a proof without changing or sending the request.",
             },
             Account {
@@ -1215,7 +1215,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "Drafts::set_text",
                 kinds: &[SightKind::Target],
-                now: "37d437fcb62feac9d75e3cd107747b0729447f4a0c369909aaf507012d701e18",
+                now: "caf9b84abe6ee2a69838bf9ecb14c0b8ebefb18a244141d66a1e342683d5e276",
                 why: "Checks the target's environment and session against the pairing and the requested session. It passes the target unchanged to `DraftUpdate` at the revision the user saw. It sets no application instance and sends none of the six methods.",
             },
             Account {

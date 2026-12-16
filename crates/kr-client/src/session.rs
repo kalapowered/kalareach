@@ -1912,7 +1912,55 @@ impl Session {
     ///
     /// Returns the host's refusal, as [`Session::read`] does.
     pub async fn read_receipt(&self, params: &ActionReadParams) -> Result<ActionReadResult> {
-        let read: ActionReadResult = self.read(Method::ActionRead, params).await?;
+        self.read_receipt_with(params, None).await
+    }
+
+    /// Read once and check the original submission before updating the receipt book.
+    ///
+    /// # Errors
+    ///
+    /// A mismatched or unreadable receipt leaves the outcome unknown. Transport and
+    /// host errors follow [`Self::read_receipt`].
+    pub async fn read_receipt_checked(
+        &self,
+        params: &ActionReadParams,
+        verify: impl Fn(&Receipt) -> bool + Sync,
+    ) -> Result<ActionReadResult> {
+        self.read_receipt_with(params, Some(&verify)).await
+    }
+
+    async fn read_receipt_with(
+        &self,
+        params: &ActionReadParams,
+        verify: Option<&(dyn Fn(&Receipt) -> bool + Sync)>,
+    ) -> Result<ActionReadResult> {
+        let read: ActionReadResult = if let Some(verify) = verify {
+            let method = Method::ActionRead;
+            let value = self
+                .send_read(
+                    method,
+                    method.entry().version,
+                    &ParamsValue::from_typed(params)?,
+                    true,
+                )
+                .await??;
+            value
+                .to_typed::<ActionReadResult>()
+                .ok()
+                .filter(|answer| {
+                    answer.receipt.action_id == params.action_id && verify(&answer.receipt)
+                })
+                .ok_or_else(|| {
+                    ClientError::refusal(
+                        ErrorCode::OutcomeUnknown,
+                        crate::shown::Shown::said(
+                            "the receipt does not match the submitted action",
+                        ),
+                    )
+                })?
+        } else {
+            self.read(Method::ActionRead, params).await?
+        };
         if read.receipt.action_id == params.action_id && read.receipt.state.is_terminal() {
             let mut outcomes = self.state.outcomes.lock().await;
             outcomes.receipts.record(read.receipt.clone());

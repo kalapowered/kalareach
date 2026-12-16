@@ -959,7 +959,7 @@ async fn a_live_sessions_receipt_is_read_on_its_worker_and_every_other_from_the_
     let action_id = ActionId::new(kr_ipc::new_uuid());
     let asked = page.call(
         "action_read",
-        json!({ "params": {
+        json!({"pairedDraft":false, "params": {
             "action_id": action_id.to_string(),
             "session_id": worker.session_id.to_string()
         } }),
@@ -995,7 +995,7 @@ async fn a_live_sessions_receipt_is_read_on_its_worker_and_every_other_from_the_
     for named in [Some(ended), None] {
         let refused = answered(page.call(
             "action_read",
-            json!({ "params": {
+            json!({"pairedDraft":false, "params": {
                 "action_id": ActionId::new(kr_ipc::new_uuid()).to_string(),
                 "session_id": named.map(|session| session.to_string())
             } }),

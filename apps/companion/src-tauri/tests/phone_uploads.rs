@@ -10865,7 +10865,9 @@ mod draft_revision {
         let saved: Value = serde_json::from_slice(&disk).unwrap();
         let mark = &saved["submission"];
         assert_eq!(saved["version"], 2);
-        assert_eq!(mark.as_object().unwrap().len(), 4);
+        assert_eq!(mark.as_object().unwrap().len(), 5);
+        let _: kr_protocol::scalars::Digest256 =
+            serde_json::from_value(mark["delivery"].clone()).unwrap();
         assert_eq!(mark["method"], method.as_str());
         assert_eq!(mark["methodVersion"], 1);
         let _: kr_protocol::scalars::Digest256 =
@@ -11088,8 +11090,7 @@ mod draft_revision {
             let view = json!(restarted.kept(&paired, session).unwrap());
             assert_eq!(view["submittedActionId"], action);
             assert_eq!(kept(c, session).await, view);
-            let params =
-                json!({"params":{"action_id":action,"session_id":session},"opening":"reopened"});
+            let params = json!({"params":{"action_id":action,"session_id":session},"opening":"reopened","pairedDraft":true});
             let held = Arc::new(tokio::sync::Notify::new());
             *control.next_action_reply.lock().unwrap() = Some(Arc::clone(&held));
             let lookup = c.start_call("action_read", params.clone());
@@ -11135,10 +11136,14 @@ mod draft_revision {
                 assert_eq!(now["made"], true);
                 assert_eq!(now["revision"], "4");
                 assert_eq!(draft_file(&phone).1, bytes);
-                assert_eq!(
-                    serde_json::from_slice::<Value>(&bytes).unwrap()["version"],
-                    1
-                );
+                let detached: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(detached["version"], 2);
+                let slot = detached["submission"].as_object().unwrap();
+                assert_eq!(slot.len(), 5);
+                assert_eq!(slot["actionId"], action);
+                assert!(slot["proof"].is_null());
+                let _: kr_protocol::scalars::Digest256 =
+                    serde_json::from_value(slot["delivery"].clone()).unwrap();
             } else {
                 assert_eq!(now["made"], false);
                 assert_eq!(drafts_in(&folder(&phone)), 0);

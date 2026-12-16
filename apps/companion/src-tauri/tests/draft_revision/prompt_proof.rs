@@ -18,6 +18,7 @@ pub(super) enum Case {
     Digest,
     GoodReceipt,
     Accepted,
+    Generic,
     LateDigest,
     LateAction,
     DirectLeave,
@@ -123,7 +124,9 @@ impl Case {
                         original.receipt.payload_digest = Digest256::from_bytes([0; 32])
                     }
                     Self::GoodReceipt => {}
-                    Self::Accepted => original.receipt.state = ReceiptState::Accepted,
+                    Self::Accepted | Self::Generic => {
+                        original.receipt.state = ReceiptState::Accepted
+                    }
                     _ => return None,
                 }
                 Some(ControlFrame::Receipt(Box::new(original)))
@@ -191,7 +194,7 @@ impl Press<'_> {
         let action = check_marker(phone, self.initial, method);
         let (path, marked) = draft_file(phone);
         assert_eq!(control.sent_actions(method), [action.as_str().unwrap()]);
-        let params = |opening: &str| json!({"params":{"session_id":session,"action_id":action},"opening":opening});
+        let params = |opening: &str| json!({"params":{"session_id":session,"action_id":action},"opening":opening,"pairedDraft":true});
         let lock = phone.data.path().join("paired-drafts.lock");
         if case == Case::DirectLeave {
             leave_at_lock(phone, session, "current", &pause).await;
@@ -231,7 +234,7 @@ impl Press<'_> {
                 assert!(!path.exists());
                 return;
             }
-            Case::Accepted => {
+            Case::Accepted | Case::Generic => {
                 assert_eq!(reply["receipt"]["state"], "accepted");
                 assert_eq!(reply["action_id"], action);
                 assert_eq!(reply["answer_lost"], false);
@@ -330,6 +333,16 @@ impl Press<'_> {
         }
         assert_eq!(std::fs::read(&path).unwrap(), marked);
         assert_eq!(kept(c, session).await["submittedActionId"], action);
+        if case == Case::Generic {
+            let mut generic = params(opening);
+            generic["pairedDraft"] = json!(false);
+            let ordinary = c.call("action_read", generic).unwrap();
+            assert_eq!(ordinary["receipt"]["state"], "applied");
+            assert_eq!(ordinary["receipt"]["action_id"], action);
+            assert_eq!(std::fs::read(&path).unwrap(), marked);
+            assert_eq!(kept(c, session).await["submittedActionId"], action);
+            assert_eq!(control.sent(Method::ActionRead), 1);
+        }
         let proof = c.call("action_read", params(opening)).unwrap();
         assert_eq!(proof["receipt"]["state"], "applied");
         assert_eq!(proof["receipt"]["action_id"], action);
@@ -337,7 +350,7 @@ impl Press<'_> {
         assert!(!path.exists());
         assert_eq!(
             control.sent(Method::ActionRead),
-            1 + usize::from(case.late())
+            1 + usize::from(case.late()) + usize::from(case == Case::Generic)
         );
     }
 }
@@ -475,4 +488,9 @@ async fn queue_leave_before_answer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn submit_bad_receipt_across_edit() {
     check(false, Order::Proof(Case::EditDuringRead)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn generic_receipt_does_not_retire_a_paired_draft() {
+    check(false, Order::Proof(Case::Generic)).await;
 }

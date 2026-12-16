@@ -1224,6 +1224,128 @@ mod send_once {
     }
 
     #[tokio::test]
+    async fn a_checked_receipt_cannot_settle_before_the_original_delivery_matches() {
+        let (wire, session) = plain();
+        let mutation = composed(&session, 19).await;
+        let action_id = mutation.action_id();
+        let pending = start(&session, &mutation);
+        let request_id = wire.written_at_least(1).await;
+        let prior = receipt(&mutation, ReceiptState::Unknown);
+        wire.feed(ControlFrame::Receipt(Box::new(ReceiptResponse {
+            request_id,
+            receipt: prior.clone(),
+        })));
+        assert_eq!(
+            within(pending).await.unwrap().unwrap().receipt(),
+            Some(&prior)
+        );
+        let before = session.submitted_actions().await;
+        assert_eq!(before.len(), 1);
+        assert!(!before[0].held);
+
+        for turn in 0..5 {
+            let mut answer_receipt = receipt(&mutation, ReceiptState::Applied);
+            answer_receipt.revision = U64::new(2);
+            let expected = answer_receipt.payload_digest;
+            match turn {
+                0 => answer_receipt.action_id = ActionId::new(Uuid::from_bytes([78; 16])),
+                1 => {
+                    answer_receipt.payload_digest =
+                        kr_protocol::scalars::Digest256::from_bytes([0; 32])
+                }
+                3 => answer_receipt.state = ReceiptState::Accepted,
+                _ => {}
+            }
+            let value = ActionReadResult {
+                receipt: answer_receipt.clone(),
+                result: Nullable::null(),
+            };
+            let check = {
+                let session = Arc::clone(&session);
+                tokio::spawn(async move {
+                    session
+                        .read_receipt_checked(
+                            &ActionReadParams {
+                                action_id,
+                                session_id: None,
+                            },
+                            |row| row.payload_digest == expected,
+                        )
+                        .await
+                })
+            };
+            let request = wire.written_at_least(2 + turn).await;
+            assert!(matches!(
+                &wire.sent.lock().unwrap()[1 + turn],
+                ControlFrame::Request(r) if r.method.method() == Some(Method::ActionRead)
+            ));
+            let payload = if turn == 2 {
+                typed(&Empty {})
+            } else {
+                typed(&value)
+            };
+            wire.feed(answer(request, Ok(payload)));
+            let read = within(check).await.unwrap();
+            assert_eq!(wire.written(), 2 + turn);
+            assert_eq!(session.waiting_requests(), 0);
+            if turn < 3 {
+                assert_eq!(read.unwrap_err().code(), ErrorCode::OutcomeUnknown);
+            } else {
+                assert_eq!(read.unwrap(), value);
+            }
+            let (tracker, records) = session.outcomes().await;
+            if turn < 4 {
+                assert_eq!(tracker.get(&action_id), Some(&prior));
+                assert_eq!(records, before);
+            } else {
+                assert_eq!(tracker.get(&action_id), Some(&answer_receipt));
+                assert!(records.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_verified_terminal_receipt_leaves_a_held_action_to_its_owner() {
+        let (wire, session, _events) = ordered(2);
+        let held = composed(&session, 20).await;
+        let action_id = held.action_id();
+        let reply = within(session.send_whole(&held)).await.unwrap();
+        let first = wire.written_at_least(1).await;
+        let before = session.submitted_actions().await;
+        assert_eq!(before.len(), 1);
+        assert!(before[0].held);
+        let applied = receipt(&held, ReceiptState::Applied);
+        let value = ActionReadResult {
+            receipt: applied.clone(),
+            result: Nullable::null(),
+        };
+        let check = {
+            let session = Arc::clone(&session);
+            tokio::spawn(async move {
+                session
+                    .read_receipt_checked(
+                        &ActionReadParams {
+                            action_id,
+                            session_id: None,
+                        },
+                        |row| row == &applied,
+                    )
+                    .await
+            })
+        };
+        let second = wire.written_at_least(2).await;
+        wire.feed(answer(second, Ok(typed(&value))));
+        assert_eq!(within(check).await.unwrap().unwrap(), value);
+        assert_eq!(session.submitted_actions().await, before);
+        wire.feed(answer(first, Ok(typed(&Empty {}))));
+        within(reply).await.expect("held answer");
+        assert_eq!(session.submitted_actions().await, before);
+        session.settle(action_id).await;
+        assert!(session.submitted_actions().await.is_empty());
+        assert_eq!(wire.written(), 2);
+    }
+
+    #[tokio::test]
     async fn only_terminal_receipts_settle_and_an_unknown_can_be_read_later() {
         for &state in ReceiptState::ALL {
             let (wire, session) = plain();
