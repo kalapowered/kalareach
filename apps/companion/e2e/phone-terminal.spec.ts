@@ -676,6 +676,49 @@ test.describe('what reaches the program', () => {
 test.describe('a finger’s tap on the program’s screen, with control', () => {
   test.use({ hasTouch: true })
 
+  for (const surface of ['ios', 'android'] as const) {
+    test('reports only the settled grid when a terminal tap raises the keyboard on ' + surface, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.goto('/harness.html?surface=' + surface + '&session=' + SESSION)
+      await page.getByRole('tab', { name: 'Terminal' }).tap()
+      const take = page.getByRole('switch', { name: 'Take control', exact: true })
+      await take.tap()
+      await expect(take).toBeChecked()
+      const field = page.getByLabel('Type to the program')
+      await field.evaluate(node => (node as HTMLElement).blur())
+      await keyboard(page, 312)
+      await expect(page.locator('.m-session')).not.toHaveAttribute('data-keyboard', '')
+      await page.evaluate(async () => { await document.fonts.ready })
+      await waitForTheFoot(page)
+      const grids = () => page.evaluate(() => window.krTestHost?.terminalViews[0].grids ?? [])
+      const before = await grids()
+      const initial = before.at(-1)
+      if (!initial) throw new Error('Missing initial grid')
+
+      await page.getByTestId('mobile-terminal').tap()
+      await expect(field).toBeFocused()
+      await expect(page.locator('.m-session')).toHaveAttribute('data-typing', 'program')
+      await waitForTheFoot(page)
+      const changes = (await grids()).slice(before.length)
+      const last = changes.at(-1)
+      if (!last) throw new Error('The keyboard did not resize the terminal')
+      expect(last.columns).toBe(initial.columns)
+      expect(last.rows).toBeLessThan(initial.rows)
+      const rows = await page.getByTestId('mobile-terminal').evaluate(node => {
+        const grid = node.querySelector('.m-terminal-grid')
+        if (!grid) throw new Error('Missing terminal grid')
+        const style = getComputedStyle(grid)
+        const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+        return Math.floor((node.clientHeight - padding) / parseFloat(style.lineHeight))
+      })
+      expect(last.rows).toBe(rows)
+      await expect(page.getByTestId('mobile-terminal-line')).toHaveCount(Math.min(8, rows))
+      expect(await inputs(page)).toEqual(['take'])
+      // A second resize can hide a transient grid before the next frame. Check the entire history.
+      expect(changes, 'intermediate terminal grids').toEqual([last])
+    })
+  }
+
   test('a completed terminal touch cancels its compatibility mouse events before the keyboard moves the page', async ({ page }) => {
     await withSystemTextScale(page, LARGEST)
     await openTerminal(page, 402, 874)

@@ -78,7 +78,8 @@ import {
   watch,
   type LaunchSurfaceReading,
   type PromptDraft,
-  type SessionSubject
+  type SessionSubject,
+  type TerminalGrid
 } from '../../host/port'
 import {
   adoptFirstTarget,
@@ -496,6 +497,7 @@ export function MobileSession({
   const keysHelpId = useId()
   // Whether a software keyboard hides part of the session.
   const [keyboardUp, setKeyboardUp] = useState(false)
+  const keyboardCover = useRef(false)
   // Whether the window is too low, with no keyboard over it, for the whole composer. The low-room state is the
   // composer's: it is counted in lines of the composer field's text, so a session with no composer field (a shell at
   // its prompt that the host serves no conversation) has none, at any size. There the row of agent starts, which is what
@@ -1048,9 +1050,6 @@ export function MobileSession({
         ? null
         : placeOf(frame)
 
-  // The grid goes to the host whenever the terminal's surface comes to be drawn, when the zoom changes
-  // and as the surface is resized.
-  useTellTerminalGrid(grid, terminalShown, zoom, resize)
   // Where the floor binds the body scrolls, and its end, where the program's last row is, stays in view.
   const bodyRef = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
@@ -1103,6 +1102,7 @@ export function MobileSession({
       // composition, and the field would send it: the word is dropped, as it is where the focus leaves.
       if (wasUp && !up && document.activeElement?.hasAttribute('data-program-keyboard') === true) drop()
       wasUp = up
+      keyboardCover.current = up
       setKeyboardUp(up)
       // The window is low when the session holds fewer lines of the field's text than the style file's
       // room says: the composer then has its short form, as it has while a keyboard is up.
@@ -2379,6 +2379,13 @@ export function MobileSession({
   // With a keyboard up one of the two stands, and a press that changes which does not move the controls under it:
   // the change waits for the pointer's release.
   const [typingIn, finishTouch] = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
+  // The inset can resize the surface before the foot changes rows. Report the grid once the
+  // inset and the drawn foot agree. The watch measures again when the foot catches up.
+  const reportGrid = useCallback((size: TerminalGrid) => {
+    if (keyboardCover.current === keyboardUp && keyboardUp === (typingIn !== null)) resize(size)
+  }, [keyboardUp, typingIn, resize])
+  useTellTerminalGrid(grid, terminalShown, zoom, reportGrid)
+
   // What a person is composing in the program's field stands over the row while they compose, on one line. It is
   // drawn beside the live line and not in it: the line says what the view says, and a composition that comes and
   // goes must not make a screen reader say the line again after each word.
