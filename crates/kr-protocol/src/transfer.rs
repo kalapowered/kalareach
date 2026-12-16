@@ -1220,7 +1220,7 @@ pub struct DraftDiscardParams {
     /// The draft to end.
     pub draft_id: DraftId,
     /// A new action always names the files in order, including an empty list.
-    /// Keep omission only until old requests and their retained receipts have expired.
+    // Keep omission only until old requests and their retained receipts have expired.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<TransferId>", extend("maxItems" = MAX_DRAFT_TRANSFER_IDS, "uniqueItems" = true))]
     pub expected_transfer_ids: Option<Vec<TransferId>>,

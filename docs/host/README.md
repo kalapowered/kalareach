@@ -3886,18 +3886,18 @@ size for each binding, in binding order. This response does not include the cont
 draft, any files or file previews, or any host paths or read grants. If the draft does not exist
 or belongs to another principal, the same error (`INVALID_ARGUMENT`) is returned.
 
-A new discard request (`draft.discard`) must include the bindings' transfer identifiers
-(`expected_transfer_ids`) in the given order, without duplicates, or an empty array if the draft
-has no files. A caller that lost the content revision number (`expected_revision`) may omit it.
-If the value is provided, it must match the draft's current content revision.
+A new `draft.discard` request requires `expected_transfer_ids`, which is a list of unique
+transfer IDs corresponding to each of the draft's bindings, in binding order. This list is empty
+if the draft has no files. A caller that lost the content revision number (`expected_revision`)
+may omit it. If the value is provided, it must match the draft's current content revision.
 
-Both the client and daemon must agree on support for checked discard (`draft.clear`) on the
-underlying connection. The transfer service validates the transfer identifiers and, if provided,
-content revision number in the transaction ending the draft. If they do not match the draft's
-current values (`DRAFT_CONFLICT`), the draft and its read grants are unchanged. Before it admits
-a new action, the daemon can return a retained answer to an exact repeat of an older request that
-named only the draft if the caller still has sufficient permissions to receive it. The daemon
-refuses that form (`UNSUPPORTED_CAPABILITY`) for a new action.
+The client and daemon must negotiate `draft.clear` on the connection used for `draft.read` or a
+new `draft.discard` action. The transfer service validates the transfer identifiers and, if
+provided, content revision number in the transaction ending the draft. If they do not match the
+draft's current values (`DRAFT_CONFLICT`), the draft and its read grants are unchanged. Before
+it admits a new action, the daemon can return a retained answer to an exact repeat of an older
+request that named only the draft if the caller still has sufficient permissions to receive it.
+The daemon refuses that form (`UNSUPPORTED_CAPABILITY`) for a new action.
 
 One transaction under
 the journal's write lock revokes the read grants of the draft's attachments and deletes the draft,
@@ -3916,8 +3916,9 @@ ordinary action write. The same action asked again, on the same connection or a 
 answered from the record and ends nothing twice; a new action for a draft that is gone is refused as
 unknown, which a client reads as already ended; and a repeat asked while this host owes a fence it
 could not raise is told `OUTCOME_UNKNOWN`, as every recorded answer is. The person at this machine
-ends the owner's own drafts the same way and cannot end a device's. A host of an earlier build
-refuses the method by name.
+ends the owner's own drafts the same way and cannot end a device's. If a host does not support
+`draft.discard`, it refuses the method by name. If the host is an older version that only
+supports a draft ID, then it rejects the extra parameters in a checked request.
 
 What a device is told of a failure passes one rule, applied where this host's words leave it for a
 device: the write boundary of an authorised connection, the refusal of a connection that is not

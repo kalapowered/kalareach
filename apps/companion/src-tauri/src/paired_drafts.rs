@@ -1146,13 +1146,10 @@ impl Drafts {
         }
     }
 
-    /// Discards only drafts with no confirmed files from other accounts of this device, for
-    /// a creation the host refused for the device's count of open drafts, and says whether a place
-    /// was freed. Each draft is taken by its own account's key, in its turn, and read again there: a
-    /// draft that is gone, or whose creation was not answered, is left, and so is one whose turn
-    /// another operation holds. The discard goes on the connection in force, whose principal is the
-    /// device's, and the file goes with the host's answer. A host of an earlier build, which cannot
-    /// discard a draft, frees nothing.
+    /// Returns whether the desk freed a place after the host refused a new draft at the
+    /// device's limit. The connection must support checked discard. Recheck each other
+    /// account's draft under its own turn. Skip busy drafts, pending creations or discards,
+    /// and any draft with attachments or an unknown revision.
     async fn free_places(&self, paired: &Paired) -> bool {
         if !paired.session.transport().supports_draft_clear() {
             return false;

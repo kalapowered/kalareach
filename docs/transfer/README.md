@@ -830,11 +830,12 @@ uploads and drafts across all of the device's accounts, so another account's pau
 one of the device's two places. When the host refuses a begin for that count
 (`RESOURCE_UNAVAILABLE`), the desk cancels the places that the paused or kept uploads of other
 accounts hold, once, and tries the begin once more; a refusal for the file's size or the staged bytes
-(`QUOTA_EXCEEDED`) frees nothing. A draft the host refuses for its count of drafts is handled the
-same way, with other accounts' drafts discarded instead of cancelled. If the desk cannot learn
-whether the host cancelled an upload of another account that it stopped to free a place, that upload
-is shown as cancel asked until the host is reached under the account that owns the upload, or a
-later freeing finishes the cancel.
+(`QUOTA_EXCEEDED`) frees nothing. If the host refuses a new draft at the device’s limit, the
+desk checks other accounts’ drafts to free a slot. Note that only drafts with no attachments and
+a known revision can be discarded this way. The desk retries creation once if a slot is freed.
+If the desk cannot learn whether the host cancelled an upload of another account that it stopped
+to free a place, that upload is shown as cancel asked until the host is reached under the
+account that owns the upload, or a later freeing finishes the cancel.
 
 Every command of the page that reads or changes an upload or a draft carries the mark of the account
 the page made it under. On a host that answers to an organisation, a command whose mark is missing
@@ -933,10 +934,17 @@ A draft (`draft.create`) is durable and device-owned, with its own revision. Eve
 revision it expects, and a mismatch is `DRAFT_CONFLICT` that changes nothing. Losing a connection
 removes an attachment's association, not the draft.
 
-The owner can read (`draft.read`) the draft’s identity, target, state, revision and ordered file
-metadata. To discard an unused draft (`draft.discard`), supply its transfer identifiers in order
-(`expected_transfer_ids`), including an empty list for no files. A supplied revision
-(`expected_revision`) must also match.
+The client and daemon must negotiate `draft.clear` on the connection used for `draft.read` or a
+new `draft.discard` action.
+
+The draft may be read using `draft.read` by the owner only. The `draft.read` reply returns the
+draft identifier, target, state, and revision. It returns the transfer identifier, original file
+name, and file size in bytes for all attachments, ordered by binding. It does not return the
+draft body, file data, file previews, host paths, or the read grants.
+
+To discard an unused draft, submit the transfer identifiers of all of the file attachments
+exactly once, in binding order in the `expected_transfer_ids` field. If there are no file
+attachments, submit an empty list. A supplied revision (`expected_revision`) must also match.
 One transaction deletes the draft,
 its attachment records and its prompt record, and revokes the read grants of its attachments. Only
 the draft's own principal may end it: another principal's draft and a draft that is gone are refused
@@ -950,11 +958,11 @@ the session an upload was bound to and its expiry stay as they are, and only `up
 upload still receiving releases bytes. The same action asked again is answered from its record, and a
 new action for a draft that is gone is refused as unknown, which a caller reads as already ended.
 
-A draft's reply carries the draft: its text, every attachment bound to it and every preview. That
-reply has to fit the frame that carries it, so its encoded size is checked *before* the mutation
-commits and the refusal is `QUOTA_EXCEEDED` with what to remove. Checking afterwards would leave a
-caller with a committed effect and no receipt, which is the one outcome an action identifier exists
-to avoid.
+The `draft.create`, `draft.update`, and `agent.draft.add_attachment` actions return the draft
+text, bound attachments, and any previews. That reply has to fit the frame that carries it, so
+its encoded size is checked *before* the mutation commits and the refusal is `QUOTA_EXCEEDED`
+with what to remove. Checking afterwards would leave a caller with a committed effect and no
+receipt, which is the one outcome an action identifier exists to avoid.
 
 `agent.draft.add_attachment` binds a completed handle to a draft and records that the adapter was
 asked. A binding has five possible states. `recorded` means that the adapter was asked, exactly that

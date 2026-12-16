@@ -357,6 +357,14 @@ the previous action identifier (`supersedes_action_id`) and its receipt revision
 (`supersedes_revision`). If the replacement action references a draft, it must also include the
 confirmed content revision.
 
+The client and daemon negotiate `draft.clear` independently of `draft.revision`. It is required
+for both `draft.read` and a new `draft.discard` action on the local or paired connection that
+carries the request.
+
+The new `draft.discard` request requires the full list of transfer IDs (in binding order) to be
+sent as `params.expected_transfer_ids` (an empty draft is represented by `[]`), and, if known,
+the content revision number as `params.expected_revision`.
+
 An opaque value renders to JSON for diagnostics only. Byte strings become base64url and integers
 become decimal strings, so nothing loses precision, but reading that JSON back cannot tell which
 strings were byte strings or integers. The section 23 example shows small integers as JSON numbers;

@@ -16847,7 +16847,6 @@ export interface DraftDiscardParams {
   expected_revision?: string
   /**
    * A new action always names the files in order, including an empty list.
-   * Keep omission only until old requests and their retained receipts have expired.
    *
    * @maxItems 4096
    */

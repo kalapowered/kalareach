@@ -188,6 +188,8 @@ pub fn supports_draft_revision(
         .any(|capability| capability.as_str() == DRAFT_REVISION_CAPABILITY)
 }
 
+// Retire this capability only when all supported clients and daemons support `draft.read` and
+// require checked discard.
 /// This link supports owner-only draft reads and checked discard.
 pub const DRAFT_CLEAR_CAPABILITY: &str = "draft.clear";
 

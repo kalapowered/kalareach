@@ -88,10 +88,11 @@ pub struct LocalIdentity {
 
 impl LocalIdentity {
     /// Builds an identity that offers exactly this build's protocol version, capabilities,
-    /// extensions and default limits. It offers draft revision checks, plugin setup and the
-    /// placement reading. A host built from this identity writes the reading under its own label
-    /// and refuses the label in a publisher's words, and a device that is told so on a link takes
-    /// the label as the host's ([`kr_protocol::confirmation::PLACEMENT_READING_CAPABILITY`]).
+    /// extensions and default limits. It offers draft revision checks, owner-only draft reads and
+    /// checked discard (`draft.clear`), plugin setup and the placement reading. A host built from
+    /// this identity writes the reading under its own label and refuses the label in a
+    /// publisher's words, and a device that is told so on a link takes the label as the host's
+    /// ([`kr_protocol::confirmation::PLACEMENT_READING_CAPABILITY`]).
     #[must_use]
     pub fn new(
         device_id: DeviceId,
