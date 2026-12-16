@@ -22,7 +22,7 @@ afterEach(() => {
 })
 
 // Restore an actual phone draft after one unanswered file prompt on the scripted host.
-async function writing(value = NEW) {
+async function writing(value = NEW, surface: 'android' | 'ios' = 'android') {
   const { controls, port } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
   const files = controls.pairedUploads
@@ -34,7 +34,7 @@ async function writing(value = NEW) {
   const mount = async () => {
     render(
       <AppProvider port={port} uploadPollMs={10}>
-        <BackStackProvider source={port}><MobileApp surface="android" storage={localStorage} /></BackStackProvider>
+        <BackStackProvider source={port}><MobileApp surface={surface} storage={localStorage} /></BackStackProvider>
       </AppProvider>
     )
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
@@ -219,3 +219,91 @@ it('closes an empty new message directly', async () => {
   expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue(NOTE)
   preserved()
 }, 20000)
+
+async function confirmDiscard(surface: 'android' | 'ios') {
+  const scene = await writing(NEW, surface)
+  const { person, asked, button } = scene
+  await person.click(button('Back to draft'))
+  asked()
+  const discard = button('Discard')
+  await waitFor(() => expect(discard).toBeEnabled(), { timeout: 2500 })
+  return { ...scene, discard }
+}
+
+function releaseDiscard(discard: HTMLElement) {
+  const finger = { identifier: touch.pointerId, target: discard, clientX: 0, clientY: 0 }
+  fireEvent.pointerDown(discard, touch)
+  expect(discard).toHaveAttribute('data-pressed', 'true')
+  fireEvent.touchStart(discard, { touches: [finger], changedTouches: [finger] })
+  fireEvent.pointerUp(discard, touch)
+  expect(discard).toBeInTheDocument()
+  fireEvent.touchEnd(discard, { touches: [], changedTouches: [finger] })
+}
+
+for (const surface of ['ios', 'android'] as const) {
+  it(surface + ' keeps the Discard target in the alert through the tap and click', async () => {
+    const { controls, sheet, discard, button, read, asked, preserved } = await confirmDiscard(surface)
+    controls.readReceiptsAs('accepted')
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await within(sheet).findByText('The host is still processing the earlier prompt.')
+    expect(read).toHaveBeenCalledTimes(3)
+    releaseDiscard(discard)
+    asked()
+    expect(button('Discard')).toBe(discard)
+    expect(discard).toBeEnabled()
+    expect(fireEvent.mouseDown(discard, { button: 0 })).toBe(false)
+    fireEvent.mouseUp(discard, { button: 0 })
+    const click = vi.fn<(event: Event) => void>()
+    sheet.addEventListener('click', click, { once: true })
+    fireEvent.click(discard, { detail: 1 })
+    expect(click).toHaveBeenCalledTimes(1)
+    expect(click.mock.calls[0][0].target).toBe(discard)
+    await waitFor(() => expect(sheet).not.toBeInTheDocument(), { timeout: 3000 })
+    expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+    expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue(NOTE)
+    expect(read).toHaveBeenCalledTimes(3)
+    preserved()
+  }, 20000)
+}
+
+it('abandons a pending Discard when Keep editing replaces the question', async () => {
+  const { discard, button, restored, read } = await confirmDiscard('ios')
+  releaseDiscard(discard)
+  fireEvent.click(button('Keep editing'), { detail: 0 })
+  restored()
+  fireEvent.click(discard, { detail: 1 })
+  await waitFor(() => expect(button('Send new message')).toBeEnabled(), { timeout: 2500 })
+  expect(read).toHaveBeenCalledTimes(2)
+  restored()
+}, 20000)
+
+it('finishes a released Discard when the platform omits its click', async () => {
+  const { discard, sheet, asked, preserved } = await confirmDiscard('android')
+  releaseDiscard(discard)
+  asked()
+  await waitFor(() => expect(sheet).not.toBeInTheDocument(), { timeout: 3000 })
+  expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+  preserved()
+}, 20000)
+
+for (const input of ['Enter', 'switch'] as const) {
+  it('discards once without a pointer using ' + input, async () => {
+    const { discard, sheet, person, preserved, open, read } = await confirmDiscard('ios')
+    if (input === 'Enter') {
+      await person.tab()
+      expect(discard).toHaveFocus()
+      fireEvent.keyDown(discard, { key: 'Enter' })
+      fireEvent.keyDown(discard, { key: 'Enter', repeat: true })
+      expect(sheet).toHaveAttribute('data-open', 'true')
+      fireEvent.keyUp(discard, { key: 'Enter' })
+    } else fireEvent.click(discard, { detail: 0 })
+    await waitFor(() => expect(sheet).not.toBeInTheDocument(), { timeout: 3000 })
+    expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+    expect(read).toHaveBeenCalledTimes(2)
+    const next = await open()
+    fireEvent.click(discard, { detail: 1 })
+    expect(next.field).toHaveFocus()
+    expect(next.field).toHaveValue('')
+    preserved()
+  }, 20000)
+}

@@ -340,11 +340,15 @@ function DiscardMessage({ target, keep, discard }: {
     const timer = window.setTimeout(() => setSettled(true), SETTLE_MS)
     return () => window.clearTimeout(timer)
   }, [])
-  const guard = useTurnPress(settled ? 'discard' : null)
+  // Keep the alert and its button in place until the tap's click reaches Discard.
+  const [confirmed, setConfirmed] = useState(false)
+  const [released] = useAfterRelease(confirmed)
+  useLayoutEffect(() => { if (released) discard() }, [released, discard])
+  const guard = useTurnPress(settled && !confirmed ? 'discard' : null)
   return (
     <div style={{ display: 'grid', gap: 'var(--gap-2)' }}>
       <Button ref={safe} style={{ minBlockSize: target }} onClick={keep}>Keep editing</Button>
-      <CommitButton style={{ minBlockSize: target }} tone="danger" disabled={!settled} guard={guard} onCommit={discard}>
+      <CommitButton style={{ minBlockSize: target }} tone="danger" disabled={!settled} guard={guard} onCommit={() => setConfirmed(true)}>
         Discard
       </CommitButton>
     </div>
