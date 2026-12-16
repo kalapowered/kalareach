@@ -264,8 +264,8 @@ offers no way to remove them, you can update it or start a different session wit
 
 If you do not receive a response to **Send** or **Queue**, you can reopen the session with
 the same pairing as long as you still have permission to view the session, upload files and
-submit prompts. If available, tap **Check again**. Review all unresolved actions. Wait for any
-that the host is still processing to finish before retrying, sending or queueing another
+submit prompts. If available, tap **Check again**. Review all unresolved actions. Wait for the
+host to finish processing any earlier message before you retry, send or queue a
 prompt. If the check fails, you cannot use that check to submit the draft again.
 
 **Known issue.** If the app closed before it sent the request, the phone did not have an action
@@ -291,7 +291,7 @@ new text, or tap **Discard** to discard only the unsent new message.
 
 If the result changes while you type, your new text stays in the open sheet. Read the result
 and, if available, tap **Review result**. This will not send the new message. Wait while the
-host is still processing any earlier action. Then, after reviewing the result, tap
+host is still processing an earlier message. Then, after reviewing the result, tap
 **Send new message** or **Queue new message**, whichever is available, to submit a new text-only
 message.
 
@@ -394,6 +394,14 @@ contact with the host starts again or the application next comes to the front.
 unresolved until a receipt says otherwise. Queued, sent and applied are three different states and
 only a receipt produces the third. The banner after a recovery reports what was kept and what has
 no confirmed outcome, and ends by saying that nothing was sent again.
+
+A restart does not lift a hold if the phone saved a receipt that says the host is processing a
+prompt. A failed check or an older receipt does not lift the hold. An unanswered **Stop** does
+not block messages or file actions.
+
+After a restart, a late receipt that says the host applied a text-only prompt can clear the
+note only if its ID, saved revision, text and conversation match. If you edit the note and
+change it back to the same words, the phone keeps the newer saved revision.
 
 ## A running voice call on Android's lock screen
 
