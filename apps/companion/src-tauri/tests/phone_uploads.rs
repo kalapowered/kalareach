@@ -11131,6 +11131,9 @@ mod draft_revision {
             assert!(paired.session.transport().supports_draft_revision());
             let refusal = c.call(command, body).unwrap_err();
             assert_eq!(refusal["code"], "RESOURCE_UNAVAILABLE");
+            assert_eq!(refusal["message"], "Update the host before sending a draft.");
+            assert_eq!(refusal["retry"], "transient");
+            assert_eq!(refusal["user_action"], "nothing");
             assert_eq!(control.sent(method), 0);
             assert_eq!(draft_file(&phone).1, initial);
             assert!(!submitted(a_id) && !submitted(b_id));
@@ -12741,6 +12744,8 @@ mod clear_continuity {
     use kr_protocol::transfer::{DraftDiscardParams, DraftUpdateParams};
     use net_support::worker::Worker;
 
+    #[cfg(target_os = "linux")]
+    mod channel_queue;
     mod clear_submission;
     #[cfg(target_os = "linux")]
     mod recorded_prompt;
