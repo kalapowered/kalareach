@@ -2076,7 +2076,14 @@ export function MobileSession({
   const canRelease = waiting.length > 0 && waiting.every((each) => each.state === 'unknown')
   const releaseDisabled =
     !hasSuccessfulRead || !submittable(draft, carriesFiles) || !submitOffer.offered || busy || pairedFiles.checking || heldForFiles
-  const releasePress = useTurnPress(canRelease && !releaseDisabled
+  // Send remounts when Check files closes. Send anyway stays in place, so give it
+  // the same settle time and judge each press by when it began.
+  const releaseReadyFrom = useRef(0)
+  useLayoutEffect(() => {
+    if (!reviewing || !canRelease) return
+    return () => { releaseReadyFrom.current = performance.now() + SETTLE_MS }
+  }, [reviewing, canRelease])
+  const releasePress = useTurnPress(canRelease && !releaseDisabled && !reviewing
     ? JSON.stringify([
         sessionId, token, draft.target.applicationInstanceId, draft.target.agentBindingRevision,
         draftMark(draft), waiting.map((each) => [each.localId, each.actionId])
@@ -2084,6 +2091,7 @@ export function MobileSession({
     : null)
   const releaseGuard: PressGuard = {
     begin: (button, began) => {
+      if (paired && began < releaseReadyFrom.current) return null
       const press = releasePress.begin(button, began)
       return press === null ? null : { press, id: draft.stored?.id, mark: account.current, cycle: uploads.cycle }
     },
