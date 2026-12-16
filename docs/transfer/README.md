@@ -910,6 +910,13 @@ draft record within the same application instance are blocked. If the submission
 still matches the submitted draft. If the outcome is unknown, the phone leaves the draft entry in
 place.
 
+A direct response is only definitive if it is sent in response to a typed request to the
+upstream service, or via an authenticated hook, and it matches the agent binding revision.
+Terminal input is not sufficient to verify that the request succeeded. To verify an applied
+receipt, the phone checks the action ID, the device's principal, the method, the method
+version and the hash of the request. If the phone is unable to verify the response, it can't
+know if the request succeeded. The phone keeps the original action ID.
+
 The paired client may request the receipt when the session is reestablished if it still has
 access, but the prompt itself is never retransmitted automatically. The separate note on the
 phone cannot be identified from the annotation alone. A subsequent receipt that indicates the
@@ -917,13 +924,36 @@ action was applied may be used by the paired client to delete only the matching 
 draft entry, as long as the worker connection is active. Failure to delete that draft entry
 does not change the outcome of the action.
 
-If the draft directory is shared between two instances of the app, the same file lock is used
-to serialize access and each client verifies that the draft entry on disk matches the entire
-entry that was read before overwriting or deleting the entry. A late response will not delete
+The phone verifies the current opening of the session, the pairing and account, and the
+worker connection before deleting the native draft entry. If the phone still has the marked
+entry, it can check the receipt again when the session is reopened. A failed lookup or a
+pending receipt cannot confirm success. If the outcome is unknown, sending again requires a
+fresh check and an explicit decision by the person.
+
+When the WebView has an unresolved Send or Queue request, it may remember the note ID, draft
+ID, draft revision and the ordered list of transfer IDs to help it recognise the note that
+was originally submitted. This information cannot be used to modify the native draft.
+
+If the phone confirms that the action was applied and the native draft no longer exists, it
+may delete the corresponding note. If the draft has files that were added after it was
+submitted, it must be a higher revision of the same draft and the extended ordered list of
+transfer IDs must still start with the original ordered list of transfer IDs. There must not
+be any submission annotation or an unresolved Clear for the native draft. If any of these
+cannot be verified, including for earlier records, the phone must keep the note for review.
+The files and any more recent text stay in place even after a confirmed later bind.
+
+If both programs use the same file lock, then both verify that the entire saved entry still
+matches while holding that lock before they overwrite it or delete it. A late response will
+not delete
 a newer edit or a different submission at the same revision, even if the server reports that
 the draft is missing.
 
+If an older version doesn't use the file lock, it may overwrite a more recent record.
+
 Removing a bound file ends the whole unsent draft (`draft_end` through `draft.discard`).
+
+A prompt receipt cannot change the saved entry while a Clear request is pending. If a Clear
+request is pending or was refused, the phone must keep any submission annotation.
 
 The phone checks the draft ID, the transfer identifiers in binding order and the revision when
 known. If the host reports a conflict on a discard request (`draft.discard`), the phone may
@@ -936,6 +966,10 @@ original action window. Reopening the session does not repeat the request. When 
 selects **Check draft files**, the host is asked for the original response on another
 connection to the same host as the same principal. If the discard is confirmed, the matching
 entry is removed. A discard conflict allows an ordinary owner read.
+
+Clear cannot be checked on the original connection. If the original connection is still
+open, reconnect to the same computer before checking it. A missing draft does not prove that
+the Clear request succeeded.
 
 If the original lookup returns `OUTCOME_UNKNOWN`, the phone can request a conditional
 `draft.read` only if the full action window plus an additional 30 seconds had elapsed when the
@@ -954,6 +988,9 @@ already known and both the sequence of transfer IDs and the revision match. Othe
 revision remains unknown and the validated file list is displayed for the owner to check. The
 button for Clear needs to be pressed again. The validated sequence of transfer IDs and revision
 are used for the new request to discard the draft.
+
+If a conditional check succeeds but either the previous draft revision or the original
+ordered list of transfer IDs cannot be verified, the submission annotation will be removed.
 
 A draft entry this device cannot read, because another release wrote it or because it is damaged, is
 a failed read and not an absent draft: `draft_create` refuses it, and the page keeps that session's
