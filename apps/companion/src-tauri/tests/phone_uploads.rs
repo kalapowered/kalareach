@@ -2341,8 +2341,8 @@ async fn kr_req_23_41_two_binds_at_once_make_one_draft_and_keep_both_files() {
     adopted.stop().await;
 }
 
-/// KR-REQ-23.41: the start's sweep ends a draft that no listed session holds on the target the draft
-/// was made on, so the host really holds no draft after it.
+/// KR-REQ-23.41: a sweep keeps the bound file and the host draft. An explicit Clear
+/// on the original target removes the draft.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_41_the_sweep_preserves_files_until_an_explicit_clear_on_its_own_target() {
     use kr_protocol::transfer::DraftDiscardParams;
@@ -12609,6 +12609,7 @@ async fn an_uncertain_first_bind_cannot_release_a_populated_slot() {
 }
 
 mod clear_continuity {
+    mod recheck;
     use super::*;
     use kr_protocol::error::ErrorCode;
     use kr_protocol::ids::{DraftRevision, RequestId, SessionId};
