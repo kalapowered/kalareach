@@ -2295,8 +2295,14 @@ export function MobileSession({
   const moved = editing && editor.target !== newRoute
   const terminalResult = restored.result?.state === 'applied' ? 'The host applied the earlier prompt.'
     : restored.result?.state === 'refused' ? 'The host refused the earlier prompt.' : null
-  const reviewWords = moved ? 'This session changed. Check where to send your message.'
-    : restored.warning ?? 'Check what happened to the earlier prompt.'
+  const reviewWords = restored.warning ?? 'Check what happened to the earlier prompt.'
+  const outcome = terminalResult ?? (changed ? reviewWords : null)
+  const resultText = moved ? [outcome, 'This session changed. Check where to send your message.'].filter(Boolean).join(' ') : outcome
+  const shortOutcome = restored.result?.state === 'applied' ? 'Applied.'
+    : restored.result?.state === 'refused' ? 'Refused.'
+    : restored.result?.state === 'pending' ? 'Still processing.'
+    : 'Unconfirmed. Sending again could run it twice.'
+  const showResult = !!resultText || (editing && keyboardUp)
   const writeAllowed = newRoute !== null && !moved && !busy && showingEarlier &&
     (!restored.held || restored.canReview || restored.canRelease) &&
     pendingPrompts.every(row => row.state === 'unknown')
@@ -3073,14 +3079,26 @@ export function MobileSession({
       <Sheet
         open={showingEarlier && releasedReview === earlierReview}
         title="Review earlier prompt"
+        description={showResult ? (
+          <span data-prompt-review="">
+            {resultText ? <span role="status" className={keyboardUp ? 'visually-hidden' : undefined}>{resultText}</span> : null}
+            {keyboardUp ? (
+              <span className="ms-prompt-outcome" aria-hidden={resultText ? true : undefined}>
+                {shortOutcome}{moved ? ' Session changed.' : ''}
+              </span>
+            ) : null}
+          </span>
+        ) : undefined}
         closeLabel="Back to draft"
         returnTo={lineRef}
         onClose={() => setEarlierReview(null)}
       >
-        <p data-prompt-review="" role={terminalResult ? 'status' : undefined}>
-          {terminalResult ?? 'The earlier prompt may still run. Check the session before sending another message.'}
-        </p>
-        {terminalResult ? null : <p>Your note and files stay on this draft.</p>}
+        {showResult ? null : (
+          <>
+            <p data-prompt-review="">The earlier prompt may still run. Check the session before sending another message.</p>
+            <p>Your note and files stay on this draft.</p>
+          </>
+        )}
         {different === null || !writing ? (
           <CommitButton style={{ minBlockSize: target }} disabled={!writeAllowed} guard={startWriting}
             onCommit={() => {
@@ -3096,7 +3114,6 @@ export function MobileSession({
                 if (editor) setEditor({ ...editor, text: event.currentTarget.value })
               }} />
             </label>
-            {(changed && !terminalResult) || moved ? <p role="status">{reviewWords}</p> : null}
             {changed && writeAllowed ? (
               <CommitButton style={{ minBlockSize: target }} guard={acceptResult}
                 onCommit={() => { if (editor) setEditor({ ...editor, reviewed: reviewState }) }}>

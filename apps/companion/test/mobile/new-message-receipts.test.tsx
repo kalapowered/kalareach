@@ -192,3 +192,33 @@ it('withdraws a result acknowledgement already down when a newer check returns p
   expect(within(dialog).queryByRole('button', { name: 'Review result' })).toBeNull()
   expect(send).toHaveBeenCalledTimes(1)
 }, 20000)
+
+for (const outcome of ['applied', 'refused'] as const) {
+  it('keeps the destination warning after an agent switch if the earlier prompt was ' + outcome, async () => {
+    const { controls, read, original, wake, field, kept, submit, dialog, send } = await writing()
+    let release = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    controls.readReceiptsAs(outcome)
+    read.mockImplementationOnce(async (...args) => {
+      const response = await original(...args)
+      await gate
+      return response
+    })
+    await wake()
+    await act(async () => {
+      controls.records.restartAgent(SESSION)
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => expect(submit).toBeDisabled())
+    await act(async () => { release(); await gate })
+    const status = within(dialog).getByRole('status')
+    await waitFor(() => expect(status).toHaveTextContent('The host ' + outcome + ' the earlier prompt.'))
+    expect(status).toHaveTextContent('This session changed. Check where to send your message.')
+    expect(within(dialog).queryByRole('button', { name: 'Review result' })).toBeNull()
+    expect(submit).toBeDisabled()
+    fireEvent.click(submit, { detail: 0 })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(field).toHaveFocus()
+    kept(NEW)
+  }, 20000)
+}

@@ -1847,7 +1847,7 @@ export function Sheet({
 }: {
   readonly open: boolean
   readonly title: string
-  readonly description?: string
+  readonly description?: ReactNode
   /** What the control that closes the surface is called: it names the surface, as "Close settings". */
   readonly closeLabel: string
   readonly onClose: () => void

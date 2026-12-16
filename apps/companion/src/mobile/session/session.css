@@ -875,6 +875,14 @@
   max-height: min(max(88dvh, 12rem), var(--message-room) - max(8px, var(--safe-top)));
 }
 
+/* The outcome stays with the sheet title while the editor scrolls. */
+.ms-prompt-outcome {
+  display: block;
+  color: var(--text);
+  font-size: max(14px, calc(var(--chrome-unit) * 0.75));
+  line-height: 1.25;
+}
+
 .ms-new-message textarea {
   font-size: max(16px, 0.75rem);
   --field-leading: 1.25;
