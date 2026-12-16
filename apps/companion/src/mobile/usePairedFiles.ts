@@ -670,6 +670,14 @@ export function usePairedFiles({
         if (local.revision !== null) throw new Error(CHANGED_BEFORE_REMOVE)
       }
       if (recovery) setShown(local)
+      // A refused Clear can return exactly the list the person just reviewed.
+      if (typeof action === 'object' && local.heldAfterDelivery && expected.revision === list.expected.revision &&
+        expected.transferIds.length === list.files.length &&
+        list.files.every((file, index) => file.key === expected.transferIds[index])) {
+        setDecision(null)
+        say('Clear failed. The files are still on this draft.', 'danger')
+        return false
+      }
       next = { ...list, current, local, key, serial: ++serial.current }
       return false
     }).then((gone) => {

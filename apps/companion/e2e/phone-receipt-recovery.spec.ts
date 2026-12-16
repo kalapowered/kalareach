@@ -241,11 +241,38 @@ async function decide(page: Page, engine: string, decision: Decision) {
       return
     }
     await expect.poll(probe).toEqual({ reads: 3, requests: 1, conflicts: 1 })
-    await expect(files).toHaveText(matching ? names : [...names].reverse())
-    await reachEnd(dialog, chromium, matching ? last : 'one.pdf')
-    await shot('refused')
-    await touch(back, target)
-    await expect(dialog).toHaveCount(0)
+    if (matching) {
+      const warning = page.locator('.toast .toast-text')
+      const words = 'Clear failed. The files are still on this draft.'
+      await expect(warning).toHaveText(words)
+      await expect(warning).toBeVisible()
+      await expect(dialog).toHaveCount(0)
+      await settled(page)
+      const spoken = page.locator('[data-announcements][aria-live="polite"] p', { hasText: words })
+      await expect(spoken).toHaveCount(1, { timeout: 2000 })
+      await expect(spoken).toHaveText(words)
+      expect(await spoken.evaluate(node => node.closest('[aria-hidden="true"], [inert], [role="dialog"]') === null)).toBe(true)
+      await expect(warning).toBeInViewport({ ratio: 0.99 })
+      expect(await warning.evaluate(node => {
+        const r = node.getBoundingClientRect()
+        const toast = node.closest('.toast')
+        return {
+          horizontal: node.scrollWidth <= node.clientWidth + 1,
+          vertical: node.scrollHeight <= node.clientHeight + 1,
+          visible: toast !== null && Number(getComputedStyle(toast).opacity) > 0.95 &&
+            node.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+        }
+      })).toEqual({ horizontal: true, vertical: true, visible: true })
+      await shot('refused')
+      await page.locator('.toast').getByRole('button', { name: 'Dismiss' }).tap()
+      await expect(warning).toHaveCount(0)
+    } else {
+      await expect(files).toHaveText([...names].reverse())
+      await reachEnd(dialog, chromium, 'one.pdf')
+      await shot('refused')
+      await touch(back, target)
+      await expect(dialog).toHaveCount(0)
+    }
     expect(await probe()).toEqual({ reads: 3, requests: 1, conflicts: 1 })
   }
   await expect(field).toHaveValue(NOTE)
@@ -253,6 +280,23 @@ async function decide(page: Page, engine: string, decision: Decision) {
   await expect(send).toBeDisabled()
   await expect(page.getByTestId('m-upload')).toHaveCount(names.length)
   expect(await snapshot()).toEqual(before)
+  if (matching) {
+    const newer = 'Keep this note.'
+    await expect(field).toBeEditable()
+    await field.tap()
+    await field.fill(newer)
+    await expect(field).toHaveValue(newer)
+    await expect.poll(async () => (await snapshot()).notes).toContain(newer)
+    await expect(send).toBeDisabled()
+    const after = await snapshot()
+    expect(after.kept).toEqual(before.kept)
+    expect(after.ended).toEqual([])
+    expect(after.submissions).toBe(1)
+    expect(await probe()).toEqual({ reads: 3, requests: 1, conflicts: 1 })
+    await field.scrollIntoViewIfNeeded()
+    await settled(page)
+    await shot('edited')
+  }
 }
 
 async function observeDecision(page: Page, decision: Decision) {
