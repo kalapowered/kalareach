@@ -3657,10 +3657,10 @@ impl kr_client::transport::ControlTransport for Tapped {
             {
                 return Ok(Some(refusal));
             }
-            if let Some(ControlFrame::Response(response)) = &frame {
-                if let Some(release) = self.note_answered(response) {
-                    release.notified().await;
-                }
+            if let Some(ControlFrame::Response(response)) = &frame
+                && let Some(release) = self.note_answered(response)
+            {
+                release.notified().await;
             }
             Ok(frame.map(|frame| match frame {
                 ControlFrame::Response(mut response)
