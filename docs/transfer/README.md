@@ -57,23 +57,35 @@ them; nothing in the protocol depends on the defaults.
 | one reply | 768 KiB encoded | `MAX_TRANSFER_RESULT_BYTES`, checked on `draft.create`, `draft.update`, `agent.draft.add_attachment`, the claim and the report of an insertion and the draft read, before each commits |
 | one insertion report | 512 bytes | `MAX_INSERTION_REPORT_BYTES`, on the evidence or the reason a worker reports; a longer text is cut at a character boundary |
 
-A submitted attachment follows its session's retention instead of the seven-day window, which is why
-submission is recorded rather than inferred from age. The host records it for each prompt that names
-a draft, whether the prompt is submitted or queued, when it forwards the prompt to the session's
-worker and before the worker answers. Once the host has recorded it, nothing the worker does
-afterwards, even if the worker refuses the prompt or the connection is lost, can leave an attachment
-on the seven-day window. A prompt that never reaches the worker after the host recorded it leaves
-the attachments with the session all the same. A prompt that names a draft may arrive at the host
-over the network from a paired device or on the local socket from a caller at this machine. The
-host records a device's prompt before it sends it. It records a local caller's only after the worker
-has said it holds no receipt for the action. The worker serves a prompt that names a draft only to
-the host, so no route to the session's agent leaves a draft unrecorded. A worker already running at
-the update serves such a prompt on its own socket unseen, so the sweep keeps what any session the
-host then knew names, as it keeps what was submitted, while that session is retained. Once none of
-those sessions can run a worker, the host puts what each names under its retention and stops
-reading them. An attachment that none of them names stays on the seven-day window. The host cannot
-tell whether such a prompt sent it, and keeping all of them would keep the files of every such
-draft indefinitely. A local prompt for a session that has closed is refused as `SESSION_CLOSED` from
+A submitted attachment follows the session’s retention rules. Normally an unused attachment
+expires after seven days. Whenever the host submits a new prompt that names a draft for execution
+(both queued and unqueued prompts), the host records the submission of that draft before sending
+the new prompt to the worker for execution. In the case that the connection to the worker fails,
+or the worker rejects the prompt, the files are still attached to the session since the host has
+already committed the new record.
+
+When the daemon receives a prompt naming a draft, it first checks the caller’s authority and
+looks for a retained receipt. In the case of a local client, it queries the worker with an
+admission deadline of zero, so that the worker can consult its own records without starting an
+action. In the case of a paired client, it checks the routing for the action and, if the route
+names a worker, queries that worker for a retained result. The current worker only accepts a
+prompt containing a draft for execution via the daemon.
+
+When the transfer service receives a request to record a draft prompt, it compares the draft’s
+content revision with the expected revision (`expected.draft_revision`) in the same transaction
+that records the prompt and its submitted attachments. If the revision has changed then the
+transfer service rejects the request (`DRAFT_CONFLICT`) without writing a prompt record or file
+marker or updating the retention of any files. If the request is rejected then the controller
+does not submit the prompt for execution.
+
+An older worker could receive a prompt naming a draft without passing through the daemon. After a
+host update, the sweep treats files as submitted if they are attached to any sessions that the
+host was already aware of that are still subject to retention. The host records that the files
+are attached to the sessions (and ceases checking the sessions) when none of the sessions can
+have a running worker. Files not attached to any such sessions stay on the seven-day expiry
+schedule. The host cannot tell whether they were submitted to the old worker.
+
+A local prompt for a session that has closed is refused as `SESSION_CLOSED` from
 its closure record, a first prompt that waited for the worker included; an exact repeat the worker
 can answer gets its receipt. A
 prompt containing only prompt text, and therefore having no draft name, may be served to the worker on its
@@ -88,11 +100,16 @@ that its `draft.create` was made under, and it is sent only under that revision.
 another revision, higher or lower, is refused as `DRAFT_CONFLICT`; the draft is left as it was and
 nothing is recorded. The revision advances when the application's upstream owner or selected thread
 changes, so a draft written for an earlier conversation is not sent into the one that is open now,
-and the person writes a new draft for it. A draft keeps its revision for as long as it exists:
-`draft.update` and `agent.draft.add_attachment` do not move it. A draft that names an application
-and has no revision on record, because an earlier build wrote it or because the store that holds
-the revisions cannot be read, is refused the same way. The worker still checks
-the prompt's own binding revision against the binding in force. A prompt the worker takes and then
+and the person writes a new draft for it.
+
+The draft’s content revision advances when the text is edited (`draft.update`) or a file is added
+to it (`agent.draft.add_attachment`). If the draft is for an application, the draft keeps the
+binding revision from when it was created. If an earlier build omitted that binding revision from
+the stored draft, or if the host computer cannot read it, the host computer rejects the prompt
+(`DRAFT_CONFLICT`). The worker also compares the binding revision in the prompt with the current
+binding.
+
+A prompt the worker takes and then
 refuses was still sent to its session, so the
 attachments stay with it. A prompt made under an identifier already used for another prompt is
 refused before the draft is recorded. The host tells the service which sessions its retention still
@@ -851,16 +868,22 @@ told so.
 A copy is removed when its upload is published, cancelled or dropped. An older release ignores the
 folder.
 
-**The draft the device keeps.** `<hash>.draft` keeps one draft for each host, principal and session:
-the draft identifier, the last revision and the files bound to it. The draft is made at the first
-bind and never before. Each answer rewrites the kept revision before the next call uses it, and a
-stale revision (`DRAFT_CONFLICT`) is read from the host's own words and the call goes on once. The
-text of the draft is set with `draft.update` at that revision (`draft_set_text`), because the prompt
-that names a draft carries no text of its own. A prompt that names the draft ends the entry only
-when the host performed it, with a result or a receipt that says applied; an outcome nobody knows
-leaves the entry, and the files bound to it, as they were.
-`draft.discard` ends the draft when the composer drops its files unsent (`draft_end`); the host
-cannot take one file off a draft.
+**The draft the device keeps.** For each host computer, principal, and session, when a binding is first made, the mobile
+computing device creates an unsent draft record (`<hash>.draft`) for the unsent draft. The unsent
+draft record stores an unsent draft identifier, a content revision, and an ordered list of file
+transfer identifiers. When the host computer rejects the binding and provides a current content
+revision, the mobile computing device can retry the binding once. If the edit (`draft_set_text`
+through `draft.update`) is to **Send** or **Queue**, it must include the content revision the
+user was viewing, and it will fail if there is a conflict. If the response to the edit is not
+received, the content revision is set to unknown.
+
+Before the unsent draft is submitted, it is compared to the stored unsent draft including the
+unsent draft identifier, the content revision returned by the edit, and the same file transfer
+identifiers in the same order, and while the submit is in progress, other updates to that unsent
+draft record within the same application instance are blocked. If the submission is successful
+(an applied response or an applied receipt), the phone can delete the draft entry only if it
+still matches the submitted draft. If the outcome is unknown, the phone leaves the draft entry in
+place. Removing a bound file ends the whole unsent draft (`draft_end` through `draft.discard`).
 
 A draft entry this device cannot read, because another release wrote it or because it is damaged, is
 a failed read and not an absent draft: `draft_create` refuses it, and the page keeps that session's

@@ -344,6 +344,19 @@ envelope, resolves the method in the registry, and only then parses that method'
 parameter schema. That ordering is what lets an unknown method return a correlated error instead of
 failing to parse.
 
+When a prompt references a draft, the precondition map must include the confirmed content
+revision (`expected.draft_revision`). This is the value of the draft revision counter
+(`DraftRevision`) as confirmed by the host. Both client and daemon must support the draft
+revision feature (`draft.revision`) on their paired connection. The content revision key must not
+be present on any other mutation, such as an inline prompt. Any new request including a missing,
+malformed or incorrectly located revision will not be valid (`INVALID_ARGUMENT`).
+
+This revision is included in the payload digest, but not the subject digest. If the caller wishes
+to substitute an action with unknown outcome, it must provide a new action identifier along with
+the previous action identifier (`supersedes_action_id`) and its receipt revision
+(`supersedes_revision`). If the replacement action references a draft, it must also include the
+confirmed content revision.
+
 An opaque value renders to JSON for diagnostics only. Byte strings become base64url and integers
 become decimal strings, so nothing loses precision, but reading that JSON back cannot tell which
 strings were byte strings or integers. The section 23 example shows small integers as JSON numbers;

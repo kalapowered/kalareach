@@ -239,12 +239,25 @@ resume and offers Cancel, one whose reservation was never answered says that, if
 it keeps the place for up to 24 hours and then releases it, and one that was published and not added shows
 **Add to draft**.
 
-**The draft.** The host keeps one draft for the phone for each session, made when the first file
-is added. The files bound to it go with a prompt that names the draft; the prompt carries no text
-of its own, so the text is set on the draft first (`draft_set_text`, at the revision the phone
-keeps), and a composer with no bound file sends its text inline as before. The host has no way to
-take one file off a draft, so Remove on a bound file ends the draft (`draft_end`) and every file
-bound to it leaves the composer; its label says so. Motion is a card arriving from just under the
+**The draft.** If you attach the first file to the session, the host will create a draft for the session, and
+**Send** and **Queue** will use the text in the draft. If no files are attached, the text will be
+sent in **Send** and **Queue**.
+
+When you **Send** or **Queue**, your phone will check the draft ID, content revision and transfer
+IDs in the order of the files shown. The phone will save the text (`draft_set_text`) against that
+revision, then revalidate the files. If any of those actions indicate a conflict
+(`DRAFT_CONFLICT`), **Send** or **Queue** will fail. Your phone will only update the file list if
+you are still in the session on the same account. Your phone will compare the validated list of
+files, and if the files or their order have changed, it will show you the **Check files** view.
+Look at the list of file names and sizes. Once you're happy, close the **Check files** view and
+press **Send** or **Queue** again. No prompt is sent when the **Check files** view is closed.
+
+The **Remove** button on a bound file removes the entire unsent draft (`draft_end`) on the host
+and removes all the attached files from the composer. The phone will check that the draft ID,
+revision and ordered transfer IDs still match what you saw before sending the removal request to
+the host.
+
+Motion is a card arriving from just under the
 picker and a bar that follows the chunks; with reduced motion the card appears in place and the bar
 jumps.
 

@@ -3859,6 +3859,26 @@ a phone's store: a phone that restarts reads `upload.status` and goes on, or can
 whose reservation the phone lost the answer to is held, if the host agreed to it, until this host's
 24-hour sweep releases it.
 
+If the prompt names a draft, then before adding the new action, the daemon validates the
+authority of the calling connection for this action, then searches for a receipt for that action
+ID. If it finds one for the same payload, it may return the receipted response, even if the
+stored draft has since changed. If the action ID matches but the draft revision is different,
+then this new prompt uses a different payload, and there will be a conflict over the action ID
+(`ID_CONFLICT`).
+
+Before adding the new action, if a paired device sends a prompt that names a draft, the daemon
+validates that the paired connection supports draft revisions (`draft.revision`). The daemon also
+checks the connection to the worker associated with the session, regardless of whether the
+calling connection is local or not. If a required connection does not support draft revisions,
+the current daemon rejects the prompt without recording the draft or sending the action to be
+executed. With an older worker at the same compatibility level, the paired route refuses a prompt
+that carries the revision because the worker lacks support (`UNSUPPORTED_CAPABILITY`). On the
+local route, the older worker can reject the zero-deadline receipt probe first as an invalid
+argument (`INVALID_ARGUMENT`). An earlier daemon at the same compatibility level can record the
+draft for session retention before a current worker rejects an older paired client’s prompt for a
+missing revision (`INVALID_ARGUMENT`). In that case the worker writes no receipt and forwards
+nothing to the agent.
+
 `draft.discard` ends a draft of the device's own that it no longer uses. It names the draft and no
 revision, so a device that has lost the revision it last saw can still end it. One transaction under
 the journal's write lock revokes the read grants of the draft's attachments and deletes the draft,
