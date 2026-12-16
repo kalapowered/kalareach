@@ -280,6 +280,8 @@ export interface EarlierPrompt {
   readonly text: string
   /** The stored draft the prompt was sent from. */
   readonly storedDraftId?: string
+  /** The exact local store version of the inline note, independent of the host receipt. */
+  readonly storedDraftRevision?: string
   /** The submitted file draft. Null means the paired note could not be verified. */
   readonly pairedDraft?: { readonly noteId: string; readonly transferIds: readonly string[] } | null
   /** After verified application, true confirms removal and false confirms a later bind. */
@@ -341,6 +343,8 @@ interface Flight {
   returnedTo?: string | null
   /** The edit that took this prompt back, before any further typing. */
   returnedRevision?: number
+  /** Notify the phone when the store accepts this edit or the claim that replaces it. */
+  readonly onStored?: (note: StoredRef, previous: StoredRef | null) => void
 }
 
 /** How a write of a draft ended. */
@@ -877,7 +881,7 @@ export class DraftBook {
    * typed from now on is a draft of its own. Call this before the composer is cleared, and say how
    * the prompt ended with [`endSend`].
    */
-  beginSend(sessionId: string, options?: { readonly paired: true }): SendToken {
+  beginSend(sessionId: string, options?: { readonly paired?: true; readonly onStored?: Flight['onStored'] }): SendToken {
     const sent = this.draft(sessionId)
     const key = sent.draftId
     this.#sends += 1
@@ -886,6 +890,7 @@ export class DraftBook {
       id: token,
       epoch: this.#cleared.length,
       pairedNoteId: options?.paired ? null : undefined,
+      onStored: options?.onStored,
       composer: key,
       order: this.#sends,
       sent,
@@ -906,6 +911,7 @@ export class DraftBook {
       if (this.#status === 'ready' && !holdsNothing(sent)) {
         // The save names the version this window holds and always makes a new one, so of two
         // windows that hold the same stored draft only the first can claim it.
+        const previous = this.#track(key).savedKey === contentKey(sent) ? this.#find(key)?.stored ?? null : null
         const written = await this.#write(key, sent, true)
         flight.exact = written === 'stored'
         if (written === 'failed') flight.earlier = this.#find(key)?.stored ?? null
@@ -922,6 +928,7 @@ export class DraftBook {
         } else {
           const id = flight.record?.id ?? null
           if (options?.paired) flight.pairedNoteId = id
+          if (flight.record) flight.onStored?.(flight.record, previous)
           claim.resolve(id)
         }
       } else {
@@ -1032,6 +1039,9 @@ export class DraftBook {
     const phone = localId.startsWith('local:')
     if (phone && !localId.startsWith(`local:${earlier.sessionId}:`)) return
     if ((phone || earlier.sentTo !== undefined) && !hasSentTarget(earlier.sentTo)) return
+    // An older phone row names a record but cannot prove which edit it sent.
+    if (phone && !earlier.pairedDraft && (typeof earlier.storedDraftRevision !== 'string' ||
+      !/^[1-9][0-9]{0,19}$/.test(earlier.storedDraftRevision))) return
     if (this.#earlier.some((each) => each.localId === localId)) return
     this.#earlier.push({ ...earlier, localId, storedDraftId: earlier.storedDraftId, upTo: this.#sends })
     this.#settleEarlier()
@@ -1061,11 +1071,15 @@ export class DraftBook {
           const name = this.#holding(holder)
           if (!each.pairedDraft && name !== null && !names.includes(name)) names.push(name)
         }
+        const owns = (note: StoredRef) => each.storedDraftRevision === undefined ||
+          (note.id === each.storedDraftId && note.revision === each.storedDraftRevision) ||
+          each.held?.some((holder) => holder.record?.id === note.id && holder.record.revision === note.revision)
         let record: StoredRef | null = null
         let listedAs: StoredDraft | undefined
         for (const name of names) {
           if (
-            composer?.stored?.id === name &&
+            composer?.stored?.id === name && owns(composer.stored) &&
+            (each.storedDraftRevision === undefined || this.#track(key).savedKey === contentKey(composer)) &&
             composer.text === each.text &&
             sameTarget(composer.target, target)
           ) {
@@ -1074,7 +1088,7 @@ export class DraftBook {
           }
           const listed = this.#others.find((other) => other.id === name)
           if (
-            listed !== undefined &&
+            listed !== undefined && owns(listed) &&
             listed.text === each.text &&
             sameTarget(listed, target)
           ) {
@@ -1091,6 +1105,8 @@ export class DraftBook {
           const holders = [...this.#flights.values(), ...this.#unsettled, ...this.#storing].filter(
             (flight) =>
               flight.order <= each.upTo &&
+              (each.storedDraftRevision === undefined || (flight.record?.id === each.storedDraftId &&
+                flight.record.revision === each.storedDraftRevision)) &&
               (flight.record?.id === each.storedDraftId || flight.earlier?.id === each.storedDraftId)
           )
           if (holders.length > 0 || (each.held ?? []).some(pending)) {
@@ -1260,6 +1276,7 @@ export class DraftBook {
       // Another window may have put it in its composer and changed it, and the person may have moved
       // it to another session: either way it is not the prompt that was sent from this composer.
       const sameText =
+        (flight.pairedNoteId !== undefined || listed.revision === record.revision) &&
         listed.sessionId === flight.sent.target.sessionId &&
         listed.applicationInstanceId === flight.sent.target.applicationInstanceId &&
         listed.agentBindingRevision === flight.sent.target.agentBindingRevision &&
@@ -1417,7 +1434,9 @@ export class DraftBook {
         if (outcome === 'unknown' && localId !== undefined) this.#unknowns.set(flight.id, flight)
         return
       }
+      const claimed = flight.record
       const stored = await this.#giveBack(flight)
+      if (outcome === 'unknown' && flight.record && flight.record !== claimed) flight.onStored?.(flight.record, null)
       if (stored) {
         // The text is stored under a record that stands for it, so the older version it grew from
         // says less and goes. Until then it stays: it is all the store holds of this draft.
@@ -1879,6 +1898,7 @@ export class DraftBook {
         this.#sentRecords.add(stored.id)
         await this.#dropEarlier(flight)
         this.#unsettled = this.#unsettled.filter((each) => each !== flight)
+        if (!this.#consumed(flight)) flight.onStored?.(stored, null)
         flight.onEnded?.(this.#consumed(flight) ? null : stored.id)
         await this.reload()
       }
@@ -2333,6 +2353,17 @@ export class DraftBook {
     } catch (failure) {
       this.#fail(key, failure)
       return 'failed'
+    }
+    // Adoption saves the returned edit again. Only that edit may advance the receipt's proof.
+    if (!claim) {
+      for (const flight of this.#unknowns.values()) {
+        if (flight.composer !== key || flight.consumed || flight.pairedNoteId !== undefined ||
+          flight.returnedRevision !== draft.revision || !sameTarget(flight.sent.target, draft.target)) continue
+        const previous = flight.record
+        if (previous && (previous.id !== stored?.id || previous.revision !== stored.revision)) continue
+        flight.record = { id: saved.draft.id, revision: saved.draft.revision }
+        flight.onStored?.(flight.record, previous)
+      }
     }
     track.savedKey = wanted
     this.#recovered(key)

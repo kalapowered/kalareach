@@ -70,6 +70,8 @@ export interface Submission {
    * applied finds the draft that holds its text: the draft, and not any draft with the same words.
    */
   readonly storedDraftId?: string
+  /** The exact local store version of the inline note, independent of the host receipt. */
+  readonly storedDraftRevision?: string
   /** A verified paired action still needs a current read of the local files. Memory only. */
   readonly noteCheck?: { readonly changes: number; readonly cycle: number }
   /** Evidence for settling the submitted phone note, never for changing native files. */

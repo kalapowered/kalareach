@@ -306,7 +306,12 @@ it('keeps the inline receipt outside paired note settlement', async () => {
   wake()
   await waitFor(() => expect(settled()).toHaveLength(1), timeout)
   await drafts.settled()
-  expect(begin.mock.calls[0]?.[1]).toBeUndefined()
+  expect(begin.mock.calls).toHaveLength(1)
+  const [target, options] = begin.mock.calls[0]
+  expect(target).toBe(session)
+  expect(Object.keys(options ?? {})).toEqual(['onStored'])
+  expect(options).toHaveProperty('onStored', expect.any(Function))
+  expect(options).not.toHaveProperty('paired')
   expect(settled()[0][2]?.pairedDraft).toBeUndefined()
   expect(p.reads.mock.calls.every(call => call[2] === undefined)).toBe(true)
   expect(p.edit).not.toHaveBeenCalled()

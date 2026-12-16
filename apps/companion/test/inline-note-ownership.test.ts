@@ -136,10 +136,10 @@ it('does not clear a later edit under the same stored ID and binding', async () 
   expect(controls.drafts.all()).toEqual(saved)
 })
 
-function reloaded(storedDraftId: string, sentTo: unknown) {
+function reloaded(storedDraftId: string, sentTo: unknown, storedDraftRevision?: string) {
   const store = deviceStore(null)
   writeRecord(store, SUBMISSIONS_KEY, [{
-    ...queued(localId, text, 1), actionId: action, storedDraftId, sentTo,
+    ...queued(localId, text, 1), actionId: action, storedDraftId, storedDraftRevision, sentTo,
     shown: { after: null, files: false, queued: false }
   }])
   const [row] = restore(store).submissions
@@ -169,7 +169,9 @@ for (const [name, sentTo, destination] of moves) {
     if (!id) throw new Error('Missing original note')
     prior.endSend(sending, 'unknown', localId)
     await prior.settled()
-    const row = reloaded(id, sentTo)
+    const stored = controls.drafts.all().find(note => note.id === id)
+    if (!stored) throw new Error('Missing returned note')
+    const row = reloaded(id, sentTo, stored.revision)
     const active = new DraftBook(port)
     await active.hydrate()
     if (destination !== first) {
@@ -179,9 +181,7 @@ for (const [name, sentTo, destination] of moves) {
     const saved = structuredClone(controls.drafts.all())
     expect(saved).toMatchObject([{ text, id, ...destination }])
     const discard = vi.spyOn(port, 'deviceDraftDiscard')
-    active.sendSettled(row.localId, 'applied', {
-      sessionId, text: row.text, storedDraftId: row.storedDraftId, sentTo: row.sentTo
-    })
+    active.sendSettled(row.localId, 'applied', { ...row, sessionId })
     await active.settled()
     const applied = name === 'matching'
     expect(active.draft(sessionId).text).toBe(applied ? '' : text)
@@ -203,13 +203,13 @@ for (const sentTo of [undefined, first]) {
     await write(prior, 'separate')
     prior.endSend(sending, 'unknown', localId)
     await prior.settled()
-    const row = reloaded(id, sentTo)
+    const stored = controls.drafts.all().find(note => note.id === id)
+    if (!stored) throw new Error('Missing returned note')
+    const row = reloaded(id, sentTo, stored.revision)
     const saved = structuredClone(controls.drafts.all())
     expect(saved).toHaveLength(2)
     const active = new DraftBook(port)
-    active.sendSettled(localId, 'applied', {
-      sessionId, text, storedDraftId: row.storedDraftId, sentTo: row.sentTo
-    })
+    active.sendSettled(localId, 'applied', { ...row, sessionId })
     await active.hydrate()
     await active.settled()
     expect(active.draft(sessionId).text).toBe('separate')
@@ -281,7 +281,9 @@ it('does not apply an otherwise exact phone receipt under another session prefix
   await write(book, text)
   const id = book.draft(sessionId).stored?.id
   if (!id) throw new Error('Missing note')
-  const earlier = { sessionId, text, storedDraftId: id, sentTo: first }
+  const earlier = {
+    sessionId, text, storedDraftId: id, storedDraftRevision: book.draft(sessionId).stored?.revision, sentTo: first
+  }
   const saved = structuredClone(controls.drafts.all())
   book.sendSettled('local:' + other + ':' + action, 'applied', earlier)
   await book.settled()
@@ -317,4 +319,58 @@ it('writes a replacement on recovery after an immediate result with no store', a
   await recover()
   expect(book.draft(sessionId).revision).toBe(replacement.revision)
   expect(store.all()).toMatchObject([{ id: book.draft(sessionId).stored?.id, text, ...first }])
+})
+
+it('keeps a listed edit of the same words when the original receipt arrives here', async () => {
+  const { port, controls } = fakeHost()
+  const book = new DraftBook(port)
+  await book.hydrate()
+  await write(book, text)
+  const sending = book.beginSend(sessionId)
+  const id = await sending.claimed
+  if (!id) throw new Error('Missing sent note')
+  await write(book, 'separate')
+  book.endSend(sending, 'unknown', localId)
+  await book.settled()
+  const held = book.snapshot().kept[0]
+  expect(held.id).toBe(id)
+  controls.drafts.writeAsAnotherWindow(id, { text: 'another thought' })
+  const newer = controls.drafts.writeAsAnotherWindow(id, { text })
+  await book.reload()
+  expect(newer.revision).not.toBe(held.revision)
+  const discard = vi.spyOn(port, 'deviceDraftDiscard')
+  book.sendSettled(localId, 'applied')
+  await book.settled()
+  expect(discard, 'Listed edit was discarded').not.toHaveBeenCalled()
+  expect(book.snapshot().kept).toMatchObject([{ id, text, revision: newer.revision }])
+  expect(controls.drafts.all()).toContainEqual(newer)
+  expect(book.draft(sessionId).text).toBe('separate')
+})
+
+it('protects a later edit when its save fails after a restart', async () => {
+  const { port, controls } = fakeHost()
+  const prior = new DraftBook(port)
+  await prior.hydrate()
+  await write(prior, text)
+  const note = controls.drafts.all()[0]
+  const active = new DraftBook(port)
+  await active.hydrate()
+  controls.drafts.refuseSaves(unavailable)
+  await write(active, 'another thought')
+  await write(active, text)
+  const draft = active.draft(sessionId)
+  expect(draft.stored).toEqual({ id: note.id, revision: note.revision })
+  const discard = vi.spyOn(port, 'deviceDraftDiscard')
+  const earlier = {
+    sessionId, text, sentTo: first, storedDraftId: note.id, storedDraftRevision: note.revision
+  }
+  active.sendSettled(localId, 'applied', earlier)
+  await active.settled()
+  expect(discard, 'Unsaved edit lost its stored note').not.toHaveBeenCalled()
+  expect(active.draft(sessionId)).toEqual(draft)
+  controls.drafts.refuseSaves(null)
+  active.writeAll()
+  await active.settled()
+  expect(controls.drafts.all()).toMatchObject([{ id: note.id, text }])
+  expect(controls.drafts.all()[0].revision).not.toBe(note.revision)
 })

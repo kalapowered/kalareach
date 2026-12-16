@@ -93,7 +93,8 @@ import {
   startDraft,
   submittable,
   type DraftAttachment,
-  type DraftTarget
+  type DraftTarget,
+  type StoredRef
 } from '../../model/drafts'
 import {
   answered,
@@ -1696,12 +1697,23 @@ export function MobileSession({
       // where it is, and an interrupt has nothing written. The stored draft of a prompt is brought up
       // to what is being sent and held as it is until the prompt ends, so a refusal or an outcome
       // nobody knows leaves it kept.
-      const sending = prompts ? book.beginSend(sessionId, pairedDraft ? { paired: true } : undefined) : null
+      const onStored = (note: StoredRef, previous: StoredRef | null) => {
+        lifecycle.setSubmissions((current) => current.map((each) => {
+          // A deliberate retry can claim the very edit still held for an earlier prompt.
+          const repeated = retry && previous && each.shown?.files === false && each.storedDraftId === previous.id &&
+            each.storedDraftRevision === previous.revision && each.text === text &&
+            each.sentTo?.applicationInstanceId === instance && each.sentTo?.agentBindingRevision === revision
+          return each.localId === submission.localId || repeated
+            ? { ...each, storedDraftId: note.id, storedDraftRevision: note.revision }
+            : each
+        }))
+      }
+      const sending = prompts ? book.beginSend(sessionId, pairedDraft ? { paired: true } : { onStored }) : null
       const ended = { done: false }
       // The draft the text is kept in is named again whenever it changes, however the prompt ends and
       // after it has: it is what a restart finds the text by.
       const named = (storedDraftId: string | null) => {
-        if (storedDraftId === null) return
+        if (!pairedDraft || storedDraftId === null) return
         lifecycle.setSubmissions((current) =>
           current.map((each) => (each.localId === submission.localId ? { ...each, storedDraftId } : each))
         )
@@ -1737,7 +1749,7 @@ export function MobileSession({
         // that holds the same draft claims it first, and the other one sends nothing.
         const storedDraftId = sending === null ? null : await sending.claimed
         // What this submission is kept with across a restart names the draft its text is in.
-        if (storedDraftId !== null) {
+        if (pairedDraft && storedDraftId !== null) {
           lifecycle.setSubmissions((current) =>
             current.map((each) => (each.localId === submission.localId ? { ...each, storedDraftId } : each))
           )
@@ -2160,6 +2172,7 @@ export function MobileSession({
         sessionId,
         text: before.text,
         storedDraftId: before.storedDraftId,
+        storedDraftRevision: before.storedDraftRevision,
         sentTo: before.sentTo
       })
     },
