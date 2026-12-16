@@ -98,6 +98,8 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
 
 type Kept = Awaited<ReturnType<typeof readKeptDraft>>
 
+const APPLIED_WITHOUT_PROOF = 'The host applied the earlier prompt. Check the saved text before sending it again.'
+
 /** The old note can leave after another bind. The native store still owns every file. */
 export function laterBind(entry: Submission, saved: Kept): boolean {
   const sent = submittedDraft(entry)
@@ -142,7 +144,7 @@ export interface PairedFiles {
   readonly checking: boolean
   readonly review: (ClearReview & { readonly serial: number }) | null
   readonly checkDraft: () => void
-  readonly checkNotes: (decide: (saved: Kept) => void) => () => void
+  readonly checkNotes: (entries: readonly Submission[], decide: (saved: Kept) => void) => () => void
   readonly settleApplied: (actionId: string, sent: Submission | undefined, releaseNote: (pairedRemoved: boolean) => void) => void
   readonly checkRequired: boolean
   readonly checkTarget: string | null
@@ -230,7 +232,7 @@ export function usePairedFiles({
   // Only a read that started after the receipt can decide the note. A replacement
   // screen or account invalidates that read even if the same files appear again.
   const pendingNotes = useRef<((saved: Kept) => void) | null>(null)
-  const checkNotes = useCallback((decide: (saved: Kept) => void) => {
+  const checkNotes = useCallback((entries: readonly Submission[], decide: (saved: Kept) => void) => {
     const opening = openings.tokenOf(sessionId)
     const changes = account.changes
     const turn = uploads.promptTurn(sessionId)
@@ -239,6 +241,7 @@ export function usePairedFiles({
     const finish = (saved: Kept) => {
       if (!current()) return
       pendingNotes.current = null
+      if (saved.draftId === null && entries.some(entry => !submittedDraft(entry))) say(APPLIED_WITHOUT_PROOF)
       decide(saved)
     }
     pendingNotes.current = finish
@@ -248,7 +251,7 @@ export function usePairedFiles({
     return () => {
       if (pendingNotes.current === finish) pendingNotes.current = null
     }
-  }, [openings, sessionId, account, uploads])
+  }, [openings, sessionId, account, uploads, say])
 
   // The application's account of the uploads, and the draft it keeps for this session: what a
   // restart or a change of account left is shown, and a file the composer kept is said to be on the
@@ -595,7 +598,7 @@ export function usePairedFiles({
       const saved = await readKeptDraft(portUnderMark(port, mark), sessionId, subject)
       if (!current()) return
       if (saved.draftId === null && (!sent || !submittedDraft(sent))) {
-        say('The host applied the earlier prompt. Check the saved text before sending it again.')
+        say(APPLIED_WITHOUT_PROOF)
       } else if (saved.draftId === null || (sent && laterBind(sent, saved))) releaseNote(saved.draftId === null)
     }).catch(() => {
       if (current()) say('Check the saved draft before sending again.', 'danger')

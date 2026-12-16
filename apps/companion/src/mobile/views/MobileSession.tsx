@@ -868,7 +868,7 @@ export function MobileSession({
     const due = pendingNotes.filter(entry =>
       entry.noteCheck?.changes === account.changes && entry.noteCheck.cycle === uploads.cycle)
     if (!due.length) return
-    return checkNotes(saved => {
+    return checkNotes(due, saved => {
       for (const entry of due) {
         if (saved.draftId !== null && !laterBind(entry, saved)) continue
         book.sendSettled(entry.localId, 'applied', {

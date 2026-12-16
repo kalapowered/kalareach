@@ -300,3 +300,35 @@ for (const copy of ['replacement', 'later bind'] as const) {
     once()
   }, 20_000)
 }
+
+for (const proof of ['missing', 'mismatched'] as const) {
+  it(`keeps the note and reports delivery after restart with ${proof} binding proof`, async () => {
+    const { controls, host, person, stores, mount, once } = await composer()
+    controls.leaveNextSendUnconfirmed()
+    await person.click(send())
+    await waitFor(() => expect(controls.readActions.length).toBeGreaterThan(0), timeout)
+    await stores.drafts.settled()
+    const [row] = saved()
+    if (!row?.pairedDraft || !row.actionId) throw new Error('Missing sent note')
+    cleanup()
+    const pairedDraft = proof === 'missing' ? undefined : {
+      ...row.pairedDraft, noteId: '8a7b6c50-22bb-4c3d-8e4f-000000000999'
+    }
+    writeRecord(deviceStore(localStorage), SUBMISSIONS_KEY, [{ ...row, pairedDraft }])
+    expect(saved()[0]?.pairedDraft).toBeUndefined()
+    controls.readReceiptsAs('applied')
+    const next = await mount()
+    await waitFor(() => expect(host.kept(SESSION).made).toBe(false), timeout)
+    await waitFor(() => expect(next.uploads.ready(SESSION)).toBe(true), timeout)
+    await waitFor(() => expect(saved()).toEqual([]), timeout)
+    await next.drafts.settled()
+    expect(controls.readActions.at(-1)).toBe(row.actionId)
+    expect(screen.queryByTestId('m-upload')).toBeNull()
+    expect(field()).toHaveValue(NOTE)
+    expect(controls.drafts.all().map(item => [item.id, item.text])).toEqual([[row.storedDraftId, NOTE]])
+    expect(document.querySelector('.toast .toast-text')).toHaveTextContent(
+      'The host applied the earlier prompt. Check the saved text before sending it again.'
+    )
+    once()
+  }, 20_000)
+}
