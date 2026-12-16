@@ -89,6 +89,7 @@ import {
   edit,
   holdsUnsentFiles,
   notSubmittableBecause,
+  sameTarget,
   startDraft,
   submittable,
   type DraftAttachment,
@@ -1939,7 +1940,10 @@ export function MobileSession({
           book.setDrafts((drafts) =>
             drafts.map((each) => {
               if (each.draftId !== draft.draftId) return each
-              const next = each.revision === submittedRevision ? edit(each, '', Date.now()) : each
+              // Moving a note changes its destination without advancing its edit number.
+              const next = each.revision === submittedRevision && sameTarget(each.target, draft.target)
+                ? edit(each, '', Date.now())
+                : each
               if (!performed) return next
               const attachments = each.attachments.filter((file) => !wentWith.has(file.localId))
               return attachments.length === each.attachments.length ? next : { ...next, attachments }
