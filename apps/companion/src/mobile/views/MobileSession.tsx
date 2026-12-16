@@ -2254,23 +2254,25 @@ export function MobileSession({
     if (!body) return
     // Keep the controls below the field in view as far as its focus ring allows.
     // Only the sheet body moves. A scroll to read the warning stays put until the next edit.
-    const reveal = () => {
+    const reveal = (edit?: Event) => {
       if (document.activeElement !== field) return
+      // On resize follow the selection. While typing, let the editor handle
+      // composition and middle edits. Android can leave the last line on the border.
+      const atEnd = field.selectionStart === field.value.length
+      if ((!edit || (atEnd && !(edit instanceof InputEvent && edit.isComposing))) &&
+        field.scrollHeight > field.clientHeight) revealFieldCaret(field, null)
       body.scrollTop += field.getBoundingClientRect().top - body.getBoundingClientRect().top - 6
     }
     reveal()
-    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
-      if (document.activeElement !== field) return
-      // The field can shrink around a selection while the keyboard changes height.
-      if (field.scrollHeight > field.clientHeight) revealFieldCaret(field, null)
-      reveal()
-    })
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => reveal())
     watch?.observe(body)
     watch?.observe(field)
     field.addEventListener('input', reveal)
+    field.addEventListener('compositionend', reveal)
     return () => {
       watch?.disconnect()
       field.removeEventListener('input', reveal)
+      field.removeEventListener('compositionend', reveal)
     }
   }, [writing])
   // Returning to the same text after an edit still needs a new press.
