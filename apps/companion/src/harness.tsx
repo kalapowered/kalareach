@@ -31,6 +31,7 @@ declare global {
   interface Window {
     /** What a browser test drives the host with. */
     krTestHost?: FakeHostControls
+    krTestRestart?: (between: () => void) => void
     /** Present while `?break=sessions` or `?break=session` is on: `mend` lets the host answer as it should. */
     krTestBreak?: { readonly mend: () => void }
   }
@@ -88,7 +89,7 @@ if (Number.isInteger(longer) && longer > 0) controls.addSessions(longer)
 followTheSystemTextSize()
 
 // `?holds` shows the page of the cases for two surfaces that hold one part, in place of the application.
-createRoot(root).render(
+const phone = (
   <StrictMode>
     {new URLSearchParams(window.location.search).has('holds') ? (
       <HoldsFixture />
@@ -104,3 +105,14 @@ createRoot(root).render(
     )}
   </StrictMode>
 )
+let app = createRoot(root)
+app.render(phone)
+// Keep the host alive while the old provider leaves and a fresh one reads device storage.
+if (new URLSearchParams(window.location.search).has('restart-phone')) {
+  window.krTestRestart = between => {
+    app.unmount()
+    between()
+    app = createRoot(root)
+    app.render(phone)
+  }
+}
