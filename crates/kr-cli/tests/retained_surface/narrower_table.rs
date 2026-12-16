@@ -111,7 +111,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "send_prompt",
-                            now: "d4dbe6472776aa42888a373c12eb0ad6328bcdb6bb4722f2a7a257b2594ce2c2",
+                            now: "c4d36592c3402b26c1cb242be89283419676895b054813b9b285c5ce766c1ad0",
                             across: &[
                                 (
                                     "absent",
@@ -1187,7 +1187,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "DraftFile::submission_valid",
                 kinds: &[SightKind::Names],
-                now: "5900ecd4ce6eeaa69ae8553927e3ca78e1dae05665fe808650d2448628417122",
+                now: "f9b6b0ac43a3c463ec498512ff80aaa54dfaac3fe90b6071bfac7d4e926d350e",
                 why: "Checks that the saved action names Submit or Queue at version 1. It builds no request.",
             },
             Account {
@@ -1201,7 +1201,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "Claim::finish",
                 kinds: &[SightKind::Request, SightKind::Target],
-                now: "66c69ae6d4a333de5f3504c58872138150ad3335123ddeee20f4998cdd4b84e4",
+                now: "e18812e6ef2de2ad6e17d2298292a009a43e6506da9bc3f76087393a4d34b138",
                 why: "Checks a typed acknowledgement against the binding revision in the original request before updating the saved draft. It sends no request.",
             },
             Account {
@@ -1215,7 +1215,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "Drafts::set_text",
                 kinds: &[SightKind::Target],
-                now: "990fbbb500e635e6d90b6584eb9eae6d58d57ee82808cb663a4886d4b7229825",
+                now: "37d437fcb62feac9d75e3cd107747b0729447f4a0c369909aaf507012d701e18",
                 why: "Checks the target's environment and session against the pairing and the requested session. It passes the target unchanged to `DraftUpdate` at the revision the user saw. It sets no application instance and sends none of the six methods.",
             },
             Account {
@@ -1234,9 +1234,16 @@ pub const NARROWER: &[Narrower] = &[
             },
             Account {
                 krate: "companion_tauri",
+                name: "KeptRequest::checked_for_submission",
+                kinds: &[SightKind::Request],
+                now: "551219bc9906cdb39bd22a528d8410db45188d4d5d10303c0240bc4dd7a5c701",
+                why: "Reads the saved `DraftDiscard` parameters. It checks the revision and, for the same revision, the order of the transfer IDs. It creates no request and sends none.",
+            },
+            Account {
+                krate: "companion_tauri",
                 name: "Drafts::discard_once",
                 kinds: &[SightKind::Request],
-                now: "0382204543d6c60e77d0d42f95a7155bc499face9460460921dd60e2381c3424",
+                now: "bb870007d2de33ea163704d21872f8bc998558c20c198767721c9488246b9aa1",
                 why: "Sends a checked `DraftDiscard` or repeats the saved request to recover its outcome. It checks the receipt against the original request and sends none of the six methods.",
             },
             Account {
