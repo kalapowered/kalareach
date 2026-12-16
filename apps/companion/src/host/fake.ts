@@ -1916,7 +1916,9 @@ export function fakeHost(
   let releaseDeletionStatus: (() => void) | null = null
   const accountListeners = new Set<(view: AccountView) => void>()
   const setAccount = (view: AccountView) => {
+    const before = uploadOwner()
     accountView = view
+    if (uploadOwner() !== before) pairedUploads.invalidateReviews()
     for (const listener of accountListeners) listener(view)
   }
   const settleSignIn = (view: AccountView) => {
@@ -2234,6 +2236,7 @@ export function fakeHost(
   const tellStanding = (sessionId: string, opening: string, standing: SessionStanding) => {
     const record = openings.get(sessionId)
     if (record?.token === opening) {
+      if (standing.state !== 'open') pairedUploads.invalidateReviews(sessionId)
       if (eligible(record.standing) !== eligible(standing)) record.epoch = ++nextOpeningEpoch
       record.standing = standing
       record.revision += 1
@@ -2283,7 +2286,9 @@ export function fakeHost(
   let nextApprovalUnconfirmed = false
   /** Whether the host answers a composer send as received, and what a read of each such action says. */
   let holdingAsReceived = false
-  const receivedActions = new Map<string, { session: string; method: string; state: Receipt['state'] }>()
+  const receivedActions = new Map<string, {
+    session: string; draftId: string | null; method: string; state: Receipt['state']; owner: ReturnType<typeof uploadOwner>
+  }>()
   const readActions: string[] = []
   /** What the next reads of a receipt the worker holds say, in order, before it reads unknown. */
   const scriptedReceiptStates: Receipt['state'][] = []
@@ -2308,27 +2313,40 @@ export function fakeHost(
    * The answer to a composer send: the host's own, or, while a test holds sends as received, a
    * receipt that says the host has the action and has not done it.
    */
-  const answerPrompt = (params: AgentPromptParams, queued: boolean) => {
+  type Prompt = Parameters<HostPort['composerSubmit']>[0] & { readonly localId?: string }
+  const answerPrompt = (params: AgentPromptParams, queued: boolean, localId?: string) => {
     const session = params.target.subject.session_id
     const draftId = pairedDevice ? params.draft_id : null
     const lost = nextSendUnconfirmed
     nextSendUnconfirmed = false
     const pending = lost || holdingAsReceived
     const action = pending || draftId !== null ? nextActionId() : null
-    const finish = draftId && action ? pairedUploads.capturePrompt(session, draftId, action) : null
+    const method = queued ? 'agent.prompt.queue' : 'agent.prompt.submit'
+    const finish = !draftId || !action ? null
+      : queued ? pairedUploads.capturePrompt(session, draftId, action, localId, method)
+      : localId === undefined ? pairedUploads.capturePrompt(session, draftId, action)
+      : pairedUploads.capturePrompt(session, draftId, action, localId)
+    const outcome = draftId === null ? null : pairedUploads.takePromptOutcome()
+    if (outcome === 'interrupted') {
+      return answeredWhenReleased({ action_id: action, value: null, receipt: null, answer_lost: true })
+    }
+    const refused = outcome === 'refused'
     let answer
     try {
-      answer = records.prompt(params, queued)
+      answer = refused ? { action_id: action, value: null, receipt: null, answer_lost: false } : records.prompt(params, queued)
     } catch (failure) {
       finish?.(false)
       throw failure
     }
     if (lost && draftId === null) return answeredWhenReleased({ ...answer, value: null, receipt: null })
-    const method = queued ? 'agent.prompt.queue' : 'agent.prompt.submit'
+    if (draftId !== null) pairedUploads.recordPrompt(draftId)
     if (action !== null) {
-      receivedActions.set(action, { session, method, state: lost ? 'unknown' : pending ? 'received' : 'applied' })
+      const state = refused ? 'refused' : lost ? 'unknown' : pending ? 'received' : 'applied'
+      receivedActions.set(action, { session, draftId, method, state, owner: uploadOwner() })
     }
-    const reply = action === null ? answer : pending
+    const reply = action === null ? answer : refused && !pending
+      ? { ...answer, receipt: receipt(action, 'refused', method) }
+      : pending
       ? { ...answer, receipt: lost ? null : receipt(action, 'received', method), action_id: action, value: null }
       : { ...answer, receipt: receipt(action, 'applied', method), action_id: action }
     return answeredWhenReleased(reply).then((result) => {
@@ -2599,6 +2617,12 @@ export function fakeHost(
     listen: (heard) => register(connectionListeners, heard)
   })
 
+  const reviewOpening = (sessionId: string, subject: Parameters<HostPort['draftEnd']>[0]) => {
+    const screen = openings.get(sessionId)
+    return pairedDevice && subject.sessionId === sessionId && subject.sessionEpoch === '1' &&
+      screen?.grantId === null && screen.standing.state === 'open' &&
+      uploadOwner() !== null ? screen.epoch : 0
+  }
   const port: HostPort = {
     connectionState: () => reading('connectionState', publishedNow),
     connectionSince: (after) => Promise.resolve(connectionSinceNow(after)),
@@ -3021,29 +3045,35 @@ export function fakeHost(
         checkOpening('approvalInspect', params.subject.session_id, opening)
         return records.inspect(params)
       }),
-    composerSubmit: ({ expected, ...params }, opening, _supersedes, mark) => {
+    composerSubmit: ({ expected, localId, ...params }: Prompt, opening, _supersedes, mark) => {
       requireConnection()
       const session = params.target.subject.session_id
       checkOpening('composerSubmit', session, opening)
       if (params.draft_id !== null) {
         checkUploadMark(mark)
         pairedUploads.checkPrompt(session, params.draft_id, expected)
+        if (localId !== undefined) pairedUploads.checkLocalId(session, localId)
+      } else if (localId !== undefined) {
+        refuse('INVALID_ARGUMENT', 'An inline prompt cannot name a draft revision.')
       }
       submissions += 1
       promptParams.push(params)
-      return answerPrompt(params, false)
+      return answerPrompt(params, false, localId)
     },
-    composerQueue: ({ expected, ...params }, opening, mark) => {
+    composerQueue: ({ expected, localId, ...params }: Prompt, opening, mark) => {
       requireConnection()
       const session = params.target.subject.session_id
       checkOpening('composerQueue', session, opening)
       if (params.draft_id !== null) {
         checkUploadMark(mark)
         pairedUploads.checkPrompt(session, params.draft_id, expected)
+        if (localId !== undefined) pairedUploads.checkLocalId(session, localId)
+      } else if (localId !== undefined) {
+        refuse('INVALID_ARGUMENT', 'An inline prompt cannot name a draft revision.')
       }
       submissions += 1
       queuedParams.push(params)
-      return answerPrompt(params, true)
+      return answerPrompt(params, true, localId)
     },
     composerSteer: (params, opening) => {
       requireConnection()
@@ -3181,14 +3211,15 @@ export function fakeHost(
       checkUploadMark(mark)
       requireWholeSubject(subject)
       checkOpening('draftRead', sessionId, opening)
-      return Promise.resolve(pairedUploads.review(sessionId, expected))
+      return Promise.resolve(pairedUploads.review(sessionId, expected, reviewOpening(sessionId, subject)))
     },
-    draftEnd: (subject, sessionId, { expected, opening }, mark) => {
+    draftEnd: (subject, sessionId, press, mark) => {
+      const { expected, opening, localRelease }: typeof press & { readonly localRelease?: string } = press
       requireConnection()
       checkUploadMark(mark)
       requireWholeSubject(subject)
       checkOpening('draftEnd', sessionId, opening)
-      pairedUploads.end(sessionId, expected)
+      pairedUploads.end(sessionId, expected, reviewOpening(sessionId, subject), nextActionId, localRelease)
       return Promise.resolve()
     },
     draftSetText: (subject, sessionId, { text, expected }, mark) => {
@@ -3209,10 +3240,13 @@ export function fakeHost(
       return Promise.resolve(hostDrafts.bind(read))
     },
 
-    // The scripted host keeps no record of the actions it answered; a test that needs one
-    // gives the port its own.
-    actionRead: (params, opening) => {
+    actionRead: (params, opening, purpose) => {
       requireConnection()
+      const paired = purpose === 'pairedDraft'
+      const unverified = 'The receipt does not match the request.'
+      if (paired && (!pairedDevice || params.session_id == null || uploadOwner() === null)) {
+        refuse('OUTCOME_UNKNOWN', unverified)
+      }
       checkOpening('actionRead', params.session_id ?? '', opening)
       // Over a host this device is paired with a receipt is read for a session, which the read
       // names; the link is the one the action was answered on, the opening's or the ambient one.
@@ -3222,16 +3256,34 @@ export function fakeHost(
           'a receipt read on a host this device is paired with names the session the receipt belongs to'
         )
       }
-      readActions.push(params.action_id)
-      // A send the host answered as received reads as it stands until the test settles it.
       const received = receivedActions.get(params.action_id)
+      let retired = false
+      if (paired && params.session_id != null) {
+        if (received && (received.owner !== uploadOwner() || received.session !== params.session_id)) {
+          refuse('OUTCOME_UNKNOWN', unverified)
+        }
+        const proof = pairedUploads.delivery(params.session_id)
+        const live = opening !== undefined && openings.get(params.session_id)?.standing.state === 'open'
+        if (proof?.actionId !== params.action_id) {
+          if (!live) refuse('OUTCOME_UNKNOWN', unverified)
+          const failure = new FakeHostError('OUTCOME_UNKNOWN', unverified).toPayload()
+          // eslint-disable-next-line @typescript-eslint/only-throw-error -- native failures are data
+          throw { ...failure, noPairedProof: true }
+        }
+        retired = 'retired' in proof
+        if ((retired && !live) || (received && (received.method !== proof.method || received.draftId !== proof.draftId))) {
+          refuse('OUTCOME_UNKNOWN', unverified)
+        }
+      }
+      readActions.push(params.action_id)
       if (received !== undefined) {
         if (params.session_id != null && params.session_id !== received.session) {
           return refuse('INVALID_ARGUMENT', 'The prompt belongs to another session.')
         }
         const state = scriptedReceiptStates.shift() ?? received.state
+        if (retired && state !== 'applied') refuse('OUTCOME_UNKNOWN', unverified)
         received.state = state
-        if (state === 'applied' || state === 'refused' || state === 'rejected') {
+        if (paired && !retired && (state === 'applied' || state === 'refused' || state === 'rejected')) {
           pairedUploads.settlePrompt(received.session, params.action_id, state === 'applied')
         }
         return Promise.resolve({ receipt: receipt(params.action_id, state, received.method), result: null })
@@ -3713,6 +3765,7 @@ export function fakeHost(
       forgottenHosts.push(reference)
       publishPairing({ hosts: pairing.hosts.filter((host) => host.reference !== reference) })
       if (forgotten.in_use) {
+        pairedUploads.forget()
         connected = false
         publishConnection()
       }

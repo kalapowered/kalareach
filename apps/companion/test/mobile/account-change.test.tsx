@@ -1156,7 +1156,7 @@ describe('the host the window was last connected to, as the phone follows the co
 
 describe('paired account cache', () => {
   const subject = { sessionId: SESSION, sessionEpoch: '1' }
-  const empty = { made: false, draftId: null, revision: null, attachments: [], discardPending: false, discardUnknown: false, submittedActionId: null }
+  const empty = { made: false, draftId: null, revision: null, attachments: [], discardPending: false, discardUnknown: false, submittedActionId: null, submittedLocalId: null }
   const denied = { code: 'PERMISSION_DENIED', message: SIGN_IN_AGAIN }
 
   function fixture(organisation = true) {
@@ -1185,7 +1185,7 @@ describe('paired account cache', () => {
       const { draftId, revision } = controls.pairedUploads.kept(SESSION)
       if (!draftId || !revision) throw new Error('Missing pasted draft')
       const expected = { draftId, revision, transferIds: [handle.transfer_id] }
-      return { handle, expected, view: { made: true, draftId, revision, attachments: [{ handle }], discardPending: false, discardUnknown: false, submittedActionId: null } }
+      return { handle, expected, view: { made: true, draftId, revision, attachments: [{ handle }], discardPending: false, discardUnknown: false, submittedActionId: null, submittedLocalId: null } }
     }
     return { port, controls, select, upload, publish, paste, bind, read }
   }
@@ -1291,13 +1291,16 @@ describe('paired account cache', () => {
     expect(await read('aa')).toEqual(empty)
   })
 
+  let presses = 0
+  const nextPress = () => `local:${SESSION}:${++presses}-test`
+
   async function promptFor(port: ReturnType<typeof fakeHost>['port'], expected: { draftId: string; revision: string; transferIds: string[] }) {
     const agent = (await port.sessionAgents(SESSION)).instances.instances.find((item) => item.ended_at === null)
     if (!agent) throw new Error('Missing scripted agent')
     const targetId = { session_id: SESSION, application_instance_id: agent.application_instance_id }
     const { binding } = await port.agentCapabilities({ subject: targetId })
     const target = { subject: targetId, binding_revision: binding.binding_revision }
-    return { target, draft_id: expected.draftId, expected, text: null }
+    return { target, draft_id: expected.draftId, expected, text: null, localId: nextPress() }
   }
 
   for (const action of ['Send', 'Queue'] as const) {
@@ -1354,7 +1357,7 @@ describe('paired account cache', () => {
             next.draftId = replacement.draftId
           }
           const changed = state === 'edited' || state === 'extended' || state === 'replacement'
-          expect(await read('aa')).toEqual({ ...next, submittedActionId: changed ? null : submitted })
+          expect(await read('aa')).toEqual({ ...next, submittedActionId: changed ? null : submitted, submittedLocalId: changed ? null : prompt.localId })
         } finally {
           held.release()
         }
@@ -1368,7 +1371,7 @@ describe('paired account cache', () => {
         const marked = state === 'received' || state === 'unconfirmed'
         if (marked) expect(answer.action_id).toBe(submitted)
         expect(await read('aa'), 'draft after the delayed reply').toEqual(
-          released ? empty : { ...next, submittedActionId: marked ? answer.action_id : null }
+          released ? empty : { ...next, submittedActionId: marked ? answer.action_id : null, submittedLocalId: marked ? prompt.localId : null }
         )
       })
     }
@@ -1386,8 +1389,8 @@ describe('paired account cache', () => {
           expected.revision = second.expected.revision
           expected.transferIds = [...expected.transferIds, second.handle.transfer_id]
         }
-        const press = await promptFor(port, expected)
         const send = async () => {
+          const press = await promptFor(port, expected)
           controls.leaveNextSendUnconfirmed()
           const response = action === 'Send' ? await port.composerSubmit(press, undefined, undefined, 'aa')
             : await port.composerQueue(press, undefined, 'aa')
@@ -1423,18 +1426,21 @@ describe('paired account cache', () => {
     it(`records only the latest ${action} before the original reply returns`, async () => {
       const { controls, port, paste } = fixture()
       const { expected } = await paste('one', 'aa')
-      const params = await promptFor(port, expected)
+      const firstPress = await promptFor(port, expected)
       const host = controls.pairedUploads
       const waiting = controls.holdMutation()
-      const submit = () => {
+      const submit = (params: typeof firstPress) => {
         controls.leaveNextSendUnconfirmed()
         return action === 'Send' ? port.composerSubmit(params, undefined, undefined, 'aa') :
           port.composerQueue(params, undefined, 'aa')
       }
-      const first = submit()
+      const first = submit(firstPress)
       const earlier = host.kept(SESSION).submittedActionId
-      const second = submit()
+      expect(host.kept(SESSION).submittedLocalId).toBe(firstPress.localId)
+      const next = { ...firstPress, localId: nextPress() }
+      const second = submit(next)
       const current = host.kept(SESSION).submittedActionId
+      expect(host.kept(SESSION).submittedLocalId).toBe(next.localId)
       waiting.release()
       if (!earlier || !current) throw new Error('Missing action while the answer was held')
       expect(earlier).not.toBe(current)
@@ -1444,6 +1450,8 @@ describe('paired account cache', () => {
       await port.actionRead({ action_id: earlier, session_id: SESSION })
       expect(host.kept(SESSION).submittedActionId).toBe(current)
       await port.actionRead({ action_id: current, session_id: SESSION })
+      expect(host.kept(SESSION).submittedActionId).toBe(current)
+      await port.actionRead({ action_id: current, session_id: SESSION }, undefined, 'pairedDraft')
       expect(host.kept(SESSION)).toEqual(empty)
       expect(controls.submissions).toBe(2)
     })

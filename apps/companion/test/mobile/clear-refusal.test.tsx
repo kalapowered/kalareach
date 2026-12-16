@@ -13,7 +13,7 @@ const warning = 'Clear failed. The files are still on this draft.'
 const conflict = { code: 'DRAFT_CONFLICT', message: 'The files changed. Check the draft and try again.' }
 const dialog = () => screen.queryByRole('dialog', { name: 'Review draft files' })
 
-async function submitted(action: 'Send' | 'Queue', state: 'waiting' | 'unconfirmed') {
+async function submitted(action: 'Send' | 'Queue', state: 'waiting' | 'unconfirmed' | 'before record') {
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
   const files = controls.pairedUploads
@@ -33,6 +33,7 @@ async function submitted(action: 'Send' | 'Queue', state: 'waiting' | 'unconfirm
   await waitFor(() => expect(screen.getByTestId('upload-line')).toHaveTextContent('Added to this draft'))
   await person.type(field, note)
   if (state === 'waiting') controls.holdSendsAsReceived()
+  else if (state === 'before record') files.interruptNextPrompt()
   else controls.leaveNextSendUnconfirmed()
   if (action === 'Queue') await person.click(screen.getByRole('button', { name: 'More ways to send' }))
   await person.click(await screen.findByRole('button', { name: action }))
@@ -96,7 +97,7 @@ for (const action of ['Send', 'Queue'] as const) {
 }
 
 it('still removes a file directly when the host accepts Remove', async () => {
-  const { files, person, end, read, controls, remove, field } = await submitted('Send', 'unconfirmed')
+  const { files, person, end, read, controls, remove, field } = await submitted('Send', 'before record')
   await person.click(remove)
   await waitFor(() => expect(files.ended).toEqual([session]))
   expect(read).not.toHaveBeenCalled()

@@ -2065,7 +2065,7 @@ describe('the files on the draft go with the prompt that names it', () => {
     const end = vi.spyOn(port, 'draftEnd')
     const before = controls.pairedUploads.kept(SESSION)
     expect(before.revision).toBe('2')
-    controls.leaveNextSendUnconfirmed()
+    controls.pairedUploads.interruptNextPrompt()
     await person.type(screen.getByRole('textbox', { name: 'Message this session' }), 'read the file')
     await person.click(screen.getByRole('button', { name: /^Send/ }))
     await waitFor(() => {
