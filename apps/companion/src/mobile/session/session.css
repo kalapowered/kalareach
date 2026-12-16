@@ -375,6 +375,20 @@
   margin: 0;
 }
 
+/* Keep the recovery control with its notice in the main Chat scroll. */
+.m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above:has(.ms-reason-line[data-discard] > .btn) {
+  max-block-size: none;
+  overflow: visible;
+}
+
+.ms-reason-line[data-discard] > .m-hint {
+  font-size: min(var(--text-small), 24px);
+}
+
+.ms-reason-line[data-discard] > .btn {
+  font-size: min(var(--text-small), 20px);
+}
+
 /*
  * The mark that the draft holds more lines than the field shows: a press on it takes the keyboard away. It stands
  * inside the field's frame (a pixel from the border) beside the text, never over it.

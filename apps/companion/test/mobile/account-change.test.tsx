@@ -1146,7 +1146,7 @@ describe('the host the window was last connected to, as the phone follows the co
 
 describe('paired account cache', () => {
   const subject = { sessionId: SESSION, sessionEpoch: '1' }
-  const empty = { made: false, draftId: null, revision: null, attachments: [] }
+  const empty = { made: false, draftId: null, revision: null, attachments: [], discardPending: false, discardUnknown: false }
   const denied = { code: 'PERMISSION_DENIED', message: SIGN_IN_AGAIN }
 
   function fixture(organisation = true) {
@@ -1175,7 +1175,7 @@ describe('paired account cache', () => {
       const { draftId, revision } = controls.pairedUploads.kept(SESSION)
       if (!draftId || !revision) throw new Error('Missing pasted draft')
       const expected = { draftId, revision, transferIds: [handle.transfer_id] }
-      return { handle, expected, view: { made: true, draftId, revision, attachments: [{ handle }] } }
+      return { handle, expected, view: { made: true, draftId, revision, attachments: [{ handle }], discardPending: false, discardUnknown: false } }
     }
     return { port, controls, select, upload, publish, paste, bind, read }
   }

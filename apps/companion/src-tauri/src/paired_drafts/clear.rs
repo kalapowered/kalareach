@@ -180,12 +180,24 @@ impl ShownDraft {
 }
 
 pub(super) async fn authoritative(paired: &Paired, file: &DraftFile) -> Result<DraftReadResult> {
+    read_owner(paired, file, None).await
+}
+
+async fn read_owner(
+    paired: &Paired,
+    file: &DraftFile,
+    after_discard: Option<DraftReadCondition>,
+) -> Result<DraftReadResult> {
     require_clear(paired)?;
     let draft_id = file.draft_id.ok_or_else(changed_draft)?;
-    let answer: DraftReadResult = paired
-        .session
-        .read(Method::DraftRead, &DraftReadParams::plain(draft_id))
-        .await?;
+    let params = match after_discard {
+        Some(condition) => DraftReadParams {
+            draft_id,
+            after_discard: Some(condition),
+        },
+        None => DraftReadParams::plain(draft_id),
+    };
+    let answer: DraftReadResult = paired.session.read(Method::DraftRead, &params).await?;
     if answer.draft_id != draft_id
         || answer.environment_id != paired.environment_id
         || answer.session_id.0 != Some(file.session_id)
@@ -245,7 +257,12 @@ impl Drafts {
             } else if !reading || *expected != original {
                 return Err(changed_draft());
             }
-        } else if *expected != original {
+        } else if *expected != original
+            || (!reading
+                && file.discard.is_none()
+                && file.last_unknown_discard.is_some()
+                && file.revision.is_none())
+        {
             return Err(changed_draft());
         }
         expected.params()?;
@@ -259,9 +276,16 @@ impl Drafts {
     /// Preserve the entry on conflict, missing authority or a lost answer.
     pub async fn end(&self, visit: &Visit<'_>, expected: ShownDraft) -> Result<()> {
         let paired = &visit.paired;
+        // A press queued while an old request was pending is not a new decision.
+        let before = self
+            .entry(paired, visit.session)?
+            .ok_or_else(changed_draft)?;
         let _turn = self.turn(paired, visit.session).await;
         visit.current().await?;
         let (mut file, _) = self.checked_entry(visit, &expected, false)?;
+        if before != file {
+            return Err(changed_draft());
+        }
         let outcome = self
             .discard_once(paired, &mut file, Some((visit, &expected)))
             .await?;
@@ -269,6 +293,7 @@ impl Drafts {
         match outcome {
             Step::Ended => Ok(()),
             Step::Review => Err(changed_draft()),
+            Step::Check(_) => Err(pending_discard()),
         }
     }
 
@@ -281,21 +306,25 @@ impl Drafts {
         let paired = &visit.paired;
         let _turn = self.turn(paired, visit.session).await;
         visit.current().await?;
-        let (mut file, original) = self.checked_entry(visit, &expected, true)?;
+        let (mut file, mut original) = self.checked_entry(visit, &expected, true)?;
+        let mut after_discard = None;
         if file.discard.is_some() {
             let outcome = self
                 .discard_once(paired, &mut file, Some((visit, &expected)))
                 .await?;
             visit.current().await?;
-            if matches!(outcome, Step::Ended) {
-                return Ok(None);
+            match outcome {
+                Step::Ended => return Ok(None),
+                Step::Review => {}
+                Step::Check(condition) => after_discard = Some(condition),
             }
             self.unchanged(paired, &file)?;
         }
         let _screen = visit.check_link()?;
-        let result = authoritative(paired, &file).await?;
+        let result = read_owner(paired, &file, after_discard).await;
         visit.current().await?;
         self.unchanged(paired, &file)?;
+        let result = result?;
         let review = Review {
             draft_id: result.draft_id,
             revision: result.revision,
@@ -312,6 +341,17 @@ impl Drafts {
         }
         visit.check_files(&file, &review)?;
         visit.check_link()?;
+        if let Some(condition) = after_discard {
+            // Keep the saved bindings. A read cannot confirm changed text or recover a grant.
+            if original.revision.0.is_none() || shown != original {
+                file.revision = None;
+                original.revision = Nullable::null();
+            }
+            file.discard = None;
+            file.last_unknown_discard = Some(condition);
+            self.write(paired, &file)?;
+            self.disarm(condition.action_id);
+        }
         self.reviews
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

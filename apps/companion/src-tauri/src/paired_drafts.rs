@@ -41,7 +41,8 @@ use kr_protocol::scalars::{Nullable, Uuid};
 use kr_protocol::transfer::{
     AgentDraftAddAttachmentParams, AgentDraftAddAttachmentResult, AttachmentContribution,
     AttachmentHandle, DraftAttachment, DraftCreateParams, DraftCreateResult, DraftDiscardParams,
-    DraftRecord, DraftState, DraftUpdateParams, DraftUpdateResult, InsertionState,
+    DraftReadCondition, DraftRecord, DraftState, DraftUpdateParams, DraftUpdateResult,
+    InsertionState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -230,6 +231,10 @@ struct DraftFile {
     create: Option<KeptRequest>,
     /// The `draft.discard` that went out, kept until the host answers it.
     discard: Option<KeptRequest>,
+    // A verified recovery ends the wait but cannot decide the old outcome. Keep only
+    // the last such identity, with no executable frame. Older entries omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_unknown_discard: Option<DraftReadCondition>,
     attachments: Vec<DraftAttachment>,
 }
 
@@ -277,6 +282,14 @@ impl DraftFile {
                 .0
                 .is_some_and(|id| id != self.session_id)
             || (self.draft_id.is_none() && !self.attachments.is_empty())
+            || self.last_unknown_discard.is_some_and(|past| {
+                self.draft_id.is_none()
+                    || self.create.is_some()
+                    || self
+                        .discard
+                        .as_ref()
+                        .is_some_and(|pending| pending.action_id == past.action_id)
+            })
             || self.account.as_deref().is_some_and(|text| {
                 AccountMark::from_hex(text).is_none_or(|mark| mark.to_hex() != text)
             })
@@ -358,6 +371,10 @@ pub struct KeptView {
     pub draft_id: Option<DraftId>,
     /// Its last known revision.
     pub revision: Option<DraftRevision>,
+    /// An original discard still blocks this entry.
+    pub discard_pending: bool,
+    /// A review could not determine an earlier discard's outcome.
+    pub discard_unknown: bool,
     /// The files this device bound to it.
     pub attachments: Vec<DraftAttachment>,
 }
@@ -430,6 +447,12 @@ enum Sent {
 enum Step {
     Ended,
     Review,
+    // Only the owner's explicit review can ask the host to prove the old execution has ended.
+    Check(DraftReadCondition),
+}
+
+fn pending_discard() -> CommandError {
+    CommandError::new(ErrorCode::OutcomeUnknown, DISCARD_PENDING)
 }
 
 /// The drafts this device keeps on the hosts it is paired with.
@@ -698,6 +721,13 @@ impl Drafts {
             .or_insert_with(Instant::now)
     }
 
+    fn disarm(&self, action: ActionId) {
+        self.armed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&action.to_string());
+    }
+
     fn fresh(&self, paired: &Paired, session_id: SessionId, target: &ActionTarget) -> DraftFile {
         DraftFile {
             version: DRAFT_VERSION,
@@ -710,6 +740,7 @@ impl Drafts {
             revision: None,
             create: None,
             discard: None,
+            last_unknown_discard: None,
             attachments: Vec::new(),
         }
     }
@@ -723,6 +754,8 @@ impl Drafts {
     /// none, so the page does not make a second one over it.
     pub fn kept(&self, paired: &Paired, session_id: SessionId) -> Result<KeptView> {
         let none = KeptView {
+            discard_pending: false,
+            discard_unknown: false,
             made: false,
             draft_id: None,
             revision: None,
@@ -732,6 +765,8 @@ impl Drafts {
             Some(mut file) if file.draft_id.is_some() => {
                 file.keep_latest();
                 Ok(KeptView {
+                    discard_pending: file.discard.is_some(),
+                    discard_unknown: file.last_unknown_discard.is_some(),
                     made: true,
                     draft_id: file.draft_id,
                     revision: file.revision,
@@ -890,7 +925,10 @@ impl Drafts {
         }
         if file.discard.is_some() || (file.draft_id.is_some() && file.revision.is_none()) {
             // A stopped bind can leave earlier files that only the person may discard.
-            if file.discard.is_some() || !file.attachments.is_empty() {
+            if file.discard.is_some()
+                || file.last_unknown_discard.is_some()
+                || !file.attachments.is_empty()
+            {
                 return Err(CommandError::stated(ErrorCode::DraftConflict, REMOVE_FIRST));
             }
             self.finish_empty(&paired, &mut file).await?;
@@ -1001,6 +1039,22 @@ impl Drafts {
         Err(CommandError::unavailable(CHANGED_AGAIN))
     }
 
+    // The caller holds the draft turn. Keep the original bindings, including older
+    // rebinds. A host conflict cannot supply a replacement revision.
+    pub(crate) fn unconfirm(
+        &self,
+        paired: &Paired,
+        session_id: SessionId,
+        shown: &ShownDraft,
+    ) -> Result<()> {
+        let mut original = self.entry(paired, session_id)?.ok_or_else(changed_draft)?;
+        if !shown.confirmed(&mut original.clone()) {
+            return Err(changed_draft());
+        }
+        original.revision = None;
+        self.write(paired, &original)
+    }
+
     /// Set text only on the displayed revision. The previous press cannot confirm a later edit.
     ///
     /// # Errors
@@ -1054,7 +1108,10 @@ impl Drafts {
                     text: result.draft.text,
                 })
             }
-            Err(error) if error.code() == ErrorCode::DraftConflict => Err(changed_draft()),
+            Err(ClientError::Host(error)) if error.code == ErrorCode::DraftConflict => {
+                self.unconfirm(&paired, session_id, &shown)?;
+                Err(changed_draft())
+            }
             Err(error) if gone(&error) => {
                 self.remove(&paired, session_id);
                 Err(CommandError::refused(GONE_FOR_TEXT))
@@ -1063,8 +1120,7 @@ impl Drafts {
                 error @ (ClientError::SubmissionUncertain { .. }
                 | ClientError::OutcomeUnknown { .. }),
             ) => {
-                file.revision = None;
-                self.write(&paired, &file)?;
+                self.unconfirm(&paired, session_id, &shown)?;
                 Err(error.into())
             }
             Err(error) => Err(error.into()),
@@ -1205,6 +1261,7 @@ impl Drafts {
             // The storage is the draft's own account's: `theirs` names it, and carries the
             // connection in force.
             if file.discard.is_none()
+                && file.last_unknown_discard.is_none()
                 && file.revision.is_some()
                 && matches!(
                     self.discard_once(&theirs, &mut file, None).await,
@@ -1285,6 +1342,7 @@ impl Drafts {
         match self.discard_once(paired, file, None).await? {
             Step::Ended => Ok(()),
             Step::Review => Err(changed_draft()),
+            Step::Check(_) => Err(pending_discard()),
         }
     }
 
@@ -1388,7 +1446,36 @@ impl Drafts {
         } else {
             paired.session.send(&composed).await
         };
+        // The durable frame owns recovery. A host answer releases this session's
+        // accounting slot even if the screen disappears or the next file write fails.
+        // Local refusals such as StillAccounting never own another caller's slot.
+        if matches!(&answer, Ok(_) | Err(ClientError::Host(_)))
+            || matches!(&answer,Err(ClientError::OutcomeUnknown{action_id,..})if *action_id==action)
+        {
+            paired.session.settle(action).await;
+        }
+        if let Some((visit, _)) = press {
+            visit.current().await?;
+        }
+        self.unchanged(paired, file)?;
         let response = match answer {
+            Err(ClientError::OutcomeUnknown { action_id, error })
+                if action_id == action
+                    && error.code == ErrorCode::OutcomeUnknown
+                    && kept
+                        .as_ref()
+                        .is_some_and(|k| began.duration_since(armed) >= k.bound()) =>
+            {
+                // Only a real lookup on another connection can reach this branch.
+                let actor = kr_transport::listener::device_principal(&paired.device_id);
+                let payload_digest =
+                    kr_protocol::digest::mutation_digest(composed.request(), &actor)
+                        .map_err(|_| mismatch())?;
+                return Ok(Step::Check(DraftReadCondition {
+                    action_id: action,
+                    payload_digest,
+                }));
+            }
             Ok(Answered::Receipt(receipt)) => {
                 use kr_protocol::receipt::ReceiptState;
                 let request = composed.request();
@@ -1441,11 +1528,7 @@ impl Drafts {
                                 .as_ref()
                                 .is_some_and(|k| began.duration_since(armed) < k.bound())
                             {
-                                paired.session.settle(action).await;
-                                return Err(CommandError::new(
-                                    ErrorCode::OutcomeUnknown,
-                                    DISCARD_PENDING,
-                                ));
+                                return Err(pending_discard());
                             }
                             Ok(Step::Review)
                         }
@@ -1461,8 +1544,10 @@ impl Drafts {
                 }
             },
         };
-        // The answer owns only the exact entry saved with this action.
-        self.unchanged(paired, file)?;
+        // An error looking up an older operation cannot erase its evidence.
+        if kept.is_some() && response.is_err() {
+            return response;
+        }
         if matches!(response, Ok(Step::Ended)) {
             let key = key_of(paired, file.session_id);
             crate::drafts::remove_durably(&self.path(key)?).map_err(unkept)?;
@@ -1474,7 +1559,7 @@ impl Drafts {
             file.discard = None;
             self.write(paired, file)?;
         }
-        paired.session.settle(action).await;
+        self.disarm(action);
         response
     }
 
@@ -1576,6 +1661,7 @@ impl Drafts {
                 && let Ok(Some(mut file)) = self.entry(&paired, file.session_id)
                 && file.attachments.is_empty()
                 && file.discard.is_none()
+                && file.last_unknown_discard.is_none()
                 && file.create.is_none()
                 && file.draft_id.is_some()
                 && file.revision.is_some()

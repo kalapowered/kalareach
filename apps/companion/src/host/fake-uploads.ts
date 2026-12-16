@@ -266,11 +266,15 @@ export class FakeUploads {
     this.#saved.set(owner, this.#left(owner).filter((entry) => entry.handle?.transfer_id !== transfer))
   }
 
-  kept(sessionId: string): { made: boolean; draftId: string | null; revision: string | null; attachments: unknown[] } {
+  kept(sessionId: string): { made: boolean; draftId: string | null; revision: string | null; attachments: unknown[]
+    discardPending: boolean; discardUnknown: boolean } {
     const draft = this.#drafts.get(sessionId)
     return draft === undefined
-      ? { made: false, draftId: null, revision: null, attachments: [] }
-      : { made: true, draftId: draft.draftId, revision: String(draft.revision), attachments: draft.attachments }
+      ? { made: false, draftId: null, revision: null, attachments: [], discardPending: false, discardUnknown: false }
+      : {
+          made: true, draftId: draft.draftId, revision: String(draft.revision), attachments: draft.attachments,
+          discardPending: false, discardUnknown: false
+        }
   }
 
   checkPrompt(sessionId: string, draftId: string, expected: PromptDraft | undefined): void {

@@ -855,10 +855,15 @@ export function MobileSession({
   // A complete list can still have no revision after a lost answer. It can be cleared, never sent.
   const recovering = holdsDraft && filesShown && pairedFiles.interrupted
   const storedFiles = paired && draft.attachments.some((file) => file.upload === 'uploaded' && file.handle !== null)
-  const heldForFiles = (holdsDraft && pairedFiles.shown === null) || ((holdsDraft || storedFiles) && !filesShown)
+  const heldForFiles = pairedFiles.checkRequired || (holdsDraft && pairedFiles.shown === null) || ((holdsDraft || storedFiles) && !filesShown)
   const mayCheck = paired && filesShown && connected === true && standing?.state === 'open' &&
     standing.via === 'pairing' && rights?.includes('session.view') === true && rights.includes('files.upload')
-  const checkEmpty = mayCheck && pairedFiles.interrupted && !holdsDraft
+  const checkFiles = mayCheck && (pairedFiles.checkRequired || pairedFiles.interrupted)
+  const checkPress = useTurnPress(checkFiles && !busy && !pairedFiles.checking
+    ? JSON.stringify([sessionId, token, pairedFiles.checkTarget]) : null)
+  const clearNotice = pairedFiles.discardPending
+    ? pairedFiles.discardUnknown ? 'Clear is pending. An earlier Clear is unconfirmed.' : 'Clear is pending.'
+    : pairedFiles.discardUnknown ? 'An earlier Clear is unconfirmed.' : null
   const clearing = mayCheck ? pairedFiles.review : null
   if (!mayCheck && pairedFiles.review) pairedFiles.dismissReview()
 
@@ -1462,6 +1467,7 @@ export function MobileSession({
       // waits until the draft's files are shown: it would carry files the person has not seen. A
       // text-only prompt carries none and does not wait. A steer and an interrupt carry no files.
       const prompts = action === 'submit' || action === 'queue'
+      if (action !== 'interrupt' && pairedFiles.checkRequired) return
       // The file cards are drawn in composer order, followed by the uploads found on this device.
       const shown = prompts && paired
         ? boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)
@@ -1623,7 +1629,7 @@ export function MobileSession({
           !current() || !uploads.ready(sessionId) ||
           updated.draftId !== expected.draftId || updated.text !== text ||
           updated.revision !== String(BigInt(expected.revision) + 1n) ||
-          confirmed.draftId !== updated.draftId || confirmed.revision !== updated.revision ||
+          confirmed.discardPending || confirmed.draftId !== updated.draftId || confirmed.revision !== updated.revision ||
           confirmed.held.length !== filesAtPress.length ||
           confirmed.held.some((handle, index) => handle.transfer_id !== filesAtPress[index])
         ) return null
@@ -1779,6 +1785,7 @@ export function MobileSession({
       pairedFiles.found,
       pairedFiles.shown,
       pairedFiles.checking,
+      pairedFiles.checkRequired,
       rememberDraft,
       uploads,
       nameSession,
@@ -2003,7 +2010,7 @@ export function MobileSession({
         : 'To send text only, choose Hide this file for each remaining upload.'
       : 'Files still block text-only messages.'
     : notSubmittableBecause(draft, carriesFiles, connected !== false)
-  const draftReason = checkEmpty ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
+  const draftReason = pairedFiles.checkRequired ? clearNotice : checkFiles && !holdsDraft ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
     ? recovering
       ? 'Reopen the session or use Clear draft files.'
       : 'Reopen this session to check the draft files.'
@@ -2034,7 +2041,8 @@ export function MobileSession({
   // it needs.
   const hintLine = (words: string, index: number) => (
     <p
-      className={emptyDraft && index === ownIndex ? 'visually-hidden' : index === 0 ? 'm-hint ms-reason' : 'm-hint ms-guidance'}
+      role={pairedFiles.checkRequired && index === ownIndex ? 'status' : undefined}
+      className={emptyDraft && index === ownIndex && !pairedFiles.checkRequired ? 'visually-hidden' : index === 0 ? 'm-hint ms-reason' : 'm-hint ms-guidance'}
       id={whyIds[index]}
       key={whyIds[index]}
     >
@@ -2212,9 +2220,9 @@ export function MobileSession({
   // go only with the prompt that names it; on any other host a file the agent has not accepted is
   // left behind by a prompt sent from here, which is why Send is off for it. Steer stays off while
   // the draft holds either, and says why.
-  const steerCarriesFiles = paired ? holdsDraft || draft.attachments.length > 0 : holdsUnsentFiles(draft)
+  const steerCarriesFiles = paired ? pairedFiles.checkRequired || holdsDraft || draft.attachments.length > 0 : holdsUnsentFiles(draft)
   const steerNote =
-    offers.steer.offered && steerCarriesFiles ? (
+    offers.steer.offered && steerCarriesFiles && !pairedFiles.checkRequired ? (
       <p className={sharedReason ? 'visually-hidden' : 'm-hint'} id={steerNoteId}>
         {recoveryBlocked || heldForFiles ? 'A steer carries text only.' : 'A steer carries text only. Remove the files on this draft to steer with it.'}
       </p>
@@ -2288,7 +2296,7 @@ export function MobileSession({
   // reasons above the field. In the conversation's short form at most one line stands above the row: where a reason
   // stands there, or where the session has little room, this line is not drawn (`data-away`; the style keeps its words
   // in the page for a screen reader).
-  const reasonDrawn = checkEmpty || (reasonFirst !== null && !(emptyDraft && ownIndex === 0))
+  const reasonDrawn = clearNotice !== null || checkFiles || (reasonFirst !== null && !(emptyDraft && ownIndex === 0))
   const reasonStands = reasonDrawn || release !== null || retarget !== null || earlierActions !== null || steerNote !== null
   const stateAway = pane === 'semantic' && (lowRoom || (keyboardUp && reasonStands))
   const lastState = mine.slice(-1).map((submission) => (
@@ -2574,14 +2582,17 @@ export function MobileSession({
   // sends. It has no bound and no scroll of its own: under the terminal it is a part of the one group that scrolls.
   const aboveField = (
     <div className="ms-compose-above">
-      {reasonFirst === null && release === null && retarget === null && !checkEmpty ? null : (
-        <div className="ms-reason-line">
+      {reasonFirst === null && release === null && retarget === null && !checkFiles && !clearNotice ? null : (
+        <div className="ms-reason-line" data-discard={clearNotice ? '' : undefined}>
+          {clearNotice && (!pairedFiles.checkRequired || ownIndex < 0)
+            ? <p role="status" className="m-hint">{clearNotice}</p> : null}
           {reasonFirst}
-          {checkEmpty ? (
+          {checkFiles ? (
             <CommitButton
               disabled={busy || pairedFiles.checking}
+              guard={checkPress}
               style={{ minBlockSize: target }}
-              onCommit={pairedFiles.checkEmpty}
+              onCommit={pairedFiles.checkDraft}
             >
               Check draft files
             </CommitButton>
@@ -2679,7 +2690,9 @@ export function MobileSession({
       >
         {clearing ? (
           <>
-            <ReviewFiles files={clearing.files} message="Check the host’s list. Clear removes all files from this draft." />
+            <ReviewFiles files={clearing.files} message={pairedFiles.discardUnknown
+              ? 'The earlier Clear is unconfirmed. Clear removes every file listed here.'
+              : 'Check the host’s list. Clear removes all files from this draft.'} />
             <ClearDecision pending={pairedFiles.checking} onClear={pairedFiles.confirmClear} target={target} />
           </>
         ) : null}
@@ -3074,7 +3087,7 @@ export function MobileSession({
                 <AttachControl
                   session={sessionId}
                   drawn={showsComposer || fileOffer.offered}
-                  disabled={!fileOffer.offered}
+                  disabled={!fileOffer.offered || pairedFiles.checkRequired}
                   target={target}
                   leaveField={leaveField}
                   onPress={guard.pressed}
@@ -3084,13 +3097,13 @@ export function MobileSession({
                     <AttachmentPicker
                       surface={surface}
                       camera={camera}
-                      disabled={!fileOffer.offered}
+                      disabled={!fileOffer.offered || pairedFiles.checkRequired}
                       onPicked={(files) => {
                         close()
                         // A file belongs to the session that asked for it, and goes to no other session's draft,
                         // however long the system's picker stayed open. The same session under a new opening takes
                         // it as it takes any picked file, whether attaching is offered again yet or not.
-                        if (asked !== sessionId) return
+                        if (asked !== sessionId || pairedFiles.checkRequired) return
                         for (const { picked, file } of files) {
                           const admission = admit(picked, surface)
                           if (!admission.admitted) {
@@ -3298,9 +3311,9 @@ function actionsFor(files: PairedFiles, row: UploadRow, canChange: boolean, reas
     cancel: () => {
       files.cancel(row.key)
     },
-    remove: needsRead && !canChange ? undefined : () => files.remove(row.key),
+    remove: needsRead && files.checkRequired ? null : needsRead && !canChange ? undefined : () => files.remove(row.key),
     removeReason: needsRead && !canChange ? reason : undefined,
-    add: canChange ? () => files.add(row) : undefined
+    add: canChange && !files.checkRequired ? () => files.add(row) : undefined
   }
 }
 

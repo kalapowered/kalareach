@@ -25,7 +25,8 @@ import { AttachmentThumb } from '../../components/AttachmentThumb'
 /** What the person can do to a row. */
 export interface UploadActions {
   readonly cancel: () => void
-  readonly remove: (() => void) | undefined
+  /** A pending Clear replaces the individual file controls with one check. */
+  readonly remove: (() => void) | undefined | null
   readonly removeReason?: string
   /** Adds a file that was sent in full to the draft. */
   readonly add: (() => void) | undefined
@@ -141,7 +142,7 @@ export function UploadRowView({
         {clear ? (
           <span className="visually-hidden" id={effectId}>Clears all files from this draft.</span>
         ) : null}
-        {settled && phase !== 'adding' ? (
+        {settled && phase !== 'adding' && actions.remove !== null ? (
           <Button
             tone="quiet"
             style={sizing}
