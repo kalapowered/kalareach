@@ -2236,7 +2236,7 @@ export function MobileSession({
   const showsFiles = pane !== 'terminal' || (showsFacts && composerOpen)
   // With a keyboard up one of the two stands, and a press that changes which does not move the controls under it:
   // the change waits for the pointer's release.
-  const typingIn = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
+  const [typingIn, finishTouch] = useAfterRelease(keyboardUp && dockStands ? (inComposer ? 'composer' : 'program') : null)
   // What a person is composing in the program's field stands over the row while they compose, on one line. It is
   // drawn beside the live line and not in it: the line says what the view says, and a composition that comes and
   // goes must not make a screen reader say the line again after each word.
@@ -2703,6 +2703,7 @@ export function MobileSession({
               }}
               controlling={controlling}
               onTap={toggle}
+              onPreventedTap={finishTouch}
               // The way back stands on the screen while the window is above the live screen, the view can move
               // and the tray is shut; an open tray holds it beside the place words.
               onLive={aboveLive(frame) && movable && !trayOpen ? live : null}

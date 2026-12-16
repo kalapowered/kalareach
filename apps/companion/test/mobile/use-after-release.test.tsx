@@ -27,7 +27,7 @@ function wait(ms: number): void {
 }
 
 function shown() {
-  return renderHook(({ value }: { value: string }) => useAfterRelease(value), { initialProps: { value: 'composer' } })
+  return renderHook(({ value }: { value: string }) => useAfterRelease(value)[0], { initialProps: { value: 'composer' } })
 }
 
 beforeEach(() => {
@@ -125,5 +125,101 @@ describe('a value that changes after the pointer is released', () => {
     tap()
     wait(1)
     expect(hook.result.current).toBe('program')
+  })
+
+  it('keeps a mouse release pending when another touchend was cancelled', () => {
+    const hook = shown()
+    pointer('pointerdown', 1)
+    hook.rerender({ value: 'program' })
+    pointer('pointerup', 1)
+    act(() => {
+      const event = new Event('touchend', { bubbles: true, cancelable: true })
+      event.preventDefault()
+      document.body.dispatchEvent(event)
+    })
+    wait(1)
+    expect(hook.result.current).toBe('composer')
+    tap()
+    wait(1)
+    expect(hook.result.current).toBe('program')
+  })
+
+  it('keeps a drag without a click pending after an ordinary touchend', () => {
+    const hook = shown()
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 2, pointerType: 'touch' }))
+      window.dispatchEvent(new PointerEvent('pointermove', { pointerId: 2, pointerType: 'touch', clientY: 63 }))
+    })
+    hook.rerender({ value: 'program' })
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 2, pointerType: 'touch', clientY: 63 }))
+      document.body.dispatchEvent(new Event('touchend', { bubbles: true, cancelable: true }))
+    })
+    wait(299)
+    expect(hook.result.current).toBe('composer')
+    wait(1)
+    expect(hook.result.current).toBe('program')
+  })
+
+  it('does not move a control under another finger after a cancelled touchend', () => {
+    const hook = shown()
+    pointer('pointerdown', 1)
+    pointer('pointerdown', 2)
+    hook.rerender({ value: 'program' })
+    pointer('pointerup', 2)
+    act(() => {
+      const event = new Event('touchend', { bubbles: true, cancelable: true })
+      event.preventDefault()
+      document.body.dispatchEvent(event)
+    })
+    wait(301)
+    expect(hook.result.current).toBe('composer')
+    pointer('pointercancel', 1)
+    expect(hook.result.current).toBe('program')
+  })
+
+  it('finishes only the prevented tap of the released touch pointer', () => {
+    const hook = renderHook(({ value }) => useAfterRelease(value), { initialProps: { value: 'composer' } })
+    const touch = (type: string) => {
+      act(() => {
+        window.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 12 }))
+      })
+    }
+    const finish = (id: number) => {
+      act(() => { hook.result.current[1](id) })
+    }
+    touch('pointerdown')
+    hook.rerender({ value: 'program' })
+    finish(12)
+    expect(hook.result.current[0]).toBe('composer')
+    touch('pointerup')
+    finish(11)
+    expect(hook.result.current[0]).toBe('composer')
+    finish(12)
+    expect(hook.result.current[0]).toBe('program')
+    pointer('pointerdown', 12)
+    hook.rerender({ value: 'composer' })
+    pointer('pointerup', 12)
+    finish(12)
+    wait(299)
+    expect(hook.result.current[0]).toBe('program')
+    wait(1)
+    expect(hook.result.current[0]).toBe('composer')
+  })
+
+  it('keeps a second press in place after the first touch loses its click', () => {
+    const hook = renderHook(({ value }) => useAfterRelease(value), { initialProps: { value: 'composer' } })
+    act(() => {
+      for (const type of ['pointerdown', 'pointerup']) {
+        window.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 12 }))
+      }
+    })
+    hook.rerender({ value: 'program' })
+    pointer('pointerdown', 13)
+    act(() => { hook.result.current[1](12) })
+    wait(301)
+    expect(hook.result.current[0]).toBe('composer')
+    pointer('pointercancel', 13)
+    expect(hook.result.current[0]).toBe('program')
   })
 })
