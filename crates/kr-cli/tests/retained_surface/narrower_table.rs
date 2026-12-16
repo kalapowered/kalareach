@@ -48,7 +48,7 @@ pub const NARROWER: &[Narrower] = &[
         senders: &[
             Sender {
                 class: "the companion",
-                sends: "All six commands take the application instance and the revision of the binding from their parameters. `WorkerLinks::mutate` passes both to `Link::target`. Between versions 0.49.0 and 0.71.0, both were `Nullable::some`. `Link::target` is called directly in `send_prompt` before `WorkerLinks::submit` for a paired draft. `send_draft_prompt` builds the same fields on the checked controller connection for a local draft. The companion checks `draft.revision` on the link it uses for a named draft. The confirmed revision of the content is sent. No draft revision is provided for inline prompts. The target is preserved by the client library. The page sets `resource_id` in `model/agent.ts`, which is audited separately.",
+                sends: "All six commands take the application instance and the revision of the binding from their parameters. `WorkerLinks::mutate` passes both to `Link::target`. Between versions 0.49.0 and 0.71.0, both were `Nullable::some`. For a paired draft, `send_prompt` calls `Link::target` with both values and passes the composed request to `Claim::submit`. The worker link sends it once through `Session::send_once`. `send_draft_prompt` builds the same fields on the checked controller connection for a local draft. The companion checks `draft.revision` on the link it uses for a named draft. The confirmed revision of the content is sent. No draft revision is provided for inline prompts. The target is preserved by the client library. The page sets `resource_id` in `model/agent.ts`, which is audited separately.",
                 evidence: Evidence::Builds {
                     items: &[
                         Item {
@@ -111,7 +111,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "send_prompt",
-                            now: "cb5d82ef713a65caec20c8567d36dacd041b9e914e6be648730385bc39f2966e",
+                            now: "d4dbe6472776aa42888a373c12eb0ad6328bcdb6bb4722f2a7a257b2594ce2c2",
                             across: &[
                                 (
                                     "absent",
@@ -1185,16 +1185,37 @@ pub const NARROWER: &[Narrower] = &[
             },
             Account {
                 krate: "companion_tauri",
+                name: "DraftFile::submission_valid",
+                kinds: &[SightKind::Names],
+                now: "5900ecd4ce6eeaa69ae8553927e3ca78e1dae05665fe808650d2448628417122",
+                why: "Checks that the saved action names Submit or Queue at version 1. It builds no request.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "DraftFile::marked",
+                kinds: &[SightKind::Request, SightKind::Target],
+                now: "e77e8e36e897a51c0ecd30c319ec9ba84867ddbae83af0d0f52bf176502694c4",
+                why: "Checks the composed prompt against the draft and the instance and binding revision in its parameters. It records a proof without changing or sending the request.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Claim::finish",
+                kinds: &[SightKind::Request, SightKind::Target],
+                now: "66c69ae6d4a333de5f3504c58872138150ad3335123ddeee20f4998cdd4b84e4",
+                why: "Checks a typed acknowledgement against the binding revision in the original request before updating the saved draft. It sends no request.",
+            },
+            Account {
+                krate: "companion_tauri",
                 name: "DraftFile::consistent",
                 kinds: &[SightKind::Target],
-                now: "68ba3bfa4e401795d65cf5fa249948194c2efa422788db03b89398d2e3351404",
+                now: "81ff899bca67d417ab65f3b341c97b7e13946c53fd5a2aba6949b1f575a8157a",
                 why: "Checks the saved target against the draft's environment and session and validates the attachment bindings. It builds no request.",
             },
             Account {
                 krate: "companion_tauri",
                 name: "Drafts::set_text",
                 kinds: &[SightKind::Target],
-                now: "e83e3ef3eca361228523c67d317a32eeef514457af20c0c8f0435e86235d557c",
+                now: "990fbbb500e635e6d90b6584eb9eae6d58d57ee82808cb663a4886d4b7229825",
                 why: "Checks the target's environment and session against the pairing and the requested session. It passes the target unchanged to `DraftUpdate` at the revision the user saw. It sets no application instance and sends none of the six methods.",
             },
             Account {
@@ -1215,7 +1236,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "Drafts::discard_once",
                 kinds: &[SightKind::Request],
-                now: "de6639f3ec4d1e82f40b7694f1e36c2c42697e487eadcc48b602fdc0d84a0a07",
+                now: "0382204543d6c60e77d0d42f95a7155bc499face9460460921dd60e2381c3424",
                 why: "Sends a checked `DraftDiscard` or repeats the saved request to recover its outcome. It checks the receipt against the original request and sends none of the six methods.",
             },
             Account {
