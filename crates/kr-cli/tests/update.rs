@@ -6453,14 +6453,14 @@ fn revision_of_the_draft(
         .map(kr_protocol::ids::AgentBindingRevision::get)
 }
 
-/// KR-REQ-12.06, KR-REQ-26.10: an update reads a transfers journal at version 6 through, because the
-/// release lists the journal as read through that version; a daemon of the release then keeps the
-/// draft's binding revision in the store beside the journal and brings the journal to version 5. A
-/// release that does not read through it refuses the update, naming the journal. The daemon here is
-/// a stand-in program, so the open that a daemon of the release makes is the store's own.
+/// KR-REQ-12.06, KR-REQ-26.10: an update reads a transfers journal at version 6, because the
+/// release lists the journal as migrated from that version; a daemon of the release then keeps the
+/// draft's binding revision in the store beside the journal and brings the journal to the current
+/// version. A release that does not read it refuses the update, naming the journal. The daemon here
+/// is a stand-in program, so the open that a daemon of the release makes is the store's own.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn an_update_reads_a_transfer_journal_at_version_six_through_and_the_daemon_brings_it_to_five()
+async fn an_update_reads_a_transfer_journal_at_version_six_and_the_daemon_brings_it_to_the_current_version()
  {
     let mut host = Host::bare();
     let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1);
@@ -6505,7 +6505,7 @@ async fn an_update_reads_a_transfer_journal_at_version_six_through_and_the_daemo
     );
     assert_eq!(version(), "6", "the journal was left as it was");
 
-    // This release reads it through.
+    // A daemon migrates the journal when it opens it.
     let archive = host.scratch("archives").join("two.tar.gz");
     two.archive(&archive);
     let (output, said) = host.kr_json(&[
@@ -6535,7 +6535,7 @@ async fn an_update_reads_a_transfer_journal_at_version_six_through_and_the_daemo
         revision_of_the_draft(&journal, idle.temp.environment_id()),
         Some(7)
     );
-    assert_eq!(version(), "5");
+    assert_eq!(version(), kr_transfer::store::SCHEMA_VERSION.to_string());
     assert_eq!(
         journal_reads(&journal, "SELECT text FROM drafts"),
         "a draft"
@@ -6544,8 +6544,9 @@ async fn an_update_reads_a_transfer_journal_at_version_six_through_and_the_daemo
 
 /// KR-REQ-12.06, KR-REQ-26.10: a rollback brings the transfers journal of an environment no daemon
 /// served back from version 6 to 5 before it checks the stores, keeping the draft's binding revision
-/// beside the journal, and says so; a release that reads version 6 through takes the journal as it is
-/// and the rollback says nothing of it.
+/// beside the journal, and says so; so does it for the journal that the daemon of the host wrote at
+/// the current version, which comes first because the step from the current version runs first. A
+/// release that reads version 6 through takes the journal as it is and the rollback says nothing of it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rollback_brings_a_transfer_journal_at_version_six_back_before_it_checks_the_stores() {
@@ -6588,11 +6589,18 @@ async fn a_rollback_brings_a_transfer_journal_at_version_six_back_before_it_chec
     );
     assert_eq!(
         said["brought_back"],
-        serde_json::json!([{
-            "environment": idle.environment_id().to_string(),
-            "from": 6,
-            "to": 5,
-        }]),
+        serde_json::json!([
+            {
+                "environment": host.tree.environment_id().to_string(),
+                "from": kr_transfer::store::SCHEMA_VERSION,
+                "to": 5,
+            },
+            {
+                "environment": idle.environment_id().to_string(),
+                "from": 6,
+                "to": 5,
+            },
+        ]),
         "{said}"
     );
     assert_eq!(said["target"], one.name().as_str(), "{said}");
@@ -6610,6 +6618,91 @@ async fn a_rollback_brings_a_transfer_journal_at_version_six_back_before_it_chec
         revision_of_the_draft(&journal, idle.temp.environment_id()),
         Some(7),
         "the revision the draft was written under is kept beside the journal"
+    );
+}
+
+/// KR-REQ-12.06, KR-REQ-26.10: a rollback brings the transfers journal of an environment no daemon
+/// served back from the current version, which holds the settlements of pastes, to version 5 before
+/// it checks the stores, and says so; the table of settlements stays in the journal. The journal
+/// that the daemon of the host wrote is at the current version too, and is brought back with it, the
+/// environments taken in the order of their identifiers written out.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_brings_a_transfer_journal_at_the_current_version_back_before_it_checks_the_stores()
+ {
+    let mut host = Host::bare();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(reading_a_store_at(
+        "transfers",
+        1,
+        5,
+    ));
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    host.install(&one);
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    let idle = Idle::new(&host.store);
+    let journal = kr_transfer::staging::StagingArea::store_path(&idle.temp.environment());
+    std::fs::create_dir_all(journal.parent().expect("a directory")).expect("transfers/");
+    drop(
+        kr_transfer::store::Store::open(&journal, idle.temp.environment_id())
+            .expect("makes the journal at the current version"),
+    );
+    let version = || journal_reads(&journal, "SELECT CAST(version AS TEXT) FROM schema_version");
+    let current = kr_transfer::store::SCHEMA_VERSION;
+    assert_eq!(version(), current.to_string());
+
+    let archive = host.scratch("archives").join("two.tar.gz");
+    two.archive(&archive);
+    let (output, said) = host.kr_json(&[
+        "host",
+        "update",
+        "--archive",
+        &archive.display().to_string(),
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "kr host update: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(version(), current.to_string());
+
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert!(
+        output.status.success(),
+        "kr host rollback: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut both = [
+        idle.environment_id().to_string(),
+        host.tree.environment_id().to_string(),
+    ];
+    both.sort();
+    assert_eq!(
+        said["brought_back"],
+        serde_json::json!([
+            {
+                "environment": both[0],
+                "from": current,
+                "to": 5,
+            },
+            {
+                "environment": both[1],
+                "from": current,
+                "to": 5,
+            },
+        ]),
+        "{said}"
+    );
+    assert_eq!(said["target"], one.name().as_str(), "{said}");
+    assert_eq!(version(), "5");
+    assert_eq!(
+        journal_reads(
+            &journal,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM sqlite_master WHERE name = 'paste_settlements'"
+        ),
+        "1",
+        "the table of settlements stays in the journal"
     );
 }
 
@@ -6719,7 +6812,10 @@ async fn a_rollback_that_a_store_refuses_after_a_journal_was_brought_back_says_s
         message.contains("reads versions 1 to 2")
             && message.contains(&format!(
                 "The rollback had already brought back the transfers journal of environment {} \
-                 from schema version 6 to 5; this release reads those journals as they are now",
+                 from schema version {} to 5, the transfers journal of environment {} from schema \
+                 version 6 to 5; this release reads those journals as they are now",
+                host.tree.environment_id(),
+                kr_transfer::store::SCHEMA_VERSION,
                 idle.environment_id()
             )),
         "{said}"
@@ -6820,7 +6916,10 @@ async fn a_rollback_that_cannot_bring_back_the_journal_of_a_second_environment_s
     assert!(
         message.contains(&format!(
             "The rollback had already brought back the transfers journal of environment {} from \
-             schema version 6 to 5; this release reads those journals as they are now",
+             schema version {} to 5, the transfers journal of environment {} from schema version \
+             6 to 5; this release reads those journals as they are now",
+            host.tree.environment_id(),
+            kr_transfer::store::SCHEMA_VERSION,
             first.environment_id()
         )),
         "and what the rollback had already done: {said}"
@@ -6976,10 +7075,10 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
         );
     }
 
-    // And so does one that reads the journal at version 6 through, as this build does.
+    // The earlier release writes 5 but reads through 6.
     {
         let (host, _one, _two, archive) = host_to_update_between(
-            without(None),
+            without(Some((5, Some(6)))),
             Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2),
         )
         .await;
@@ -12500,15 +12599,21 @@ fn stores_with_the_privacy_record_listed_at(version: u32) -> Vec<ReleaseStore> {
 
 /// KR-REQ-26.10, KR-REQ-26.13, KR-REQ-12.06, KR-REQ-24.29, KR-REQ-26.04: the release lists the
 /// backup store at schema version 9, the registry at schema version 29, the configuration document
-/// at version 7, the login item's record at version 2 and the transfers journal at version 6 as
-/// read through, and no other store: the attention store is written at its own version, so it is
-/// read through at none. The release after this one writes the backup store's widened rule, the
-/// registry, the document and the login item's record, so a rollback to this one is not refused for
-/// a store at those versions; the journal at version 6 is what a build before this one wrote, and a
-/// daemon of this release brings it to version 5.
+/// at version 7 and the login item's record at version 2 as read through, and no other store: the
+/// attention store is written at its own version, so it is read through at none, and the transfers
+/// journal is migrated from version 6, so it is read through at none. The release after this one
+/// writes the backup store's widened rule, the registry, the document and the login item's record,
+/// so a rollback to this one is not refused for a store at those versions.
 #[test]
-fn the_release_reads_through_the_backup_store_the_registry_the_configuration_document_the_login_items_record_and_the_transfers_journal_and_no_other_store()
+fn the_release_reads_through_the_backup_store_the_registry_the_configuration_document_and_the_login_items_record_and_no_other_store()
  {
+    let transfers = release_stores()
+        .into_iter()
+        .find(|store| store.store == "transfers")
+        .expect("the transfers journal");
+    assert_eq!(transfers.version, 7);
+    assert_eq!(transfers.migrates_from, 1);
+    assert_eq!(transfers.reads_through, None);
     let through: Vec<(String, u32)> = stored_formats::table::table()
         .into_iter()
         .filter_map(|store| Some((store.entry.store.clone(), store.entry.reads_through?)))
@@ -12520,7 +12625,6 @@ fn the_release_reads_through_the_backup_store_the_registry_the_configuration_doc
             ("configuration".to_owned(), 7),
             ("desktop-host-login".to_owned(), 2),
             ("registry".to_owned(), 29),
-            ("transfers".to_owned(), 6),
         ]
     );
 }

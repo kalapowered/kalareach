@@ -793,9 +793,9 @@ impl CarriedRegistry {
     }
 }
 
-/// An environment's transfers journal a rollback brought back from the schema that keeps each
-/// draft's binding revision in the journal to the schema the release it goes to reads, with the
-/// revisions kept beside the journal.
+/// An environment's transfers journal a rollback brought back to the schema the release it goes to
+/// reads: from the schema that keeps each draft's binding revision in the journal, with the
+/// revisions kept beside the journal, or from the schema that holds the settlements of pastes.
 pub struct LoweredJournal {
     /// Its environment.
     pub environment: EnvironmentId,
@@ -816,6 +816,17 @@ impl LoweredJournal {
 
     /// What is said to a person.
     fn said(&self, target: &ReleaseName) -> Shown {
+        if self.from == kr_controller::transfer::JOURNAL_VERSION_WITH_THE_PASTES {
+            return shown!(
+                "environment {}'s transfers journal was at schema version {} and was brought back \
+                 to {}, the version {} reads; the settlements of its pastes stay in it, and a \
+                 newer release's control daemon reads them again",
+                self.environment,
+                self.from,
+                self.to,
+                crate::shown::release(target)
+            );
+        }
         shown!(
             "environment {}'s transfers journal was at schema version {} and was brought back to \
              {}, the version {} reads; the binding revisions of its drafts are kept beside it, and \

@@ -923,11 +923,10 @@
           "kind": "sqlite_table",
           "table": "schema_version"
         },
-        "version": 5,
-        "migrates_from": 1,
-        "reads_through": 6
+        "version": 7,
+        "migrates_from": 1
       },
-      "digest": "ad120754e50c7af247b3f52ed2ef52e2bd885cb34b595ed40cba314a0667043d",
+      "digest": "302e56752598f3f58ab34d27e3c23d552a7061bc26e05aa8e2feb30c5c62d0fc",
       "kept": [
         "UploadBeginResult",
         "UploadChunkResult",
@@ -935,21 +934,14 @@
         "UploadCancelResult",
         "DraftCreateResult",
         "DraftUpdateResult",
+        "DraftDiscardResult",
         "AgentDraftAddAttachmentResult",
-        "AttachmentPreview"
-      ],
-      "promise": {
-        "ddl": "06c4805305c4f61cf9ac0be9d3d965dc24bd9f71fd8aa39d26ac441a310cceb8",
-        "kept:AgentDraftAddAttachmentResult": "d53a8902b62701e5405c48916d9368410b4735f77b68c77609ffac0a7ee6ddd4",
-        "kept:AttachmentPreview": "f9841d5daadcde2827471f91157d51d4c4d8719cff5bfe35c76a9616b8d9d3ce",
-        "kept:DraftCreateResult": "00ea3f1e5a505a1a94bc6b62054f4f7bb072091eaced13b2aff1d18121306d72",
-        "kept:DraftUpdateResult": "00ea3f1e5a505a1a94bc6b62054f4f7bb072091eaced13b2aff1d18121306d72",
-        "kept:UploadBeginResult": "906e133e175f3c8baddbaa001123378e53a476ca8001c2d5d9a73150dc477290",
-        "kept:UploadCancelResult": "67e5b724959ad89cfa5ea7111445710f523032ff6f249539fb43e0d633a894ed",
-        "kept:UploadChunkResult": "ed9eee2fbd965597150cf1f3739283a969271056f21dfbac0d4eb6340ace550a",
-        "kept:UploadFinishResult": "f372935cc3e4bf4837d196acec9e635515d93ce87b94270ce03a0008e0be7f5d",
-        "owned": "b28d3b02da609378747db461e813f150c9af4915b43e02c7737ff94f321005bd"
-      }
+        "AttachmentPreview",
+        "SnapshotState (crates/kr-transfer/src/store.rs)",
+        "words of snapshot states",
+        "PasteRecord (crates/kr-transfer/src/store/pastes.rs)",
+        "words of paste settlements"
+      ]
     },
     {
       "entry": {

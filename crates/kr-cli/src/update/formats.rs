@@ -252,6 +252,15 @@ pub const DRAFT_REVISIONS_STORE: &str = "draft-revisions";
 /// them, and neither is one that lists no transfers journal.
 #[must_use]
 pub fn reads_the_journal_below_the_column(target: &ReleaseManifest) -> Option<&ReleaseStore> {
+    reads_the_journal_below(
+        target,
+        kr_controller::transfer::JOURNAL_VERSION_WITH_THE_COLUMN,
+    )
+}
+
+/// The entry for the transfers journal in `target`'s manifest, when the release reads the journal
+/// below `version`.
+fn reads_the_journal_below(target: &ReleaseManifest, version: i64) -> Option<&ReleaseStore> {
     target
         .stores
         .iter()
@@ -260,24 +269,23 @@ pub fn reads_the_journal_below_the_column(target: &ReleaseManifest) -> Option<&R
                 && listed.scope == StoreScope::Environment
                 && listed.records().is_none()
         })
-        .filter(|listed| {
-            i64::from(listed.reads_through.unwrap_or(listed.version))
-                < kr_controller::transfer::JOURNAL_VERSION_WITH_THE_COLUMN
-        })
+        .filter(|listed| i64::from(listed.reads_through.unwrap_or(listed.version)) < version)
 }
 
-/// Brings every environment's transfers journal that is at the schema version that keeps each
-/// draft's binding revision in the journal back to the schema `target` reads, before the stores are
-/// checked, so the check reads the journal as the release will.
+/// Brings every environment's transfers journal that is at a schema version `target` does not read
+/// back to the schema `target` reads, before the stores are checked, so the check reads the journal
+/// as the release will.
 ///
-/// It does so only for a `target` that [`reads_the_journal_below_the_column`]: a release that reads
-/// that version, as a release that reads it through does, takes the journal as it is. The version
-/// is read first and a journal is opened only at exactly that version, and a journal that is not
-/// there is left alone. The revisions the journal holds are kept beside it before the version
-/// moves, and a failure leaves the journal at the version it was. Each journal brought back is
-/// added to `done` as it is, so a refusal that follows says what was already done, and a journal
-/// that was brought back stays at the version it was brought back to when a later journal or
-/// store refuses the switch.
+/// A journal at the version that holds the settlements of pastes is brought back for a `target`
+/// that reads the journal below that version; only the version moves. A journal at the version
+/// that keeps each draft's binding revision in the journal is brought back for a `target` that
+/// [`reads_the_journal_below_the_column`]: a release that reads that version, as a release that
+/// reads it through does, takes the journal as it is, and the revisions the journal holds are kept
+/// beside it before the version moves. In both the version is read first and a journal is opened
+/// only at exactly that version, a journal that is not there is left alone, and a failure leaves
+/// the journal at the version it was. Each journal brought back is added to `done` as it is, so a
+/// refusal that follows says what was already done, and a journal that was brought back stays at
+/// the version it was brought back to when a later journal or store refuses the switch.
 ///
 /// Every daemon has stopped and every environment's lock is held.
 ///
@@ -289,30 +297,51 @@ pub fn bring_the_journals_back(
     environments: &[&Environment],
     done: &mut Vec<LoweredJournal>,
 ) -> Result<(), CliError> {
-    let at = kr_controller::transfer::JOURNAL_VERSION_WITH_THE_COLUMN;
-    let Some(listed) = reads_the_journal_below_the_column(target) else {
-        return Ok(());
-    };
-    for environment in environments {
-        let journal = environment.paths.state_dir().join(&listed.path);
-        match kr_controller::transfer::bring_the_journal_back(&journal, environment.environment_id)
-        {
-            Ok(true) => done.push(LoweredJournal {
-                environment: environment.environment_id,
-                from: at,
-                to: kr_controller::transfer::JOURNAL_VERSION_BROUGHT_BACK_TO,
-            }),
-            Ok(false) => {}
-            Err(refusal) => {
-                return Err(CliError::Other(shown!(
-                    "the transfers journal of environment {} at {} could not be brought back to \
-                     schema version {}, which {} reads, so the switch was not made: {}",
+    let mut steps = Vec::new();
+    if let Some(listed) = reads_the_journal_below(
+        target,
+        kr_controller::transfer::JOURNAL_VERSION_WITH_THE_PASTES,
+    ) {
+        steps.push((
+            listed,
+            kr_controller::transfer::JOURNAL_VERSION_WITH_THE_PASTES,
+        ));
+    }
+    if let Some(listed) = reads_the_journal_below_the_column(target) {
+        steps.push((
+            listed,
+            kr_controller::transfer::JOURNAL_VERSION_WITH_THE_COLUMN,
+        ));
+    }
+    for (listed, at) in steps {
+        for environment in environments {
+            let journal = environment.paths.state_dir().join(&listed.path);
+            let brought = if at == kr_controller::transfer::JOURNAL_VERSION_WITH_THE_COLUMN {
+                kr_controller::transfer::bring_the_journal_back(
+                    &journal,
                     environment.environment_id,
-                    Shown::root(&journal),
-                    kr_controller::transfer::JOURNAL_VERSION_BROUGHT_BACK_TO,
-                    crate::shown::release(&target.release),
-                    Shown::protocol(&refusal)
-                )));
+                )
+            } else {
+                kr_controller::transfer::bring_the_journal_back_from_the_pastes(&journal)
+            };
+            match brought {
+                Ok(true) => done.push(LoweredJournal {
+                    environment: environment.environment_id,
+                    from: at,
+                    to: kr_controller::transfer::JOURNAL_VERSION_BROUGHT_BACK_TO,
+                }),
+                Ok(false) => {}
+                Err(refusal) => {
+                    return Err(CliError::Other(shown!(
+                        "the transfers journal of environment {} at {} could not be brought back \
+                         to schema version {}, which {} reads, so the switch was not made: {}",
+                        environment.environment_id,
+                        Shown::root(&journal),
+                        kr_controller::transfer::JOURNAL_VERSION_BROUGHT_BACK_TO,
+                        crate::shown::release(&target.release),
+                        Shown::protocol(&refusal)
+                    )));
+                }
             }
         }
     }
@@ -1709,6 +1738,90 @@ mod tests {
             paths: temp.environment(),
             host: temp.paths().clone(),
         }
+    }
+
+    #[test]
+    fn a_reader_through_six_needs_only_seven_lowered_and_a_failed_write_is_retryable() {
+        let temp = kr_ipc::testing::TempHost::create();
+        let environment = environment_of(&temp);
+        let target = manifest_of(vec![serde_json::json!({
+            "store": "transfers",
+            "scope": "environment",
+            "path": "transfers/transfers.sqlite",
+            "recording": { "kind": "sqlite_table", "table": "schema_version" },
+            "version": 5,
+            "migrates_from": 1,
+            "reads_through": 6,
+        })]);
+        let listed = &target.stores[0];
+        let journal = environment.paths.state_dir().join(&listed.path);
+        let mut done = Vec::new();
+        let lower = |done: &mut Vec<LoweredJournal>| {
+            bring_the_journals_back(&target, &[&environment], done)
+        };
+        lower(&mut done).expect("missing journal");
+        assert!(done.is_empty() && !journal.exists());
+        std::fs::create_dir_all(journal.parent().expect("parent")).expect("transfers");
+        let open = || {
+            kr_transfer::store::Store::open(&journal, environment.environment_id).expect("opens")
+        };
+        drop(open());
+        let version = || {
+            rusqlite_open(&journal)
+                .query_row("SELECT version FROM schema_version", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("version")
+        };
+        let execute = |sql: &str| rusqlite_open(&journal).execute_batch(sql).expect("fixture");
+        execute(
+            "INSERT INTO paste_settlements
+                 (actor_id, action_id, session_id, draft_id, transfer_id, attempt,
+                  payload_digest, product, foreground_group, outcome, draft_revision,
+                  recorded_at_ms, shown_revision, binding_occurrence, open_request)
+             VALUES ('a', zeroblob(16), zeroblob(16), zeroblob(16), zeroblob(16), 1,
+                     zeroblob(32), 'test', 1, 'pasted', 8, 1000, 7, 4, 1);
+             CREATE TRIGGER refuse_lower BEFORE UPDATE ON schema_version
+             BEGIN SELECT RAISE(ABORT, 'refuse version write'); END;",
+        );
+        let retained = || {
+            let count: i64 = rusqlite_open(&journal)
+                .query_row(
+                    "SELECT COUNT(*) FROM paste_settlements WHERE outcome = 'pasted'
+                     AND draft_revision = 8 AND shown_revision = 7
+                     AND binding_occurrence = 4 AND open_request = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("settlement");
+            assert_eq!(count, 1);
+        };
+        assert!(matches!(
+            look(listed, &journal, false),
+            Some(Why::Version { .. })
+        ));
+        assert!(lower(&mut done).is_err());
+        assert!(done.is_empty());
+        assert_eq!(version(), 7);
+        retained();
+        execute("DROP TRIGGER refuse_lower;");
+        lower(&mut done).expect("retry");
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].environment, environment.environment_id);
+        assert_eq!((done[0].from, done[0].to), (7, 5));
+        assert_eq!(version(), 5);
+        assert!(look(listed, &journal, false).is_none());
+        retained();
+        lower(&mut done).expect("already lowered");
+        assert_eq!(done.len(), 1);
+        drop(open());
+        assert_eq!(version(), 7);
+        retained();
+        execute("UPDATE schema_version SET version = 6;");
+        lower(&mut done).expect("reads through six");
+        assert_eq!(done.len(), 1);
+        assert_eq!(version(), 6);
+        assert!(look(listed, &journal, false).is_none());
     }
 
     /// What a person is told of each refusal in `checked`.

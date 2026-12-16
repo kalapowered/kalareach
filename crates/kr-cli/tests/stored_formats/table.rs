@@ -67,7 +67,7 @@ fn reading_through(entry: ReleaseStore, through: u32) -> ReleaseStore {
 /// digest of what it is today. Each store declares its own at its next raise, and deletes its lines.
 #[must_use]
 pub fn known() -> Vec<Known> {
-    use kr_protocol::{account, attention, changeset, identity, sharing, skill, transfer};
+    use kr_protocol::{account, attention, changeset, identity, sharing, skill};
 
     let source = |store, name, file, pinned| Known {
         store,
@@ -238,14 +238,6 @@ pub fn known() -> Vec<Known> {
             &[("crates/kr-attention/src/event.rs", "Origin")],
             "e799e9f01ab42d78a4fd7dcc2d4611e41cfbd1900a5e2c0b620ae7490bfb955c",
         ),
-        words_of(
-            "transfers",
-            "snapshot states",
-            literal(&["reserving", "open", "failed", "expired", "released"]),
-            Some("crates/kr-transfer/src/store.rs"),
-            &[("crates/kr-transfer/src/store.rs", "SnapshotState")],
-            "49e5f3b705b933016657462dba3bf9a0971954b08a67e97fd03f28385b0517af",
-        ),
         // The answers the changesets store keeps as the bytes a method answered. Nothing the store
         // declares holds them yet.
         known_protocol::<changeset::ChangesetCaptureResult>(
@@ -262,13 +254,6 @@ pub fn known() -> Vec<Known> {
             "changesets",
             "DiffApplyResult",
             "abc53b830959780d6135382f1285f66ca4884f25549b1f3394f08e4cccce4087",
-        ),
-        // The answer of a draft a device ended, which the transfers store keeps in `actions.result`
-        // as the bytes the method answered, beside the answers its own declaration lists.
-        known_protocol::<transfer::DraftDiscardResult>(
-            "transfers",
-            "DraftDiscardResult",
-            "da7f26b9971c4e3450b20922b3573827c5bffd47956665dd06ab3d9ddb647e78",
         ),
         // The environment's presence record.
         known_protocol::<identity::EnvironmentPresence>(
@@ -299,7 +284,6 @@ pub fn kept_without_a_holder() -> Vec<(&'static str, &'static str)> {
         ("changesets", "ChangesetCaptureResult"),
         ("changesets", "ChangesetMaterializeResult"),
         ("changesets", "DiffApplyResult"),
-        ("transfers", "DraftDiscardResult"),
     ]
 }
 
@@ -1210,28 +1194,24 @@ pub fn table() -> Vec<Store> {
             levels: None,
             writers: Writers::Daemon,
             // A journal at version 6, which a build that kept a draft's binding revision in a
-            // column of the journal wrote, is read through: the daemon of this release keeps the
-            // revisions in the store beside the journal and brings the journal to version 5 when
-            // it starts, and a rollback does the same before the release before is checked. The
-            // field goes with that step: remove both once no supported upgrade can start from a
+            // column of the journal wrote, is migrated: the daemon of this release keeps the
+            // revisions in the store beside the journal and brings the journal to the current
+            // version when it starts, and a rollback brings a journal at the current version, or at
+            // version 6, back to version 5 before the release before is checked. Remove the step
+            // from version 6, and the rollback of it, once no supported upgrade can start from a
             // journal at version 6.
-            entry: reading_through(
-                entry(
-                    "transfers",
-                    StoreScope::Environment,
-                    "transfers/transfers.sqlite",
-                    sqlite_table("schema_version"),
-                    version(kr_transfer::store::SCHEMA_VERSION),
-                    version(kr_transfer::store::OLDEST_SCHEMA_VERSION),
-                ),
-                version(kr_controller::transfer::JOURNAL_VERSION_WITH_THE_COLUMN),
+            entry: entry(
+                "transfers",
+                StoreScope::Environment,
+                "transfers/transfers.sqlite",
+                sqlite_table("schema_version"),
+                version(kr_transfer::store::SCHEMA_VERSION),
+                version(kr_transfer::store::OLDEST_SCHEMA_VERSION),
             ),
             owned: vec![Claim {
                 name: "transfers",
                 children: &["*"],
             }],
-            // `DraftDiscardResult`, which `actions.result` also keeps, is a known type of this store
-            // (`known`), to be declared here at the store's next raise.
             kept: vec![
                 protocol::<transfer::UploadBeginResult>("UploadBeginResult"),
                 protocol::<transfer::UploadChunkResult>("UploadChunkResult"),
@@ -1239,10 +1219,31 @@ pub fn table() -> Vec<Store> {
                 protocol::<transfer::UploadCancelResult>("UploadCancelResult"),
                 protocol::<transfer::DraftCreateResult>("DraftCreateResult"),
                 protocol::<transfer::DraftUpdateResult>("DraftUpdateResult"),
+                protocol::<transfer::DraftDiscardResult>("DraftDiscardResult"),
                 protocol::<transfer::AgentDraftAddAttachmentResult>(
                     "AgentDraftAddAttachmentResult",
                 ),
                 protocol::<transfer::AttachmentPreview>("AttachmentPreview"),
+                Kept::Source("crates/kr-transfer/src/store.rs", &["SnapshotState"]),
+                Kept::Words("snapshot states", {
+                    use kr_transfer::store::SnapshotState::{
+                        Expired, Failed, Open, Released, Reserving,
+                    };
+                    [Reserving, Open, Failed, Expired, Released]
+                        .into_iter()
+                        .map(|state| state.as_str().to_owned())
+                        .collect()
+                }),
+                Kept::Source("crates/kr-transfer/src/store/pastes.rs", &["PasteRecord"]),
+                Kept::Words("paste settlements", {
+                    use kr_transfer::store::PasteRecord::{
+                        Claimed, Pasted, Refused, Restored, Unknown, Withheld,
+                    };
+                    [Claimed, Pasted, Restored, Refused, Unknown, Withheld]
+                        .into_iter()
+                        .map(|record| record.as_str().to_owned())
+                        .collect()
+                }),
             ],
         },
         Store {
