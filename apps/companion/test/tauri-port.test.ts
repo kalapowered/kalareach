@@ -60,6 +60,18 @@ afterEach(() => {
 describe('the desktop port and a raw terminal view', () => {
   const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 
+  it('keeps paired receipt verification outside the action.read parameters', async () => {
+    const params = { action_id: '8a7b6c50-22bb-4c3d-8e4f-000000000901', session_id: SESSION }
+    await tauriPort().actionRead(params, 'phone', 'pairedDraft')
+    await tauriPort().actionRead(params, 'other')
+    await tauriPort().actionRead(params)
+    expect(shell.invoked).toStrictEqual([
+      { command: 'action_read', args: { params, opening: 'phone', pairedDraft: true } },
+      { command: 'action_read', args: { params, opening: 'other', pairedDraft: false } },
+      { command: 'action_read', args: { params, opening: undefined, pairedDraft: false } }
+    ])
+  })
+
   it('keeps the session opening outside the launch surface parameters', async () => {
     const params = { session_id: SESSION }
     await tauriPort().launchSurface(params, 'open-share')

@@ -2262,7 +2262,7 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
           await waitFor(() => expect(retiring).toHaveBeenCalledWith(SESSION, id, true))
           await waitFor(() => expect(held).toHaveBeenCalled())
           expect(next.uploads.ready(SESSION)).toBe(false)
-          expect(read.mock.calls[1]).toEqual([{ action_id: id, session_id: SESSION }, controls.standings.tokenOf(SESSION)])
+          expect(read.mock.calls[1]).toEqual([{ action_id: id, session_id: SESSION }, controls.standings.tokenOf(SESSION), 'pairedDraft'])
         } finally {
           await act(async () => { resume(); await delayed })
         }
@@ -2320,8 +2320,8 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
         expect(field()).toHaveValue(note + ' later')
         expect(controls.drafts.all().map(draft => draft.text)).toEqual([note + ' later'])
         expect(read.mock.calls.slice(1)).toEqual([
-          [{ action_id: id, session_id: SESSION }, controls.standings.tokenOf(SESSION)],
-          [{ action_id: id, session_id: SESSION }, controls.standings.tokenOf(SESSION)]
+          [{ action_id: id, session_id: SESSION }, controls.standings.tokenOf(SESSION), 'pairedDraft'],
+          [{ action_id: id, session_id: SESSION }, controls.standings.tokenOf(SESSION), 'pairedDraft']
         ])
         expect(controls.submissions).toBe(1)
         expect(end).not.toHaveBeenCalled()
@@ -2346,14 +2346,15 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
       await person.click(screen.getByRole('button', { name: /^Back to sessions/ }))
       await waitFor(() => expect(controls.standings.tokenOf(SESSION)).toBeUndefined())
       await act(async () => { resume(); await gate })
-      await waitFor(() => expect(saved()).toEqual([]))
+      expect(saved().map(entry => entry.actionId)).toEqual([id])
       expect(host.kept(SESSION).submittedActionId).toBe(id)
       await openRow(person)
       const current = controls.standings.tokenOf(SESSION)
       expect(current).toBeTruthy()
       expect(current).not.toBe(first)
+      await waitFor(() => expect(saved()).toEqual([]))
       await waitFor(() => expect(read).toHaveBeenCalledTimes(3), { timeout: 3000 })
-      expect(read.mock.calls[2]).toEqual([{ action_id: id, session_id: SESSION }, current])
+      expect(read.mock.calls[2]).toEqual([{ action_id: id, session_id: SESSION }, current, 'pairedDraft'])
       await waitFor(() => expect(host.kept(SESSION).made).toBe(false))
       await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull())
       expect(controls.submissions).toBe(1)
@@ -2541,7 +2542,7 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
           const reopened = await mountPhone(port, 'ios')
           await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
           expect(read.mock.calls[1]).toEqual([
-            { action_id: actionId, session_id: SESSION }, controls.standings.tokenOf(SESSION)
+            { action_id: actionId, session_id: SESSION }, controls.standings.tokenOf(SESSION), 'pairedDraft'
           ])
           await reopened.drafts.settled()
           if (scenario === 'paused') {
@@ -2805,8 +2806,19 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
         await waitFor(() => expect(first).toHaveBeenCalledTimes(1))
         if (changed) await person.type(field, ' again')
         act(() => { held.release() })
+        if (outcome === 'thrown') {
+          await waitFor(() => expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled())
+          await drafts.settled()
+          expect(field).toHaveValue(note)
+          expect(drafts.draft(SESSION).attachments.map(file => file.transferId)).toEqual([selected])
+          expect(controls.drafts.all().map(d => d.text)).toEqual([note])
+          expect(controls.drafts.all().every(d => d.attachments[0]?.transfer_id === selected)).toBe(true)
+          expect(edit).toHaveBeenCalledTimes(1)
+          expect(screen.queryByTestId('composer-send-anyway')).toBeNull()
+          return
+        }
         const retry = await release()
-        if (outcome !== 'thrown') await waitFor(() => expect(receipt).toHaveBeenCalled())
+        await waitFor(() => expect(receipt).toHaveBeenCalled())
         await drafts.settled()
         const current = changed ? note + ' again' : note
         expect(field).toHaveValue(current)
@@ -2815,7 +2827,6 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
         expect(controls.drafts.all().every(d => d.attachments[0]?.transfer_id === selected)).toBe(true)
         expect(edit).toHaveBeenCalledTimes(1)
         expect(retry).toBeEnabled()
-        if (outcome === 'thrown') return
         const id = host.kept(SESSION).submittedActionId
         expect(id).toBe(receipt.mock.calls[0]?.[0].action_id)
         const final = outcome === 'applied' || outcome === 'refused' || outcome === 'rejected'
@@ -2833,8 +2844,16 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
           expect(screen.queryAllByTestId('m-upload')).toHaveLength(outcome === 'applied' ? 0 : 1)
           return
         }
-        if (outcome === 'read error') receipt.mockRejectedValueOnce(new Error('receipt unavailable'))
-        await person.click(retry)
+        if (outcome === 'read error') {
+          receipt.mockRejectedValueOnce(new Error('receipt unavailable'))
+          await person.click(retry)
+          expect(edit).toHaveBeenCalledTimes(1)
+          expect(controls.submissions).toBe(1)
+          expect(field).toHaveValue(current)
+          expect(screen.queryByTestId('composer-send-anyway')).toBeNull()
+          await person.click(screen.getByRole('button', { name: 'Check again' }))
+          await person.click(await release())
+        } else await person.click(retry)
         await waitFor(() => expect(edit).toHaveBeenCalledTimes(2))
         expect(edit.mock.calls[1]?.[2]).toEqual({
           text: current, expected: { draftId: saved.draftId, revision: '3', transferIds: [selected] }

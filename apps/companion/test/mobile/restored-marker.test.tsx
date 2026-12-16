@@ -167,3 +167,60 @@ it('requires review after an upgrade when the old submission lacked the binding 
   expect(controls.submissions).toBe(1)
   expect(host.ended).toEqual([])
 }, 20000)
+
+for (const state of ['received', 'accepted', 'dispatching', 'failed', 'unknown'] as const) {
+  it(`holds a tracked prompt after restart when its receipt is ${state}`, async () => {
+    const { controls, person, mount, read, id } = await restart(localStorage)
+    expect(restore(deviceStore(localStorage)).submissions.map(row => row.actionId)).toEqual([id])
+    if (state === 'failed') read.mockRejectedValueOnce(new Error('No current receipt'))
+    else controls.readReceiptsAs(state)
+    await mount()
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 2000 })
+    expect(read.mock.calls[1]?.[0]).toEqual({ session_id: SESSION, action_id: id })
+    const warning = state === 'failed' || state === 'unknown' ? UNCONFIRMED : PENDING
+    await waitFor(() => expect({
+      visible: !!screen.queryByText(warning), blocked: send().hasAttribute('disabled'), override: !!retry()
+    }).toEqual({ visible: true, blocked: true, override: state === 'unknown' }), { timeout: 1200 })
+    expect(screen.getByText(warning)).toHaveAttribute('role', 'status')
+    expect(field()).toHaveValue(NOTE)
+    await person.type(field(), ' More')
+    controls.readReceiptsAs('applied')
+    await person.click(again())
+    await waitFor(() => expect(screen.queryByTestId('m-upload')).toBeNull(), { timeout: 3500 })
+    expect(field()).toHaveValue(NOTE + ' More')
+    expect(controls.submissions).toBe(1)
+    expect(controls.pairedUploads.ended).toEqual([])
+  }, 20000)
+}
+
+for (const result of ['failed', 'accepted', 'applied', 'unknown'] as const) {
+  it(`checks the tracked receipt again before a later press when the host reports ${result}`, async () => {
+    const { controls, mount, read, person, submit, id } = await restart(localStorage)
+    await mount()
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 2000 })
+    const release = await screen.findByTestId('composer-send-anyway', {}, { timeout: 2000 })
+    if (result === 'failed') read.mockRejectedValueOnce(new Error('No fresh read'))
+    else controls.readReceiptsAs(result)
+    if (result === 'unknown') controls.leaveNextSendUnconfirmed()
+    await person.click(release)
+    await waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(3), { timeout: 2000 })
+    expect(read.mock.calls[2]?.[0]).toEqual({ session_id: SESSION, action_id: id })
+    if (result === 'unknown') {
+      await waitFor(() => expect(submit).toHaveBeenCalledTimes(2), { timeout: 2000 })
+      expect(submit.mock.calls[1]?.[2]).toEqual({ action_id: id, revision: '1' })
+      const later = controls.pairedUploads.kept(SESSION).submittedActionId
+      expect(later).toBeTruthy()
+      expect(later).not.toBe(id)
+    } else {
+      if (result === 'applied') await waitFor(() => expect(field()).toHaveValue(''), { timeout: 3000 })
+      else {
+        expect(field()).toHaveValue(NOTE)
+        expect(send()).toBeDisabled()
+        expect(retry()).toBeNull()
+      }
+      expect(controls.pairedUploads.texts).toHaveLength(1)
+      expect(controls.submissions).toBe(1)
+    }
+    expect(controls.pairedUploads.ended).toEqual([])
+  }, 20000)
+}

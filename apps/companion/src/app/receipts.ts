@@ -43,6 +43,12 @@ export function awaitsReceipt(submission: Submission): boolean {
   )
 }
 
+// Older phone rows can name the note without saying whether they carried files.
+export function mayHaveFiles(row: Submission): boolean {
+  return row.shown?.files === true || row.pairedDraft !== undefined ||
+    (row.storedDraftId !== undefined && row.shown?.files !== false)
+}
+
 /**
  * Reads the record of every action of `sessionId` that has no outcome yet, while the host is
  * reached, and hands `onReceipt` each record that says more than the submission does.
@@ -56,13 +62,15 @@ export function useReceiptReads({
   connected,
   submissions,
   onReceipt,
-  gate
+  gate,
+  paired = false
 }: {
   readonly sessionId: string
   readonly connected: boolean | null
   readonly submissions: readonly Submission[]
   readonly onReceipt: (localId: string, receipt: Receipt) => void
   readonly gate?: OpeningGate
+  readonly paired?: boolean
 }): void {
   const { port, receiptReads } = useApp()
   const owed = submissions.filter(awaitsReceipt)
@@ -89,10 +97,10 @@ export function useReceiptReads({
           if (!live || document.visibilityState === 'hidden') return
           if (each.actionId === null) continue
           try {
-            const record = await port.actionRead(
-              { action_id: each.actionId, session_id: sessionId },
-              token
-            )
+            const params = { action_id: each.actionId, session_id: sessionId }
+            const record = paired && mayHaveFiles(each)
+              ? await port.actionRead(params, token, 'pairedDraft')
+              : await port.actionRead(params, token)
             // What the host said is kept as it was read, whatever the submission makes of it: a later
             // prompt quotes the revision the person was shown, and that is the newest one read.
             if (record.receipt.action_id !== each.actionId) continue
@@ -128,7 +136,7 @@ export function useReceiptReads({
       document.removeEventListener('visibilitychange', shown)
       reads.stop()
     }
-  }, [connected, owing, port, receiptReads, sessionId, token, waiting])
+  }, [connected, owing, paired, port, receiptReads, sessionId, token, waiting])
 }
 
 /** What reading the earlier prompt's record before a later prompt is sent came to. */

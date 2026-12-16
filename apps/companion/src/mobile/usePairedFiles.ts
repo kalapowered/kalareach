@@ -142,7 +142,8 @@ export interface PairedFiles {
   readonly checking: boolean
   readonly review: (ClearReview & { readonly serial: number }) | null
   readonly checkDraft: () => void
-  readonly settleApplied: (actionId: string, sent: Submission | undefined, releaseNote: () => void) => void
+  readonly checkNotes: (decide: (saved: Kept) => void) => () => void
+  readonly settleApplied: (actionId: string, sent: Submission | undefined, releaseNote: (pairedRemoved: boolean) => void) => void
   readonly checkRequired: boolean
   readonly checkTarget: string | null
   readonly discardPending: boolean
@@ -226,6 +227,29 @@ export function usePairedFiles({
     latest.current = { files, nameSession, changeFiles, busy, alreadyApplied }
   })
 
+  // Only a read that started after the receipt can decide the note. A replacement
+  // screen or account invalidates that read even if the same files appear again.
+  const pendingNotes = useRef<((saved: Kept) => void) | null>(null)
+  const checkNotes = useCallback((decide: (saved: Kept) => void) => {
+    const opening = openings.tokenOf(sessionId)
+    const changes = account.changes
+    const turn = uploads.promptTurn(sessionId)
+    const current = () => !!opening && openings.isCurrent(sessionId, opening) &&
+      account.changes === changes && turn.current() && pendingNotes.current === finish
+    const finish = (saved: Kept) => {
+      if (!current()) return
+      pendingNotes.current = null
+      decide(saved)
+    }
+    pendingNotes.current = finish
+    void uploads.reconcile(sessionId).then(() => {
+      if (current() && !uploads.ready(sessionId)) return uploads.reconcile(sessionId)
+    })
+    return () => {
+      if (pendingNotes.current === finish) pendingNotes.current = null
+    }
+  }, [openings, sessionId, account, uploads])
+
   // The application's account of the uploads, and the draft it keeps for this session: what a
   // restart or a change of account left is shown, and a file the composer kept is said to be on the
   // draft or not. The session is not ready until its kept draft has been read and shown.
@@ -236,6 +260,7 @@ export function usePairedFiles({
       read: async () => {
         // The listing decides which cards the application still knows. A session whose list cannot be
         // read is not reconciled: its stored cards are neither offered nor dropped until a later read.
+        const decide = pendingNotes.current
         if (attached) setUnlisted(false)
         const listed = await uploads.restore()
         if (listed === null) {
@@ -243,12 +268,11 @@ export function usePairedFiles({
           throw new Error('')
         }
         const subject = await latest.current.nameSession()
-        return { listed, ...(await readKeptDraft(port, sessionId, subject)) }
+        return { listed, decide, ...(await readKeptDraft(port, sessionId, subject)) }
       },
-      apply: ({ listed, held, boundIds, draftId, revision, discardPending, discardUnknown, submittedActionId }) => {
-        const applied = latest.current.alreadyApplied({
-          draftId, revision, held, boundIds, discardUnknown, discardPending, submittedActionId
-        })
+      apply: ({ listed, decide, ...saved }) => {
+        const { held, boundIds, draftId, revision, discardPending, discardUnknown, submittedActionId } = saved
+        const applied = latest.current.alreadyApplied(saved)
         setShown((prior) => draftId === null ? null : {
           sessionId, cycle, draftId, revision, discardPending, discardUnknown, submittedActionId,
           newerReview: (applied && submittedActionId === null) ||
@@ -331,6 +355,7 @@ export function usePairedFiles({
           },
           bound: onDraft(file)
         })))
+        decide?.(saved)
       }
     })
     void uploads.reconcile(sessionId)
@@ -556,7 +581,7 @@ export function usePairedFiles({
   )
 
   const [settling, setSettling] = useState(0)
-  const settleApplied = useCallback((actionId: string, sent: Submission | undefined, releaseNote: () => void) => {
+  const settleApplied = useCallback((actionId: string, sent: Submission | undefined, releaseNote: (pairedRemoved: boolean) => void) => {
     const opening = openings.tokenOf(sessionId)
     if (!opening || !active || cycle !== uploads.cycle) return
     const mark = account.current
@@ -569,7 +594,9 @@ export function usePairedFiles({
       if (!current()) return
       const saved = await readKeptDraft(portUnderMark(port, mark), sessionId, subject)
       if (!current()) return
-      if (saved.draftId === null || (sent && laterBind(sent, saved))) releaseNote()
+      if (saved.draftId === null && (!sent || !submittedDraft(sent))) {
+        say('The host applied the earlier prompt. Check the saved text before sending it again.')
+      } else if (saved.draftId === null || (sent && laterBind(sent, saved))) releaseNote(saved.draftId === null)
     }).catch(() => {
       if (current()) say('Check the saved draft before sending again.', 'danger')
     }).finally(async () => {
@@ -813,7 +840,7 @@ export function usePairedFiles({
     checking: checking || offered !== decision || settling > 0,
     submittedActionId: visible ? shown.submittedActionId : null,
     heldAfterDelivery: visible && shown.heldAfterDelivery,
-    settleApplied,
+    checkNotes, settleApplied,
     checkRequired,
     checkTarget: visible && (checkRequired || interrupted)
       ? JSON.stringify([shown, files.map((file) => file.transferId), found.map((row) => row.handle?.transfer_id)]) : null,

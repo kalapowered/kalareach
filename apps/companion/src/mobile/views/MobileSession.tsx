@@ -114,7 +114,7 @@ import {
   type Submission
 } from '../../model/receipts'
 import type { Supersession } from '../../model/receipt-reads'
-import { draftMark, readBeforeQuoting, useReceiptReads } from '../../app/receipts'
+import { draftMark, mayHaveFiles, readBeforeQuoting, useReceiptReads } from '../../app/receipts'
 import { useLinkFit } from '../../markdown/link-fit'
 import { useLinkPress } from '../../markdown/link-press'
 import { portUnderMark } from '../../host/stamped'
@@ -846,9 +846,8 @@ export function MobileSession({
       if (entry.state !== 'applied') return false
       if (saved.submittedActionId !== null) return entry.actionId === saved.submittedActionId
       // An older window can leave an applied note but no proof of the subsequent files.
-      const copy = submittedDraft(entry)
-      return entry.shown?.files === true && entry.text === draft.text &&
-        entry.storedDraftId === draft.stored?.id && (!copy || copy.draftId === saved.draftId) &&
+      return entry.shown?.files !== false && entry.text === draft.text &&
+        entry.storedDraftId === draft.stored?.id &&
         !laterBind(entry, saved)
     }),
     sessionId,
@@ -859,7 +858,32 @@ export function MobileSession({
     surface
   })
 
-  const { remember: rememberDraft } = pairedFiles
+  const { remember: rememberDraft, checkNotes } = pairedFiles
+  const { setSubmissions, resumed } = lifecycle
+  const pendingNotes = useMemo(() => mine.filter(entry => entry.state === 'applied' && entry.noteCheck), [mine])
+  const canCheckNotes = paired && connected === true && standing?.state === 'open' && standing.via === 'pairing' &&
+    grantId === null && rights?.includes('session.view') === true && rights.includes('files.upload') && rights.includes('agent.prompt')
+  useEffect(() => {
+    if (!canCheckNotes || !token) return
+    const due = pendingNotes.filter(entry =>
+      entry.noteCheck?.changes === account.changes && entry.noteCheck.cycle === uploads.cycle)
+    if (!due.length) return
+    return checkNotes(saved => {
+      for (const entry of due) {
+        if (saved.draftId !== null && !laterBind(entry, saved)) continue
+        book.sendSettled(entry.localId, 'applied', {
+          sessionId, text: entry.text, storedDraftId: entry.storedDraftId, sentTo: entry.sentTo,
+          pairedDraft: submittedDraft(entry) ?? null, pairedRemoved: saved.draftId === null
+        })
+      }
+      // A retained or changed copy now requires review. A later manual Clear
+      // must not turn this decision into permission to delete the note.
+      setSubmissions(current => current.map(row => due.some(entry =>
+        entry.localId === row.localId && entry.noteCheck === row.noteCheck
+      ) ? { ...row, noteCheck: undefined } : row))
+    })
+  }, [pendingNotes, checkNotes, canCheckNotes, token, sessionId, account, uploads, book, setSubmissions, resumed])
+
   // Files bound to the draft the device keeps on a paired host go with the prompt that names it.
   const carriesFiles =
     paired &&
@@ -877,22 +901,43 @@ export function MobileSession({
   const mayCheck = paired && filesShown && connected === true && standing?.state === 'open' &&
     standing.via === 'pairing' && rights?.includes('session.view') === true && rights.includes('files.upload')
   const { submittedActionId, settleApplied } = pairedFiles
-  const tracked = submittedActionId ? mine.find((entry) => entry.actionId === submittedActionId) : undefined
+  const pendingPrompts = unresolved(mine).filter(awaitsHost)
+  const inFlight = pendingPrompts.filter(mayHaveFiles)
+  const interrupted = paired && inFlight.some(entry => entry.state === 'unknown' && entry.actionId === null)
+  const tracked = submittedActionId
+    ? mine.find(entry => entry.actionId === submittedActionId)
+    : paired ? inFlight.filter(entry => entry.actionId !== null).at(-1) : undefined
+  const receiptId = submittedActionId ?? tracked?.actionId ?? null
+  const authorised = paired && connected === true && standing?.state === 'open' && standing.via === 'pairing' &&
+    rights?.includes('session.view') === true && rights.includes('files.upload') && rights.includes('agent.prompt') &&
+    grantId === null
+  // Losing permission to read the receipt cannot authorise a repeat.
+  const onTrackedReceipt = useRef<(localId: string, receipt: Parameters<typeof applyReceipt>[1]) => void>(null)
   const restored = useDraftReceipt(
-    sessionId, token, submittedActionId,
-    mayCheck && rights.includes('agent.prompt') && grantId === null && !pairedFiles.discardPending &&
-      (!tracked || tracked.state === 'applied'),
-    tracked?.state === 'applied',
-    (id) => settleApplied(id, tracked, () => {
-      if (tracked?.state === 'applied' && tracked.actionId === id) {
-        book.sendSettled(tracked.localId, 'applied', {
-          sessionId, text: tracked.text, storedDraftId: tracked.storedDraftId, sentTo: tracked.sentTo
+    sessionId, token, pairedFiles.discardPending ? null : receiptId,
+    authorised, tracked?.state === 'applied',
+    (receipt) => {
+      if (tracked && awaitsHost(tracked)) {
+        onTrackedReceipt.current?.(tracked.localId, receipt)
+      } else if (receipt.state === 'applied') {
+        settleApplied(receipt.action_id, tracked, (pairedRemoved) => {
+          if (tracked?.state === 'applied' && tracked.actionId === receipt.action_id) {
+            book.sendSettled(tracked.localId, 'applied', {
+              sessionId, text: tracked.text, storedDraftId: tracked.storedDraftId, sentTo: tracked.sentTo,
+              pairedDraft: submittedDraft(tracked) ?? null, pairedRemoved
+            })
+          }
         })
       }
-    })
+    }
   )
-  const { held: restoringFiles, remember: checkedHere, canRelease: canOverride } = restored
-  const checkFiles = mayCheck && !restoringFiles && (pairedFiles.checkRequired || pairedFiles.interrupted)
+  const { remember: checkedHere } = restored
+  const restoringFiles = restored.held || interrupted
+  const lockFiles = restoringFiles && (!tracked || !authorised || interrupted)
+  const canOverride = restored.canRelease && !interrupted && pendingPrompts.every(row => row.actionId === receiptId)
+  const receiptWarning = !authorised && restoringFiles ? 'The earlier prompt is unconfirmed. Reopen with permission to check it.'
+    : restored.warning ?? (interrupted ? 'The earlier prompt is unconfirmed. Sending again could run it twice.' : null)
+  const checkFiles = mayCheck && (!restoringFiles || pairedFiles.discardPending) && (pairedFiles.checkRequired || pairedFiles.interrupted)
   const checkPress = useTurnPress(checkFiles && !busy && !pairedFiles.checking
     ? JSON.stringify([sessionId, token, pairedFiles.checkTarget]) : null)
   const clearNotice = pairedFiles.heldAfterDelivery ? 'Check the saved files before sending again.' : pairedFiles.discardPending
@@ -910,7 +955,7 @@ export function MobileSession({
   // A share or a restricted pairing cannot review the other opening's list.
   const withheld = currentReview && !reviewing
   if (review !== null && !currentReview) setReview(null)
-  const heldForFiles = (restoringFiles && !canOverride) || withheld || pairedFiles.checkRequired || (holdsDraft && pairedFiles.shown === null) ||
+  const heldForFiles = (lockFiles && !canOverride) || withheld || pairedFiles.checkRequired || (holdsDraft && pairedFiles.shown === null) ||
     ((holdsDraft || storedFiles) && !filesShown)
 
   // A draft written before the agent was read keeps the first conversation it learns, so that a
@@ -1582,7 +1627,7 @@ export function MobileSession({
       // where it is, and an interrupt has nothing written. The stored draft of a prompt is brought up
       // to what is being sent and held as it is until the prompt ends, so a refusal or an outcome
       // nobody knows leaves it kept.
-      const sending = prompts ? book.beginSend(sessionId) : null
+      const sending = prompts ? book.beginSend(sessionId, pairedDraft ? { paired: true } : undefined) : null
       const ended = { done: false }
       // The draft the text is kept in is named again whenever it changes, however the prompt ends and
       // after it has: it is what a restart finds the text by.
@@ -1614,6 +1659,8 @@ export function MobileSession({
       let readWarning: string | null = null
       let retained = false
       let boundLater = false
+      const submittedUnder = { changes: account.changes, cycle: uploads.cycle }
+      let noteUnread = false
       let sentCopy: Submission | undefined
       const submit = async () => {
         // A prompt is sent only once the stored draft is this window's to send: another window
@@ -1699,6 +1746,7 @@ export function MobileSession({
               // Check inside this draft turn, before a later bind can replace the entry.
               if (answeredState(answer) === 'applied') {
                 retained = true
+                noteUnread = true
                 const id = answer.action_id ?? answer.receipt?.action_id
                 if (id && current()) checkedHere(id)
                 try {
@@ -1706,7 +1754,8 @@ export function MobileSession({
                     const subject = await nameSession()
                     if (current()) {
                       const saved = await readKeptDraft(marked, sessionId, subject)
-                      retained = !current() || saved.draftId !== null
+                      noteUnread = !current()
+                      retained = noteUnread || saved.draftId !== null
                       boundLater = current() && !!sentCopy && laterBind(sentCopy, saved)
                     }
                   }
@@ -1766,7 +1815,9 @@ export function MobileSession({
             current.map((each) =>
               // A receipt says what became of it; the host's own result says it was performed; an
               // answer with neither is an outcome nobody knows, and says so.
-              each.localId === submission.localId ? answered(each, answer) : each
+              each.localId === submission.localId
+                ? { ...answered(each, answer), noteCheck: noteUnread ? submittedUnder : undefined }
+                : each
             )
           )
           if (wasRefused(state)) {
@@ -1793,8 +1844,13 @@ export function MobileSession({
           // The receipt still blocks another press while the host is working.
           if (pairedDraft && (!performed || retained)) {
             end('unknown')
-            if (retained && current()) {
-              if (boundLater) book.sendSettled(submission.localId, 'applied')
+            if (retained && !noteUnread && current()) {
+              if (boundLater && sentCopy) {
+                book.sendSettled(submission.localId, 'applied', {
+                  sessionId, text: sentCopy.text, storedDraftId: sentCopy.storedDraftId, sentTo: sentCopy.sentTo,
+                  pairedDraft: submittedDraft(sentCopy) ?? null, pairedRemoved: false
+                })
+              }
               void uploads.reconcile(sessionId)
             }
             return
@@ -1977,30 +2033,37 @@ export function MobileSession({
       if (before === undefined || before.actionId !== receipt.action_id) return
       const after = applyReceipt(before, receipt)
       if (after === before) return
+      const needsCheck = paired && after.state === 'applied' && before.shown?.files !== false
+      const noteCheck = needsCheck ? { changes: account.changes, cycle: uploads.cycle } : undefined
       lifecycle.setSubmissions((current) =>
-        current.map((each) => (each.localId === localId ? applyReceipt(each, receipt) : each))
+        current.map((each) => each.localId === localId
+          ? { ...applyReceipt(each, receipt), noteCheck }
+          : each)
       )
-      const settle = () => book.sendSettled(localId, after.state, {
+      if (needsCheck) {
+        checkedHere(receipt.action_id)
+        return
+      }
+      book.sendSettled(localId, after.state, {
         sessionId,
         text: before.text,
         storedDraftId: before.storedDraftId,
         sentTo: before.sentTo
       })
-      // A stored submission can be read before the first upload row is restored.
-      if (paired && after.state === 'applied' && before.shown?.files) {
-        checkedHere(receipt.action_id)
-        settleApplied(receipt.action_id, before, settle)
-      } else settle()
     },
-    [lifecycle, book, sessionId, paired, checkedHere, settleApplied]
+    [lifecycle, book, sessionId, paired, checkedHere, account, uploads]
   )
-  useReceiptReads({ sessionId, connected, submissions: mine, onReceipt: settleFromRecord, gate })
+  useLayoutEffect(() => { onTrackedReceipt.current = settleFromRecord }, [settleFromRecord])
+  // One reader owns the paired action. A restricted visit must not start the generic reader for it.
+  const otherReceipts = mine.filter(entry => entry.actionId !== receiptId &&
+    (!paired || authorised || !mayHaveFiles(entry)))
+  useReceiptReads({ sessionId, connected, submissions: otherReceipts, onReceipt: settleFromRecord, gate, paired })
   // "I checked; send anyway" reads the record of the earlier prompt again first, so the request
   // names the revision the host holds now. A record that has become applied or refused is shown and
   // nothing is sent: the person has not seen what it came to. A second press while the read is
   // under way is ignored.
   const reading = useRef(false)
-  const sendAnyway = useCallback(() => {
+  const sendAnyway = () => {
     if (reading.current) return
     reading.current = true
     const mark = account.current
@@ -2046,7 +2109,7 @@ export function MobileSession({
       .finally(() => {
         reading.current = false
       })
-  }, [account, uploads, port, receiptReads, sessionId, openings, mine, draft, book, settleFromRecord, say, send, restoringFiles, restored])
+  }
   // The connection's words for contact lost. A session whose own link is being taken up again, with
   // the connection to the host still up, says the same, in the same title and first words, and, as
   // the connection's do, nothing before the shell has answered whether the host is in contact.
@@ -2067,7 +2130,7 @@ export function MobileSession({
       : reconnectBanner(connected, mine, null, true, nowOut)
   // A submission whose outcome nobody knows is the one case where sending again could run the
   // same thing twice. Until a receipt settles it, this session sends nothing more.
-  const waiting = unresolved(mine).filter(awaitsHost)
+  const waiting = pendingPrompts
   const emptyDraft = draft.state === 'bound' && draft.text.trim().length === 0 && draft.attachments.length === 0
   // Why the agent cannot take a message at all comes first, for every draft, an empty one included:
   // a tied agent's notice is the reason Send cannot work. The draft's own words follow it.
@@ -2092,7 +2155,7 @@ export function MobileSession({
         : 'To send text only, choose Hide this file for each remaining upload.'
       : 'Files still block text-only messages.'
     : notSubmittableBecause(draft, carriesFiles, connected !== false)
-  const draftReason = restoringFiles ? restored.warning : withheld ? 'The files changed. Check your file access.' :
+  const draftReason = restoringFiles ? receiptWarning : withheld ? 'The files changed. Check your file access.' :
     pairedFiles.checkRequired ? clearNotice : checkFiles && !holdsDraft ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
     ? recovering
       ? 'Reopen the session or use Clear draft files.'
@@ -2100,7 +2163,7 @@ export function MobileSession({
     : blockedReason
   const hints: readonly string[] = over
     ? ['Nothing more can be sent to this session from here.']
-    : waiting.length > 0
+    : receiptWarning !== null ? [receiptWarning] : waiting.length > 0
       ? [unconfirmedWords(waiting.length)]
       : pane === 'semantic' && liveBinding === null
         ? // No agent is bound: the conversation draws no field, so it has no reason to give for one.
@@ -2113,7 +2176,7 @@ export function MobileSession({
           ].filter((each): each is string => each !== null)
   // Which of the hints is the draft's own words, the last one when it is there.
   const ownIndex =
-    over || waiting.length > 0 || draftReason === null
+    over || (waiting.length > 0 && !restoringFiles) || draftReason === null
       ? -1
       : hints.length - 1
   const whyIds = hints.map((_, index) => (index === 0 ? `composer-why-${sessionId}` : `composer-why-draft-${sessionId}`))
@@ -2136,7 +2199,20 @@ export function MobileSession({
   const reasonRest = hints.slice(1).map((words, index) => hintLine(words, index + 1))
   // The check covers the draft and the unresolved actions the person saw at press time.
   // A new turn or a fresh revision of the same receipt still allows the usual read before sending.
-  const canRelease = restoringFiles ? canOverride && waiting.length === 0 : waiting.length > 0 && waiting.every((each) => each.state === 'unknown')
+  // A local row without an action ID cannot inherit the ID of a file marker.
+  const canReviewPrompt = authorised && filesShown && !busy && !pairedFiles.checking &&
+    !pairedFiles.discardPending && !pairedFiles.checkRequired &&
+    (restored.canReview || (interrupted && (!restored.held || restored.canRelease))) &&
+    pendingPrompts.every(row => row.state === 'unknown')
+  const earlierKey = canReviewPrompt ? JSON.stringify([
+    sessionId, token, uploads.cycle, receiptId, draftMark(draft), draft.stored?.id,
+    liveInstance, liveBinding?.binding_revision, pendingPrompts.map(row => [row.localId, row.actionId])
+  ]) : null
+  const [earlierReview, setEarlierReview] = useState<string | null>(null)
+  const showingEarlier = earlierReview !== null && earlierReview === earlierKey
+  if (earlierReview !== null && !showingEarlier) setEarlierReview(null)
+  const earlierPress = useTurnPress(earlierKey)
+  const canRelease = restoringFiles ? canOverride : waiting.length > 0 && waiting.every((each) => each.state === 'unknown')
   const releaseDisabled =
     !hasSuccessfulRead || !submittable(draft, carriesFiles) || !submitOffer.offered || busy || pairedFiles.checking || heldForFiles
   // Send remounts when Check files closes. Send anyway stays in place, so give it
@@ -2149,7 +2225,7 @@ export function MobileSession({
   const releasePress = useTurnPress(canRelease && !releaseDisabled && !reviewing
     ? JSON.stringify([
         sessionId, token, draft.target.applicationInstanceId, draft.target.agentBindingRevision,
-        draftMark(draft), submittedActionId, waiting.map((each) => [each.localId, each.actionId])
+        draftMark(draft), submittedActionId, receiptId, waiting.map((each) => [each.localId, each.actionId])
       ])
     : null)
   const releaseGuard: PressGuard = {
@@ -2612,7 +2688,7 @@ export function MobileSession({
                   row={row}
                   attachment={attachment}
                   removal={pairedFiles.removal}
-                  actions={actionsFor(pairedFiles, row, filesShown && !restoringFiles && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
+                  actions={actionsFor(pairedFiles, row, filesShown && !lockFiles && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
                   target={target}
                   recovering={recovering}
                   unconfirmed={heldForFiles}
@@ -2649,7 +2725,7 @@ export function MobileSession({
               row={row}
               attachment={null}
               removal={pairedFiles.removal}
-              actions={actionsFor(pairedFiles, row, filesShown && !restoringFiles && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
+              actions={actionsFor(pairedFiles, row, filesShown && !lockFiles && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
               target={target}
               recovering={recovering}
               unconfirmed={heldForFiles}
@@ -2699,9 +2775,14 @@ export function MobileSession({
           {clearNotice && (!pairedFiles.checkRequired || ownIndex < 0)
             ? <p role="status" className="m-hint">{clearNotice}</p> : null}
           {reasonFirst}
-          {restoringFiles ? (
+          {restored.canCheck ? (
             <CommitButton disabled={busy || pairedFiles.checking} style={{ minBlockSize: target }} onCommit={restored.check}>
               Check again
+            </CommitButton>
+          ) : null}
+          {earlierKey ? (
+            <CommitButton guard={earlierPress} style={{ minBlockSize: target }} onCommit={() => setEarlierReview(earlierKey)}>
+              Review earlier prompt
             </CommitButton>
           ) : null}
           {checkFiles ? (
@@ -2813,6 +2894,16 @@ export function MobileSession({
             <ClearDecision pending={pairedFiles.checking} onClear={pairedFiles.confirmClear} target={target} />
           </>
         ) : null}
+      </Sheet>
+      <Sheet
+        open={showingEarlier}
+        title="Review earlier prompt"
+        closeLabel="Back to draft"
+        returnTo={lineRef}
+        onClose={() => setEarlierReview(null)}
+      >
+        <p>The earlier prompt may still run. Check the session before sending another message.</p>
+        <p>Your note and files stay on this draft.</p>
       </Sheet>
       <Sheet
         open={reviewing}
@@ -3212,7 +3303,7 @@ export function MobileSession({
                 <AttachControl
                   session={sessionId}
                   drawn={showsComposer || fileOffer.offered}
-                  disabled={!fileOffer.offered || restoringFiles || withheld || pairedFiles.checkRequired}
+                  disabled={!fileOffer.offered || lockFiles || withheld || pairedFiles.checkRequired}
                   target={target}
                   leaveField={leaveField}
                   onPress={guard.pressed}
@@ -3222,13 +3313,13 @@ export function MobileSession({
                     <AttachmentPicker
                       surface={surface}
                       camera={camera}
-                      disabled={!fileOffer.offered || restoringFiles || withheld || pairedFiles.checkRequired}
+                      disabled={!fileOffer.offered || lockFiles || withheld || pairedFiles.checkRequired}
                       onPicked={(files) => {
                         close()
                         // A file belongs to the session that asked for it, and goes to no other session's draft,
                         // however long the system's picker stayed open. The same session under a new opening takes
                         // it as it takes any picked file, whether attaching is offered again yet or not.
-                        if (asked !== sessionId || restoringFiles || withheld || pairedFiles.checkRequired) return
+                        if (asked !== sessionId || lockFiles || withheld || pairedFiles.checkRequired) return
                         for (const { picked, file } of files) {
                           const admission = admit(picked, surface)
                           if (!admission.admitted) {

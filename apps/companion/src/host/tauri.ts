@@ -596,7 +596,7 @@ export function tauriPort(): HostPort {
       call('draft_set_text', { subject, sessionId, text, expected, mark }),
 
     historyPage: (params, opening) => readIn('history_page', params, opening),
-    actionRead: (params, opening) => readIn('action_read', params, opening),
+    actionRead: (params, opening, purpose) => call('action_read', { params, opening, pairedDraft: purpose === 'pairedDraft' }),
     settleAction: (params, opening) => readIn<void>('agent_action_settle', params, opening),
     // Attention and review belong to the environment, so an acknowledgement names no session.
     attentionRead: (params) => keyed(read('attention_read', params)),

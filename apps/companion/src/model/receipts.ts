@@ -70,6 +70,8 @@ export interface Submission {
    * applied finds the draft that holds its text: the draft, and not any draft with the same words.
    */
   readonly storedDraftId?: string
+  /** A verified paired action still needs a current read of the local files. Memory only. */
+  readonly noteCheck?: { readonly changes: number; readonly cycle: number }
   /** Evidence for settling the submitted phone note, never for changing native files. */
   readonly pairedDraft?: {
     readonly draftId: string
@@ -110,7 +112,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 // Old submissions have no ordered list. They cannot establish a later bind.
 export function submittedDraft(entry: Submission): Submission['pairedDraft'] {
   const copy = entry.pairedDraft
-  if (!copy || typeof copy !== 'object' || !entry.shown?.files ||
+  if (!copy || typeof copy !== 'object' || entry.shown?.files !== true ||
     typeof copy.noteId !== 'string' || !UUID.test(copy.noteId) || copy.noteId !== entry.storedDraftId ||
     typeof copy.draftId !== 'string' || !UUID.test(copy.draftId) ||
     typeof copy.revision !== 'string' || !/^[1-9][0-9]{0,19}$/.test(copy.revision) ||

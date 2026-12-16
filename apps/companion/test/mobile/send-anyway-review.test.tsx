@@ -67,7 +67,7 @@ async function changedFiles() {
   ])
   const action = uploads.kept(session).submittedActionId
   if (!action) throw new Error('The submitted draft has no action')
-  expect(reads).toHaveBeenCalledWith({ session_id: session, action_id: action }, opening)
+  expect(reads).toHaveBeenCalledWith({ session_id: session, action_id: action }, opening, 'pairedDraft')
   expect(retry()).toBeEnabled()
 
   // Another bind changes only the host's copy. The first explicit retry must open the review.
@@ -109,7 +109,7 @@ async function changedFiles() {
   const sent = async () => {
     await advance()
     expect(reads).toHaveBeenCalledTimes(before + 1)
-    expect(reads).toHaveBeenLastCalledWith({ session_id: session, action_id: action }, opening)
+    expect(reads).toHaveBeenLastCalledWith({ session_id: session, action_id: action }, opening, 'pairedDraft')
     const transferIds = [first, second]
     expect(edit).toHaveBeenCalledTimes(3)
     expect(edit.mock.calls[2][2]).toEqual({ text: '', expected: { draftId, revision: '4', transferIds } })

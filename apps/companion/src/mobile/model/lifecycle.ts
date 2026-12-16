@@ -65,13 +65,18 @@ export interface DurableState {
 export const EMPTY_DURABLE_STATE: DurableState = { submissions: [], outAtBreak: [] }
 
 /**
- * Writes the state a restart must find. Only what is unresolved is worth keeping.
+ * Keep unanswered actions and paired notes that still need a decision. After a restart
+ * the host must confirm the original action again before the note can be released.
  *
  * Answers false when the record could not be written, which is this run having no durability
  * rather than having lost anything: what is in memory is still exactly what the person typed.
  */
 export function persist(store: DurableStore, state: Pick<DurableState, 'submissions'>): boolean {
-  const submissions = writeRecord(store, SUBMISSIONS_KEY, unresolved(state.submissions).filter(awaitsHost))
+  const pending = state.submissions.filter(entry => awaitsHost(entry) ||
+    (entry.state === 'applied' && entry.noteCheck && entry.actionId && entry.storedDraftId))
+  const submissions = writeRecord(store, SUBMISSIONS_KEY, pending.map(entry =>
+    entry.noteCheck ? { ...entry, noteCheck: undefined, state: 'unknown' } : entry
+  ))
   return submissions && store.isDurable(SUBMISSIONS_KEY)
 }
 
@@ -98,7 +103,9 @@ export function restore(store: DurableStore): DurableState {
     // would rank it above the action a refusal names.
     submissions: submissions.map((submission) => ({
       ...submission,
+      shown: typeof submission.shown?.files === 'boolean' ? submission.shown : undefined,
       pairedDraft: submittedDraft(submission),
+      noteCheck: undefined,
       state: 'unknown' as const,
       createdAtMs: 0
     }))

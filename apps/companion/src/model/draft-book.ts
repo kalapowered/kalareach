@@ -279,6 +279,10 @@ export interface EarlierPrompt {
   readonly text: string
   /** The stored draft the prompt was sent from. */
   readonly storedDraftId?: string
+  /** The submitted file draft. Null means the paired note could not be verified. */
+  readonly pairedDraft?: { readonly noteId: string; readonly transferIds: readonly string[] } | null
+  /** After verified application, true confirms removal and false confirms a later bind. */
+  readonly pairedRemoved?: boolean
   /** The conversation it was sent to. */
   readonly sentTo?: { readonly applicationInstanceId: string | null; readonly agentBindingRevision: string | null }
 }
@@ -316,6 +320,8 @@ interface Flight {
    * then said to have been applied.
    */
   older?: StoredRef
+  /** The original paired claim. A later save can change record, but cannot move this claim. */
+  pairedNoteId?: string | null
   /** True once the press stored exactly what was sent. */
   exact?: boolean
   /** True once the prompt was said to have been applied after nobody knew: nothing of it is to be stored. */
@@ -446,6 +452,26 @@ function holdsTextSent(composer: Draft | undefined, sent: Draft): boolean {
   }
   const held = new Set(storable(composer).map((handle) => handle.transfer_id))
   return storable(sent).every((handle) => held.has(handle.transfer_id))
+}
+
+// A guarded read can find the old cards gone or confirm a later bind before the book settles.
+function matchesPairedNote(composer: Draft, flight: Flight, proof?: EarlierPrompt): boolean {
+  const id = flight.pairedNoteId
+  const { sent } = flight
+  if (!id || proof?.pairedRemoved === undefined || proof.pairedDraft?.noteId !== id ||
+    proof.storedDraftId !== id || composer.stored?.id !== id ||
+    proof.sessionId !== sent.target.sessionId || composer.target.sessionId !== proof.sessionId ||
+    proof.sentTo?.applicationInstanceId !== sent.target.applicationInstanceId ||
+    proof.sentTo.agentBindingRevision !== sent.target.agentBindingRevision ||
+    proof.text !== sent.text || !holdsTextSent(composer, { ...sent, attachments: [] })) return false
+  const files = proof.pairedDraft.transferIds
+  const original = storable(sent)
+  if (original.length === 0 || original.length !== files.length ||
+    original.some((file, i) => file.transfer_id !== files[i])) return false
+  const held = storable(composer)
+  return proof.pairedRemoved
+    ? held.every(file => !files.includes(file.transfer_id))
+    : files.every((id, i) => held[i]?.transfer_id === id)
 }
 
 /** What a write of this draft would store: two drafts with one key need no write between them. */
@@ -852,7 +878,7 @@ export class DraftBook {
    * typed from now on is a draft of its own. Call this before the composer is cleared, and say how
    * the prompt ended with [`endSend`].
    */
-  beginSend(sessionId: string): SendToken {
+  beginSend(sessionId: string, options?: { readonly paired: true }): SendToken {
     const sent = this.draft(sessionId)
     const key = sent.draftId
     this.#sends += 1
@@ -860,6 +886,7 @@ export class DraftBook {
     const flight: Flight = {
       id: token,
       epoch: this.#cleared.length,
+      pairedNoteId: options?.paired ? null : undefined,
       composer: key,
       order: this.#sends,
       sent,
@@ -894,7 +921,9 @@ export class DraftBook {
             claimLost: true
           })
         } else {
-          claim.resolve(flight.record?.id ?? null)
+          const id = flight.record?.id ?? null
+          if (options?.paired) flight.pairedNoteId = id
+          claim.resolve(id)
         }
       } else {
         claim.resolve(null)
@@ -953,6 +982,14 @@ export class DraftBook {
       return
     }
     const key = this.#byLocal.get(localId)
+    if (outcome === 'taken') {
+      const paired = earlier?.pairedDraft
+      if (paired !== undefined && (!paired?.noteId || paired.noteId !== earlier?.storedDraftId)) return
+      if (key !== undefined) {
+        const live = this.#flights.get(key) ?? this.#unknowns.get(key)
+        if (live?.pairedNoteId === null || (paired && paired.noteId !== live?.pairedNoteId)) return
+      }
+    }
     if (key === undefined) {
       if (outcome === 'taken' && earlier !== undefined) this.#takenEarlier(localId, earlier)
       return
@@ -973,7 +1010,7 @@ export class DraftBook {
     const upTo = this.#sends
     this.#enqueue(ended.composer, async () => {
       this.#unknowns.delete(key)
-      if (outcome === 'taken') await this.#takenLate(ended, upTo)
+      if (outcome === 'taken') await this.#takenLate(ended, upTo, earlier)
     })
   }
 
@@ -1012,7 +1049,7 @@ export class DraftBook {
         const names = [each.storedDraftId]
         for (const holder of each.held ?? []) {
           const name = this.#holding(holder)
-          if (name !== null && !names.includes(name)) names.push(name)
+          if (!each.pairedDraft && name !== null && !names.includes(name)) names.push(name)
         }
         let record: StoredRef | null = null
         let listedAs: StoredDraft | undefined
@@ -1059,9 +1096,21 @@ export class DraftBook {
               applicationInstanceId: listedAs?.applicationInstanceId ?? null,
               agentBindingRevision: listedAs?.agentBindingRevision ?? null
             }
-        const sent: Draft = { ...startDraft(key, target, Date.now()), text: each.text }
+        // A listed paired record may still contain the files named by the submission.
+        const files = each.pairedDraft?.transferIds
+        const listed = listedAs?.attachments ?? []
+        if (files && listed.length > 0 && (
+          listed.length !== files.length || listed.some((file, i) => file.transfer_id !== files[i])
+        )) return
+        const sent: Draft = {
+          ...startDraft(key, target, Date.now()), text: each.text,
+          attachments: files ? listed.map(fileOf) : []
+        }
         await this.#takenLate(
-          { id: `earlier-${each.localId}`, composer: key, order: 0, sent, record, earlier: null, keyed: true },
+          {
+            id: `earlier-${each.localId}`, composer: key, order: 0, sent, record, earlier: null,
+            keyed: true, pairedNoteId: each.pairedDraft?.noteId
+          },
           each.upTo
         )
       })
@@ -1077,25 +1126,28 @@ export class DraftBook {
    * not the prompt's and stay. It runs in the composer's own turn, so it waits on nothing that has a
    * turn of its own.
    */
-  async #takenLate(flight: Flight, upTo: number): Promise<void> {
+  async #takenLate(flight: Flight, upTo: number, proof?: EarlierPrompt): Promise<void> {
     // The same words sent again from this composer to this conversation, by a person who checked,
     // were done by this prompt. They are the sends that were made when the host's word came, chosen
     // before anything waits: a send made after it is the person's own. A prompt whose words were
     // already done by another does not make more of them done.
     const done = flight.consumed === true
-    const same = done ? [] : this.#sameWords(flight, upTo)
+    if (flight.pairedNoteId !== undefined && (!flight.pairedNoteId || flight.record?.id !== flight.pairedNoteId)) return
+    const same = done || flight.pairedNoteId !== undefined ? [] : this.#sameWords(flight, upTo)
     // A recovery that is storing the prompt's text meanwhile finds this and removes what it made.
     flight.consumed = true
     for (const other of same) other.consumed = true
     const composer = this.#find(flight.composer)
     // What the composer holds when a prompt that was already done is said to be applied was written
     // since, whatever its words: only what the prompt itself kept is removed.
+    // A later bind keeps the whole confirmed list, including the original files.
+    const keepFiles = flight.pairedNoteId !== undefined && proof?.pairedRemoved === false
     const cleared =
       !done &&
       composer !== undefined &&
-      holdsTextSent(composer, flight.sent) &&
-      (flight.keyed !== true || composer.stored?.id === flight.record?.id)
-        ? await this.#clearSentFrom(composer, flight)
+      ((!keepFiles && holdsTextSent(composer, flight.sent)) || matchesPairedNote(composer, flight, proof)) &&
+      ((flight.keyed !== true && flight.pairedNoteId === undefined) || composer.stored?.id === flight.record?.id)
+        ? await this.#clearSentFrom(composer, flight, keepFiles)
         : null
     await this.#dropKept(flight, cleared)
     await this.#dropEarlier(flight)
@@ -1121,10 +1173,10 @@ export class DraftBook {
    * file the store keeps stays with the composer's own record, and the text goes from it by a write.
    * Answers the record it removed or kept, if any.
    */
-  async #clearSentFrom(composer: Draft, flight: Flight): Promise<string | null> {
+  async #clearSentFrom(composer: Draft, flight: Flight, keepFiles: boolean): Promise<string | null> {
     const key = composer.draftId
     const stored = composer.stored
-    const sentFiles = new Set(storable(flight.sent).map((handle) => handle.transfer_id))
+    const sentFiles = new Set(keepFiles ? [] : storable(flight.sent).map((handle) => handle.transfer_id))
     const theirs = composer.attachments.filter(
       (file) => !(file.handle !== null && file.upload === 'uploaded' && sentFiles.has(file.handle.transfer_id))
     )
@@ -1216,6 +1268,7 @@ export class DraftBook {
     return [...this.#flights.values(), ...this.#unknowns.values(), ...this.#unsettled].filter(
       (other) =>
         other !== flight &&
+        other.pairedNoteId === undefined &&
         other.order <= upTo &&
         other.composer === flight.composer &&
         other.sent.text === flight.sent.text &&
@@ -1617,7 +1670,7 @@ export class DraftBook {
       flight.endedAs === 'refused' && sent.attachments.length === 0 &&
       composer.revision === sent.revision && holdsTextSent(composer, sent) &&
       composer.stored !== null && this.#track(key).savedKey === contentKey(composer)
-    if (same || savedInlineNote) {
+    if (flight.pairedNoteId === undefined && (same || savedInlineNote)) {
       // The screen put the text back and it was stored under the composer's own record. The record
       // set apart for the prompt says the same thing, and goes.
       this.#clearFailure(flight.id)

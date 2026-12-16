@@ -2775,7 +2775,7 @@ export interface HostPort {
    * Over a host the application is paired with, a screen reads it under its opening, which names
    * the session's own link.
    */
-  actionRead(params: ActionReadParams, opening?: string): Promise<ActionReadResult>
+  actionRead(params: ActionReadParams, opening?: string, purpose?: 'pairedDraft'): Promise<ActionReadResult>
   /**
    * Lets the session's connection stop counting an action whose outcome the host's own word ended
    * for good. Nothing is sent to the worker, whose receipt stays as it was; past the connection's
