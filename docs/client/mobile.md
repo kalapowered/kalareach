@@ -241,7 +241,8 @@ it keeps the place for up to 24 hours and then releases it, and one that was pub
 
 **The draft.** If you attach the first file to the session, the host will create a draft for the session.
 **Added to this draft** means the file has been attached to the session draft on the host.
-**Send** names the session draft. **Queue** names the session draft. These prompts are not
+For a prompt with files, **Send** or **Queue**, if available, names the session draft in the
+request. These prompts are not
 accepted by the current agent connections. On rejection, the agent will not receive the text or
 files.
 
@@ -251,8 +252,10 @@ host before the agent connection rejected it, the draft remains on the host. Tap
 If **Review draft files** opens, check the file names and sizes. To keep the files, tap
 **Back to draft**. Otherwise, if available, tap **Remove from phone** to remove all the
 listed files from the message composer on your phone. This will not affect the record on the
-computer and your draft message remains on your phone. You can tap **Send** to send the
-message.
+computer and your draft message remains on your phone. Once the composer has no files, tap
+**Send** if available. If the channel offers only **Queue**, tap **More ways to send**. Tap
+**Queue**, if available. This channel accepts text only, and queueing the text does not
+guarantee the agent received it.
 
 Before removing the files from the composer, the phone will re-verify the file order and the
 draft revision. This option is unavailable while a prompt or Clear is pending or an earlier
@@ -261,22 +264,32 @@ offers no way to remove them, you can update it or start a different session wit
 
 If you do not receive a response to **Send** or **Queue**, you can reopen the session with
 the same pairing as long as you still have permission to view the session, upload files and
-submit prompts. If available, tap **Check again**. If the host is still processing the
-prompt, wait. If the check fails, you cannot use that check to submit the draft again.
+submit prompts. If available, tap **Check again**. Review all unresolved actions. Wait for any
+that the host is still processing to finish before retrying, sending or queueing another
+prompt. If the check fails, you cannot use that check to submit the draft again.
+
+**Known issue.** If the app closed before it sent the request, the phone did not have an action
+ID, or the host never confirmed the result, the original note and files can stay on hold
+indefinitely in that session. The hold will not time out. (The phone will not automatically
+resend the prompt.) If, after reviewing any pending actions, you are unable to send or queue a
+separate message, you can start a new session.
 
 If you cannot confirm the outcome and **Review earlier prompt** is available, tap it, then
 tap **Write a new message**. Under **New message**, type a different message than the
-current draft and every earlier message with an unresolved outcome. Tap **Send new message**
-to submit the new message without the files. Sending this separate message leaves your
+current draft and every earlier message with an unresolved outcome. Tap **Send new message** to
+send a new text-only message. If the channel offers only **Queue**, tap **Queue new message** to
+queue a new text-only message. Sending this separate message leaves your
 original draft in place.
 While you type, the phone can still clear the matching note and files if it verifies that
-the host applied the earlier prompt. Tap **Back to draft** to exit without
-submitting a new message.
+the host applied the earlier prompt. Tap **Back to draft** to leave without sending. If the new
+message contains text, the phone asks **Discard new message?** Tap **Keep editing** to edit the
+new text, or tap **Discard** to discard only the unsent new message.
 
 If the result changes while you type, your new text stays in the open sheet. Read the result
-and, if available, tap **Review result**. This will not send the new message. When sending
-is available, tap **Send new message** to submit it. You will not be able to submit the
-message while the earlier prompt is still being processed.
+and, if available, tap **Review result**. This will not send the new message. Wait while the
+host is still processing any earlier action. Then, after reviewing the result, tap
+**Send new message** or **Queue new message**, whichever is available, to submit a new text-only
+message.
 
 Before retrying a prompt with files, check the session first. The prompt may run twice.
 Tapping **I checked; send anyway** starts a fresh check of the receipt for the original
@@ -284,8 +297,9 @@ prompt. Only if this succeeds and confirms the result is still unknown will it s
 request for the prompt. If the check fails, the phone cannot quote an earlier receipt
 revision to retry the file prompt.
 
-When you **Send** or **Queue**, your phone will check the draft ID, content revision and transfer
-IDs in the order of the files shown. The phone will save the text (`draft_set_text`) against that
+For a prompt with files, when you use **Send** or **Queue**, the phone validates the
+session draft ID, draft content revision and file transfer IDs in the file order
+displayed. The phone will save the text (`draft_set_text`) against that
 revision, then revalidate the files. If any of those actions indicate a conflict
 (`DRAFT_CONFLICT`), **Send** or **Queue** will fail. Your phone will only update the file list if
 you are still in the session on the same account. Your phone will compare the validated list of
