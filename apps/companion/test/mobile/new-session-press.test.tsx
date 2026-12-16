@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
-import { NewSessionSheet } from '../../src/mobile/places/new-session'
+import { NewSessionSheet, type StartList } from '../../src/mobile/places/new-session'
 
 const EAST = '/srv/east/dashboard'
 const WEST = '/srv/west/dashboard'
@@ -25,10 +25,12 @@ async function setup() {
   const close = vi.fn()
   const opener = createRef<HTMLElement>()
   const startControl = createRef<HTMLButtonElement>()
+  const currentList = createRef<StartList>()
   // Keep the parent in control of closing, so a release can race the same sheet leaving and returning.
   const draw = (folders = [EAST, WEST], open = true, reference = 'studio', environmentId = env) => (
     <AppProvider port={observed}>
       <NewSessionSheet
+        currentList={currentList}
         open={open}
         surface="android"
         computer="Studio"

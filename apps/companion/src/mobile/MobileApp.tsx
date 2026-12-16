@@ -36,6 +36,7 @@ import { lostSinceOf } from './model/terminal-status'
 import { useSessionStatus } from './model/session-status'
 import { titleOf, whereNow } from './model/where'
 import { Account } from './views/Account'
+import type { StartList } from './places/new-session'
 import { Inbox } from './views/Inbox'
 import { MobileHosts, MobileSessions } from './views/Places'
 import { MobileSession } from './views/MobileSession'
@@ -102,6 +103,8 @@ export function MobileApp(props: MobileAppProps): ReactNode {
 
 function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps): ReactNode {
   const { port, toast, dismissToast, rememberRights, confirmations } = useApp()
+  // Back and a tab change can replace the list while a Start request is out.
+  const currentList = useRef<StartList | null>(null)
   const resolved =
     surface ??
     detectSurface(
@@ -424,6 +427,7 @@ function MobileShell({ surface, build = DEFAULT_BUILD, storage }: MobileAppProps
           ) : null}
           {place.tab === 'sessions' && !inSession && !inVoice && !inDrafts ? (
             <MobileSessions
+              currentList={currentList}
               surface={resolved}
               onOpen={openSession}
               onOpenStarted={openStarted}

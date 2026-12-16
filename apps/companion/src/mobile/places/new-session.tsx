@@ -17,7 +17,7 @@
  */
 
 import {
-  useCallback, useId, useLayoutEffect, useRef, useState,
+  useCallback, useId, useImperativeHandle, useLayoutEffect, useRef, useState,
   type ReactNode, type RefCallback, type RefObject
 } from 'react'
 
@@ -36,6 +36,12 @@ import { ControlRow, Group } from '../settings/rows'
 import { sameConnection, type Connection } from './reach'
 
 import './new-session.css'
+
+/** The list now on screen, for a Start reply that outlives its original list. */
+export interface StartList {
+  readonly connection: Connection
+  readonly reload: () => void
+}
 
 /** The most folders the sheet offers besides the default folder. */
 export const MOST_FOLDERS = 5
@@ -309,6 +315,7 @@ function keepFocusInView(content: HTMLDivElement | null) {
 
 /** The sheet that starts a session on the computer in use. */
 export function NewSessionSheet({
+  currentList,
   open,
   surface,
   computer,
@@ -340,6 +347,7 @@ export function NewSessionSheet({
    * Its environment is the one the request names; where none is known the host's own is used.
    */
   readonly connection: Connection
+  readonly currentList: RefObject<StartList | null>
   /** Whether this phone may start a session on that computer now: where it may not, the sheet closes. */
   readonly mayStart: boolean
   /** The control that opened the sheet, which the focus goes back to as it closes (a touch browser gives a pressed button none). */
@@ -355,6 +363,7 @@ export function NewSessionSheet({
   readonly onUnknown: () => void
 }): ReactNode {
   const { port, say } = useApp()
+  useImperativeHandle(currentList, () => ({ connection, reload: onUnknown }), [connection, onUnknown])
   const [store] = useState<DurableStore>(() =>
     deviceStore(typeof localStorage === 'undefined' ? null : localStorage)
   )
@@ -581,13 +590,15 @@ export function NewSessionSheet({
           else if (changedBeforeSending()) say(NOT_STARTED_CHANGED, 'danger')
           else say(outcome.words, 'danger')
           return
-        case 'unknown':
+        case 'unknown': {
           if (present) onClose()
-          onUnknown()
-          // The list that is read again is the one of the connection now: where that is another
-          // computer's, it shows nothing of this request.
-          say(sameConnection(under, now.current) ? NOT_KNOWN : NOT_KNOWN_ELSEWHERE, 'neutral')
+          const list = currentList.current
+          const same = list !== null && sameConnection(under, list.connection)
+          // The original list always refreshes. A replacement can answer only for the same computer.
+          if (list && (same || list.reload === onUnknown)) list.reload()
+          say(same ? NOT_KNOWN : NOT_KNOWN_ELSEWHERE, 'neutral')
           return
+        }
       }
     }
 

@@ -21,7 +21,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { HostPort } from '../../src/host/port'
 import { Shell } from '../../src/mobile/entry'
 import { MobileApp } from '../../src/mobile/MobileApp'
-import { ANSWER_BOUND_MS, NOT_KNOWN, NOT_STARTED, NewSessionSheet } from '../../src/mobile/places/new-session'
+import { ANSWER_BOUND_MS, NOT_KNOWN, NOT_STARTED, NewSessionSheet, type StartList } from '../../src/mobile/places/new-session'
 import type { Connection } from '../../src/mobile/places/reach'
 
 afterEach(() => {
@@ -421,6 +421,7 @@ const HERE: Connection = { connected: true, environmentId: 'env-a', reference: '
 const ELSEWHERE: Connection = { connected: true, environmentId: 'env-b', reference: 'ref-b' }
 const opener = createRef<HTMLElement>()
 const startControl = createRef<HTMLButtonElement>()
+const currentList = createRef<StartList>()
 
 /** The message in passing, as the application holds it. */
 function Said(): ReactNode {
@@ -438,6 +439,7 @@ function sheetOver(
   return (
     <AppProvider port={port}>
       <NewSessionSheet
+        currentList={currentList}
         open
         surface="android"
         computer="studio"
@@ -616,6 +618,125 @@ describe('the sheet that starts a session, where the connection changes under it
       expect(screen.getByTestId('said').textContent).toBe('Not known whether the session started.')
     })
   })
+
+  it.each(['Studio', 'Workshop'])('routes a late Start result after returning to Sessions on %s', async (computer) => {
+    const messages: string[] = []
+    const made = new Set<string>()
+    const { person, controls } = startApp('held', messages, (port) => ({
+      ...port,
+      async sessionCreate(...args) {
+        const result = await port.sessionCreate(...args)
+        if (!result.value) throw new Error('Missing scripted session')
+        made.add(result.value.session.session_id)
+        return { receipt: null, value: null, action_id: 'a8888888-0000-4000-8000-000000000001', answer_lost: true }
+      },
+      async sessionList(params) {
+        const result = await port.sessionList(params)
+        return { ...result, sessions: (result.sessions ?? []).filter((row) => made.has(row.session_id)) }
+      }
+    }))
+    const studio = {
+      reference: 'studio-reference', name: 'Studio', mark: '3fa9-1c07-b2e4-77ab',
+      in_use: true, owner: false, authority: 'shared sessions only', grant_expires_at_ms: null, in_contact: true
+    }
+    const workshop = { ...studio, reference: 'build-reference', name: 'Workshop', mark: '41b2-9c0d-77e1-02aa', in_use: false }
+    act(() => {
+      controls.reachAsPhone({ host: studio.name, rights: ['session.create', 'session.view'] })
+      controls.setHostInUse({ kind: 'paired', reference: studio.reference, name: studio.name })
+      controls.setPairing({ hosts: [studio, workshop] })
+    })
+    const tab = (name: string) => within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name })
+    await person.click(tab('Sessions'))
+    await screen.findByText('No sessions yet.')
+    await person.click(await screen.findByTestId('new-session-control'))
+    const sheet = await screen.findByRole('dialog', { name: 'New session' })
+    await arrived(sheet)
+    await person.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(controls.sessionCreates).toHaveLength(1))
+    pressBack()
+    await waitFor(() => expect(sheet).not.toBeInTheDocument())
+    await person.click(tab('Computers'))
+    await waitFor(() => expect(screen.getByTestId('host-in-use')).toHaveTextContent('Studio'))
+    expect(screen.queryByTestId('new-session-control')).toBeNull()
+    const elsewhere = computer === 'Workshop'
+    if (elsewhere) {
+      await person.click(await screen.findByTestId('use-host'))
+      await waitFor(() => expect(screen.getByTestId('host-in-use')).toHaveTextContent(computer))
+      act(() => { controls.switchHost('3f1a2c40-11aa-4b2c-9d3e-000000000002') })
+    }
+    await person.click(tab('Sessions'))
+    await screen.findByText('No sessions yet.')
+    expect(screen.getByTestId('computer-heading')).toHaveTextContent(computer)
+    const reads = controls.hold('sessionList')
+    await act(async () => { controls.answerHeldCreates() })
+    expect(made.size).toBe(1)
+    expect(controls.standings.opens).toHaveLength(0)
+    expect(messages.filter((text) => text.startsWith('Not known whether'))).toEqual([
+      elsewhere ? 'Not known whether the session started.' : NOT_KNOWN
+    ])
+    expect(reads.count).toBe(elsewhere ? 0 : 1)
+    if (elsewhere) {
+      expect(screen.getByText('No sessions yet.')).toBeVisible()
+    } else {
+      expect(screen.queryByText('No sessions yet.')).toBeNull()
+      expect(screen.getByText('Reading the sessions…')).toBeVisible()
+    }
+    await act(async () => { reads.release() })
+    expect(controls.standings.opens).toHaveLength(0)
+    if (elsewhere) {
+      expect(screen.queryByTestId('session-number')).toBeNull()
+    } else {
+      await person.click(await screen.findByTestId('session-number'))
+      expect(await screen.findByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+      await waitFor(() => expect(controls.standings.opens.map((open) => open.sessionId)).toEqual([...made]))
+    }
+    expect(controls.usedHosts).toEqual(elsewhere ? [workshop.reference] : [])
+    expect(controls.sessionCreates).toHaveLength(1)
+    expect(controls.terminalViews).toHaveLength(0)
+    expect(controls.launches).toHaveLength(0)
+    expect(controls.submissions).toBe(0)
+  })
+
+  it.each(['Computers', 'another connection'])('handles a late Start result while showing %s', async (place) => {
+    const reply = gate()
+    const told: string[] = []
+    const { person, controls } = startApp('unknown', told, (port) => ({
+      ...port,
+      async sessionCreate(...args) {
+        const outcome = await port.sessionCreate(...args)
+        await reply.promise
+        return outcome
+      }
+    }))
+    const sheet = await openNewSession(person)
+    await person.click(within(sheet).getByRole('button', { name: 'Start' }))
+    await waitFor(() => expect(controls.sessionCreates).toHaveLength(1))
+    const away = place === 'Computers'
+    if (away) {
+      pressBack()
+      await waitFor(() => expect(sheet).not.toBeInTheDocument())
+      await person.click(screen.getByRole('button', { name: 'Computers' }))
+      await screen.findByRole('heading', { level: 1, name: 'Computers' })
+      expect(screen.queryByTestId('new-session-control')).toBeNull()
+    } else {
+      act(() => { controls.switchHost('3f1a2c40-11aa-4b2c-9d3e-000000000002') })
+      await waitFor(() => expect(sheet).not.toBeInTheDocument())
+      await screen.findByText('No sessions yet.')
+    }
+    const reads = controls.hold('sessionList')
+    await act(async () => {
+      reply.open()
+      await reply.promise
+    })
+    expect(told.filter((text) => text.startsWith('Not known whether'))).toEqual(['Not known whether the session started.'])
+    expect(reads.count).toBe(away ? 0 : 1)
+    if (!away) expect(screen.getByText('Reading the sessions…')).toBeVisible()
+    await act(async () => { reads.release() })
+    expect(screen.getByRole('heading', { level: 1, name: away ? 'Computers' : 'Sessions' })).toBeVisible()
+    expect(controls.standings.opens).toEqual([])
+    expect(controls.sessionCreates).toHaveLength(1)
+    expect(controls.appLeft.count).toBe(0)
+  })
 })
 
 /** Every message in passing, in order: one entry in each record that is taken for each call of `say`. */
@@ -635,6 +756,7 @@ function Closable({ port, told }: { readonly port: HostPort; readonly told: stri
   return (
     <AppProvider port={port}>
       <NewSessionSheet
+        currentList={currentList}
         open={open}
         surface="android"
         computer="studio"

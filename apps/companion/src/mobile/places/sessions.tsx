@@ -12,7 +12,7 @@
  * computers, so they stand where they are before any computer has answered.
  */
 
-import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import type { SessionListResult } from '@kalareach/protocol'
 
@@ -54,7 +54,7 @@ import {
   viewsAttached,
   type Status
 } from './model'
-import { NewSessionControl, NewSessionSheet, startFolders } from './new-session'
+import { NewSessionControl, NewSessionSheet, startFolders, type StartList } from './new-session'
 import { SessionGlyph, StatusPill } from './parts'
 import { FRESH_FOR_MS, connectionKey, useFresh, useRead } from './reach'
 
@@ -151,6 +151,7 @@ function NoSessions({
 
 /** The sessions on every computer this device can see. */
 export function MobileSessions({
+  currentList,
   surface,
   onOpen,
   onOpenStarted,
@@ -161,6 +162,7 @@ export function MobileSessions({
   environmentId
 }: {
   readonly surface: Surface
+  readonly currentList: RefObject<StartList | null>
   readonly onOpen: (visit: SessionVisit) => void
   /** Opens the screen of a session that this phone has just started. */
   readonly onOpenStarted: (sessionId: string, number: string, environmentId: string) => void
@@ -587,6 +589,7 @@ export function MobileSessions({
     <>
       {list}
       <NewSessionSheet
+        currentList={currentList}
         open={sheetOpen}
         surface={surface}
         computer={inUseName}

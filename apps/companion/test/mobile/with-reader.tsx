@@ -3,9 +3,10 @@
  * them, for a case that draws a place by itself.
  */
 
-import type { ComponentProps, ReactNode } from 'react'
+import { useRef, type ComponentProps, type ReactNode } from 'react'
 
 import { NeedsYouReader } from '../../src/mobile/model/needs-you-reader'
+import type { StartList } from '../../src/mobile/places/new-session'
 import { Inbox as InboxPlace } from '../../src/mobile/views/Inbox'
 import { MobileHosts as HostsPlace, MobileSessions as SessionsPlace } from '../../src/mobile/views/Places'
 
@@ -19,10 +20,11 @@ export function Inbox(props: ComponentProps<typeof InboxPlace>): ReactNode {
 }
 
 /** The place 'Sessions'. */
-export function MobileSessions(props: ComponentProps<typeof SessionsPlace>): ReactNode {
+export function MobileSessions(props: Omit<ComponentProps<typeof SessionsPlace>, 'currentList'>): ReactNode {
+  const currentList = useRef<StartList | null>(null)
   return (
     <NeedsYouReader>
-      <SessionsPlace {...props} />
+      <SessionsPlace {...props} currentList={currentList} />
     </NeedsYouReader>
   )
 }
