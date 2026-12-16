@@ -71,6 +71,20 @@ function rowHeight(area: HTMLTextAreaElement, style: CSSStyleDeclaration, line: 
   }
 }
 
+// The end of a soft line and the start of the next line share an offset.
+// Only a tap above the next glyph or an explicit End selects the earlier line.
+export function tappedLineEnd(area: HTMLTextAreaElement, y: number): number | null {
+  const at = area.selectionStart
+  if (at === 0 || at !== area.selectionEnd || at === area.value.length) return null
+  const style = getComputedStyle(area)
+  const line = parseFloat(style.lineHeight)
+  if (!(line > 0)) return null
+  const stride = rowHeight(area, style, line)
+  const point = y - area.getBoundingClientRect().top - area.clientTop - parseFloat(style.paddingTop) + area.scrollTop
+  const next = caretTop(area, style, at, stride)
+  return point >= next - stride && point < next ? at : null
+}
+
 // Keep the text after the caret: it can move the whole word to the next line.
 function caretTop(area: HTMLTextAreaElement, style: CSSStyleDeclaration, position: number, stride: number): number {
   if (area.offsetWidth === 0 || area.value === '') return 0
@@ -113,7 +127,7 @@ function caretTop(area: HTMLTextAreaElement, style: CSSStyleDeclaration, positio
  * null, and scrolls it so that the line of its caret stands inside it. Says how many lines the text
  * takes and whether the field shows them all; a page with no layout says nothing.
  */
-export function fitField(area: HTMLTextAreaElement, most: number | null): Fit | null {
+export function fitField(area: HTMLTextAreaElement, most: number | null, lineEnd: number | null): Fit | null {
   const style = getComputedStyle(area)
   const line = parseFloat(style.lineHeight)
   if (!(line > 0)) return null
@@ -155,7 +169,9 @@ export function fitField(area: HTMLTextAreaElement, most: number | null): Fit | 
     const end = area.scrollHeight - shown
     if (area.scrollTop < end) area.scrollTop = end
   } else {
-    const top = caretTop(area, style, caret, stride) + (parseFloat(style.paddingTop) || 0)
+    const upstream = caret === lineEnd && caret > 0 && area.selectionStart === area.selectionEnd &&
+      area.value[caret - 1] !== '\n' && area.ownerDocument.activeElement === area
+    const top = caretTop(area, style, upstream ? caret - 1 : caret, stride) + (parseFloat(style.paddingTop) || 0)
     const bottom = top + line + (parseFloat(style.paddingBottom) || 0)
     if (bottom > area.scrollTop + shown) area.scrollTop = bottom - shown
     else if (top < area.scrollTop) area.scrollTop = Math.max(0, top - (parseFloat(style.paddingTop) || 0))

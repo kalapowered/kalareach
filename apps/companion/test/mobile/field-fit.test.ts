@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { fitField } from '../../src/mobile/session/field-fit'
+import { fitField, tappedLineEnd } from '../../src/mobile/session/field-fit'
 
 const LINE = 20
 const PADDING = 8
@@ -38,12 +38,12 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
 
   it('is one line high while empty, whatever the hint, and as high as its lines up to its most', () => {
     const area = fieldWithHint(4)
-    expect(fitField(area, null)).toEqual({ lines: 1, whole: true })
+    expect(fitField(area, null, null)).toEqual({ lines: 1, whole: true })
     expect(area.style.height).toBe(`${String(LINE + 2 * PADDING)}px`)
     area.value = 'one\ntwo\nthree'
-    expect(fitField(area, null)).toEqual({ lines: 3, whole: true })
+    expect(fitField(area, null, null)).toEqual({ lines: 3, whole: true })
     expect(area.style.height).toBe(`${String(3 * LINE + 2 * PADDING)}px`)
-    expect(fitField(area, 2)).toEqual({ lines: 3, whole: false })
+    expect(fitField(area, 2, null)).toEqual({ lines: 3, whole: false })
     expect(area.style.height).toBe(`${String(2 * LINE + 2 * PADDING)}px`)
   })
 
@@ -54,7 +54,7 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     document.body.append(frame)
     frame.append(area)
     area.value = 'one\ntwo\nthree'
-    fitField(area, null)
+    fitField(area, null, null)
     const full = area.style.height
     const rule = document.createElement('style')
     rule.textContent = `.ms-field { height: ${full}; }`
@@ -67,7 +67,7 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
         return LINE + 2 * PADDING
       }
     })
-    expect(fitField(area, null)).toEqual({ lines: 1, whole: true })
+    expect(fitField(area, null, null)).toEqual({ lines: 1, whole: true })
     expect(area.style.height).toBe(`${String(LINE + 2 * PADDING)}px`)
     expect(frame.style.height).toBe('')
     expect(area.style.alignSelf).toBe('')
@@ -96,9 +96,9 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
       stride = actual
       for (rows of [1, 20, 99, 100, 300]) {
         area.value = 'private\n'.repeat(rows - 1) + 'private'
-        expect(fitField(area, 1)?.lines).toBe(rows)
+        expect(fitField(area, 1, null)?.lines).toBe(rows)
         area.value = 'private'.repeat(rows)
-        expect(fitField(area, 1)?.lines).toBe(rows)
+        expect(fitField(area, 1, null)?.lines).toBe(rows)
         expect(document.querySelectorAll('textarea')).toHaveLength(1)
       }
     }
@@ -113,14 +113,14 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     Object.defineProperty(area, 'clientWidth', { get: () => width })
     Object.defineProperty(area, 'scrollHeight', { get: () => 4600 + 2 * PADDING })
     const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(0)
-    expect(fitField(area, 1)?.lines).toBe(99)
+    expect(fitField(area, 1, null)?.lines).toBe(99)
     expect(height).not.toHaveBeenCalled()
     width = 120
-    expect(fitField(area, 1)?.lines).toBe(99)
+    expect(fitField(area, 1, null)?.lines).toBe(99)
     height.mockImplementation(function (this: Element) {
       return this instanceof HTMLTextAreaElement ? 46 * this.value.split('\n').length : 0
     })
-    expect(fitField(area, 1)?.lines).toBe(100)
+    expect(fitField(area, 1, null)?.lines).toBe(100)
     expect(document.querySelectorAll('textarea')).toHaveLength(1)
   })
 
@@ -129,7 +129,7 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     area.value = 'one\ntwo\nthree'
     area.focus()
     const inserted = vi.spyOn(document.body, 'appendChild')
-    expect(fitField(area, 1)).toEqual({ lines: 3, whole: false })
+    expect(fitField(area, 1, null)).toEqual({ lines: 3, whole: false })
     expect(area.scrollTop).toBe(2 * LINE)
     expect(inserted).not.toHaveBeenCalled()
     expect(area.selectionStart).toBe(area.value.length)
@@ -142,7 +142,7 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     area.value = 'one\ntwo\nthree'
     area.focus()
     area.setSelectionRange(1, area.value.length, 'backward')
-    fitField(area, 1)
+    fitField(area, 1, null)
     expect(area.scrollTop).toBe(0)
     expect(area.selectionStart).toBe(1)
     expect(area.selectionEnd).toBe(area.value.length)
@@ -171,7 +171,7 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     })
     vi.spyOn(document, 'createRange').mockReturnValue(range)
     const additions = vi.spyOn(document.body, 'appendChild')
-    fitField(area, 1)
+    fitField(area, 1, null)
     const mirror = additions.mock.calls.find(([element]) => element instanceof HTMLDivElement)?.[0]
     // Computed CSS serialises 191.515625px as 191.516px in jsdom.
     const expected = 191.515625 - 2 - 17 - 18 - 74.15625
@@ -180,6 +180,33 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     expect(mirror?.textContent).toBe(area.value)
     expect(measured).toBe(5)
     expect(mirror?.isConnected).toBe(false)
+    expect(area.scrollTop).toBe(LINE)
+  })
+
+  it('keeps the side of a wrap at one shared offset and leaves the selection alone', () => {
+    const area = fieldWithHint(1)
+    area.value = 'Check the timeout.'
+    area.focus()
+    area.setSelectionRange(6, 6)
+    area.style.width = '180px'
+    Object.defineProperty(area, 'offsetWidth', { value: 180 })
+    Object.defineProperty(area, 'scrollHeight', { get: () => 2 * LINE + 2 * PADDING })
+    const range = document.createRange()
+    Object.defineProperty(range, 'getClientRects', {
+      value: () => [new DOMRect(0, range.startOffset < 6 ? 0 : LINE, 10, 16)]
+    })
+    vi.spyOn(document, 'createRange').mockReturnValue(range)
+    const end = tappedLineEnd(area, PADDING + LINE / 2)
+    const start = tappedLineEnd(area, PADDING + LINE * 1.5)
+    expect(end).toBe(6)
+    expect(start).toBeNull()
+    fitField(area, 1, start)
+    expect(area.scrollTop).toBe(LINE)
+    fitField(area, 1, end)
+    expect(area.scrollTop).toBe(0)
+    expect([area.selectionStart, area.selectionEnd]).toEqual([6, 6])
+    area.setSelectionRange(7, 7)
+    fitField(area, 1, end)
     expect(area.scrollTop).toBe(LINE)
   })
 })

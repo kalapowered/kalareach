@@ -139,7 +139,7 @@ import { BannerStack } from '../session/BannerStack'
 import { useCompositionGuard } from '../session/composition-guard'
 import { useAfterRelease } from '../session/use-after-release'
 import { useDraftPlace } from '../session/use-draft-place'
-import { fitField } from '../session/field-fit'
+import { fitField, tappedLineEnd } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
 import { AgentSetup, setupPrompt } from '../session/AgentSetup'
 import { Palette } from '../session/Palette'
@@ -512,6 +512,8 @@ export function MobileSession({
   const [programFocus, setProgramFocus] = useState(false)
   // The field, and the number of lines of the draft that it does not show while it is short.
   const fieldRef = useRef<HTMLTextAreaElement | null>(null)
+  const lineEnd = useRef<number | null>(null)
+  const forgetLineEnd = () => { lineEnd.current = null }
   // Set by the field's change handler and cleared by the send control at the next drawing, which is the one
   // that shows the letter's change: Send taking Stop's place for it is the person's own act, and no press
   // waits for it (a draft that arrives from elsewhere does).
@@ -2116,6 +2118,14 @@ export function MobileSession({
   ) : (
     <textarea
       ref={fieldRef}
+      onPointerDown={forgetLineEnd}
+      onClick={(event) => {
+        if (event.detail > 0) lineEnd.current = tappedLineEnd(event.currentTarget, event.clientY)
+      }}
+      onBlur={forgetLineEnd}
+      onKeyUp={(event) => {
+        if (event.key === 'End' && !event.nativeEvent.isComposing) lineEnd.current = event.currentTarget.selectionStart
+      }}
       id={`composer-${sessionId}`}
       value={draft.text}
       // The hint is short and stands on one line; the field's name is its label's, not the hint's. The field
@@ -2139,10 +2149,12 @@ export function MobileSession({
         else if (box.top < view.top) main.scrollTop -= Math.ceil(view.top - box.top)
       }}
       onChange={(event) => {
+        forgetLineEnd()
         typedHere.current = true
         typeInto(event.target.value)
       }}
       onKeyDown={(event) => {
+        if (!event.nativeEvent.isComposing) forgetLineEnd()
         // Control-Tab and Control-Shift-Tab move on from the field as they do from the program's
         // keyboard; Tab and Shift-Tab are left to the platform.
         const escape = focusEscape(readingOf(event.nativeEvent))
@@ -2599,7 +2611,7 @@ export function MobileSession({
       const most = Math.max(1, parseFloat(getComputedStyle(session).getPropertyValue('--composer-lines')) || 1)
       // The terminal view's short form is one line; the conversation's, under a keyboard, as many as the room allows.
       const lines = pane === 'terminal' ? (composerOpen ? null : 1) : keyboardUp ? (lowRoom ? 1 : most) : null
-      const found = fitField(area, lines)
+      const found = fitField(area, lines, lineEnd.current)
       const hidden = lines !== null && found !== null && !found.whole ? found.lines : null
       setFit((was) => (was?.lines === hidden ? was : hidden === null ? null : { lines: hidden }))
     }
