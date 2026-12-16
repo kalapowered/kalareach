@@ -449,19 +449,21 @@ test.describe('a published file after the session reopens', () => {
     test.skip(browserName !== 'chromium', 'Only Chromium exposes an external touch cancellation in Playwright.')
     test.setTimeout(60_000)
     const { attach, added, field } = await twoFiles(page, 'ios')
+    await expect(added).toHaveCount(2)
     await page.setViewportSize({ width: 402, height: 874 })
-    const session = await page.evaluate(() => {
+    const { session, original } = await page.evaluate(() => {
       const uploads = window.krTestHost!.pairedUploads
       const id = uploads.started[0]?.sessionId
       if (!id) throw new Error('Missing session')
       const kept = uploads.kept.bind(uploads)
-      const prior = kept(id).draftId
+      const original = kept(id)
+      const prior = original.draftId
       // The last edit is unconfirmed. Both earlier files remain on this draft.
       uploads.kept = (key) => {
         const draft = kept(key)
         return draft.draftId === prior ? { ...draft, revision: null } : draft
       }
-      return id
+      return { session: id, original }
     })
     await attach.click()
     await page.locator('input[type="file"][accept="*/*"]').setInputFiles({
@@ -481,7 +483,13 @@ test.describe('a published file after the session reopens', () => {
     await page.getByRole('tab', { name: 'Chat', exact: true }).tap()
     const add = page.getByRole('button', { name: 'Add to draft', exact: true })
     await expect(add).toBeEnabled()
-    await expect(added).toHaveCount(2)
+    const retained = page.locator('.m-upload[data-phase="bound"]')
+    const unchanged = async () => {
+      await expect(retained.locator('.m-attachment-name')).toHaveText(['shown.pdf', 'later.pdf'])
+      await expect(retained.getByTestId('upload-line')).toHaveText(['Draft status unknown', 'Draft status unknown'])
+      await expect(added).toHaveCount(0)
+    }
+    await unchanged()
     await expect(page.locator('.toast')).toHaveCount(0, { timeout: 15_000 })
     await add.scrollIntoViewIfNeeded()
     await expect.poll(() => insideChat(add)).toBe(true)
@@ -505,6 +513,9 @@ test.describe('a published file after the session reopens', () => {
       }
     }, session)
     const before = await state()
+    expect(original.revision).not.toBeNull()
+    expect(original.attachments).toHaveLength(2)
+    expect(before.draft).toEqual({ ...original, revision: null })
     expect(before).toMatchObject({ uploads: 3, binds: 3, ends: 0, sends: 0, pending: [{ fileName: 'next.pdf' }] })
     const touch = await page.context().newCDPSession(page)
     try {
@@ -522,7 +533,7 @@ test.describe('a published file after the session reopens', () => {
     await expect(page.getByRole('button', { name: 'Add again', exact: true })).toBeEnabled()
     expect(await events.jsonValue()).toEqual(['pointerdown', 'pointercancel', 'pointerdown', 'pointerup', 'click'])
     expect(await state()).toEqual({ ...before, binds: before.binds + 1 })
-    await expect(added).toHaveCount(2)
+    await unchanged()
     await expect(field).toHaveValue('check the draft')
   })
 })
