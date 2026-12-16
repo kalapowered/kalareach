@@ -1141,7 +1141,9 @@ impl EnvironmentSource {
 pub enum WorkingDirectorySource {
     /// The create request named it.
     CreateRequest,
-    /// The request named none and the worker asked for the root directory.
+    /// The request named no directory. Linux and macOS default to the user's home if the worker can
+    /// enter it and no start directory is fixed. Otherwise, including on Windows, the default is the
+    /// root.
     WorkerDefault,
 }
 

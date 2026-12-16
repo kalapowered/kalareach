@@ -48267,7 +48267,7 @@
         },
         {
           "const": "worker_default",
-          "description": "The request named none and the worker asked for the root directory.",
+          "description": "The request named no directory. Linux and macOS default to the user's home if the worker can\nenter it and no start directory is fixed. Otherwise, including on Windows, the default is the\nroot.",
           "type": "string"
         }
       ]
