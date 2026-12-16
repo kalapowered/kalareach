@@ -168,8 +168,8 @@ export function useReaderPlace({
     // The fingers that are down on the pane. A touch that the browser takes up as a pan ends its pointer with a cancel
     // while the finger stays down, so the touches themselves are counted too.
     const down = new Set<number>()
-    let touching = 0
-    const fingerDown = () => down.size > 0 || touching > 0
+    const touches = new Map<number, AbortController>()
+    const fingerDown = () => down.size > 0 || touches.size > 0
     const onScroll = () => {
       const ours = put.current !== null && Math.abs(pane.scrollTop - put.current) < 1
       put.current = null
@@ -219,26 +219,51 @@ export function useReaderPlace({
       down.delete(event.pointerId)
       release()
     }
-    const onTouch = (event: TouchEvent) => {
-      touching = event.touches.length
-      release()
+    // Pointerup can remove a control before touchend. The release still goes to the original
+    // target, even when it can no longer bubble to the pane. Track only touches begun here.
+    const onTouchStart = (event: TouchEvent) => {
+      const target = event.target
+      if (!target) return
+      // A new start also retires any contact whose end the browser never delivered.
+      const live = new Set(Array.from(event.touches, (touch) => touch.identifier))
+      for (const [id, contact] of touches) {
+        if (live.has(id)) continue
+        contact.abort()
+        touches.delete(id)
+      }
+      for (const finger of Array.from(event.changedTouches)) {
+        if (finger.target !== target) continue
+        const { identifier } = finger
+        touches.get(identifier)?.abort()
+        const contact = new AbortController()
+        touches.set(identifier, contact)
+        const lift = (end: Event) => {
+          if (end.target !== target) return
+          const changed = (end as TouchEvent).changedTouches
+          if (!Array.from(changed).some((touch) => touch.identifier === identifier && touch.target === target)) return
+          contact.abort()
+          touches.delete(identifier)
+          release()
+        }
+        const options = { passive: true, signal: contact.signal }
+        target.addEventListener('touchend', lift, options)
+        target.addEventListener('touchcancel', lift, options)
+      }
     }
     pane.addEventListener('scroll', onScroll, { passive: true })
     pane.addEventListener('pointerdown', onDown, { passive: true })
     pane.addEventListener('pointerup', onUp, { passive: true })
     pane.addEventListener('pointercancel', onUp, { passive: true })
-    pane.addEventListener('touchstart', onTouch, { passive: true })
-    pane.addEventListener('touchend', onTouch, { passive: true })
-    pane.addEventListener('touchcancel', onTouch, { passive: true })
+    pane.addEventListener('touchstart', onTouchStart, { passive: true })
     return () => {
       releaseAfterToggle.current = null
       pane.removeEventListener('scroll', onScroll)
       pane.removeEventListener('pointerdown', onDown)
       pane.removeEventListener('pointerup', onUp)
       pane.removeEventListener('pointercancel', onUp)
-      pane.removeEventListener('touchstart', onTouch)
-      pane.removeEventListener('touchend', onTouch)
-      pane.removeEventListener('touchcancel', onTouch)
+      pane.removeEventListener('touchstart', onTouchStart)
+      for (const contact of touches.values()) contact.abort()
+      touches.clear()
       if (frame !== 0) cancelAnimationFrame(frame)
     }
   }, [root, setAnchor, setKnown, setView])

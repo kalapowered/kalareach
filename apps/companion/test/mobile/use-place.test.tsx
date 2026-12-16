@@ -87,6 +87,185 @@ function mounted(props: Props) {
   }
 }
 
+describe('a touch on a control that leaves the conversation', () => {
+  const log = { ids: ['first'], rowsKey: 'first', scope: 'opening-a' }
+  function start(ids: string[] = log.ids) {
+    const stage = mounted({ ...log, ids })
+    const button = document.createElement('button')
+    stage.stream.append(button)
+    return { ...stage, button, pinned: () => stage.hook.result.current.keeper.view.pinned }
+  }
+
+  function pointer(node: HTMLElement, type: string, id: number, pointerType = 'touch') {
+    act(() => {
+      node.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType, pointerId: id }))
+    })
+  }
+
+  function touch(node: HTMLElement, type: string, changed: number[], active: number[]) {
+    const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+      changedTouches: changed.map(identifier => ({ identifier, target: node })),
+      touches: active.map(identifier => ({ identifier }))
+    })
+    act(() => { node.dispatchEvent(event) })
+    expect(event.defaultPrevented).toBe(false)
+  }
+
+  for (const end of ['touchend', 'touchcancel']) {
+    it('resumes at the end after ' + end + ' on the removed button', () => {
+      const { button, pinned } = start()
+      pointer(button, 'pointerdown', 17)
+      touch(button, 'touchstart', [7], [7])
+      pointer(button, 'pointerup', 17)
+      button.remove()
+      expect(pinned()).toBe('first')
+      touch(button, end, [7], [])
+      expect(pinned()).toBeNull()
+    })
+  }
+
+  it('keeps a reader above the end in place through release and new replies', () => {
+    const { button, hook, moveTo, pinned, top } = start()
+    pointer(button, 'pointerdown', 17)
+    touch(button, 'touchstart', [7], [7])
+    pointer(button, 'pointercancel', 17)
+    moveTo(SCROLL - CLIENT - 9)
+    button.remove()
+    touch(button, 'touchend', [7], [])
+    hook.rerender({ ...log, ids: ['first', 'reply'], rowsKey: 'next' })
+    expect(pinned()).toBe('first')
+    expect(top()).toBe(SCROLL - CLIENT - 9)
+  })
+
+  it('releases only the matching finger on the original target after a pan', () => {
+    const { button, stream, pinned } = start()
+    pointer(stream, 'pointerdown', 17)
+    touch(stream, 'touchstart', [7], [7])
+    pointer(button, 'pointerdown', 18)
+    touch(button, 'touchstart', [8], [7, 8])
+    pointer(stream, 'pointercancel', 17)
+    pointer(button, 'pointercancel', 18)
+    touch(button, 'touchend', [7], [7, 8])
+    button.remove()
+    touch(button, 'touchcancel', [8], [7])
+    expect(pinned()).toBe('first')
+    touch(stream, 'touchend', [17], [7])
+    expect(pinned()).toBe('first')
+    touch(stream, 'touchend', [7], [])
+    expect(pinned()).toBeNull()
+  })
+
+  it('waits for both fingers on one removed control', () => {
+    const { button, pinned } = start()
+    pointer(button, 'pointerdown', 17)
+    touch(button, 'touchstart', [7, 8], [7, 8])
+    pointer(button, 'pointerup', 17)
+    button.remove()
+    touch(button, 'touchend', [7], [8])
+    expect(pinned()).toBe('first')
+    touch(button, 'touchend', [8], [])
+    expect(pinned()).toBeNull()
+  })
+
+  it('releases a joint cancellation without waiting for a finger outside the pane', () => {
+    const { button, pinned } = start()
+    pointer(button, 'pointerdown', 17)
+    touch(button, 'touchstart', [7, 8], [5, 7, 8])
+    pointer(button, 'pointercancel', 17)
+    button.remove()
+    touch(button, 'touchcancel', [7, 8], [5])
+    expect(pinned()).toBeNull()
+  })
+
+  it('can resume after a scroll back to the end when the first touch met an empty log', () => {
+    const { button, hook, pane, moveTo, scrollAway, pinned } = start([])
+    pointer(button, 'pointerdown', 17)
+    touch(button, 'touchstart', [7], [7])
+    pointer(button, 'pointerup', 17)
+    button.remove()
+    touch(button, 'touchend', [7], [])
+    hook.rerender({ ...log, rowsKey: 'reply' })
+    scrollAway()
+    expect(pinned()).toBe('first')
+    moveTo(SCROLL - CLIENT)
+    act(() => { pane.dispatchEvent(new Event('scroll')) })
+    expect(pinned()).toBeNull()
+  })
+
+  it('ignores the previous target when a later touch reuses the identifier', () => {
+    const { button, stream, pinned } = start()
+    pointer(button, 'pointerdown', 17)
+    touch(button, 'touchstart', [7], [7])
+    pointer(button, 'pointerup', 17)
+    button.remove()
+    pointer(stream, 'pointerdown', 18)
+    touch(stream, 'touchstart', [7], [7])
+    pointer(stream, 'pointerup', 18)
+    touch(button, 'touchend', [7], [])
+    expect(pinned()).toBe('first')
+    touch(stream, 'touchend', [7], [])
+    expect(pinned()).toBeNull()
+  })
+
+  it('forgets a missing release when a new touch starts alone', () => {
+    const { button, stream, pinned } = start()
+    pointer(button, 'pointerdown', 17)
+    touch(button, 'touchstart', [7], [7])
+    pointer(button, 'pointerup', 17)
+    button.remove()
+    pointer(stream, 'pointerdown', 18)
+    touch(stream, 'touchstart', [8], [8])
+    pointer(stream, 'pointerup', 18)
+    touch(stream, 'touchend', [8], [])
+    expect(pinned()).toBeNull()
+  })
+
+  it('does not let the mouse or another pointer end a touch', () => {
+    const { button, pinned } = start()
+    pointer(button, 'pointerdown', 1, 'mouse')
+    expect(pinned()).toBeNull()
+    pointer(button, 'pointerdown', 17)
+    pointer(button, 'pointerup', 1, 'mouse')
+    pointer(button, 'pointerup', 18)
+    expect(pinned()).toBe('first')
+    pointer(button, 'pointerup', 17)
+    expect(pinned()).toBeNull()
+  })
+
+  it('tracks only the touches for this target in a shared list', () => {
+    const { button, pinned } = start()
+    const outside = document.createElement('button')
+    pointer(button, 'pointerdown', 17)
+    const fingers = [{ identifier: 7, target: button }, { identifier: 8, target: outside }]
+    const event = Object.assign(new Event('touchstart', { bubbles: true }), { touches: fingers, changedTouches: fingers })
+    act(() => { button.dispatchEvent(event) })
+    pointer(button, 'pointerup', 17)
+    button.remove()
+    const other = Object.assign(new Event('touchend'), { touches: fingers, changedTouches: [{ identifier: 7, target: outside }] })
+    act(() => { button.dispatchEvent(other) })
+    expect(pinned()).toBe('first')
+    touch(button, 'touchend', [7], [8])
+    expect(pinned()).toBeNull()
+  })
+
+  it('stops listening on the detached target when the stream unmounts', () => {
+    const { button, hook } = start()
+    touch(button, 'touchstart', [7], [7])
+    button.remove()
+    hook.unmount()
+    for (const type of ['touchend', 'touchcancel']) {
+      const event = new Event(type, { bubbles: true })
+      let reads = 0
+      Object.defineProperty(event, 'changedTouches', { get: () => {
+        reads += 1
+        return [{ identifier: 7, target: button }]
+      } })
+      button.dispatchEvent(event)
+      expect(reads).toBe(0)
+    }
+  })
+})
+
 describe('a scroll event before the pane reports its new height', () => {
   for (const distance of [8, 9]) {
     it(`keeps the reader’s choice ${String(distance)} px from the previous end`, () => {
