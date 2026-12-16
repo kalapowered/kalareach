@@ -20,8 +20,10 @@
 
 mod clear;
 mod publication;
+mod retired;
 mod submission;
 pub use clear::{Review, Visit};
+use retired::Retired;
 pub(crate) use submission::Delivery;
 
 use std::collections::{HashMap, HashSet};
@@ -413,6 +415,8 @@ pub struct KeptView {
     pub discard_unknown: bool,
     /// The marked action to ask about, never an instruction to resubmit.
     pub submitted_action_id: Option<ActionId>,
+    /// Local identity of the exact press. It does not authorise any draft mutation.
+    pub submitted_local_id: Option<String>,
     /// The files this device bound to it.
     pub attachments: Vec<DraftAttachment>,
 }
@@ -462,6 +466,7 @@ pub(crate) fn changed_draft() -> CommandError {
 enum Read {
     Absent,
     Entry(Box<DraftFile>),
+    Retired(Box<Retired>),
     /// A file is there that this release does not read: another version, or unreadable.
     Other,
 }
@@ -484,6 +489,7 @@ enum Sent {
 /// What a discard step came to.
 enum Step {
     Ended,
+    Recorded(ActionId),
     Review,
     // Only the owner's explicit review can ask the host to prove the old execution has ended.
     Check(DraftReadCondition),
@@ -702,6 +708,12 @@ impl Drafts {
             }
         };
         let Ok(file) = serde_json::from_slice::<DraftFile>(&bytes) else {
+            if let Ok(retired) = serde_json::from_slice::<Retired>(&bytes)
+                && let Some(key) = retired.key()
+                && path.file_stem().and_then(|s| s.to_str()) == Some(key.to_string().as_str())
+            {
+                return Read::Retired(Box::new(retired));
+            }
             return Read::Other;
         };
         if !file.consistent()
@@ -755,15 +767,25 @@ impl Drafts {
 
     /// The entry kept for the session, none when there is none; a file of another layout is refused.
     fn entry(&self, paired: &Paired, session_id: SessionId) -> Result<Option<DraftFile>> {
+        Ok(match self.slot(paired, session_id)? {
+            Read::Entry(file) => Some(*file),
+            _ => None,
+        })
+    }
+
+    fn slot(&self, paired: &Paired, session_id: SessionId) -> Result<Read> {
         match Self::read_file(&self.path(key_of(paired, session_id))?) {
-            Read::Absent => Ok(None),
+            Read::Absent => Ok(Read::Absent),
+            Read::Retired(proof) if proof.belongs_to(&paired.who(), session_id) => {
+                Ok(Read::Retired(proof))
+            }
             Read::Entry(mut file)
                 if file.session_id == session_id && file.belongs_to(&paired.who()) =>
             {
                 self.invalidate_edit(paired, &mut file);
-                Ok(Some(*file))
+                Ok(Read::Entry(file))
             }
-            Read::Other | Read::Entry(_) => Err(CommandError::refused(NEWER_DRAFT)),
+            _ => Err(CommandError::refused(NEWER_DRAFT)),
         }
     }
 
@@ -784,8 +806,8 @@ impl Drafts {
 
     #[cfg(all(test, feature = "testing", target_os = "linux"))]
     fn write(&self, paired: &Paired, file: &DraftFile) -> Result<()> {
-        let before = self.entry(paired, file.session_id)?;
-        self.write_main(paired, before.as_ref(), file)
+        let before = self.slot(paired, file.session_id)?;
+        self.write_slot(paired, before.record(), file)
     }
 
     // The remote verdict is final. A replacement or a withdrawn link
@@ -843,6 +865,7 @@ impl Drafts {
             discard_pending: false,
             discard_unknown: false,
             submitted_action_id: None,
+            submitted_local_id: None,
             made: false,
             draft_id: None,
             revision: None,
@@ -855,6 +878,7 @@ impl Drafts {
                     discard_pending: file.discard.is_some(),
                     discard_unknown: file.last_unknown_discard.is_some(),
                     submitted_action_id: file.submitted_action(),
+                    submitted_local_id: file.submitted_local_id(),
                     made: true,
                     draft_id: file.draft_id,
                     revision: file.revision,
@@ -973,9 +997,16 @@ impl Drafts {
     /// Returns the host's refusal, and [`GONE`] when the host has no such session or draft.
     pub async fn bind(&self, paired: Paired, target: ActionTarget, bind: Bind) -> Result<Bound> {
         let _turn = self.turn(&paired, bind.session_id).await;
-        let stored = self.entry(&paired, bind.session_id)?;
-        let mut exists = stored.is_some();
-        let mut file = stored.unwrap_or_else(|| self.fresh(&paired, bind.session_id, &target));
+        let (mut file, mut exists, retired) = match self.slot(&paired, bind.session_id)? {
+            Read::Entry(file) => (*file, true, None),
+            Read::Retired(proof) => (
+                self.fresh(&paired, bind.session_id, &target),
+                false,
+                Some(proof),
+            ),
+            Read::Absent => (self.fresh(&paired, bind.session_id, &target), false, None),
+            Read::Other => return Err(changed_draft()),
+        };
         if file.create.is_some() {
             self.resolve_create(&paired, &mut file).await?;
         }
@@ -992,8 +1023,12 @@ impl Drafts {
             exists = false;
         }
         if file.draft_id.is_none() {
-            self.make(&paired, &target, &bind, &mut file, exists)
-                .await?;
+            let prior = if exists {
+                Read::Entry(Box::new(file.clone()))
+            } else {
+                retired.map_or(Read::Absent, Read::Retired)
+            };
+            self.make(&paired, &target, &bind, &mut file, prior).await?;
         }
         // Only a first bind can retry. A revision alone cannot confirm earlier files.
         let previous = file.submission.clone();
@@ -1220,9 +1255,8 @@ impl Drafts {
         target: &ActionTarget,
         bind: &Bind,
         file: &mut DraftFile,
-        exists: bool,
+        mut before: Read,
     ) -> Result<()> {
-        let mut before = exists.then(|| file.clone());
         let freed_before = self.places_freed.load(std::sync::atomic::Ordering::Acquire);
         let mut asked_for_places = false;
         loop {
@@ -1246,7 +1280,7 @@ impl Drafts {
                 .await?;
             file.target = target.clone();
             file.create = Some(KeptRequest::of(&composed)?);
-            self.write_main(paired, before.as_ref(), file)?;
+            self.write_slot(paired, before.record(), file)?;
             let action = composed.action_id();
             self.arm(action);
             return match sent_as(paired.session.send(&composed).await, false) {
@@ -1269,7 +1303,7 @@ impl Drafts {
                                 != freed_before)
                     {
                         asked_for_places = true;
-                        before = Some(file.clone());
+                        before = Read::Entry(Box::new(file.clone()));
                         continue;
                     }
                     self.change(paired, file, |next| next.create = None)?;
@@ -1431,7 +1465,7 @@ impl Drafts {
         }
         match self.discard_once(paired, file, None).await? {
             Step::Ended => Ok(()),
-            Step::Review => Err(changed_draft()),
+            Step::Review | Step::Recorded(_) => Err(changed_draft()),
             Step::Check(_) => Err(pending_discard()),
         }
     }
@@ -1601,6 +1635,15 @@ impl Drafts {
                 }
                 Sent::Refused(error) => {
                     match discard_outcome(&error) {
+                        // Only the exact response to a fresh checked discard can
+                        // lead to a separate offer to remove the phone copy.
+                        Ended::Conflict
+                            if kept.is_none()
+                                && press.is_some()
+                                && host_words(&error) == Some(clear::RECORDED) =>
+                        {
+                            Ok(Step::Recorded(action))
+                        }
                         Ended::Conflict => Ok(Step::Review),
                         Ended::Gone if press.is_none() => Ok(Step::Ended),
                         Ended::OlderHost => {

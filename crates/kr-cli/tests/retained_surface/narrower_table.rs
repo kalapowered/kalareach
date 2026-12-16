@@ -111,7 +111,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "send_prompt",
-                            now: "c4d36592c3402b26c1cb242be89283419676895b054813b9b285c5ce766c1ad0",
+                            now: "14a672607780245209c66694d9396940f1c4812507a7b5d3bc7675987c58398c",
                             across: &[
                                 (
                                     "absent",
@@ -307,7 +307,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "agent_prompt_submit",
-                            now: "30c28187f862554c9a37c995c105b9936d645baff575142b869a8aa29feba179",
+                            now: "edff2c1766ded59c00da50dedd572af9d5277a2fc0b10503381ba3dbeeb2d679",
                             across: &[
                                 (
                                     "absent",
@@ -334,7 +334,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "agent_prompt_queue",
-                            now: "cce70201e03fe2138f7602e4c2dd6b449ddd6cd1353b1455eb820f8c3a32ca84",
+                            now: "ff22d42b64b1371773181d0732c621ab4157e43b55979dff6db648e6672683aa",
                             across: &[
                                 (
                                     "absent",
@@ -1187,15 +1187,57 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "DraftFile::submission_valid",
                 kinds: &[SightKind::Names],
-                now: "fbfd0c5fd46bd2df92a75a139f31c56b79984a558523450adde308cf1820017f",
+                now: "43a8ebed8084a3a74d9345086cdce570dc2c2744992a857138afdb7293c95fc3",
                 why: "Checks that the saved action names Submit or Queue at version 1. It builds no request.",
             },
             Account {
                 krate: "companion_tauri",
                 name: "DraftFile::marked",
                 kinds: &[SightKind::Request, SightKind::Target],
-                now: "02207e613c2942944fb14c01029f661d841ea778079f505e2480972a7b7b5a9b",
+                now: "3c78e370a5ee9818c43e340681d111e5f38cfa521b091693658830742734205a",
                 why: "Checks the composed prompt against the draft and the instance and binding revision in its parameters. It records a proof without changing or sending the request.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "DraftFile::delivery_proof",
+                kinds: &[SightKind::Target],
+                now: "cf8ce5095861bd8768d239de36a60ddd88c68909869b1b3da5d1ddc64a96198b",
+                why: "Checks the draft target before hashing.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Retired::belongs_to",
+                kinds: &[SightKind::Target],
+                now: "fae9468777f582179706819a8fe71dd7204fbcc19f0f6c6eacbd79396e52aa5f",
+                why: "Checks ownership in the target session.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Retired::key",
+                kinds: &[SightKind::Target],
+                now: "18704288acf0ff9b512d41f6aec236f2e798f9e9bb2c59f26392ca76fce4e51c",
+                why: "Derives the local key for this target.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Retired::matches",
+                kinds: &[SightKind::Names],
+                now: "b53837783c74152a1467650380165f83303cad64e5777a8fc23f87c12426dff2",
+                why: "Verifies an applied Submit or Queue receipt.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "Retired::new",
+                kinds: &[SightKind::Target],
+                now: "bd28abbfbbc8453861554442b2849f2d6ac3212e0779400154d5de6d9d1bb133",
+                why: "Copies the target into a local record.",
+            },
+            Account {
+                krate: "companion_tauri",
+                name: "delivery_proof",
+                kinds: &[SightKind::Target],
+                now: "1b94d768229b836dad08b2b79c9da39883d131db2ac2c3339ce45dbacc881a6a",
+                why: "Hashes the target with the payload digest.",
             },
             Account {
                 krate: "companion_tauri",
@@ -1243,7 +1285,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "Drafts::discard_once",
                 kinds: &[SightKind::Request],
-                now: "bb870007d2de33ea163704d21872f8bc998558c20c198767721c9488246b9aa1",
+                now: "ecb3690ba8fc5889516e9c4fc44e169bf64d8a9813be358dd81ad9e994337bd9",
                 why: "Sends a checked `DraftDiscard` or repeats the saved request to recover its outcome. It checks the receipt against the original request and sends none of the six methods.",
             },
             Account {

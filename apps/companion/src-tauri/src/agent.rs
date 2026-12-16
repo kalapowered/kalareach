@@ -271,8 +271,11 @@ impl WorkerLinks {
             .link_of_action(state, session_id, opening, params.action_id)
             .await?;
         if let Some(mut delivery) = delivery {
-            if params.session_id != Some(session_id) || !delivery.observe(&link, params.action_id) {
+            if params.session_id != Some(session_id) {
                 return Err(Delivery::unverified());
+            }
+            if !delivery.observe(&link, params.action_id)? {
+                return Err(delivery.missing(link.link()).await);
             }
             let answer = link
                 .session

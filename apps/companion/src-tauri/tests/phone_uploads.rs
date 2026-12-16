@@ -9194,7 +9194,7 @@ async fn kr_req_23_41_a_prompt_applied_after_the_main_connection_ended_ends_the_
             .is_ok_and(|state| state["connected"] != true)
     })
     .await;
-    companion
+    let applied = companion
         .call(
             "agent_prompt_submit",
             json!({
@@ -9204,9 +9204,16 @@ async fn kr_req_23_41_a_prompt_applied_after_the_main_connection_ended_ends_the_
         )
         .expect("the prompt is applied over the session's own link");
     assert_eq!(taken.prompts().len(), 1, "the agent has the prompt");
-    assert_eq!(
-        drafts_in(&folder(&phone)),
-        0,
+    assert_retired(&phone, &applied["action_id"]);
+    let proof: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
+    assert_eq!(proof["draftId"], json!(draft));
+    let drafts = companion
+        .app
+        .state::<companion_tauri::AppState>()
+        .paired_drafts();
+    let view = drafts.kept(&main, session).unwrap();
+    assert!(
+        !view.made && view.attachments.is_empty(),
         "the draft and its attachment are gone"
     );
     control.stop_holding();
@@ -10831,10 +10838,29 @@ async fn a_native_text_update_waits_for_an_outstanding_bind() {
     assert_eq!(kept_transfer_order(&view), [a_id, b_id]);
 }
 
+// A retired slot contains one proof and no draft payload.
+fn assert_retired(phone: &Phone, action: &Value) {
+    assert_eq!(drafts_in(&folder(phone)), 1);
+    let bytes = draft_file(phone).1;
+    let record: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(record["version"], 2);
+    assert_eq!(&record["retired"], action);
+    let _: kr_protocol::scalars::Digest256 =
+        serde_json::from_value(record["delivery"].clone()).unwrap();
+    let fields = record.as_object().unwrap();
+    let allowed = [
+        "version", "deviceId", "account", "target", "draftId", "retired", "delivery",
+    ];
+    assert_eq!(fields.len(), allowed.len());
+    assert!(allowed.iter().all(|name| fields.contains_key(*name)));
+}
+
 #[cfg(unix)]
 mod draft_revision {
     #[cfg(target_os = "linux")]
     mod prompt_proof;
+    #[cfg(target_os = "linux")]
+    mod restart;
     use super::*;
     use kr_protocol::ids::{DraftRevision, TransferId};
     use kr_protocol::method::Method;
@@ -10857,6 +10883,10 @@ mod draft_revision {
         Bound,
         #[cfg(target_os = "linux")]
         Proof(prompt_proof::Case),
+        #[cfg(target_os = "linux")]
+        Restart {
+            delayed: bool,
+        },
     }
 
     // The marker and format number are the only permitted changes to the original bytes.
@@ -10965,6 +10995,56 @@ mod draft_revision {
         let initial = draft_file(&phone).1;
         assert!(!submitted(a_id) && !submitted(b_id));
 
+        #[cfg(target_os = "linux")]
+        if let Order::Restart { delayed } = order {
+            let mut body = body;
+            body["localId"] = json!(format!("local:{session}:{}", kr_ipc::new_uuid()));
+            let mut malformed = body.clone();
+            malformed["localId"] = json!(format!("local:{}:1-abc", kr_ipc::new_uuid()));
+            assert_eq!(
+                c.call(command, malformed).unwrap_err()["code"],
+                "DRAFT_CONFLICT"
+            );
+            assert_eq!(control.sent(method), 0);
+            assert_eq!(draft_file(&phone).1, initial);
+            let local_id = body["localId"].clone();
+            let reply = if delayed {
+                // Lose only the answer, after the worker has applied the prompt.
+                let pause = Arc::new(tokio::sync::Notify::new());
+                *control.next_prompt_reply.lock().unwrap() = Some(Arc::clone(&pause));
+                let pending = c.start_call(command, body);
+                control.until_the_host_answers(1, method).await;
+                assert_eq!(upstream.prompts().len(), 1);
+                assert!(!pending.is_finished());
+                let pending_view = kept(c, session).await;
+                assert_eq!(pending_view["submittedLocalId"], local_id);
+                assert_eq!(
+                    pending_view["submittedActionId"],
+                    control.sent_actions(method)[0]
+                );
+                let disk: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
+                assert_eq!(disk["submission"]["localId"], local_id);
+                c.app
+                    .state::<companion_tauri::AppState>()
+                    .paired_links()
+                    .lose_connection(session);
+                pause.notify_one();
+                tokio::time::timeout(WATCHDOG, pending)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap()
+            } else {
+                c.call(command, body).unwrap()
+            };
+            restart::recover(phone, &control, paired, session, method, reply, delayed).await;
+            assert_eq!(control.sent(method), 1);
+            assert_eq!(upstream.prompts().len(), 1);
+            assert_eq!(control.sent(Method::DraftDiscard), 0);
+            assert!(submitted(a_id) && !submitted(b_id));
+            adopted.stop().await;
+            return;
+        }
         #[cfg(target_os = "linux")]
         if let Order::Proof(which) = order {
             prompt_proof::Press {
@@ -11146,7 +11226,7 @@ mod draft_revision {
                     serde_json::from_value(slot["delivery"].clone()).unwrap();
             } else {
                 assert_eq!(now["made"], false);
-                assert_eq!(drafts_in(&folder(&phone)), 0);
+                assert_retired(&phone, &action);
             }
             if order == Order::Offline {
                 control.stop_holding();
@@ -11865,7 +11945,7 @@ mod reviewed_clear {
         let confirmed = kept(c, session).await;
         assert_eq!(
             confirmed,
-            json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"made":true,"draftId":draft_id,"revision":"3",
+            json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"submittedLocalId":null,"made":true,"draftId":draft_id,"revision":"3",
                                      "attachments":device_files(&original.attachments)})
         );
         assert!(open(c).is_empty());
@@ -12023,7 +12103,7 @@ mod reviewed_clear {
         assert_eq!(open(c), listed);
         assert_eq!(reread(), after);
         published();
-        let empty = json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"made":false,"draftId":null,"revision":null,"attachments":[]});
+        let empty = json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"submittedLocalId":null,"made":false,"draftId":null,"revision":null,"attachments":[]});
         let record = match std::fs::read(&path) {
             Ok(current) => {
                 assert_eq!(current, bytes);
@@ -12302,7 +12382,7 @@ mod clear_authority {
         let draft_id = serde_json::from_value(seen["draftId"].clone()).unwrap();
         assert_eq!(
             seen,
-            json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"made":true,"draftId":draft_id,"revision":null,"attachments":[]})
+            json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"submittedLocalId":null,"made":true,"draftId":draft_id,"revision":null,"attachments":[]})
         );
         let host = service.draft(&actor, draft_id).unwrap();
         assert_eq!(host.attachments.len(), 1);
@@ -12606,11 +12686,50 @@ async fn an_uncertain_first_bind_cannot_release_a_populated_slot() {
     assert_eq!(&service.read_grant(grant.grant_id).unwrap(), grant);
     assert_eq!(
         kept(c, session).await,
-        json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"made":true,"draftId":id,"revision":null,"attachments":[]})
+        json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"submittedLocalId":null,"made":true,"draftId":id,"revision":null,"attachments":[]})
     );
     assert_eq!(open(c)[0]["handle"], pending);
     adopted.stop().await;
     println!("FIRST_UNCERTAIN populated read=1 discard=0 grant=live");
+}
+
+fn stop_after_leave(
+    phone: Phone,
+    tap: &LinkControl,
+    paired: Paired,
+) -> (impl FnOnce() -> Phone, Arc<LinkControl>) {
+    tap.unreachable(true);
+    paired.session.close();
+    drop(paired);
+    let Phone {
+        companion,
+        secrets,
+        room,
+        data,
+        ..
+    } = phone;
+    drop(companion);
+    let next = LinkControl::new();
+    let control = Arc::clone(&next);
+    let boot = move || {
+        let mut parts = support::parts(Arc::clone(&secrets), Arc::clone(&room));
+        support::govern(&mut parts, &control);
+        let paste = support::StubIntake::holding("", false);
+        let companion = Companion::start(
+            data.path(),
+            parts,
+            Arc::new(support::NoOwner),
+            paste.clone(),
+        );
+        Phone {
+            companion,
+            secrets,
+            room,
+            data,
+            paste,
+        }
+    };
+    (boot, next)
 }
 
 mod clear_continuity {
@@ -12623,6 +12742,8 @@ mod clear_continuity {
     use net_support::worker::Worker;
 
     mod clear_submission;
+    #[cfg(target_os = "linux")]
+    mod recorded_prompt;
 
     fn stop_phone(
         phone: Phone,
@@ -12637,38 +12758,7 @@ mod clear_continuity {
                 json!({"sessionId":session,"opening":"clear-review"}),
             )
             .unwrap();
-        tap.unreachable(true);
-        paired.session.close();
-        drop(paired);
-        let Phone {
-            companion,
-            secrets,
-            room,
-            data,
-            ..
-        } = phone;
-        drop(companion);
-        let next = LinkControl::new();
-        let control = Arc::clone(&next);
-        let boot = move || {
-            let mut parts = support::parts(Arc::clone(&secrets), Arc::clone(&room));
-            support::govern(&mut parts, &control);
-            let paste = support::StubIntake::holding("", false);
-            let companion = Companion::start(
-                data.path(),
-                parts,
-                Arc::new(support::NoOwner),
-                paste.clone(),
-            );
-            Phone {
-                companion,
-                secrets,
-                room,
-                data,
-                paste,
-            }
-        };
-        (boot, next)
+        stop_after_leave(phone, tap, paired)
     }
 
     fn no_dispatch(worker: &Worker) {

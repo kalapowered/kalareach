@@ -710,7 +710,7 @@ pub const NATIVE_METHODS: &[(&str, &[Method])] = &[
         &[Method::UploadStatus, Method::UploadCancel],
     ),
     // A draft kept on a paired host is ended by the host's own method.
-    ("draft_end", &[Method::DraftDiscard]),
+    ("draft_end", &[Method::DraftDiscard, Method::DraftRead]),
     // A review may first resolve an exact stored frame on a replacement link.
     ("draft_read", &[Method::DraftRead, Method::DraftDiscard]),
     (
@@ -1328,6 +1328,7 @@ struct PromptPress {
     mark: Option<String>,
     supersedes: Option<Supersedes>,
     expected: Option<crate::paired_drafts::ShownDraft>,
+    local_id: Option<String>,
 }
 
 fn require_draft_revision(session: &kr_client::Session) -> Result<()> {
@@ -1362,7 +1363,7 @@ async fn send_prompt(
         draft_revision: None,
     };
     let Some(draft_id) = typed.draft_id.0 else {
-        if press.expected.is_some() {
+        if press.expected.is_some() || press.local_id.is_some() {
             return Err(CommandError::invalid(
                 "An inline prompt cannot name a draft revision.",
             ));
@@ -1471,7 +1472,10 @@ async fn send_prompt(
         )
         .await?;
     let action_id = Some(composed.action_id().to_string());
-    let Some(answer) = claim.submit(&delivery, link.link(), &composed).await? else {
+    let Some(answer) = claim
+        .submit(&delivery, link.link(), &composed, press.local_id)
+        .await?
+    else {
         // The reply establishes nothing. Keep the original ID and the working link for a read.
         return Ok(Settled {
             action_id,
@@ -1493,6 +1497,7 @@ async fn send_prompt(
 /// `supersedes` is set only by a person who checked what became of an earlier prompt and sends
 /// another past it.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // The WebView names each command argument.
 pub async fn agent_prompt_submit(
     state: State<'_, AppState>,
     links: State<'_, crate::agent::WorkerLinks>,
@@ -1501,6 +1506,7 @@ pub async fn agent_prompt_submit(
     supersedes: Option<Supersedes>,
     mark: Option<String>,
     expected: Option<crate::paired_drafts::ShownDraft>,
+    local_id: Option<String>,
 ) -> Result<Settled> {
     send_prompt(
         &state,
@@ -1512,6 +1518,7 @@ pub async fn agent_prompt_submit(
             mark,
             supersedes,
             expected,
+            local_id,
         },
     )
     .await
@@ -1528,6 +1535,7 @@ pub async fn agent_prompt_queue(
     opening: Option<String>,
     mark: Option<String>,
     expected: Option<crate::paired_drafts::ShownDraft>,
+    local_id: Option<String>,
 ) -> Result<Settled> {
     send_prompt(
         &state,
@@ -1539,6 +1547,7 @@ pub async fn agent_prompt_queue(
             mark,
             supersedes: None,
             expected,
+            local_id,
         },
     )
     .await
@@ -2582,6 +2591,7 @@ pub async fn draft_add_attachment(
 #[tauri::command]
 pub async fn draft_end(
     state: State<'_, AppState>,
+    local_release: Option<kr_protocol::ids::ActionId>,
     subject: Subject,
     session_id: String,
     expected: Value,
@@ -2594,7 +2604,16 @@ pub async fn draft_end(
     let visit =
         crate::paired_drafts::Visit::enter(&state, &subject, session_id, &opening, mark.as_deref())
             .await?;
-    state.paired_drafts().end(&visit, decode(expected)?).await
+    let shown = decode(expected)?;
+    match local_release {
+        Some(action) => {
+            state
+                .paired_drafts()
+                .release_local(&visit, shown, action)
+                .await
+        }
+        None => state.paired_drafts().end(&visit, shown).await,
+    }
 }
 
 /// Read the current files for a new Clear decision. A resolved prior Clear has no list.
@@ -6043,6 +6062,7 @@ mod tests {
         let foreign = serde_json::json!({
             "subject": {},
             "params": { "a_field_no_method_takes": true },
+            "pairedDraft": false,
             "path": "/a/file/nobody/dropped",
             "sessionId": null,
             "voiceSessionId": "the call I was on",

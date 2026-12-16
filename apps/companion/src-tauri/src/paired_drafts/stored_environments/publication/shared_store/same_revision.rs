@@ -121,8 +121,11 @@ async fn overlap(method: Method, late: Option<ReceiptState>) {
     assert_eq!(view.attachments, displayed.attachments);
     edited.check(data, session);
     current.finish_for_race(&pairing, &y, &next, ReceiptState::Applied);
-    assert!(
-        !path.try_exists().unwrap(),
+    let proof = Retired::new(&next).unwrap();
+    assert_eq!(proof.retired, y.action_id());
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        serde_json::to_vec(&proof).unwrap(),
         "the current action did not retire its own entry"
     );
     assert!(!reopened.kept(&a.paired, session).unwrap().made);

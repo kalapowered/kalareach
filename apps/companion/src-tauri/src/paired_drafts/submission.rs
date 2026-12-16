@@ -11,7 +11,7 @@ use kr_protocol::scalars::Digest256;
 use kr_transport::listener::device_principal;
 use std::sync::Weak;
 
-const MARKED_VERSION: u32 = 2;
+pub(super) const MARKED_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -20,8 +20,45 @@ pub(super) struct Submission {
     method: MethodName,
     method_version: MethodVersion,
     // Delivery survives a later edit. Only a current copy can be retired.
-    delivery: Digest256,
+    pub(super) delivery: Digest256,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "local_id"
+    )]
+    local_id: Option<String>,
     proof: Nullable<Digest256>,
+}
+
+fn local_id<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
+fn identifies_press(id: &str, session: SessionId) -> bool {
+    let Some(key) = id.strip_prefix(&format!("local:{session}:")) else {
+        return false;
+    };
+    let alphanumeric = |word: &str| {
+        word.bytes()
+            .all(|v| v.is_ascii_digit() || v.is_ascii_lowercase())
+    };
+    let uuid = key.len() == 36
+        && key.bytes().enumerate().all(|(i, byte)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        });
+    uuid || key.split_once('-').is_some_and(|(count, suffix)| {
+        !count.is_empty()
+            && count.len() <= 11
+            && suffix.len() <= 10
+            && alphanumeric(count)
+            && alphanumeric(suffix)
+    })
 }
 
 // Absence is the v1 representation. An explicit null is not a marker.
@@ -37,6 +74,10 @@ impl DraftFile {
             None => self.version == DRAFT_VERSION,
             Some(sent) => {
                 self.version == MARKED_VERSION
+                    && sent
+                        .local_id
+                        .as_deref()
+                        .is_none_or(|id| identifies_press(id, self.session_id))
                     && self.draft_id.is_some()
                     && self.revision.is_none_or(|r| r.get() > 0)
                     && (!sent.proof.is_present() || self.revision.is_some())
@@ -74,9 +115,15 @@ impl DraftFile {
             .map(|sent| sent.action_id)
     }
 
+    pub(super) fn submitted_local_id(&self) -> Option<String> {
+        self.submitted_action()?;
+        self.submission.as_ref()?.local_id.clone()
+    }
+
     pub(super) fn detach_submission(&mut self) {
         if let Some(sent) = &mut self.submission {
             sent.proof = Nullable::null();
+            sent.local_id = None;
         }
     }
 
@@ -90,31 +137,22 @@ impl DraftFile {
         version: MethodVersion,
         payload: Digest256,
     ) -> Result<Digest256> {
-        let bytes = kr_cbor::to_canonical_vec(&(
-            "kr-paired-draft-delivery/1",
-            (
-                pairing.host_device_id,
-                pairing.host_endpoint_id,
-                pairing.device_id,
-            ),
-            (
-                self.environment_id,
-                self.device_id,
-                &self.account,
-                self.session_id,
-                &self.target,
-                self.draft_id,
-            ),
-            (
-                action,
-                device_principal(&self.device_id),
-                method,
-                version,
-                payload,
-            ),
-        ))
-        .map_err(|_| mismatch())?;
-        Ok(Digest256::from_bytes(kr_cbor::sha256(&bytes)))
+        if version != MethodVersion::V1
+            || self.device_id != pairing.device_id
+            || self.target.environment_id != self.environment_id
+            || self.target.session_id.0 != Some(self.session_id)
+        {
+            return Err(mismatch());
+        }
+        retired::delivery_proof(
+            pairing,
+            &self.target,
+            &self.account,
+            self.draft_id.ok_or_else(changed_draft)?,
+            action,
+            method,
+            payload,
+        )
     }
 
     // Hash only the ordered projection the owner confirmed. Keep every binding on disk.
@@ -189,6 +227,7 @@ impl DraftFile {
             action_id: request.action_id,
             method: request.method.clone(),
             method_version: request.method_version,
+            local_id: None,
             delivery: self.delivery_proof(
                 pairing,
                 request.action_id,
@@ -259,7 +298,7 @@ pub(crate) struct Delivery<'a> {
     who: Who,
     session: SessionId,
     permit: Weak<()>,
-    observed: Option<Box<DraftFile>>,
+    observed: Read,
 }
 
 impl<'a> Delivery<'a> {
@@ -283,7 +322,7 @@ impl<'a> Delivery<'a> {
             who,
             session,
             permit,
-            observed: None,
+            observed: Read::Absent,
         })
     }
 
@@ -362,26 +401,62 @@ impl<'a> Delivery<'a> {
 
     // An edit during the read must not turn a bad receipt into a valid one.
     // Capture only the requested action. Other actions need no draft turn.
-    pub(crate) fn observe(&mut self, link: &Link, asked: ActionId) -> bool {
-        self.observed = None;
+    pub(crate) fn observe(&mut self, link: &Link, asked: ActionId) -> Result<bool> {
+        self.observed = Read::Absent;
         let mut who = self.who.clone();
         if who
             .environment_id
             .is_some_and(|id| id != link.ids.environment_id)
+            || self.session != link.ids.session_id
         {
-            return false;
+            return Err(Self::unverified());
         }
         who.environment_id = Some(link.ids.environment_id);
-        if let Ok((_, file)) = self.state.paired_drafts().for_prompt(&who, self.session)
-            && file.target == link.target(None, None)
-            && file
-                .submission
-                .as_ref()
-                .is_some_and(|sent| sent.action_id == asked)
-        {
-            self.observed = Some(file);
+        let key = key_from(
+            link.ids.environment_id,
+            who.device_id,
+            self.session,
+            &who.account.map(AccountMark::to_hex).unwrap_or_default(),
+        );
+        let path = self
+            .state
+            .paired_drafts()
+            .path(key)
+            .map_err(|_| Self::unverified())?;
+        let observed = Drafts::read_file(&path);
+        let target = link.target(None, None);
+        let matches = match &observed {
+            Read::Absent => false,
+            Read::Entry(file)
+                if file.session_id == self.session
+                    && file.belongs_to(&who)
+                    && file.target == target =>
+            {
+                file.submission
+                    .as_ref()
+                    .is_some_and(|sent| sent.action_id == asked)
+            }
+            Read::Retired(proof)
+                if proof.belongs_to(&who, self.session) && proof.target == target =>
+            {
+                proof.retired == asked
+            }
+            _ => return Err(Self::unverified()),
+        };
+        if matches {
+            self.observed = observed;
         }
-        self.observed.is_some()
+        Ok(matches)
+    }
+
+    // A missing local association may justify a status-only read. A failed
+    // read, stale opening or wrong principal cannot establish absence.
+    pub(crate) async fn missing(&self, link: &Arc<Link>) -> CommandError {
+        let mut error = Self::unverified();
+        if self.opening.is_some() && self.owner(link).await && self.current_link(link) {
+            error.no_paired_proof = Some(true);
+        }
+        error
     }
 
     pub(crate) fn unverified() -> CommandError {
@@ -393,10 +468,11 @@ impl<'a> Delivery<'a> {
 
     pub(crate) fn verifies(&self, asked: ActionId, receipt: &Receipt) -> bool {
         self.permitted()
-            && self
-                .observed
-                .as_ref()
-                .is_some_and(|file| file.matches_receipt(&self.pairing, asked, receipt))
+            && match &self.observed {
+                Read::Entry(file) => file.matches_receipt(&self.pairing, asked, receipt),
+                Read::Retired(proof) => proof.matches(&self.pairing, asked, receipt),
+                _ => false,
+            }
     }
 
     pub(crate) async fn retire(
@@ -405,7 +481,27 @@ impl<'a> Delivery<'a> {
         asked: ActionId,
         receipt: &Receipt,
     ) -> Result<()> {
-        let file = self.observed.as_deref().ok_or_else(Self::unverified)?;
+        let file = match &self.observed {
+            Read::Entry(file) => file.as_ref(),
+            Read::Retired(proof) => {
+                if self.opening.is_none()
+                    || !self.verifies(asked, receipt)
+                    || !self.owner(link).await
+                    || !self.current_link(link)
+                {
+                    return Err(Self::unverified());
+                }
+                let path = self
+                    .state
+                    .paired_drafts()
+                    .path(proof.key().ok_or_else(Self::unverified)?)?;
+                if !matches!(Drafts::read_file(&path),Read::Retired(now) if &now==proof) {
+                    return Err(Self::unverified());
+                }
+                return Ok(());
+            }
+            _ => return Err(Self::unverified()),
+        };
         let decision = file
             .decision(&self.pairing, asked, receipt)
             .ok_or_else(Self::unverified)?;
@@ -500,7 +596,7 @@ impl Drafts {
         match decision {
             Decision::Pending => {}
             Decision::Applied => {
-                let _ = self.remove_exact(marked, || permitted() && live());
+                let _ = self.retire_exact(marked, || permitted() && live());
             }
             Decision::Refused | Decision::Conflict => {
                 let mut next = marked.clone();
@@ -547,8 +643,20 @@ impl Claim<'_> {
         delivery: &Delivery<'_>,
         link: &Arc<Link>,
         composed: &ComposedMutation,
+        local_id: Option<String>,
     ) -> Result<Option<kr_client::Result<Answered>>> {
-        let marked = self.file.marked(&delivery.pairing, composed)?;
+        let mut marked = self.file.marked(&delivery.pairing, composed)?;
+        if local_id
+            .as_deref()
+            .is_some_and(|id| !identifies_press(id, marked.session_id))
+        {
+            return Err(changed_draft());
+        }
+        marked
+            .submission
+            .as_mut()
+            .ok_or_else(changed_draft)?
+            .local_id = local_id;
         if !marked.belongs_to(&delivery.who)
             || !delivery.owner(link).await
             || !delivery.current_link(link)
@@ -1101,7 +1209,7 @@ mod tests {
                 .is_ready()
         );
         drop(skip);
-        delivery.observe(&link, receipt.action_id);
+        assert!(delivery.observe(&link, receipt.action_id).unwrap());
         let mut wait = Box::pin(delivery.retire(&link, receipt.action_id, &receipt));
         assert!(
             poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx)))
@@ -1351,7 +1459,7 @@ mod tests {
                 file.session_id,
             )
             .unwrap();
-            delivery.observe(&link, action);
+            assert!(delivery.observe(&link, action).unwrap());
             delivery
         };
         let earlier = lookup();
@@ -1415,5 +1523,99 @@ mod tests {
             verdict.expect_err("bad digest passed after edit").code,
             ErrorCode::OutcomeUnknown
         );
+    }
+
+    #[tokio::test]
+    async fn a_retired_record_checks_only_a_fresh_applied_receipt_and_forget_removes_it() {
+        let (paired, file) = example(true);
+        let identity = pairing(&file);
+        let (sent, receipt) = prompt(&paired, &file, Method::AgentPromptQueue).await;
+        let mut marked = file.marked(&identity, &sent).unwrap();
+        let local = format!("local:{}:{}", file.session_id, kr_ipc::new_uuid());
+        marked.submission.as_mut().unwrap().local_id = Some(local.clone());
+        let (_root, drafts) = storage(&paired, &marked);
+        let path = drafts.path(key_of_file(&marked)).unwrap();
+        let active = std::fs::read(&path).unwrap();
+        assert_eq!(
+            drafts
+                .kept(&paired, file.session_id)
+                .unwrap()
+                .submitted_local_id,
+            Some(local)
+        );
+        assert!(drafts.retire_exact(&marked, || false).is_err());
+        assert_eq!(active, std::fs::read(&path).unwrap());
+        drafts.retire_exact(&marked, || true).unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        let record: Retired = serde_json::from_slice(&saved).unwrap();
+        assert!(serde_json::from_slice::<DraftFile>(&saved).is_err());
+        assert!(record.matches(&identity, receipt.action_id, &receipt));
+        assert!(drafts.entry(&paired, file.session_id).unwrap().is_none());
+        for &state in ReceiptState::ALL {
+            let mut changed = receipt.clone();
+            changed.state = state;
+            assert_eq!(
+                record.matches(&identity, receipt.action_id, &changed),
+                state == ReceiptState::Applied
+            );
+        }
+        let mut bad = receipt.clone();
+        bad.payload_digest = Digest256::from_bytes([0; 32]);
+        assert!(!record.matches(&identity, receipt.action_id, &bad));
+        let mut host = identity;
+        host.host_endpoint_id = EndpointKey::from_bytes([18; 32]);
+        assert!(!record.matches(&host, receipt.action_id, &receipt));
+        assert!(!record.matches(&identity, ActionId::new(kr_ipc::new_uuid()), &receipt));
+        for (key, value) in [
+            ("version", json!(1)),
+            ("attachments", json!([])),
+            ("retired", Value::Null),
+            ("delivery", json!("invalid")),
+            ("account", json!("invalid")),
+            ("submission", Value::Null),
+        ] {
+            let mut changed: Value = serde_json::from_slice(&saved).unwrap();
+            changed[key] = value;
+            let bytes = serde_json::to_vec(&changed).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                drafts.kept(&paired, file.session_id).unwrap_err().message,
+                NEWER_DRAFT
+            );
+            assert!(drafts.write(&paired, &file).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+        std::fs::write(&path, &saved).unwrap();
+        drafts.withdraw(DeviceId::new(kr_ipc::new_uuid())).clean();
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        drafts.withdraw(file.device_id).clean();
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn an_old_retirement_cannot_replace_a_newer_proof_or_an_active_entry() {
+        let (paired, file) = example(false);
+        let identity = pairing(&file);
+        let (a, _) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let (b, _) = prompt(&paired, &file, Method::AgentPromptQueue).await;
+        let first = file.marked(&identity, &a).unwrap();
+        let second = file.marked(&identity, &b).unwrap();
+        let (_root, drafts) = storage(&paired, &first);
+        drafts.retire_exact(&first, || true).unwrap();
+        let old = drafts.slot(&paired, file.session_id).unwrap();
+        drafts.write(&paired, &second).unwrap();
+        assert!(drafts.retire_exact(&first, || true).is_err());
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap(),
+            Some(second.clone())
+        );
+        drafts.retire_exact(&second, || true).unwrap();
+        assert!(drafts.write_slot(&paired, old.record(), &file).is_err());
+        drafts.write(&paired, &file).unwrap();
+        drafts.remove_main(&paired, &file).unwrap();
+        assert!(matches!(
+            drafts.slot(&paired, file.session_id).unwrap(),
+            Read::Absent
+        ));
     }
 }

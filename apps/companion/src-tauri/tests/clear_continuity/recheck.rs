@@ -212,7 +212,13 @@ async fn a_check_needs_another_main_connection_and_only_a_fresh_read_can_retire_
     open_as(c, session, "back-again");
     assert_eq!(receipt("back-again"), delivered);
     assert_eq!(kept(c, session).await["made"], false);
-    assert!(!original.0.try_exists().unwrap());
+    assert_retired(&phone, &action);
+    let (path, proof) = draft_file(&phone);
+    assert_eq!(path, original.0);
+    let retired: Value = serde_json::from_slice(&proof).unwrap();
+    let previous: Value = serde_json::from_slice(&original.1).unwrap();
+    assert_eq!(retired["draftId"], json!(id));
+    assert_eq!(retired["delivery"], previous["submission"]["delivery"]);
     assert_eq!(std::fs::read(local).unwrap(), bytes);
     assert_eq!(host.draft(&actor, id).unwrap(), prior);
     assert_eq!(tap.sent(Method::ActionRead), 2);

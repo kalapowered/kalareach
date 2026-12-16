@@ -128,7 +128,11 @@ async fn refused(reopen_while_pending: bool) {
     let c = &phone.companion;
     let mut read = press;
     read["opening"] = json!(opening);
+    let mut forged = read.clone();
+    forged["localRelease"] = json!(sent.action_id);
     let review = c.call("draft_read", read).unwrap();
+    assert!(review.get("localRelease").is_none());
+    assert!(c.call("draft_end", forged).is_err());
     assert_eq!(review["draftId"], shown["draftId"]);
     assert_eq!(review["revision"], shown["revision"]);
     assert_eq!(kept_transfer_order(&review), ids);

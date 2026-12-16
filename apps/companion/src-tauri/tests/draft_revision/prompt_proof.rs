@@ -231,7 +231,8 @@ impl Press<'_> {
                 assert_eq!(reply["receipt"]["state"], "applied");
                 assert_eq!(reply["action_id"], action);
                 assert_eq!(reply["answer_lost"], false);
-                assert!(!path.exists());
+                assert_retired(phone, &action);
+                assert_eq!(kept(c, session).await["made"], false);
                 return;
             }
             Case::Accepted | Case::Generic => {
@@ -347,7 +348,8 @@ impl Press<'_> {
         assert_eq!(proof["receipt"]["state"], "applied");
         assert_eq!(proof["receipt"]["action_id"], action);
         assert_eq!(proof["receipt"]["method"], method.as_str());
-        assert!(!path.exists());
+        assert_retired(phone, &action);
+        assert_eq!(kept(c, session).await["made"], false);
         assert_eq!(
             control.sent(Method::ActionRead),
             1 + usize::from(case.late()) + usize::from(case == Case::Generic)

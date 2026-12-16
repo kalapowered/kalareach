@@ -7,11 +7,36 @@ use std::sync::{Arc, MutexGuard, PoisonError, Weak};
 use kr_client::Session;
 use kr_protocol::ids::{DeviceId, EnvironmentId};
 
-use super::{DraftFile, Drafts, NEWER_DRAFT, Read, changed_draft, key_of_file, unkept};
+use super::{DraftFile, Drafts, NEWER_DRAFT, Read, Retired, changed_draft, key_of_file, unkept};
 use crate::connection::{Connection, Standing};
 use crate::contact::ContactOwner;
 use crate::error::{CommandError, Result};
 use crate::open_transfers::Paired;
+
+#[derive(Clone, Copy)]
+pub(super) enum Record<'a> {
+    Active(&'a DraftFile),
+    Retired(&'a Retired),
+}
+
+impl Read {
+    pub(super) fn record(&self) -> Option<Record<'_>> {
+        match self {
+            Self::Entry(file) => Some(Record::Active(file)),
+            Self::Retired(proof) => Some(Record::Retired(proof)),
+            _ => None,
+        }
+    }
+}
+
+impl Record<'_> {
+    fn identity(self) -> Result<(super::Uuid, DeviceId)> {
+        match self {
+            Self::Active(file) => Ok((key_of_file(file), file.device_id)),
+            Self::Retired(proof) => Ok((proof.key().ok_or_else(changed_draft)?, proof.device_id)),
+        }
+    }
+}
 
 // Compare the entry and change its name in one critical section. This file
 // lives beside open-transfers and survives removal of that directory.
@@ -50,6 +75,7 @@ impl Drop for StoreLock {
 #[derive(Clone, Copy)]
 enum Authority<'a> {
     Main(&'a Paired),
+    Local(&'a Paired, &'a dyn Fn() -> bool),
     Worker(&'a dyn Fn() -> bool),
     Forget(DeviceId),
 }
@@ -161,7 +187,7 @@ impl Drafts {
     fn guard(
         &self,
         path: &Path,
-        before: Option<&DraftFile>,
+        before: Option<Record<'_>>,
         device: DeviceId,
         authority: Authority<'_>,
     ) -> Result<(MutexGuard<'_, Connections>, StoreLock)> {
@@ -169,7 +195,9 @@ impl Drafts {
         let connections = self.connections();
         let cleaning = connections.cleaning.contains_key(&device);
         let allowed = match authority {
-            Authority::Main(paired) => !cleaning && connections.permits(paired),
+            Authority::Main(paired) | Authority::Local(paired, _) => {
+                !cleaning && connections.permits(paired)
+            }
             Authority::Worker(_) => !cleaning,
             Authority::Forget(owner) => cleaning && owner == device,
         };
@@ -178,13 +206,16 @@ impl Drafts {
         }
         match (Self::read_file(path), before) {
             (Read::Absent, None) => {}
-            (Read::Entry(current), Some(expected)) if current.as_ref() == expected => {}
+            (Read::Entry(current), Some(Record::Active(expected)))
+                if current.as_ref() == expected => {}
+            (Read::Retired(current), Some(Record::Retired(expected)))
+                if current.as_ref() == expected => {}
             (Read::Other, _) => return Err(CommandError::refused(NEWER_DRAFT)),
             _ => return Err(changed_draft()),
         }
         // A leave can end one opening without changing the pairing generation.
         // Check the worker after both waits and the exact comparison, on every attempt.
-        if let Authority::Worker(permitted) = authority
+        if let Authority::Worker(permitted) | Authority::Local(_, permitted) = authority
             && !permitted()
         {
             return Err(withdrawn());
@@ -194,26 +225,35 @@ impl Drafts {
 
     fn publish(
         &self,
-        before: Option<&DraftFile>,
-        after: &DraftFile,
+        before: Option<Record<'_>>,
+        after: Record<'_>,
         authority: Authority<'_>,
     ) -> Result<()> {
-        if !after.consistent() {
-            return Err(CommandError::refused(NEWER_DRAFT));
-        }
-        let key = key_of_file(before.unwrap_or(after));
-        if key_of_file(after) != key {
+        let (key, device) = after.identity()?;
+        if before
+            .map(Record::identity)
+            .transpose()?
+            .is_some_and(|old| old != (key, device))
+        {
             return Err(changed_draft());
         }
-        if let Authority::Main(paired) = authority {
-            if !after.belongs_to(&paired.who()) {
-                return Err(CommandError::refused(NEWER_DRAFT));
-            }
-            drop(self.permission(paired)?);
-        }
         let path = self.path(key)?;
-        let bytes =
-            serde_json::to_vec(after).map_err(|error| unkept(std::io::Error::other(error)))?;
+        let bytes = match after {
+            Record::Active(file) => {
+                if !file.consistent() {
+                    return Err(CommandError::refused(NEWER_DRAFT));
+                }
+                if let Authority::Main(paired) = authority {
+                    if !file.belongs_to(&paired.who()) {
+                        return Err(CommandError::refused(NEWER_DRAFT));
+                    }
+                    drop(self.permission(paired)?);
+                }
+                serde_json::to_vec(file)
+            }
+            Record::Retired(proof) => serde_json::to_vec(proof),
+        }
+        .map_err(|error| unkept(std::io::Error::other(error)))?;
         if before.is_none() {
             std::fs::create_dir_all(path.parent().ok_or_else(changed_draft)?).map_err(unkept)?;
         }
@@ -225,7 +265,7 @@ impl Drafts {
         let mut refusal = None;
         let placed = crate::drafts::place_if(&staged, &path, || {
             let permission = self
-                .guard(&path, before, after.device_id, authority)
+                .guard(&path, before, device, authority)
                 .map_err(|error| {
                     refusal = Some(error);
                     std::io::Error::from(std::io::ErrorKind::NotConnected)
@@ -245,7 +285,16 @@ impl Drafts {
         before: Option<&DraftFile>,
         after: &DraftFile,
     ) -> Result<()> {
-        self.publish(before, after, Authority::Main(paired))
+        self.write_slot(paired, before.map(Record::Active), after)
+    }
+
+    pub(super) fn write_slot(
+        &self,
+        paired: &Paired,
+        before: Option<Record<'_>>,
+        after: &DraftFile,
+    ) -> Result<()> {
+        self.publish(before, Record::Active(after), Authority::Main(paired))
     }
 
     pub(super) fn replace_exact(
@@ -254,16 +303,38 @@ impl Drafts {
         after: &DraftFile,
         permitted: impl Fn() -> bool,
     ) -> Result<()> {
-        self.publish(Some(before), after, Authority::Worker(&permitted))
+        self.publish(
+            Some(Record::Active(before)),
+            Record::Active(after),
+            Authority::Worker(&permitted),
+        )
     }
 
-    fn unlink(&self, before: &DraftFile, authority: Authority<'_>) -> Result<()> {
-        let key = key_of_file(before);
+    pub(super) fn retire_exact(
+        &self,
+        before: &DraftFile,
+        permitted: impl Fn() -> bool,
+    ) -> Result<()> {
+        let proof = Retired::new(before)?;
+        self.publish(
+            Some(Record::Active(before)),
+            Record::Retired(&proof),
+            Authority::Worker(&permitted),
+        )?;
+        self.reviews
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key_of_file(before));
+        Ok(())
+    }
+
+    fn unlink(&self, before: Record<'_>, authority: Authority<'_>) -> Result<()> {
+        let (key, device) = before.identity()?;
         let path = self.path(key)?;
         let mut refusal = None;
         kr_flush::retry_while_held(|| {
             let _guard = self
-                .guard(&path, Some(before), before.device_id, authority)
+                .guard(&path, Some(before), device, authority)
                 .map_err(|error| {
                     refusal = Some(error);
                     std::io::Error::from(std::io::ErrorKind::NotConnected)
@@ -282,26 +353,39 @@ impl Drafts {
         .map_err(unkept)
     }
 
+    #[cfg(feature = "testing")]
     pub(super) fn remove_exact(
         &self,
         before: &DraftFile,
         permitted: impl Fn() -> bool,
     ) -> Result<()> {
-        self.unlink(before, Authority::Worker(&permitted))
+        self.unlink(Record::Active(before), Authority::Worker(&permitted))
+    }
+
+    pub(super) fn remove_reviewed(
+        &self,
+        paired: &Paired,
+        before: &DraftFile,
+        live: impl Fn() -> bool,
+    ) -> Result<()> {
+        if !before.belongs_to(&paired.who()) {
+            return Err(changed_draft());
+        }
+        self.unlink(Record::Active(before), Authority::Local(paired, &live))
     }
 
     pub(super) fn remove_main(&self, paired: &Paired, before: &DraftFile) -> Result<()> {
         if !before.belongs_to(&paired.who()) {
             return Err(changed_draft());
         }
-        self.unlink(before, Authority::Main(paired))
+        self.unlink(Record::Active(before), Authority::Main(paired))
     }
 
     pub(super) fn remove_foreign(&self, paired: &Paired, before: &DraftFile) -> Result<()> {
         if before.environment_id != paired.environment_id || before.device_id == paired.device_id {
             return Err(changed_draft());
         }
-        self.unlink(before, Authority::Main(paired))
+        self.unlink(Record::Active(before), Authority::Main(paired))
     }
 
     // Contact has ended. Revoke earlier captures before the choice gate opens.
@@ -375,14 +459,17 @@ impl Withdrawal<'_> {
                     continue;
                 }
             };
-            if let Read::Entry(file) = Drafts::read_file(&path)
-                && file.device_id == self.device
+            let entry = Drafts::read_file(&path);
+            if let Some(record) = entry.record()
+                && record
+                    .identity()
+                    .is_ok_and(|(_, device)| device == self.device)
                 && let Err(error) = {
                     #[cfg(all(test, feature = "testing", target_os = "linux"))]
                     if let Some(hold) = self.drafts.removing.get() {
                         hold.arrive(true);
                     }
-                    self.drafts.unlink(&file, Authority::Forget(self.device))
+                    self.drafts.unlink(record, Authority::Forget(self.device))
                 }
             {
                 tracing::warn!(%error,"could not confirm removal of a paired draft");

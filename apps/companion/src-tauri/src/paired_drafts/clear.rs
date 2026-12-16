@@ -5,6 +5,10 @@ use crate::target::Subject;
 use kr_client::pairing::checkpoint::PairingId;
 use kr_protocol::transfer::{DraftReadFile, DraftReadParams, DraftReadResult};
 
+// This is the transfer journal's exact refusal. Other conflicts, including
+// a changed file order or revision, do not establish a retained host record.
+pub(super) const RECORDED: &str = "a prompt sent this draft to a session, so it is kept as the record of what the session was sent";
+
 /// The caller's current opening and the main connection serving this device's own drafts.
 pub struct Visit<'a> {
     state: &'a AppState,
@@ -139,6 +143,8 @@ pub struct Review {
     draft_id: DraftId,
     revision: DraftRevision,
     attachments: Vec<Row>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_release: Option<ActionId>,
 }
 
 impl Review {
@@ -161,7 +167,41 @@ pub(super) struct Reviewed {
     opening: String,
     generation: u64,
     original: ShownDraft,
-    review: Review,
+    review: Option<Review>,
+    release: Option<Release>,
+}
+
+#[derive(Clone)]
+struct Release {
+    action: ActionId,
+    stamp: [u8; 32],
+    main: u64,
+    worker: std::sync::Weak<crate::agent::Link>,
+}
+
+impl Release {
+    fn eligible(file: &DraftFile) -> bool {
+        file.create.is_none()
+            && file.discard.is_none()
+            && file.submission.is_none()
+            && file.last_unknown_discard.is_none()
+            && file.revision.is_some()
+            && !file.attachments.is_empty()
+    }
+
+    // This check also runs under the publication lock. Do not capture a new
+    // connection there. Require both original links and the same opening.
+    fn live(&self, visit: &Visit<'_>) -> bool {
+        let links = visit.state.paired_links();
+        visit.paired.link == self.main
+            && visit.paired.session.can_write()
+            && links.generation() == visit.generation
+            && links
+                .opened_link(visit.session, visit.opening, &visit.pairing)
+                .is_ok_and(|held| {
+                    held.session.can_write() && self.worker.ptr_eq(&Arc::downgrade(held.link()))
+                })
+    }
 }
 
 impl ShownDraft {
@@ -222,7 +262,32 @@ impl Drafts {
                     && v.generation == visit.generation
                     && v.original == *original
             })
-            .map(|v| v.review.clone())
+            .and_then(|v| v.review.clone())
+    }
+
+    // Taking the offer consumes it even when a later owner read fails.
+    fn take_release(
+        &self,
+        visit: &Visit<'_>,
+        original: &ShownDraft,
+        file: &DraftFile,
+    ) -> Option<Release> {
+        let mut map = self.reviews.lock().unwrap_or_else(PoisonError::into_inner);
+        let saved = map.get_mut(&key_of(&visit.paired, visit.session))?;
+        let offer = saved.release.take()?;
+        if let Some(review) = &mut saved.review {
+            review.local_release = None;
+        }
+        if saved.generation != visit.generation
+            || saved.opening != visit.opening
+            || saved.original != *original
+            || !Release::eligible(file)
+            || Self::edit_stamp(file).ok() != Some(offer.stamp)
+        {
+            return None;
+        }
+        drop(map);
+        offer.live(visit).then_some(offer)
     }
 
     pub(super) fn checked_entry(
@@ -282,19 +347,82 @@ impl Drafts {
             .ok_or_else(changed_draft)?;
         let _turn = self.turn(paired, visit.session).await;
         visit.current().await?;
-        let (mut file, _) = self.checked_entry(visit, &expected, false)?;
+        let (mut file, original) = self.checked_entry(visit, &expected, false)?;
+        self.take_release(visit, &original, &file);
         if before != file {
             return Err(changed_draft());
         }
         let outcome = self
             .discard_once(paired, &mut file, Some((visit, &expected)))
             .await?;
-        visit.current().await?;
+        let live = visit.current().await?;
         match outcome {
+            Step::Recorded(action) => {
+                if expected == original && Release::eligible(&file) {
+                    self.unchanged(paired, &file)?;
+                    let release = Release {
+                        action,
+                        stamp: Self::edit_stamp(&file)?,
+                        main: paired.link,
+                        worker: Arc::downgrade(live.link()),
+                    };
+                    self.reviews
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(
+                            key_of(paired, visit.session),
+                            Reviewed {
+                                opening: visit.opening.to_owned(),
+                                generation: visit.generation,
+                                original,
+                                review: None,
+                                release: Some(release),
+                            },
+                        );
+                }
+                Err(changed_draft())
+            }
             Step::Ended => Ok(()),
             Step::Review => Err(changed_draft()),
             Step::Check(_) => Err(pending_discard()),
         }
+    }
+
+    // A separate press after an exact recorded refusal. Never send another
+    // discard and never treat a failed read as permission to remove anything.
+    pub(crate) async fn release_local(
+        &self,
+        visit: &Visit<'_>,
+        expected: ShownDraft,
+        action: ActionId,
+    ) -> Result<()> {
+        let paired = &visit.paired;
+        let _turn = self.turn(paired, visit.session).await;
+        visit.current().await?;
+        let (file, original) = self.checked_entry(visit, &expected, false)?;
+        let review = self.reviewed(visit, &original).ok_or_else(changed_draft)?;
+        let release = self
+            .take_release(visit, &original, &file)
+            .ok_or_else(changed_draft)?;
+        if expected != original
+            || review.shown() != expected
+            || review.local_release != Some(action)
+            || release.action != action
+        {
+            return Err(changed_draft());
+        }
+        let _screen = visit.check_link()?;
+        let now = read_owner(paired, &file, None).await?;
+        visit.current().await?;
+        if now.revision != review.revision
+            || !now
+                .files
+                .iter()
+                .eq(review.attachments.iter().map(|r| &r.handle))
+        {
+            return Err(changed_draft());
+        }
+        self.remove_reviewed(paired, &file, || release.live(visit))
     }
 
     /// Read the owner's current list without replacing the saved bindings.
@@ -307,6 +435,7 @@ impl Drafts {
         let _turn = self.turn(paired, visit.session).await;
         visit.current().await?;
         let (mut file, mut original) = self.checked_entry(visit, &expected, true)?;
+        let mut release = self.take_release(visit, &original, &file);
         let mut after_discard = None;
         if file.discard.is_some() {
             let outcome = self
@@ -315,7 +444,7 @@ impl Drafts {
             visit.current().await?;
             match outcome {
                 Step::Ended => return Ok(None),
-                Step::Review => {}
+                Step::Review | Step::Recorded(_) => {}
                 Step::Check(condition) => after_discard = Some(condition),
             }
             self.unchanged(paired, &file)?;
@@ -325,7 +454,8 @@ impl Drafts {
         visit.current().await?;
         self.unchanged(paired, &file)?;
         let result = result?;
-        let review = Review {
+        let mut review = Review {
+            local_release: None,
             draft_id: result.draft_id,
             revision: result.revision,
             attachments: result
@@ -354,6 +484,9 @@ impl Drafts {
             self.write_main(paired, Some(&before), &file)?;
             self.disarm(condition.action_id);
         }
+        release =
+            release.filter(|offer| shown == original && original == expected && offer.live(visit));
+        review.local_release = release.as_ref().map(|offer| offer.action);
         self.reviews
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -363,7 +496,8 @@ impl Drafts {
                     opening: visit.opening.to_owned(),
                     generation: visit.generation,
                     original,
-                    review: review.clone(),
+                    review: Some(review.clone()),
+                    release,
                 },
             );
         Ok(Some(review))

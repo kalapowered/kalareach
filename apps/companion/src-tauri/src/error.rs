@@ -24,6 +24,9 @@ pub struct CommandError {
     /// that a start can name it. Only for that refusal, and only when this device keeps the start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub start_again_for: Option<String>,
+    /// Only for a verified local absence. This permits no change to a draft.
+    #[serde(rename = "noPairedProof", skip_serializing_if = "Option::is_none")]
+    pub(crate) no_paired_proof: Option<bool>,
 }
 
 impl CommandError {
@@ -41,6 +44,7 @@ impl CommandError {
             user_action: kr_client::retry::user_action(code).as_str().into(),
             retry: code.retry_category(),
             start_again_for: None,
+            no_paired_proof: None,
         }
     }
 
@@ -59,6 +63,7 @@ impl CommandError {
             user_action: kr_client::retry::UserAction::Nothing.as_str().into(),
             retry: code.retry_category(),
             start_again_for: None,
+            no_paired_proof: None,
         }
     }
 
@@ -154,6 +159,7 @@ impl From<kr_client::ClientError> for CommandError {
             user_action: action.as_str().into(),
             retry: code.retry_category(),
             start_again_for: None,
+            no_paired_proof: None,
         }
     }
 }
