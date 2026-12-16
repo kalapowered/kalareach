@@ -12,6 +12,8 @@
 
 import type { Receipt } from '@kalareach/protocol'
 
+import type { ComposerAction } from './agent'
+
 /**
  * What has happened to one thing the person sent.
  *
@@ -39,6 +41,8 @@ export type ChannelMark = 'keeping' | 'ended' | 'released'
 
 /** One submission the interface is tracking. */
 export interface Submission {
+  /** The action chosen on the phone. Older stored rows lack this field. */
+  readonly composerAction?: ComposerAction
   /** This device's own identity for the submission, which exists before an action does. */
   readonly localId: string
   /** The action identifier, once the request has been made. */
@@ -107,6 +111,18 @@ export interface Submission {
     /** Whether the person chose to queue it behind a running turn. */
     readonly queued: boolean
   }
+}
+
+export const INTERRUPT_LABEL = 'Interrupt the turn'
+
+/** Released phones used a fixed label for Stop and the first 60 characters for a prompt.
+ * Keep this test until those stored rows are no longer supported. An empty file prompt
+ * has an empty label. A prompt that quotes the Stop label has nonempty text. */
+export function isInterruptSubmission(row: Submission): boolean {
+  if (row.text !== '' || row.shown !== undefined || row.storedDraftId !== undefined ||
+    row.pairedDraft !== undefined) return false
+  if (row.composerAction !== undefined) return row.composerAction === 'interrupt'
+  return row.createdAtMs === 0 && row.label === INTERRUPT_LABEL
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

@@ -103,6 +103,8 @@ import {
   queued,
   submittedDraft,
   awaitsHost,
+  INTERRUPT_LABEL,
+  isInterruptSubmission,
   outWhileLost,
   reconnectBanner,
   applyReceipt,
@@ -191,9 +193,6 @@ type Pane = 'semantic' | 'terminal' | 'output'
 
 /** How long nothing about the keyboard or the page's pan has changed before the field's place is worked out once more. */
 const KEYBOARD_SETTLE_MS = 150
-
-/** What a submission of an interrupt is called where it is listed: it carries no text of its own. */
-const INTERRUPT_LABEL = 'Interrupt the turn'
 
 /**
  * What is said of a press on Send or Stop that the button's change dropped. It names no control and gives no
@@ -874,7 +873,7 @@ export function MobileSession({
     busy,
     active: paired && connected === true,
     alreadyApplied: (saved) => mine.some((entry) => {
-      if (entry.state !== 'applied') return false
+      if (entry.state !== 'applied' || isInterruptSubmission(entry)) return false
       if (saved.submittedActionId !== null) return entry.actionId === saved.submittedActionId
       // An older window can leave an applied note but no proof of the subsequent files.
       return entry.shown?.files !== false && entry.text === draft.text &&
@@ -932,7 +931,8 @@ export function MobileSession({
   const mayCheck = paired && filesShown && connected === true && standing?.state === 'open' &&
     standing.via === 'pairing' && rights?.includes('session.view') === true && rights.includes('files.upload')
   const { submittedActionId, settleApplied } = pairedFiles
-  const pendingPrompts = unresolved(mine).filter(awaitsHost)
+  // Stop still has its own status and ordinary receipt lookup. It never owns a draft.
+  const pendingPrompts = unresolved(mine).filter(row => awaitsHost(row) && !isInterruptSubmission(row))
   const filesFor = (entry: Submission) => mayHaveFiles(entry, filesShown ? holdsDraft : null)
   const inFlight = pendingPrompts.filter(filesFor)
   const interrupted = paired && (pendingPrompts.some(entry => filesFor(entry) === null) ||
@@ -1670,6 +1670,7 @@ export function MobileSession({
           : draft.target
       // The session is in the identity, so one session's outcome is never shown under another.
       const submission: Submission = {
+        composerAction: action,
         ...queued(
           localId(sessionId),
           action === 'interrupt' ? INTERRUPT_LABEL : text.slice(0, 60),
@@ -2159,13 +2160,15 @@ export function MobileSession({
       )
       const after = resolve(before)
       if (after === before) return
-      const needsCheck = !statusOnly && paired && after.state === 'applied' && before.shown?.files !== false
+      const interrupt = isInterruptSubmission(before)
+      const needsCheck = !interrupt && !statusOnly && paired && after.state === 'applied' && before.shown?.files !== false
       const noteCheck = needsCheck ? { changes: account.changes, cycle: uploads.cycle } : undefined
       lifecycle.setSubmissions((current) =>
         current.map((each) => each.localId === localId && (!identified || each === identified)
           ? { ...resolve(each), noteCheck }
           : each)
       )
+      if (interrupt) return
       if (statusOnly && after.state === 'applied') {
         // A replacement draft can leave the old cards on screen. Only a fresh
         // file list can reconcile those cards. The receipt cannot settle the note.

@@ -24,7 +24,7 @@ import {
   type ReceiptReads,
   type Supersession
 } from '../model/receipt-reads'
-import { applyReceipt, type Submission } from '../model/receipts'
+import { applyReceipt, isInterruptSubmission, type Submission } from '../model/receipts'
 import type { OpeningGate } from './agent'
 import { readOnCadence } from './cadence'
 import { useApp } from './state'
@@ -46,6 +46,7 @@ export function awaitsReceipt(submission: Submission): boolean {
 // A released phone could send before the note was saved. On restore, wait for
 // the paired file list (null until read) if neither the row nor a note ID tells us.
 export function mayHaveFiles(row: Submission, retainedFiles: boolean | null): boolean | null {
+  if (isInterruptSubmission(row)) return false
   if (row.pairedDraft !== undefined) return true
   if (row.shown !== undefined) return row.shown.files
   if (row.storedDraftId !== undefined) return true

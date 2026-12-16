@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef, useImperativeHandle, type Ref } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -50,6 +50,12 @@ function persisted() {
   return record.value
 }
 
+function pause() {
+  let release = () => {}
+  const wait = new Promise<void>(resolve => { release = resolve })
+  return { wait, release }
+}
+
 function phone(withFile: boolean) {
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
@@ -63,7 +69,7 @@ function phone(withFile: boolean) {
     id: null, expectedRevision: null, sessionId: session, ...sentTo, text: note,
     attachments: withFile ? [file] : [], state: 'open'
   })
-  const mount = async () => {
+  const mount = async (beforeFiles?: (view: Stores) => Promise<void>) => {
     const stores = createRef<Stores>()
     const person = userEvent.setup()
     render(<AppProvider port={port} uploadPollMs={10}>
@@ -74,6 +80,7 @@ function phone(withFile: boolean) {
     await openRow(person)
     const view = stores.current
     if (!view) throw new Error('No current phone stores')
+    await beforeFiles?.(view)
     await waitFor(() => expect(view.uploads.ready(session)).toBe(true), timeout)
     await view.drafts.settled()
     return { person, ...view }
@@ -124,7 +131,7 @@ async function released(p: Phone, withFile: boolean, identified: boolean) {
   return { actionId, restored }
 }
 
-function observe(p: Phone) {
+function observe(p: Phone, afterFiles?: Promise<void>) {
   const { controls, port, files } = p
   const initial = controls.submissions
   const submit = vi.spyOn(port, 'composerSubmit')
@@ -144,6 +151,7 @@ function observe(p: Phone) {
     const outcome = script.get(id)
     if (outcome && (!paired || files.delivery(session)?.actionId === id)) controls.readReceiptsAs(outcome)
     try {
+      if (!paired && afterFiles) await afterFiles
       const result = await lookup(...args)
       const { state, method, revision } = result.receipt
       trace.push({ id, paired, answer: state, method, revision })
@@ -196,6 +204,69 @@ function preserved(p: Phone, saved: ReturnType<Phone['files']['kept']>) {
   else expect(screen.queryByTestId('m-upload')).toBeNull()
 }
 
+it('checks a v1 file Queue when the ordinary applied receipt precedes file restoration', async () => {
+  const p = phone(true)
+  const { actionId } = await released(p, true, true)
+  if (!actionId) throw new Error('Missing released action')
+  const saved = structuredClone(p.files.kept(session))
+  const log = observe(p)
+  log.script.set(actionId, 'applied')
+  const files = pause()
+  const create = p.port.draftCreate.bind(p.port)
+  const restoreFiles = vi.spyOn(p.port, 'draftCreate').mockImplementation(async (...args) => {
+    await files.wait
+    return create(...args)
+  })
+  const review = vi.spyOn(p.port, 'draftRead')
+  const { person, drafts } = await p.mount(async view => {
+    try {
+      await waitFor(() => expect(restoreFiles).toHaveBeenCalled(), timeout)
+      await waitFor(() => state('applied'), timeout)
+      await waitFor(() => expect(field()).toHaveValue(note), timeout)
+      await view.drafts.settled()
+      expect(view.uploads.ready(session)).toBe(false)
+      expect(persisted()).toEqual([])
+    } finally {
+      await act(async () => { files.release(); await files.wait })
+    }
+  })
+  const token = p.controls.standings.tokenOf(session)
+  expect(token).toBeTruthy()
+  expect(token).not.toBe(opening)
+  expect(log.trace).toEqual([
+    { id: actionId, paired: true, answer: 'noPairedProof' },
+    { id: actionId, paired: false, answer: 'applied', method: 'agent.prompt.queue', revision: '1' }
+  ])
+  const params = { session_id: session, action_id: actionId }
+  expect(log.read.mock.calls).toEqual([[params, token, 'pairedDraft'], [params, token]])
+  expect(screen.getByText(reviewNote)).toBeVisible()
+  preserved(p, saved)
+  expect(button('Send')).toBeDisabled()
+  const check = await screen.findByRole('button', { name: 'Check draft files' }, timeout)
+  expect(check).toBeEnabled()
+  expect(retry()).toBeNull()
+  expect(review).not.toHaveBeenCalled()
+  await person.click(check)
+  await waitFor(() => expect(button('Send')).toBeEnabled(), timeout)
+  expect(review).toHaveBeenCalledTimes(1)
+  expect(review.mock.calls[0]?.[2]).toEqual({
+    opening: token, expected: { draftId: saved.draftId, revision: saved.revision, transferIds: [file.transfer_id] }
+  })
+  expect(screen.queryByRole('button', { name: 'Check draft files' })).toBeNull()
+  await drafts.settled()
+  preserved(p, saved)
+  expect(persisted()).toEqual([])
+  expect(log.discard).not.toHaveBeenCalled()
+  expect(log.settle).not.toHaveBeenCalled()
+  log.effects(0, 0)
+  cleanup()
+  await p.mount()
+  preserved(p, saved)
+  expect(log.read).toHaveBeenCalledTimes(2)
+  expect(review).toHaveBeenCalledTimes(1)
+  log.effects(0, 0)
+}, 20_000)
+
 for (const shape of ['text Submit', 'file Queue'] as const) {
   const withFile = shape === 'file Queue'
   for (const outcome of ['applied', 'refused', 'unknown'] as const) {
@@ -205,9 +276,21 @@ for (const shape of ['text Submit', 'file Queue'] as const) {
       const { actionId } = await released(p, withFile, true)
       if (!actionId) throw new Error('Missing released action')
       const saved = structuredClone(p.files.kept(session))
-      const log = observe(p)
+      // This case checks the status after file restoration. The opposite order
+      // below requires a deliberate check of the still-bound files.
+      const receipt = withFile && outcome === 'applied' ? pause() : null
+      const log = observe(p, receipt?.wait)
       log.script.set(actionId, outcome)
       const { person, drafts } = await p.mount()
+      if (receipt) {
+        try {
+          await waitFor(() => expect(log.read).toHaveBeenCalledTimes(2), timeout)
+          expect(button('Send')).toBeDisabled()
+          expect(log.trace).toEqual([{ id: actionId, paired: true, answer: 'noPairedProof' }])
+        } finally {
+          await act(async () => { receipt.release(); await receipt.wait })
+        }
+      }
       const token = p.controls.standings.tokenOf(session)
       expect(token).toBeTruthy()
       expect(token).not.toBe(opening)
