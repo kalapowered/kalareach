@@ -821,10 +821,7 @@ export function MobileSession({
     paired &&
     [...pairedFiles.rows.values()].some((row) => row.sessionId === sessionId && row.phase.kind === 'bound')
   // A complete list can still have no revision after a lost answer. It can be cleared, never sent.
-  const interrupted = holdsDraft && filesShown && pairedFiles.interrupted
-  const recovering = interrupted || (holdsDraft && [...pairedFiles.rows.values()].some(
-    (row) => row.sessionId === sessionId && needsDraftClear(row.phase)
-  ))
+  const recovering = holdsDraft && filesShown && pairedFiles.interrupted
   const storedFiles = paired && draft.attachments.some((file) => file.upload === 'uploaded' && file.handle !== null)
   const heldForFiles = (holdsDraft && pairedFiles.shown === null) || ((holdsDraft || storedFiles) && !filesShown)
   // A review belongs to this opening and account. Keep no copy of the file names.
@@ -1955,7 +1952,7 @@ export function MobileSession({
   }
   const recoveryBlocked = paired && fileBlocked && draft.attachments.some(recoveryFile)
   const canExplainRecovery =
-    recoveryBlocked && submitOffer.offered && !busy && waiting.length === 0 && filesShown &&
+    recoveryBlocked && (!holdsDraft || recovering) && submitOffer.offered && !busy && waiting.length === 0 && filesShown &&
     connected === true && draft.text.trim().length > 0 && (pane === 'semantic' || composerOpen) &&
     pairedFiles.found.length === 0 &&
     draft.attachments.every((file) => {
@@ -1970,7 +1967,7 @@ export function MobileSession({
       : 'Files still block text-only messages.'
     : notSubmittableBecause(draft, carriesFiles, connected !== false)
   const draftReason = heldForFiles && !recoveryBlocked
-    ? interrupted
+    ? recovering
       ? 'Reopen the session or use Clear draft files.'
       : 'Reopen this session to check the draft files.'
     : blockedReason

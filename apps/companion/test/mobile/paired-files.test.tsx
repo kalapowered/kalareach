@@ -631,7 +631,7 @@ describe('the draft the application keeps across a restart', () => {
     await waitFor(() => {
       expect(screen.getAllByText('Added to this draft')).toHaveLength(2)
     })
-    return { ...view, host, first, other, port }
+    return { ...view, host, first, other, port, controls }
   }
 
   // Read one existing file on a fresh screen. No upload or bind takes place.
@@ -804,6 +804,102 @@ describe('the draft the application keeps across a restart', () => {
     return { person, controls, host, prior, key, port, drafts, uploads }
   }
 
+  it('recovery8572 shows the new draft without the old Clear warning after a fresh pick', async () => {
+    const { person, controls, host, prior } = await interruptedFile()
+    await person.click(screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' }))
+    await waitFor(() => expect(host.ended).toEqual([SESSION]))
+    await pick(person, 'fresh.pdf')
+    const fresh = await started(controls, 2)
+    act(() => { host.finish(fresh) })
+    await waitFor(() => expect(lineOfFile('fresh.pdf').getByTestId('upload-line')).toHaveTextContent('Added to this draft'))
+    const next = lineOfFile('next.pdf')
+    const current = host.kept(SESSION)
+    expect(current.draftId).not.toBe(prior)
+    expect(current.attachments).toHaveLength(1)
+    expect(lineOfFile('fresh.pdf').getByRole('button', { name: 'Remove fresh.pdf from this draft' })).toBeEnabled()
+    expect(next.getByTestId('upload-line')).not.toHaveTextContent(words.REMOVE_FIRST)
+    expect(screen.queryByRole('button', { name: /^Clear draft files/ })).toBeNull()
+    expect(next.getByRole('button', { name: /^Add/ })).toBeEnabled()
+    expect(host.open().map((file) => file.fileName)).toEqual(['next.pdf'])
+    expect(host.ended).toEqual([SESSION])
+  })
+
+  it('recovery8572 shows files in binding order after Add again and accepts the first Remove', async () => {
+    const { person, controls, host, drafts, uploads, port } = await interruptedFile()
+    const field = screen.getByRole('textbox', { name: 'Message this session' })
+    await person.type(field, 'keep the typed message')
+    await person.click(screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' }))
+    await waitFor(() => expect(host.ended).toEqual([SESSION]))
+    const retained = host.open().find((file) => file.fileName === 'next.pdf')?.handle?.transfer_id
+    expect(retained).toEqual(expect.any(String))
+    await pick(person, 'fresh.pdf')
+    const fresh = await started(controls, 2)
+    act(() => { host.finish(fresh) })
+    await waitFor(() => expect(lineOfFile('fresh.pdf').getByTestId('upload-line')).toHaveTextContent('Added to this draft'))
+    const first = uploads.snapshot().get(fresh)?.handle?.transfer_id
+    expect(first).toEqual(expect.any(String))
+    expect(first).not.toBe(retained)
+    await person.click(lineOfFile('next.pdf').getByRole('button', { name: /^Add/ }))
+    await waitFor(() => expect(screen.getAllByText('Added to this draft')).toHaveLength(2))
+    await waitFor(() => expect(uploads.ready(SESSION)).toBe(true))
+    await drafts.settled()
+    const current = host.kept(SESSION)
+    expect(current.attachments).toMatchObject([first, retained].map((transfer_id) => ({ handle: { transfer_id } })))
+    const cards = screen.getAllByTestId('m-upload').map((row) => within(row).queryByText(technicalWordText('fresh.pdf')) ? 'fresh.pdf' : 'next.pdf')
+    const stored = drafts.draft(SESSION).attachments.map((file) => file.transferId)
+    const end = vi.spyOn(port, 'draftEnd')
+    const turn = vi.spyOn(uploads, 'end')
+    await person.click(lineOfFile('fresh.pdf').getByRole('button', { name: /^Remove fresh[.]pdf/ }))
+    await act(async () => { await Promise.allSettled([turn.mock.results[0].value]) })
+    console.log('RETRY8572 ' + JSON.stringify({
+      kind: 'order', cards, stored, shown: end.mock.calls[0]?.[2].transferIds,
+      actual: [first, retained], removed: host.ended.length === 2
+    }))
+    expect.soft(cards).toEqual(['fresh.pdf', 'next.pdf'])
+    expect.soft(stored).toEqual([first, retained])
+    expect.soft(end.mock.calls[0]?.[2]).toEqual({
+      draftId: current.draftId, revision: current.revision, transferIds: [first, retained]
+    })
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(host.ended).toEqual([SESSION, SESSION])
+    expect(field).toHaveValue('keep the typed message')
+    expect(host.open()).toEqual([])
+    expect(controls.promptParams).toEqual([])
+    expect(controls.queuedParams).toEqual([])
+  })
+
+  it('recovery8572 reads the interrupted revision after a refused bind before the first Clear', async () => {
+    const { person, controls, host, port, uploads } = await shownDraft()
+    const prior = host.kept(SESSION)
+    expect(prior.revision).toEqual(expect.any(String))
+    const kept = host.kept.bind(host)
+    vi.spyOn(host, 'kept').mockImplementation((id) => ({ ...kept(id), revision: null }))
+    const refresh = vi.spyOn(port, 'draftCreate')
+    await pick(person, 'late.pdf')
+    const key = await started(controls)
+    act(() => { host.finish(key) })
+    const clear = await screen.findByRole('button', { name: 'Clear draft files, including shown.pdf' })
+    await waitFor(() => expect(clear).toBeEnabled())
+    const reads = refresh.mock.calls.length
+    const end = vi.spyOn(port, 'draftEnd')
+    const turn = vi.spyOn(uploads, 'end')
+    await person.click(clear)
+    await act(async () => { await Promise.allSettled([turn.mock.results[0].value]) })
+    console.log('RETRY8572 ' + JSON.stringify({
+      kind: 'revision', reads, original: prior.revision, supplied: end.mock.calls[0]?.[2].revision,
+      removed: host.ended.length === 1
+    }))
+    expect.soft(reads).toBe(1)
+    expect.soft(end.mock.calls[0]?.[2]).toEqual({
+      draftId: prior.draftId, revision: null, transferIds: ['shown', 'second']
+    })
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(host.ended).toEqual([SESSION])
+    expect(host.open().map((file) => file.fileName)).toEqual(['late.pdf'])
+    expect(controls.promptParams).toEqual([])
+    expect(controls.queuedParams).toEqual([])
+  })
+
   for (const visit of ['stay', 'leave', 'reopen'] as const) {
     it(`clear8572 checks the opening after the session lookup on ${visit}`, async () => {
       const { person, controls, host, prior, port, uploads, drafts } = await interruptedFile()
@@ -875,6 +971,63 @@ describe('the draft the application keeps across a restart', () => {
           await waitFor(() => expect(host.ended).toEqual([SESSION]))
           expect(end).toHaveBeenCalledTimes(1)
         }
+      }
+    })
+  }
+
+  for (const change of ['same draft', 'new bind', 'replacement'] as const) {
+    it(`clear8572 limits the retained warning to its draft on ${change}`, async () => {
+      const { person, controls, host, prior, uploads, drafts, port } = await interruptedFile()
+      await pick(person, 'third.pdf')
+      const key = await started(controls, 2)
+      act(() => { host.finish(key) })
+      const third = () => lineOfFile('third.pdf').getByTestId('upload-line')
+      await waitFor(() => expect(third()).toHaveTextContent(words.REMOVE_FIRST))
+      const clear = () => screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' })
+      expect(clear()).toBeEnabled()
+      const field = screen.getByRole('textbox', { name: 'Message this session' })
+      const message = 'review this draft'
+      await person.type(field, message)
+      await drafts.settled()
+      const end = vi.spyOn(port, 'draftEnd')
+      if (change === 'new bind') {
+        await person.click(clear())
+        await waitFor(() => expect(host.ended).toEqual([SESSION]))
+        const next = lineOfFile('next.pdf')
+        await person.click(next.getByRole('button', { name: /^Add/ }))
+        await waitFor(() => expect(next.getByTestId('upload-line')).toHaveTextContent('Added to this draft'))
+      } else {
+        if (change === 'replacement') {
+          host.sent(SESSION)
+          host.keep(SESSION, handleOf('fresh'))
+        }
+        await act(async () => { await uploads.reconcile(SESSION) })
+      }
+      await drafts.settled()
+      const kept = host.kept(SESSION)
+      const result = {
+        group: 'warning', change, sameDraft: kept.draftId === prior, revision: kept.revision,
+        warning: third().textContent === words.REMOVE_FIRST,
+        clear: screen.queryByRole('button', { name: /^Clear draft files/ }) !== null,
+        advice: field.getAttribute('aria-describedby')?.split(' ').some((id) =>
+          document.getElementById(id)?.textContent?.includes('Clear draft files')),
+        ended: host.ended.length, open: host.open().map((item) => item.fileName),
+        prompts: controls.promptParams.length + controls.queuedParams.length
+      }
+      console.log('CLEAR8572 ' + JSON.stringify(result))
+      expect(field).toHaveValue(message)
+      expect(end).toHaveBeenCalledTimes(change === 'new bind' ? 1 : 0)
+      expect(result.open).toContain('third.pdf')
+      expect(result.prompts).toBe(0)
+      expect(kept.attachments).toHaveLength(1)
+      expect(result.sameDraft).toBe(change === 'same draft')
+      expect(result.warning, 'a retained warning cannot clear a new draft').toBe(change === 'same draft')
+      expect(result.clear).toBe(change === 'same draft')
+      if (change !== 'same draft') {
+        expect(result.advice).not.toBe(true)
+        const name = change === 'new bind' ? 'next.pdf' : 'fresh.pdf'
+        expect(lineOfFile(name).getByRole('button', { name: /^Remove/ })).toBeEnabled()
+        expect(lineOfFile('third.pdf').getByRole('button', { name: /^Add/ })).toBeEnabled()
       }
     })
   }

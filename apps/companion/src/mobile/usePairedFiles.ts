@@ -18,7 +18,7 @@ import { portUnderMark } from '../host/stamped'
 import { attachContribution } from '../model/manual-paths'
 import type { UploadRow } from '../model/paired-uploads'
 import { boundIdsOf, isReset, keptHandlesOf, lineOf, ResetError } from '../model/paired-uploads'
-import { CHANGED_BEFORE_REMOVE, refusalOf, wordsOf } from '../model/transfer-words'
+import { CHANGED_BEFORE_REMOVE, REMOVE_FIRST, refusalOf, wordsOf } from '../model/transfer-words'
 import { ask } from './model/call'
 import { isUnreadable, readHanded } from './model/handover'
 import type { Picked } from './model/media'
@@ -279,7 +279,12 @@ export function usePairedFiles({
           contribution: attachContribution(handle)
         },
         subject
-      )
+      ).catch((failure: unknown) => {
+        // Read the unresolved revision before offering Clear. This bind still holds the turn.
+        still()
+        if (failureWords(failure) === REMOVE_FIRST) void uploads.reconcile(sessionId)
+        throw failure
+      })
       still()
       const bound = reply.value
       if (
@@ -453,8 +458,11 @@ export function usePairedFiles({
         .bind(row.key, handle, bind)
         .then(() => {
           const after = uploads.snapshot().get(row.key)
-          if (after?.phase.kind === 'bound') say(`${handle.original_file_name} is sent and added to this draft.`)
-          else if (after !== undefined) say(`${handle.original_file_name}: ${lineOf(after.phase).text}`, 'danger')
+          if (after?.phase.kind === 'bound') {
+            // A file added again follows any file bound since its first attempt.
+            void uploads.reconcile(sessionId)
+            say(`${handle.original_file_name} is sent and added to this draft.`)
+          } else if (after !== undefined) say(`${handle.original_file_name}: ${lineOf(after.phase).text}`, 'danger')
         })
         .catch((failure: unknown) => {
           // A reset ended the bind: the file belongs to an earlier sign-in, and nothing is said of it.

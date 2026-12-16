@@ -316,6 +316,9 @@ export class FakeUploads {
   /** What the application left from an earlier run, as `uploadsOpen` lists it. */
   leave(entries: readonly OpenUpload[]): void {
     this.#saved.set(this.#owner(), [...entries])
+    for (const entry of entries) {
+      if (entry.handle) this.#handles.set(entry.handle.transfer_id, entry.handle)
+    }
   }
 
   progress(key: string, done: number, of: number): void {
