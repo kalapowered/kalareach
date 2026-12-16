@@ -38,7 +38,9 @@ impl DraftFile {
                     && self.draft_id.is_some()
                     && self.revision.is_some_and(|r| r.get() > 0)
                     && self.create.is_none()
-                    && self.discard.is_none()
+                    && self.discard.as_ref().is_none_or(|pending| {
+                        pending.action_id != sent.action_id && pending.checked_for_submission(self)
+                    })
                     && matches!(
                         sent.method.method(),
                         Some(Method::AgentPromptSubmit | Method::AgentPromptQueue)
@@ -144,7 +146,7 @@ impl DraftFile {
         match reply.state {
             ReceiptState::Applied => Some(Decision::Applied),
             ReceiptState::Refused | ReceiptState::Rejected => Some(Decision::Refused),
-            _ => None,
+            _ => Some(Decision::Pending),
         }
     }
 
@@ -181,6 +183,7 @@ pub(crate) struct Delivery<'a> {
     who: Who,
     session: SessionId,
     permit: Weak<()>,
+    observed: Option<Box<DraftFile>>,
 }
 
 impl<'a> Delivery<'a> {
@@ -204,6 +207,7 @@ impl<'a> Delivery<'a> {
             who,
             session,
             permit,
+            observed: None,
         })
     }
 
@@ -280,10 +284,9 @@ impl<'a> Delivery<'a> {
         same && self.permitted()
     }
 
-    pub(crate) async fn retire(&self, link: &Arc<Link>, asked: ActionId, receipt: &Receipt) {
-        if !receipt.state.is_terminal() || receipt.action_id != asked || !self.permitted() {
-            return;
-        }
+    // An edit during the read must not turn a bad receipt into a valid one.
+    // Capture only the requested action. Other actions need no draft turn.
+    pub(crate) fn observe(&mut self, link: &Link, asked: ActionId) {
         let mut who = self.who.clone();
         if who
             .environment_id
@@ -292,22 +295,52 @@ impl<'a> Delivery<'a> {
             return;
         }
         who.environment_id = Some(link.ids.environment_id);
-        let drafts = self.state.paired_drafts();
-        let Ok((key, file)) = drafts.for_prompt(&who, self.session) else {
-            return;
-        };
-        let Some(decision) = file.decision(&self.pairing, asked, receipt) else {
-            return;
-        };
-        let _turn = drafts.turn_by_key(key).await;
-        if !self.owner(link).await {
-            return;
+        if let Ok((_, file)) = self.state.paired_drafts().for_prompt(&who, self.session)
+            && file
+                .submission
+                .as_ref()
+                .is_some_and(|sent| sent.action_id == asked)
+        {
+            self.observed = Some(file);
         }
-        // The exact helpers re-read under the common lock. The old action has
-        // no authority over a replacement, even at the same draft revision.
-        drafts.resolve_submission(&file, decision, self.current_link(link), || {
-            self.permitted()
-        });
+    }
+
+    pub(crate) async fn retire(
+        &self,
+        link: &Arc<Link>,
+        asked: ActionId,
+        receipt: &Receipt,
+    ) -> Result<()> {
+        let unverified = || {
+            CommandError::new(
+                ErrorCode::OutcomeUnknown,
+                "The receipt does not match the request.",
+            )
+        };
+        if receipt.action_id != asked {
+            return Err(unverified());
+        }
+        let Some(file) = self.observed.as_deref() else {
+            return Ok(());
+        };
+        let decision = file
+            .decision(&self.pairing, asked, receipt)
+            .ok_or_else(unverified)?;
+        if !receipt.state.is_terminal() || file.discard.is_some() || !self.permitted() {
+            return Ok(());
+        }
+        let drafts = self.state.paired_drafts();
+        let _turn = drafts.turn_by_key(key_of_file(file)).await;
+        if self.owner(link).await {
+            // The store re-reads this exact entry under the common lock.
+            drafts.resolve_submission(
+                file,
+                decision,
+                || self.current_link(link),
+                || self.permitted(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -344,7 +377,8 @@ impl Drafts {
         let (key, before) = self.for_prompt(who, session)?;
         let turn = self.turn_by_key(key).await;
         let (_, file) = self.for_prompt(who, session)?;
-        if file != before || !shown.confirmed(&mut (*file).clone()) {
+        if file != before || self.edit_unconfirmed(&file) || !shown.confirmed(&mut (*file).clone())
+        {
             return Err(changed_draft());
         }
         Ok(Claim {
@@ -359,6 +393,7 @@ impl Drafts {
 // draft also requires a live link to the worker that supplied the positive proof.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Decision {
+    Pending,
     Applied,
     Refused,
     Conflict,
@@ -369,14 +404,17 @@ impl Drafts {
         &self,
         marked: &DraftFile,
         decision: Decision,
-        live: bool,
+        live: impl Fn() -> bool,
         permitted: impl Fn() -> bool,
     ) {
+        if marked.discard.is_some() {
+            return;
+        }
         match decision {
-            Decision::Applied if live => {
-                let _ = self.remove_exact(marked, permitted);
+            Decision::Pending => {}
+            Decision::Applied => {
+                let _ = self.remove_exact(marked, || permitted() && live());
             }
-            Decision::Applied => {}
             Decision::Refused | Decision::Conflict => {
                 let mut next = marked.clone();
                 next.set_submission(None);
@@ -396,11 +434,12 @@ impl Claim<'_> {
         &self,
         marked: &DraftFile,
         permitted: impl Fn() -> bool,
+        before_publish: impl Fn() -> bool,
         current: impl FnOnce() -> bool,
     ) -> Result<()> {
         let prepared = self
             .drafts
-            .replace_exact(&self.file, marked, &permitted)
+            .replace_exact(&self.file, marked, || permitted() && before_publish())
             .and_then(|()| {
                 let path = self.drafts.path(key_of_file(marked))?;
                 if !matches!(Drafts::read_file(&path),Read::Entry(file) if file.as_ref()==marked)
@@ -421,7 +460,7 @@ impl Claim<'_> {
         delivery: &Delivery<'_>,
         link: &Arc<Link>,
         composed: &ComposedMutation,
-    ) -> Result<kr_client::Result<Answered>> {
+    ) -> Result<Option<kr_client::Result<Answered>>> {
         let marked = self.file.marked(&delivery.pairing, composed)?;
         if !marked.belongs_to(&delivery.who)
             || !delivery.owner(link).await
@@ -429,51 +468,54 @@ impl Claim<'_> {
         {
             return Err(changed_draft());
         }
-        // No suspension between the final opening check and polling the send.
+        // Start polling immediately after the final check. The client can still
+        // wait for its own lock and the write, so a cancelled call keeps the marker.
         self.prepare(
             &marked,
             || delivery.permitted(),
             || delivery.current_link(link),
+            || delivery.current_link(link),
         )?;
         let answer = link.session.send_once(composed).await;
-        if delivery.owner(link).await {
-            self.finish(
-                &marked,
-                &delivery.pairing,
-                composed,
-                &answer,
-                delivery.current_link(link),
-                || delivery.permitted(),
-            );
-        }
-        Ok(answer)
+        let owner = delivery.owner(link).await;
+        let verified = self.finish(
+            &marked,
+            &delivery.pairing,
+            composed,
+            &answer,
+            || delivery.current_link(link),
+            || owner && delivery.permitted(),
+        );
+        Ok(verified.then_some(answer))
     }
 
+    // Report whether the answer can reach the caller. Losing local authority or
+    // failing to remove the file cannot undo an authoritative answer.
     fn finish(
         &self,
         marked: &DraftFile,
         pairing: &PairingId,
         composed: &ComposedMutation,
         answer: &kr_client::Result<Answered>,
-        live: bool,
+        live: impl Fn() -> bool,
         permitted: impl Fn() -> bool,
-    ) {
+    ) -> bool {
         let decision = match answer {
             Ok(Answered::Receipt(reply)) => {
                 let Some(decision) = marked.decision(pairing, composed.action_id(), reply) else {
-                    return;
+                    return false;
                 };
                 decision
             }
             Ok(Answered::Result(value)) => {
                 let Ok(applied) = value.to_typed::<AgentMutationResult>() else {
-                    return;
+                    return false;
                 };
                 if !applied.provenance.is_authoritative()
                     || Some(applied.binding_revision)
                         != composed.request().target.agent_binding_revision.0
                 {
-                    return;
+                    return false;
                 }
                 Decision::Applied
             }
@@ -497,13 +539,18 @@ impl Claim<'_> {
                 | ClientError::TooManyUnresolvedActions { .. }
                 | ClientError::Cbor(_),
             ) => {
-                let _ = self.drafts.replace_exact(marked, &self.file, permitted);
-                return;
+                if permitted() {
+                    let _ = self.drafts.replace_exact(marked, &self.file, permitted);
+                }
+                return true;
             }
-            Err(_) => return,
+            Err(_) => return true,
         };
-        self.drafts
-            .resolve_submission(marked, decision, live, permitted);
+        if permitted() {
+            self.drafts
+                .resolve_submission(marked, decision, live, permitted);
+        }
+        true
     }
 }
 
@@ -763,7 +810,7 @@ mod tests {
                 &identity,
                 &composed,
                 &Ok(Answered::Receipt(Box::new(reply))),
-                true,
+                || true,
                 || true,
             );
             let current = drafts.entry(&paired, file.session_id).unwrap();
@@ -783,7 +830,7 @@ mod tests {
             &identity,
             &composed,
             &Ok(Answered::Receipt(Box::new(wrong))),
-            true,
+            || true,
             || true,
         );
         assert_eq!(
@@ -791,13 +838,13 @@ mod tests {
             Some(&marked)
         );
         let answer = Ok(Answered::Receipt(Box::new(receipt)));
-        claim.finish(&marked, &identity, &composed, &answer, true, || false);
+        claim.finish(&marked, &identity, &composed, &answer, || true, || false);
         assert!(answer.as_ref().unwrap().receipt().is_some());
         assert_eq!(
             drafts.entry(&paired, file.session_id).unwrap().as_ref(),
             Some(&marked)
         );
-        claim.finish(&marked, &identity, &composed, &answer, true, || true);
+        claim.finish(&marked, &identity, &composed, &answer, || true, || true);
         assert!(drafts.entry(&paired, file.session_id).unwrap().is_none());
     }
 
@@ -826,7 +873,7 @@ mod tests {
             &identity,
             &a,
             &Ok(Answered::Receipt(Box::new(earlier))),
-            true,
+            || true,
             || true,
         );
         assert_eq!(
@@ -920,7 +967,7 @@ mod tests {
         drafts.keep_at(crate::open_transfers::kept_in(data.path()));
         drafts.admit_fixture(&paired);
         drafts.write(&paired, &marked).unwrap();
-        let delivery = Delivery::new(
+        let mut delivery = Delivery::new(
             &state,
             identity,
             state.paired_links().generation(),
@@ -939,6 +986,8 @@ mod tests {
                 .await
                 .is_ready()
         );
+        drop(skip);
+        delivery.observe(&link, receipt.action_id);
         let mut wait = Box::pin(delivery.retire(&link, receipt.action_id, &receipt));
         assert!(
             poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx)))
@@ -947,7 +996,7 @@ mod tests {
         );
         drafts.replace_exact(&marked, &file, || true).unwrap();
         drop(turn);
-        wait.await;
+        wait.await.unwrap();
         assert_eq!(drafts.entry(&paired, file.session_id).unwrap(), Some(file));
     }
     #[tokio::test]
@@ -968,6 +1017,7 @@ mod tests {
             let marked = before.marked(&identity, &next).unwrap();
             let failed = claim.prepare(
                 &marked,
+                || true,
                 || true,
                 || {
                     assert_eq!(
@@ -991,6 +1041,7 @@ mod tests {
             claim
                 .prepare(
                     &marked,
+                    || true,
                     || true,
                     || {
                         second
@@ -1019,21 +1070,21 @@ mod tests {
             .claim_shown(&paired.who(), file.session_id, &shown(&file))
             .await
             .unwrap();
-        claim.prepare(&marked, || true, || true).unwrap();
+        claim.prepare(&marked, || true, || true, || true).unwrap();
         paired.session.close();
         let refused = paired.session.send_once(&sent).await;
         assert!(matches!(&refused, Err(ClientError::ConnectionEnded)));
         assert!(paired.session.submitted_actions().await.is_empty());
-        claim.finish(&marked, &identity, &sent, &refused, false, || true);
+        claim.finish(&marked, &identity, &sent, &refused, || false, || true);
         assert_eq!(
             drafts.entry(&paired, file.session_id).unwrap().as_ref(),
             Some(&file)
         );
-        claim.prepare(&marked, || true, || true).unwrap();
+        claim.prepare(&marked, || true, || true, || true).unwrap();
         let lost = Err(ClientError::SubmissionUncertain {
             action_id: sent.action_id(),
         });
-        claim.finish(&marked, &identity, &sent, &lost, false, || true);
+        claim.finish(&marked, &identity, &sent, &lost, || false, || true);
         assert_eq!(
             drafts.entry(&paired, file.session_id).unwrap().as_ref(),
             Some(&marked)
@@ -1042,7 +1093,7 @@ mod tests {
             ErrorCode::PermissionDenied,
             "refused",
         )));
-        claim.finish(&marked, &identity, &sent, &denied, false, || true);
+        claim.finish(&marked, &identity, &sent, &denied, || false, || true);
         assert_eq!(
             drafts.entry(&paired, file.session_id).unwrap().as_ref(),
             Some(&file)
@@ -1066,7 +1117,7 @@ mod tests {
                     .is_none()
             );
             if let Some(decision) = marked.decision(&identity, sent.action_id(), &reply) {
-                drafts.resolve_submission(&marked, decision, false, || true);
+                drafts.resolve_submission(&marked, decision, || false, || true);
             }
             let expected = match state {
                 ReceiptState::Rejected | ReceiptState::Refused => &file,
@@ -1122,7 +1173,7 @@ mod tests {
             .claim_shown(&paired.who(), file.session_id, &shown(&file))
             .await
             .unwrap();
-        claim.prepare(&marked, || true, || true).unwrap();
+        claim.prepare(&marked, || true, || true, || true).unwrap();
         for (provenance, revision, live, removed) in [
             (ActionProvenance::TerminalInput, 13, true, false),
             (ActionProvenance::UpstreamTypedRpc, 14, true, false),
@@ -1138,7 +1189,7 @@ mod tests {
             let answer = Ok(Answered::Result(
                 kr_protocol::envelope::ParamsValue::from_typed(&result).unwrap(),
             ));
-            claim.finish(&marked, &identity, &sent, &answer, live, || true);
+            claim.finish(&marked, &identity, &sent, &answer, || live, || true);
             assert_eq!(
                 drafts.entry(&paired, file.session_id).unwrap().is_none(),
                 removed

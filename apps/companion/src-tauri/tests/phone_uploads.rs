@@ -10833,6 +10833,8 @@ async fn a_native_text_update_waits_for_an_outstanding_bind() {
 
 #[cfg(unix)]
 mod draft_revision {
+    #[cfg(target_os = "linux")]
+    mod prompt_proof;
     use super::*;
     use kr_protocol::ids::{DraftRevision, TransferId};
     use kr_protocol::method::Method;
@@ -10853,6 +10855,8 @@ mod draft_revision {
         Offline,
         Edited,
         Bound,
+        #[cfg(target_os = "linux")]
+        Proof(prompt_proof::Case),
     }
 
     // The marker and format number are the only permitted changes to the original bytes.
@@ -10958,6 +10962,27 @@ mod draft_revision {
         let submitted = |file| service.attachment_handle(&actor, file).unwrap().submitted;
         let initial = draft_file(&phone).1;
         assert!(!submitted(a_id) && !submitted(b_id));
+
+        #[cfg(target_os = "linux")]
+        if let Order::Proof(which) = order {
+            prompt_proof::Press {
+                phone: &phone,
+                control: &control,
+                actor: actor.clone(),
+                session,
+                method,
+                command,
+                initial: &initial,
+            }
+            .exercise(which, body)
+            .await;
+            assert_eq!(control.sent(method), 1);
+            assert_eq!(upstream.prompts().len(), 1);
+            assert_eq!(control.sent(Method::DraftDiscard), 0);
+            assert!(submitted(a_id) && !submitted(b_id));
+            adopted.stop().await;
+            return;
+        }
 
         if order == Order::Before {
             // B completed after the press. Check each field again with both files present.
@@ -12590,6 +12615,8 @@ mod clear_continuity {
     use kr_protocol::method::Method;
     use kr_protocol::transfer::{DraftDiscardParams, DraftUpdateParams};
     use net_support::worker::Worker;
+
+    mod clear_submission;
 
     fn stop_phone(
         phone: Phone,

@@ -1007,10 +1007,10 @@ pub struct Settled {
     pub value: Option<Value>,
     /// The action identifier, which exists from the moment the request is submitted.
     pub action_id: Option<String>,
-    /// Whether the answer to the request was lost: the connection ended after the request was
-    /// sent, so the worker may hold no receipt for it, or one that can still become a refusal.
+    /// The connection ended after dispatch, or the paired draft answer failed verification.
+    /// The worker may hold no receipt yet, or one that can still become a refusal.
     ///
-    /// It is false for every answer the worker itself gave, an outcome it could not establish
+    /// It is false for every verified answer, an outcome the worker could not establish
     /// included: then its journal holds the receipt, and what the receipt says is the host's own
     /// word. The page treats an unknown outcome as final, for a transport that confirms nothing,
     /// only on that word.
@@ -1470,11 +1470,22 @@ async fn send_prompt(
             MUTATION_TTL,
         )
         .await?;
-    let answer = claim.submit(&delivery, link.link(), &composed).await?;
+    let action_id = Some(composed.action_id().to_string());
+    let Some(answer) = claim.submit(&delivery, link.link(), &composed).await? else {
+        // The reply establishes nothing. Keep the original ID and the working link for a read.
+        return Ok(Settled {
+            action_id,
+            receipt: None,
+            value: None,
+            answer_lost: true,
+        });
+    };
     if answer.as_ref().is_err_and(crate::agent::ends_the_link) {
         links.forget(state, session_id, link.link());
     }
-    submitted(answer)
+    let mut result = submitted(answer)?;
+    result.action_id = action_id;
+    Ok(result)
 }
 
 /// Submits a prompt to the bound agent: a draft or inline text, and never both.

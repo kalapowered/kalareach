@@ -207,6 +207,34 @@ impl KeptRequest {
         Ok(composed)
     }
 
+    // A marker can accompany only a checked Clear of this same draft.
+    // The original revision fixes the order. A newer list needs its own review.
+    fn checked_for_submission(&self, file: &DraftFile) -> bool {
+        let Ok(composed) = self.for_discard(file) else {
+            return false;
+        };
+        let Ok(params) = composed.request().params.to_typed::<DraftDiscardParams>() else {
+            return false;
+        };
+        let (Some(known), Some(requested), Some(ids)) = (
+            file.revision,
+            params.expected_revision,
+            params.expected_transfer_ids,
+        ) else {
+            return false;
+        };
+        if requested != known {
+            return requested > known;
+        }
+        let mut shown = file.clone();
+        shown.keep_latest();
+        shown
+            .attachments
+            .iter()
+            .map(|item| item.handle.transfer_id)
+            .eq(ids)
+    }
+
     /// How long an absent record is waited out, from the first time this process sent the request.
     fn bound(&self) -> Duration {
         Duration::from_millis(self.window_valid_for_ms.saturating_add(MARGIN_MS))
@@ -483,6 +511,9 @@ pub struct Drafts {
 
     root: Mutex<Option<PathBuf>>,
     reviews: Mutex<HashMap<Uuid, clear::Reviewed>>,
+    // Only failed saves of an uncertain text edit need this local guard.
+    // The digest covers the entire previous record, including older grants.
+    uncertain_edits: Mutex<HashMap<Uuid, [u8; 32]>>,
     publication: Mutex<publication::Connections>,
     /// The turn each draft's operations take.
     turns: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
@@ -684,13 +715,52 @@ impl Drafts {
         Read::Entry(Box::new(file))
     }
 
+    fn edit_stamp(file: &DraftFile) -> Result<[u8; 32]> {
+        serde_json::to_vec(file)
+            .map(|bytes| kr_cbor::sha256(&bytes))
+            .map_err(|error| unkept(std::io::Error::other(error)))
+    }
+
+    fn edit_unconfirmed(&self, file: &DraftFile) -> bool {
+        let stamp = self
+            .uncertain_edits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key_of_file(file))
+            .copied();
+        stamp.is_some_and(|old| !Self::edit_stamp(file).is_ok_and(|now| old != now))
+    }
+
+    // Persist the invalidation when storage becomes available. Keep the old
+    // revision out of the view even if the exact write still cannot finish.
+    fn invalidate_edit(&self, paired: &Paired, file: &mut DraftFile) {
+        if !self.edit_unconfirmed(file) {
+            return;
+        }
+        let before = file.clone();
+        file.revision = None;
+        if self.write_main(paired, Some(&before), file).is_ok() {
+            let key = key_of_file(&before);
+            if let Ok(previous) = Self::edit_stamp(&before) {
+                let mut edits = self
+                    .uncertain_edits
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if edits.get(&key) == Some(&previous) {
+                    edits.remove(&key);
+                }
+            }
+        }
+    }
+
     /// The entry kept for the session, none when there is none; a file of another layout is refused.
     fn entry(&self, paired: &Paired, session_id: SessionId) -> Result<Option<DraftFile>> {
         match Self::read_file(&self.path(key_of(paired, session_id))?) {
             Read::Absent => Ok(None),
-            Read::Entry(file)
+            Read::Entry(mut file)
                 if file.session_id == session_id && file.belongs_to(&paired.who()) =>
             {
+                self.invalidate_edit(paired, &mut file);
                 Ok(Some(*file))
             }
             Read::Other | Read::Entry(_) => Err(CommandError::refused(NEWER_DRAFT)),
@@ -1059,6 +1129,7 @@ impl Drafts {
         let draft_id = shown.draft_id;
         let expected_revision = shown.revision_for(draft_id)?;
         // A cancelled edit can have reached the host. Retire its old proof before the write.
+        let original = Self::edit_stamp(&file)?;
         let marked = file.submission.as_ref().map(|_| file.clone());
         if marked.is_some() {
             self.change(&paired, &mut file, |next| {
@@ -1119,7 +1190,15 @@ impl Drafts {
                     && let Err(local) = self.change(&paired, &mut file, |next| next.revision = None)
                     && local.code != ErrorCode::DraftConflict
                 {
-                    return Err(local);
+                    if self.may_publish(&paired) {
+                        self.uncertain_edits
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .insert(key_of_file(&file), original);
+                    }
+                    tracing::warn!(
+                        "could not save the unknown revision after an uncertain draft edit"
+                    );
                 }
                 Err(error.into())
             }
@@ -1432,10 +1511,9 @@ impl Drafts {
         self.unchanged(paired, file)?;
         if kept.is_none() {
             let pending = KeptRequest::of(&composed)?;
-            self.change(paired, file, |next| {
-                next.set_submission(None);
-                next.discard = Some(pending);
-            })?;
+            // A pending Clear blocks the prompt. A refusal must leave the
+            // original submission available for its own receipt, even after restart.
+            self.change(paired, file, |next| next.discard = Some(pending))?;
         }
         let _screen = if let Some((visit, _)) = press {
             match visit.check_link() {

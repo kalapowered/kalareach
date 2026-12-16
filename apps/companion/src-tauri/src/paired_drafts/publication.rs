@@ -170,7 +170,7 @@ impl Drafts {
         let cleaning = connections.cleaning.contains_key(&device);
         let allowed = match authority {
             Authority::Main(paired) => !cleaning && connections.permits(paired),
-            Authority::Worker(permitted) => !cleaning && permitted(),
+            Authority::Worker(_) => !cleaning,
             Authority::Forget(owner) => cleaning && owner == device,
         };
         if !allowed {
@@ -181,6 +181,13 @@ impl Drafts {
             (Read::Entry(current), Some(expected)) if current.as_ref() == expected => {}
             (Read::Other, _) => return Err(CommandError::refused(NEWER_DRAFT)),
             _ => return Err(changed_draft()),
+        }
+        // A leave can end one opening without changing the pairing generation.
+        // Check the worker after both waits and the exact comparison, on every attempt.
+        if let Authority::Worker(permitted) = authority
+            && !permitted()
+        {
+            return Err(withdrawn());
         }
         Ok((connections, lock))
     }

@@ -1767,6 +1767,9 @@ impl WriterHold {
     }
 }
 
+#[cfg(target_os = "linux")]
+type PromptFilter = Box<dyn Fn(&ControlFrame) -> Option<ControlFrame> + Send + Sync>;
+
 /// What a test does to the connections a phone makes to its host: holds them until it says, makes
 /// them fail as a host that cannot be reached does, or makes the host refuse them at admission.
 #[derive(Default)]
@@ -1778,6 +1781,8 @@ pub struct LinkControl {
     pub without_clear: std::sync::atomic::AtomicBool,
     pub discard_frames: Mutex<Vec<kr_protocol::envelope::MutationRequest>>,
     pub setup_writer: OnceLock<WriterHold>,
+    #[cfg(target_os = "linux")]
+    pub prompt_filter: OnceLock<PromptFilter>,
     pub next_prompt_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub next_action_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub setup_spends: Mutex<Vec<kr_protocol::ids::ActionId>>,
@@ -3296,6 +3301,10 @@ fn is_a_heartbeat(params: &kr_protocol::envelope::ParamsValue) -> bool {
 impl Tapped {
     /// Remembers the method of the request `frame` is, to name the answer when it is read.
     fn note_asked(&self, frame: &ControlFrame) {
+        #[cfg(target_os = "linux")]
+        if let Some(filter) = self.control.prompt_filter.get() {
+            assert!(filter(frame).is_none());
+        }
         let (request_id, method, params) = match frame {
             ControlFrame::Request(request) => {
                 (request.request_id, request.method.as_str(), &request.params)
@@ -3684,6 +3693,12 @@ impl kr_client::transport::ControlTransport for Tapped {
                 && let Some(release) = self.note_answered(response)
             {
                 release.notified().await;
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(filter) = self.control.prompt_filter.get()
+                && let Some(changed) = frame.as_ref().and_then(filter)
+            {
+                return Ok(Some(changed));
             }
             Ok(frame.map(|frame| match frame {
                 ControlFrame::Response(mut response)

@@ -44,7 +44,7 @@ impl Claim<'_> {
             pairing,
             request,
             &Ok(Answered::Receipt(Box::new(receipt))),
-            true,
+            || true,
             || true,
         );
     }
