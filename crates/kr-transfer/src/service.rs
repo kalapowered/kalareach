@@ -2274,7 +2274,34 @@ impl TransferService {
     /// Returns [`TransferError::UnknownDraft`] for both a missing draft and another owner's
     /// draft, or an error if the complete snapshot cannot be read or sent.
     pub fn draft_read(&self, actor: &ActorId, params: &DraftReadParams) -> Result<DraftReadResult> {
+        if params.after_discard.is_some() {
+            return Err(TransferError::invalid("the discard needs a paired route"));
+        }
         let result = self.locked()?.draft_read(actor, params.draft_id)?;
+        self.checked_review(result)
+    }
+
+    /// Read after the controller proves the exact discard cannot run again.
+    /// Any journal row takes precedence, including an unfinished claim.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the owner, journal or snapshot cannot be verified.
+    pub fn draft_read_after_discard(
+        &self,
+        actor: &ActorId,
+        draft_id: DraftId,
+        action_id: ActionId,
+    ) -> Result<Option<DraftReadResult>> {
+        let mut store = self.locked()?;
+        if store.retained_action(actor, action_id.get())?.is_some() {
+            return Ok(None);
+        }
+        self.checked_review(store.draft_read(actor, draft_id)?)
+            .map(Some)
+    }
+
+    fn checked_review(&self, result: DraftReadResult) -> Result<DraftReadResult> {
         self.check_environment(result.environment_id)?;
         check_result_size(&result, "the draft file list")?;
         Ok(result)

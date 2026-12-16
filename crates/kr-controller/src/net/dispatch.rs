@@ -505,6 +505,9 @@ mod a_session_image_list;
 #[cfg(test)]
 mod a_draft_a_device_ends;
 
+#[cfg(all(test, target_os = "linux"))]
+mod discard_route_bytes;
+
 #[cfg(test)]
 mod an_answer_read_from_a_record_after_a_withdrawal;
 
@@ -521,3 +524,6 @@ mod a_subscription_under_a_row_that_cannot_be_read;
 
 #[cfg(test)]
 mod limits_measure;
+
+#[cfg(all(test, target_os = "linux"))]
+mod discard_restart;

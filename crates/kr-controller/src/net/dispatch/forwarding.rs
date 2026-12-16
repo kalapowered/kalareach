@@ -100,7 +100,7 @@ impl OwnClaim {
         self.leave();
     }
 
-    fn is_made(&self) -> bool {
+    pub(super) fn is_made(&self) -> bool {
         self.made.load(Ordering::Acquire)
     }
 
@@ -258,7 +258,7 @@ impl RemoteConnection {
     /// answers as it would for a repeat: a refusal then is not a word about an action that may have
     /// been carried out. The route is the device's own, keyed by the verified actor, so what a
     /// refusal that depends on it shows is a fact the device already holds.
-    fn holds_a_route_for(&self, mutation: &MutationRequest) -> bool {
+    pub(super) fn holds_a_route_for(&self, mutation: &MutationRequest) -> bool {
         let actor_id = self.device.principal();
         match self.devices.action_route(&actor_id, mutation.action_id) {
             Ok(None) => false,

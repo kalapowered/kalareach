@@ -16867,10 +16867,24 @@ export interface DraftDiscardResult {
  * Parameters of `draft.read`. Only the draft's principal can read it.
  */
 export interface DraftReadParams {
+  after_discard?: DraftReadCondition
   /**
    * One durable device-owned draft, independent of an attachment.
    */
   draft_id: string
+}
+/**
+ * For recovery, require the original discard to have no execution left that can commit.
+ */
+export interface DraftReadCondition {
+  /**
+   * One submitted intent and its receipt, generated as a UUIDv4.
+   */
+  action_id: string
+  /**
+   * A 32-byte SHA-256 digest. On the wire it is a CBOR byte string; in JSON it is unpadded base64url.
+   */
+  payload_digest: string
 }
 /**
  * The metadata of one draft at one revision.

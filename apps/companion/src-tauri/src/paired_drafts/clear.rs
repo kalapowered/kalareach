@@ -184,7 +184,7 @@ pub(super) async fn authoritative(paired: &Paired, file: &DraftFile) -> Result<D
     let draft_id = file.draft_id.ok_or_else(changed_draft)?;
     let answer: DraftReadResult = paired
         .session
-        .read(Method::DraftRead, &DraftReadParams { draft_id })
+        .read(Method::DraftRead, &DraftReadParams::plain(draft_id))
         .await?;
     if answer.draft_id != draft_id
         || answer.environment_id != paired.environment_id

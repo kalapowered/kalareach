@@ -440,6 +440,14 @@ impl RemoteConnection {
         if entry.method == Method::DraftRead && !self.draft_clear_negotiated {
             return failure(request.request_id, crate::transfer::clear_unsupported());
         }
+        let discard = if entry.method == Method::DraftRead {
+            match self.discard_before_review(request) {
+                Ok(discard) => discard,
+                Err(error) => return failure(request.request_id, error),
+            }
+        } else {
+            None
+        };
         // Neither read names a session. Resolve it from the actor's own record, never
         // from a session supplied by the caller or from a failed lookup.
         let named = if matches!(entry.method, Method::UploadStatus | Method::DraftRead) {
@@ -758,11 +766,15 @@ impl RemoteConnection {
                 .map_err(|error| crate::error::ControllerError::InvalidArgument(error.to_string())),
             ),
             DeviceRead::StoredTransfer => {
-                let answer = self
-                    .controller
-                    .transfer
-                    .read_frame(&actor_id, request)
-                    .await;
+                let transfer = &self.controller.transfer;
+                let answer = match discard {
+                    Some((draft, action)) => {
+                        transfer
+                            .review_after_discard(&actor_id, request.request_id, draft, action)
+                            .await
+                    }
+                    None => transfer.read_frame(&actor_id, request).await,
+                };
                 // A recorded answer is owed the check every recorded answer is: a fence this host
                 // owes, or a registration withdrawn or replaced while the record was read, stops
                 // it, and the device is told the answer is not shown.
@@ -996,6 +1008,10 @@ impl RemoteConnection {
                 .retained(&actor_id, mutation, entry.method)
                 .await;
         }
+        // Read the route first. A copy of a routed discard can recover an answer,
+        // but cannot get a fresh deadline while the original is still running.
+        let routed_discard =
+            entry.method == Method::DraftDiscard && self.holds_a_route_for(mutation);
         // A draft write's record is the transfer service's own, written in the transaction that
         // performed it, so a device that lost its reply is answered from it.
         if held.is_none() && matches!(route, DeviceWrite::Transfer | DeviceWrite::Chunk) {
@@ -1004,6 +1020,9 @@ impl RemoteConnection {
                 .transfer
                 .retained(&actor_id, mutation, entry.method)
                 .await;
+        }
+        if routed_discard && held.is_none() {
+            return Err(outcome_not_shown());
         }
         // A materialisation's record is the change-set service's own, so a device that lost its
         // reply is answered from it, in the form a device is shown and under what its grant
@@ -2274,6 +2293,37 @@ impl RemoteConnection {
                 }
             }
         }
+    }
+
+    // A plain read cannot attest to an earlier discard. Check the exact route
+    // before the live calls. The first claimant alone can still commit.
+    fn discard_before_review(
+        &self,
+        request: &Request,
+    ) -> std::result::Result<
+        Option<(kr_protocol::ids::DraftId, kr_protocol::ids::ActionId)>,
+        ProtocolError,
+    > {
+        let params = request
+            .params
+            .to_typed::<kr_protocol::transfer::DraftReadParams>()
+            .map_err(|_| ProtocolError::new(ErrorCode::InvalidArgument, "invalid draft review"))?;
+        let Some(after) = params.after_discard else {
+            return Ok(None);
+        };
+        let actor = self.device.principal();
+        if !self
+            .devices
+            .holds_controller_route(&actor, after.action_id, after.payload_digest)
+            .unwrap_or(false)
+        {
+            return Err(outcome_not_shown());
+        }
+        let key = (actor, after.action_id, after.payload_digest);
+        if self.controller.arrivals().another_carries(&key, None) {
+            return Err(outcome_not_shown());
+        }
+        Ok(Some((params.draft_id, after.action_id)))
     }
 
     async fn transfer_session(

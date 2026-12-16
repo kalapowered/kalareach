@@ -703,9 +703,8 @@ async fn a_copy_of_a_discard_that_reaches_the_service_after_the_draft_is_gone_is
     world.serving.abort();
 }
 
-/// KR-REQ-23.41 and KR-REQ-09.09: a copy of a discard that is stopped inside the service, after the
-/// door's check and before the service takes its lock, is answered from the record the other copy
-/// made, and is told as the copy it is. The copy that performed is a fresh answer.
+/// KR-REQ-23.41 and KR-REQ-09.09
+/// The first claimant acts. A copy must wait for a recorded answer to learn the result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_discard_copied_inside_the_service_is_answered_from_the_record_and_told_as_a_copy() {
     let world = fake::fake_worker(None).await;
@@ -715,8 +714,16 @@ async fn a_discard_copied_inside_the_service_is_answered_from_the_record_and_tol
     let own = a_draft_for(&world, &device, None);
     let mutation = discard(&world, &connection, 92, own.draft_id);
 
-    let (copied, fresh) =
+    let (fresh, pending) =
         two_copies_stopped_in_the_service(controller, &connection, &mutation).await;
+    assert_eq!(
+        super::tests::error_of(pending.frame()).code,
+        ErrorCode::OutcomeUnknown
+    );
+    let copied = connection
+        .answer_now(ControlFrame::Mutation(Box::new(mutation.clone())))
+        .await
+        .expect("the later copy is answered");
     for answered in [&copied, &fresh] {
         let ended: DraftDiscardResult = result_of(answered.frame());
         assert_eq!(ended.draft_id, own.draft_id);
@@ -1168,7 +1175,7 @@ fn read_draft_request(draft_id: DraftId) -> kr_protocol::envelope::Request {
         request_id: kr_protocol::ids::RequestId::new(1),
         method: Method::DraftRead.into(),
         method_version: kr_protocol::method::MethodVersion::V1,
-        params: ParamsValue::from_typed(&kr_protocol::transfer::DraftReadParams { draft_id })
+        params: ParamsValue::from_typed(&kr_protocol::transfer::DraftReadParams::plain(draft_id))
             .expect("read parameters"),
     }
 }
@@ -1502,5 +1509,141 @@ async fn checked_clear_read_requires_the_owner_stored_scope_and_current_authorit
     };
     let elsewhere = connection.read(&read).await;
     assert_eq!(error_of(&elsewhere).code, ErrorCode::InvalidArgument);
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_later_arrival_can_claim_clear_first_but_the_earlier_one_cannot_execute_it() {
+    use super::tests::error_of;
+
+    let world = fake::fake_worker(None).await;
+    let controller = &world.controller;
+    let (connection, _) = paired_connection(controller, 77, EVERY_RIGHT);
+    let actor = connection.device.principal();
+    let draft = a_draft_for(&world, &actor, None);
+    let request = discard(&world, &connection, 1, draft.draft_id);
+    let (entered, resume) = controller.before_the_effect.arm();
+    let early = connection.mutate(&request);
+    tokio::pin!(early);
+    tokio::select! {
+        hit = tokio::time::timeout(WAIT_BOUND, entered) => hit.unwrap().unwrap(),
+        answer = &mut early => panic!("the first caller did not pause: {answer:?}"),
+    }
+    let (arrived, release) = controller.transfer().pause_after_the_outer_check();
+    let winner = connection.mutate(&request);
+    tokio::pin!(winner);
+    until_it_stops(arrived, &mut winner).await;
+    resume.send(()).unwrap();
+    let copy = tokio::time::timeout(WAIT_BOUND, early).await.unwrap();
+    let before = controller
+        .transfer()
+        .service()
+        .draft(&actor, draft.draft_id);
+    release.send(()).unwrap();
+    let answer = winner.await;
+    assert_eq!(
+        result_of::<DraftDiscardResult>(&answer).draft_id,
+        draft.draft_id
+    );
+    assert_eq!(before.expect("a second execution cleared the draft"), draft);
+    assert_eq!(error_of(&copy).code, ErrorCode::OutcomeUnknown);
+    assert_eq!(connection.mutate(&request).await, answer);
+    world.serving.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_discard_keeps_its_arrival_after_the_wait_ends_until_the_write_finishes() {
+    use super::tests::error_of;
+    use crate::service::net::arrivals::request_of;
+    use crate::testing::{EffectWait, HeldTimer, with_effect_wait};
+
+    let timer = HeldTimer::held();
+    let world = with_effect_wait(EffectWait::held_by(timer.clone()), fake::fake_worker(None)).await;
+    let controller = &world.controller;
+    let (first, _) = paired_connection(controller, 78, EVERY_RIGHT);
+    let actor = first.device.principal();
+    let draft = a_draft_for(&world, &actor, None);
+    let request = discard(&world, &first, 1, draft.draft_id);
+    let key = request_of(&actor, &request).unwrap();
+    let active = || controller.arrivals().another_carries(&key, None);
+    let (arrived, release) = controller.transfer().pause_after_the_outer_check();
+    let original = first.mutate(&request);
+    tokio::pin!(original);
+    until_it_stops(arrived, &mut original).await;
+    let (_, finish) = tokio::time::timeout(WAIT_BOUND, timer.next_wait())
+        .await
+        .unwrap();
+    finish.notify_one();
+    let timed = tokio::time::timeout(WAIT_BOUND, original).await.unwrap();
+    assert_eq!(error_of(&timed).code, ErrorCode::OutcomeUnknown);
+    let held = active();
+    let next = super::RemoteConnection::for_test(controller, first.device.clone());
+    // The caller has stopped waiting. The exact route still has a live writer and no receipt.
+    use kr_protocol::transfer::{DraftReadCondition, DraftReadParams, DraftReadResult};
+    assert!(
+        controller
+            .devices()
+            .holds_controller_route(&actor, key.1, key.2)
+            .unwrap()
+    );
+    assert!(
+        controller
+            .transfer()
+            .service()
+            .retained_action(&actor, key.1.get(), Method::DraftDiscard.as_str(), key.2)
+            .unwrap()
+            .is_none()
+    );
+    let mut review = read_draft_request(draft.draft_id);
+    let shown: DraftReadResult = result_of(&next.read(&review).await);
+    assert_eq!(shown.draft_id, draft.draft_id);
+    review.params = ParamsValue::from_typed(&DraftReadParams {
+        draft_id: draft.draft_id,
+        after_discard: Some(DraftReadCondition {
+            action_id: key.1,
+            payload_digest: key.2,
+        }),
+    })
+    .unwrap();
+    assert_eq!(
+        error_of(&next.read(&review).await).code,
+        ErrorCode::OutcomeUnknown
+    );
+    let pending = next.mutate(&request).await;
+    let mut changed = request.clone();
+    changed.params = ParamsValue::from_typed(&DraftDiscardParams {
+        draft_id: draft.draft_id,
+        expected_transfer_ids: Some(vec![]),
+        expected_revision: Some(draft.revision),
+    })
+    .unwrap();
+    let conflict = next.mutate(&changed).await;
+    let still_held = active();
+    release.send(()).unwrap();
+    let answer = tokio::time::timeout(WAIT_BOUND, async {
+        loop {
+            let frame = next.mutate(&request).await;
+            if !active()
+                && let ControlFrame::Response(reply) = &frame
+                && matches!(&reply.outcome, kr_protocol::envelope::Outcome::Ok(_))
+            {
+                break frame;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(error_of(&pending).code, ErrorCode::OutcomeUnknown);
+    assert_eq!(error_of(&conflict).code, ErrorCode::IdConflict);
+    assert_eq!(
+        result_of::<DraftDiscardResult>(&answer).draft_id,
+        draft.draft_id
+    );
+    assert!(
+        held && still_held,
+        "lost the live discard when the waiter ended"
+    );
+    assert!(!active());
     world.serving.abort();
 }

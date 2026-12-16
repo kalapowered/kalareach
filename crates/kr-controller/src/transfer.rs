@@ -222,12 +222,22 @@ pub struct TransferAdmission {
     /// revoked state is part of what the service asks where an effect begins: the loss of the
     /// control stream, once declared, ends every chunk that has not begun its effect.
     stream: Option<Arc<crate::service::net::chunks::ChunkAdmission>>,
+    // The blocking transfer owns this reference until it can no longer commit.
+    _discard: Option<Arc<crate::service::net::arrivals::Arrival>>,
 }
 
 impl TransferAdmission {
     pub(crate) fn new(
         controller: Arc<Controller>,
         carried: crate::authority::AdmittedMutation,
+    ) -> Arc<Self> {
+        Self::control(controller, carried, None)
+    }
+
+    pub(crate) fn control(
+        controller: Arc<Controller>,
+        carried: crate::authority::AdmittedMutation,
+        discard: Option<Arc<crate::service::net::arrivals::Arrival>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             controller,
@@ -236,6 +246,7 @@ impl TransferAdmission {
             refusal: std::sync::Mutex::new(None),
             reached: AtomicBool::new(false),
             stream: None,
+            _discard: discard,
         })
     }
 
@@ -257,6 +268,7 @@ impl TransferAdmission {
             refusal: std::sync::Mutex::new(None),
             reached: AtomicBool::new(false),
             stream: Some(stream),
+            _discard: None,
         })
     }
 
@@ -287,6 +299,7 @@ impl TransferAdmission {
             refusal: std::sync::Mutex::new(None),
             reached: AtomicBool::new(false),
             stream: None,
+            _discard: None,
         })
     }
 
@@ -1247,6 +1260,29 @@ impl TransferModule {
         blocking(move || Ok(service.stored_subject(&actor, subject)?.session_id)).await
     }
 
+    /// Only the paired door can check the route and its live execution.
+    pub(crate) async fn review_after_discard(
+        &self,
+        actor: &ActorId,
+        request: RequestId,
+        draft: kr_protocol::ids::DraftId,
+        action: kr_protocol::ids::ActionId,
+    ) -> ControlFrame {
+        let service = Arc::clone(&self.service);
+        let actor = actor.clone();
+        let answer = blocking(move || {
+            let Some(snapshot) = service.draft_read_after_discard(&actor, draft, action)? else {
+                return Err(ProtocolError::new(
+                    ErrorCode::OutcomeUnknown,
+                    "the discard requires its original answer",
+                ));
+            };
+            encode(&snapshot)
+        })
+        .await;
+        frame(request, answer)
+    }
+
     /// Serves one transfer read and returns the frame it answers with.
     #[must_use]
     pub async fn read_frame(&self, actor_id: &ActorId, request: &Request) -> ControlFrame {
@@ -1381,7 +1417,13 @@ impl TransferModule {
         let params = request.params.clone();
         blocking(move || match method {
             Method::UploadStatus => encode(&service.upload_status(&actor, &typed(&params)?)?),
-            Method::DraftRead => encode(&service.draft_read(&actor, &typed(&params)?)?),
+            Method::DraftRead => {
+                let request: kr_protocol::transfer::DraftReadParams = typed(&params)?;
+                if request.after_discard.is_some() {
+                    return Err(clear_unsupported());
+                }
+                encode(&service.draft_read(&actor, &request)?)
+            }
             Method::DownloadBegin => encode(&service.download_begin(&actor, &typed(&params)?)?),
             Method::DownloadChunk => encode(&service.download_chunk(&actor, &typed(&params)?)?),
             _ => Err(ProtocolError::new(

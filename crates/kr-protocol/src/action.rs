@@ -1122,6 +1122,118 @@ mod tests {
     }
 
     #[test]
+    fn draft_read_keeps_plain_bytes_and_binds_the_original_discard() {
+        use crate::digest::mutation_digest;
+        use crate::ids::DraftId;
+        use crate::transfer::{DraftDiscardParams, DraftReadCondition, DraftReadParams};
+
+        #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct EarlierRead {
+            draft_id: DraftId,
+        }
+
+        let draft_id = DraftId::new(Uuid::from_bytes([1; 16]));
+        let old = EarlierRead { draft_id };
+        let plain = DraftReadParams::plain(draft_id);
+        let bytes = kr_cbor::to_canonical_vec(&old).unwrap();
+        assert_eq!(kr_cbor::to_canonical_vec(&plain).unwrap(), bytes);
+        assert_eq!(
+            serde_json::to_value(&plain).unwrap(),
+            serde_json::to_value(&old).unwrap()
+        );
+        assert_eq!(
+            crate::wire::decode::<DraftReadParams>(&bytes, &kr_cbor::Limits::DEFAULT),
+            Ok(plain)
+        );
+
+        let actor = ActorId::new("device:phone").unwrap();
+        let discard = DraftDiscardParams {
+            draft_id,
+            expected_transfer_ids: Some(Vec::new()),
+            expected_revision: None,
+        };
+        let params = ParamsValue::from_typed(&discard).unwrap();
+        let request = mutation(Method::DraftDiscard, params);
+        let condition = DraftReadCondition {
+            action_id: request.action_id,
+            payload_digest: mutation_digest(&request, &actor).unwrap(),
+        };
+        let read = DraftReadParams {
+            draft_id,
+            after_discard: Some(condition),
+        };
+        let params = ParamsValue::from_typed(&read).unwrap();
+        let encoded = kr_cbor::encode(params.as_value());
+        assert_ne!(encoded, bytes);
+        assert_eq!(params.to_typed::<DraftReadParams>(), Ok(read));
+        assert!(matches!(
+            params.to_typed::<EarlierRead>(),
+            Err(CborError::UnknownField { .. })
+        ));
+        let fields = params.as_value().as_map().unwrap();
+        assert_eq!(fields.len(), 2);
+        let guard = fields.get("after_discard").unwrap().as_map().unwrap();
+        assert_eq!(guard.len(), 2);
+        assert_eq!(
+            guard.get("action_id"),
+            Some(&kr_cbor::to_canonical_value(&request.action_id).unwrap())
+        );
+        assert_eq!(
+            guard.get("payload_digest"),
+            Some(&CanonicalValue::bytes(*condition.payload_digest.as_bytes()))
+        );
+    }
+
+    #[test]
+    fn draft_read_refuses_incomplete_or_unknown_conditions() {
+        use crate::ids::DraftId;
+        use crate::transfer::DraftReadParams;
+
+        let draft_id = DraftId::new(Uuid::from_bytes([1; 16]));
+        let draft = kr_cbor::to_canonical_value(&draft_id).unwrap();
+        let id = kr_cbor::to_canonical_value(&action(2)).unwrap();
+        let digest = CanonicalValue::bytes([3; 32]);
+        let map = |fields: Vec<(&str, CanonicalValue)>| {
+            CanonicalValue::Map(
+                CanonicalMap::from_entries(fields.into_iter().map(|(k, v)| (k.to_owned(), v)))
+                    .unwrap(),
+            )
+        };
+        let pair = |id, digest| map(vec![("action_id", id), ("payload_digest", digest)]);
+        for condition in [
+            CanonicalValue::Null,
+            CanonicalValue::Array(vec![id.clone(), digest.clone()]),
+            map(vec![]),
+            map(vec![("action_id", id.clone())]),
+            map(vec![("payload_digest", digest.clone())]),
+            pair(CanonicalValue::Null, digest.clone()),
+            pair(id.clone(), CanonicalValue::Null),
+            pair(CanonicalValue::bytes([2; 15]), digest.clone()),
+            pair(id.clone(), CanonicalValue::bytes([3; 31])),
+            pair(id.clone(), CanonicalValue::bytes([3; 33])),
+            map(vec![
+                ("action_id", id.clone()),
+                ("payload_digest", digest.clone()),
+                ("extra", CanonicalValue::Null),
+            ]),
+        ] {
+            let value = map(vec![
+                ("draft_id", draft.clone()),
+                ("after_discard", condition),
+            ]);
+            assert!(crate::wire::from_value::<DraftReadParams>(&value).is_err());
+        }
+        let extra = map(vec![("draft_id", draft), ("extra", pair(id, digest))]);
+        assert!(matches!(
+            crate::wire::from_value::<DraftReadParams>(&extra),
+            Err(CborError::UnknownField { .. })
+        ));
+        let null = serde_json::json!({"draft_id": draft_id, "after_discard": null});
+        assert!(serde_json::from_value::<DraftReadParams>(null).is_err());
+    }
+
+    #[test]
     fn draft_clear_preserves_the_original_request_but_requires_an_explicit_order_now() {
         use crate::digest::mutation_digest;
         use crate::ids::{DraftId, DraftRevision, TransferId};

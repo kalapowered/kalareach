@@ -1179,6 +1179,42 @@ pub const MAX_DRAFT_TRANSFER_IDS: usize = kr_cbor::Limits::DEFAULT.max_collectio
 pub struct DraftReadParams {
     /// The draft to review.
     pub draft_id: DraftId,
+    /// For recovery, require the original discard to have no execution left that can commit.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "draft_read_condition"
+    )]
+    #[schemars(with = "DraftReadCondition")]
+    pub after_discard: Option<DraftReadCondition>,
+}
+
+impl DraftReadParams {
+    /// Review the draft without checking a discard.
+    #[must_use]
+    pub const fn plain(draft_id: DraftId) -> Self {
+        Self {
+            draft_id,
+            after_discard: None,
+        }
+    }
+}
+
+/// The exact discard whose execution must have ended before the owner reads the draft.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DraftReadCondition {
+    /// The original discard action.
+    pub action_id: crate::ids::ActionId,
+    /// The canonical mutation digest of that discard.
+    pub payload_digest: Digest256,
+}
+
+// Only omission requests a plain read. A present null must not remove the condition.
+fn draft_read_condition<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<DraftReadCondition>, D::Error> {
+    DraftReadCondition::deserialize(deserializer).map(Some)
 }
 
 /// One binding, with the name and size the person can review.
@@ -1413,7 +1449,7 @@ mod tests {
                 .into()
         );
         assert_eq!(
-            keys(&ParamsValue::from_typed(&DraftReadParams { draft_id }).unwrap()),
+            keys(&ParamsValue::from_typed(&DraftReadParams::plain(draft_id)).unwrap()),
             ["draft_id".to_owned()].into()
         );
         let schema = crate::schema::protocol_schema();

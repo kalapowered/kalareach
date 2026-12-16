@@ -194,9 +194,31 @@ impl RemoteConnection {
         {
             return Err(self.kept_refusal(refused, carried.admitted_revision, decided, asked));
         }
+        // The claim drops its own entry. Keep the same arrival in the work that
+        // can still commit after a connection or its effect wait ends.
+        let discard = if method == Method::DraftDiscard {
+            Some(
+                own_claim
+                    .shared_with_the_work()
+                    .ok_or_else(outcome_unknown)?,
+            )
+        } else {
+            None
+        };
         if let Err(refusal) = self.claim_route(mutation, None, carried.admitted_revision, own_claim)
         {
             return Err(refusal.into_error());
+        }
+        if discard.is_some() && !own_claim.is_made() {
+            // Another copy won between the lookup and the claim. A copied
+            // answer still goes through the receipt authority check.
+            return self
+                .controller
+                .transfer
+                .retained(&actor_id, mutation, method)
+                .await
+                .map(|answer| answer.copied())
+                .ok_or_else(outcome_unknown);
         }
         let controller = Arc::clone(&self.controller);
         let mutation = mutation.clone();
@@ -225,9 +247,11 @@ impl RemoteConnection {
                 OwnedArrival::Settling => {
                     crate::transfer::TransferAdmission::settling(Arc::clone(&controller), carried)
                 }
-                OwnedArrival::Control => {
-                    crate::transfer::TransferAdmission::new(Arc::clone(&controller), carried)
-                }
+                OwnedArrival::Control => crate::transfer::TransferAdmission::control(
+                    Arc::clone(&controller),
+                    carried,
+                    discard,
+                ),
             };
             controller
                 .transfer

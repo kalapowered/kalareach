@@ -3372,9 +3372,7 @@ fn the_review_names_only_the_target_revision_and_ordered_file_metadata() {
         .unwrap()
         .draft;
     let before = h.service.staged_byte_len().unwrap();
-    let params = DraftReadParams {
-        draft_id: moved.draft_id,
-    };
+    let params = DraftReadParams::plain(moved.draft_id);
     let review = h
         .service
         .draft_read(&h.actor, &params)
@@ -3417,9 +3415,7 @@ fn a_foreign_draft_and_a_missing_one_give_the_same_review_refusal() {
     use kr_protocol::transfer::DraftReadParams;
     let h = Harness::create();
     let current = manual_file(&h, &draft(&h), 1);
-    let params = DraftReadParams {
-        draft_id: current.draft_id,
-    };
+    let params = DraftReadParams::plain(current.draft_id);
     let other = kr_protocol::ids::ActorId::new("device:another").unwrap();
     let denied = h.service.draft_read(&other, &params).unwrap_err();
     let action = draft_action(&h, kr_ipc::new_uuid(), "draft.discard", b"private");
@@ -3451,9 +3447,7 @@ fn expired_uploads_stay_in_the_review_and_the_membership_check() {
     let h = Harness::create();
     let current = manual_file(&h, &draft(&h), 1);
     let id = current.attachments[0].handle.transfer_id;
-    let params = kr_protocol::transfer::DraftReadParams {
-        draft_id: current.draft_id,
-    };
+    let params = kr_protocol::transfer::DraftReadParams::plain(current.draft_id);
     let before = h.service.draft_read(&h.actor, &params).unwrap();
     h.clock
         .advance(kr_protocol::transfer::UNUSED_ATTACHMENT_LIFETIME.get() + 1);
@@ -3487,9 +3481,7 @@ fn a_draft_read_without_a_target_or_files_returns_an_empty_list() {
         .service
         .draft_read(
             &h.actor,
-            &kr_protocol::transfer::DraftReadParams {
-                draft_id: created.draft_id,
-            },
+            &kr_protocol::transfer::DraftReadParams::plain(created.draft_id),
         )
         .unwrap();
     assert_eq!(read.session_id, Nullable::null());
@@ -3664,12 +3656,8 @@ mod review_order {
     }
 
     fn review(h: &Harness, seen: &DraftRecord) -> kr_transfer::Result<DraftReadResult> {
-        h.service.draft_read(
-            &h.actor,
-            &DraftReadParams {
-                draft_id: seen.draft_id,
-            },
-        )
+        h.service
+            .draft_read(&h.actor, &DraftReadParams::plain(seen.draft_id))
     }
 
     fn check_list_and_text(

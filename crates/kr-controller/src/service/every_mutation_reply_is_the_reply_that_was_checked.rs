@@ -720,7 +720,7 @@ async fn checked_clear_local_selection_is_per_connection_and_follows_retained_lo
     );
     let made: DraftCreateResult = result(&current.ask(create).await);
     let draft_id = made.draft.draft_id;
-    let params = DraftReadParams { draft_id };
+    let params = DraftReadParams::plain(draft_id);
     let view: DraftReadResult = result(&read(&mut current, &params).await);
     assert_eq!(view.draft_id, draft_id);
     assert_eq!(view.revision, made.draft.revision);
@@ -877,7 +877,7 @@ async fn checked_clear_local_read_cannot_distinguish_a_devices_draft_from_a_miss
             request_id: RequestId::new(owner.next),
             method: Method::DraftRead.into(),
             method_version: MethodVersion::V1,
-            params: ParamsValue::from_typed(&DraftReadParams { draft_id }).unwrap(),
+            params: ParamsValue::from_typed(&DraftReadParams::plain(draft_id)).unwrap(),
         };
         owner.next += 1;
         owner

@@ -1234,6 +1234,31 @@ impl DeviceDirectory {
         Ok(())
     }
 
+    // Only a stored NULL names the controller. The general route reader also
+    // returns no session for a damaged worker ID, which cannot justify recovery.
+    pub(super) fn holds_controller_route(
+        &self,
+        actor_id: &ActorId,
+        action_id: kr_protocol::ids::ActionId,
+        payload_digest: Digest256,
+    ) -> Result<bool> {
+        self.with(|connection| {
+            connection.query_row(
+                "SELECT EXISTS (
+                     SELECT 1 FROM network_actions
+                      WHERE actor_id = ?1 AND action_id = ?2
+                        AND session_id IS NULL AND payload_digest = ?3
+                 )",
+                params![
+                    actor_id.as_str(),
+                    action_id.get().as_bytes().as_slice(),
+                    payload_digest.as_bytes().as_slice(),
+                ],
+                |row| row.get(0),
+            )
+        })
+    }
+
     /// Returns where one actor's action went, and what payload it carried.
     ///
     /// # Errors

@@ -302,7 +302,7 @@ async fn checked_clear_paired_selection_does_not_gate_an_authorised_replay() {
         .to_typed()
         .unwrap();
     let id = made.draft.draft_id;
-    let read = DraftReadParams { draft_id: id };
+    let read = DraftReadParams::plain(id);
     let shown: DraftReadResult = first
         .read(Method::DraftRead, &read)
         .await

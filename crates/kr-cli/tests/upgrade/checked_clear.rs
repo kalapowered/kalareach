@@ -60,7 +60,7 @@ async fn id_only(link: &Session, target: &ActionTarget, draft_id: DraftId) -> Co
         .expect("an original discard");
     assert_eq!(
         request.request().params,
-        ParamsValue::from_typed(&DraftReadParams { draft_id }).unwrap()
+        ParamsValue::from_typed(&DraftReadParams::plain(draft_id)).unwrap()
     );
     request
 }
@@ -184,12 +184,7 @@ async fn across_update(before: Prepared) {
     next.settle(fresh.action_id()).await;
 
     let shown: DraftReadResult = next
-        .read(
-            Method::DraftRead,
-            &DraftReadParams {
-                draft_id: kept.draft_id,
-            },
-        )
+        .read(Method::DraftRead, &DraftReadParams::plain(kept.draft_id))
         .await
         .expect("the previous release's draft still stands");
     assert_eq!(shown.draft_id, kept.draft_id);

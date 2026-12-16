@@ -16015,6 +16015,25 @@
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
       "type": "string"
     },
+    "DraftReadCondition": {
+      "additionalProperties": false,
+      "description": "The exact discard whose execution must have ended before the owner reads the draft.",
+      "properties": {
+        "action_id": {
+          "$ref": "#/$defs/ActionId",
+          "description": "The original discard action."
+        },
+        "payload_digest": {
+          "$ref": "#/$defs/Digest256",
+          "description": "The canonical mutation digest of that discard."
+        }
+      },
+      "required": [
+        "action_id",
+        "payload_digest"
+      ],
+      "type": "object"
+    },
     "DraftReadFile": {
       "additionalProperties": false,
       "description": "One binding, with the name and size the person can review.",
@@ -16043,6 +16062,10 @@
       "additionalProperties": false,
       "description": "Parameters of `draft.read`. Only the draft's principal can read it.",
       "properties": {
+        "after_discard": {
+          "$ref": "#/$defs/DraftReadCondition",
+          "description": "For recovery, require the original discard to have no execution left that can commit."
+        },
         "draft_id": {
           "$ref": "#/$defs/DraftId",
           "description": "The draft to review."
