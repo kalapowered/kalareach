@@ -131,7 +131,8 @@ for (const shape of ['older', 'wrong identity', 'duplicates', 'unbounded revisio
         { ...item, draftId: 'invalid' }
     const row = {
       localId: 'recovered', state: 'sent', actionId: noteId, storedDraftId: noteId,
-      text: NOTE, shown: { files: true }, pairedDraft
+      text: NOTE, shown: { files: true }, pairedDraft,
+      sentTo: { applicationInstanceId: '8a7b6c50-22bb-4c3d-8e4f-000000000301', agentBindingRevision: '1' }
     }
     writeRecord(store, SUBMISSIONS_KEY, [row])
     const submissions = restore(store).submissions

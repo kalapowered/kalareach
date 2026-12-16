@@ -5,6 +5,7 @@ import { edit, type DraftAttachment } from '../src/model/drafts'
 
 const sessionId = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
 const text = 'Review these files'
+const sentTo = { applicationInstanceId: '8a7b6c50-22bb-4c3d-8e4f-000000000301', agentBindingRevision: '1' }
 const shared = '8a7b6c50-22bb-4c3d-8e4f-000000000201'
 const extra = '8a7b6c50-22bb-4c3d-8e4f-000000000202'
 
@@ -22,7 +23,9 @@ function file(id: string): DraftAttachment {
 }
 
 async function write(book: DraftBook, words: string, files: string[]) {
-  book.update(sessionId, draft => ({ ...edit(draft, words, Date.now()), attachments: files.map(file) }))
+  book.update(sessionId, draft => ({
+    ...edit(draft, words, Date.now()), target: { sessionId, ...sentTo }, attachments: files.map(file)
+  }))
   await book.settled()
 }
 
@@ -31,7 +34,7 @@ async function claim(book: DraftBook, localId: string) {
   const token = book.beginSend(sessionId, { paired: true })
   const noteId = await token.claimed
   if (!noteId) throw new Error('expected a stored note')
-  return { token, localId, earlier: { sessionId, text, storedDraftId: noteId, pairedDraft: { noteId, transferIds } } }
+  return { token, localId, earlier: { sessionId, text, sentTo, storedDraftId: noteId, pairedDraft: { noteId, transferIds } } }
 }
 
 const own = '8a7b6c50-22bb-4c3d-8e4f-000000000203'
@@ -57,7 +60,7 @@ for (const proof of ['exact', 'unverified', 'session', 'target', 'text', 'order'
       pairedRemoved: proof !== 'unverified',
       pairedDraft: { noteId: id, transferIds: proof === 'order' ? [extra, shared] : [shared, extra] },
       sessionId: proof === 'session' ? own : sessionId,
-      sentTo: { applicationInstanceId: proof === 'target' ? own : null, agentBindingRevision: null },
+      sentTo: proof === 'target' ? { ...sentTo, applicationInstanceId: own } : sentTo,
       text: proof === 'text' ? 'Changed' : text
     })
     await book.settled()
@@ -90,7 +93,7 @@ for (const state of ['confirmed', 'reordered', 'edited', 'other claim'] as const
     book.sendSettled(localId, 'applied', {
       ...earlier, storedDraftId: noteId, pairedRemoved: false,
       pairedDraft: { ...earlier.pairedDraft, noteId },
-      sentTo: { applicationInstanceId: null, agentBindingRevision: null }
+      sentTo
     })
     await book.settled()
     const expected = state === 'confirmed' ? '' : words

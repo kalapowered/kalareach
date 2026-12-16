@@ -35,7 +35,7 @@
 
 import type { AttachmentHandle } from '@kalareach/protocol'
 
-import { sendOutcomeOf, type InputState } from './receipts'
+import { hasSentTarget, sendOutcomeOf, type InputState } from './receipts'
 import {
   failureCode,
   failureMessage,
@@ -338,6 +338,8 @@ interface Flight {
    * it: the older version the composer held (null when there was none).
    */
   returnedTo?: string | null
+  /** Without a stored ID, only the revision that received the text belongs to this send. */
+  returnedRevision?: number
 }
 
 /** How a write of a draft ended. */
@@ -984,10 +986,15 @@ export class DraftBook {
     const key = this.#byLocal.get(localId)
     if (outcome === 'taken') {
       const paired = earlier?.pairedDraft
-      if (paired !== undefined && (!paired?.noteId || paired.noteId !== earlier?.storedDraftId)) return
+      if (paired !== undefined &&
+        (!paired?.noteId || !earlier || paired.noteId !== earlier.storedDraftId || !hasSentTarget(earlier.sentTo))) return
       if (key !== undefined) {
         const live = this.#flights.get(key) ?? this.#unknowns.get(key)
-        if (live?.pairedNoteId === null || (paired && paired.noteId !== live?.pairedNoteId)) return
+        if (live?.pairedNoteId === null) return
+        if (paired && (!live || !earlier || paired.noteId !== live.pairedNoteId ||
+          earlier.sessionId !== live.sent.target.sessionId || earlier.text !== live.sent.text ||
+          earlier.sentTo?.applicationInstanceId !== live.sent.target.applicationInstanceId ||
+          earlier.sentTo?.agentBindingRevision !== live.sent.target.agentBindingRevision)) return
       }
     }
     if (key === undefined) {
@@ -1142,11 +1149,20 @@ export class DraftBook {
     // since, whatever its words: only what the prompt itself kept is removed.
     // A later bind keeps the whole confirmed list, including the original files.
     const keepFiles = flight.pairedNoteId !== undefined && proof?.pairedRemoved === false
+    // A deliberate repeat can hold the submitted record until it answers. Rewriting
+    // the same text without another send gives the composer no claim on the receipt.
+    const ownsNote = (sent: Flight): boolean => {
+      if (!composer || composer.target.sessionId !== sent.sent.target.sessionId) return false
+      if (composer.stored) return composer.stored.id === (sent.record?.id ?? sent.returnedTo)
+      if (sent.keyed || sent.pairedNoteId !== undefined) return false
+      return sent.returnedRevision === composer.revision ||
+        (sent.endedAs === undefined && sent.sent.revision === composer.revision)
+    }
     const cleared =
       !done &&
       composer !== undefined &&
       ((!keepFiles && holdsTextSent(composer, flight.sent)) || matchesPairedNote(composer, flight, proof)) &&
-      ((flight.keyed !== true && flight.pairedNoteId === undefined) || composer.stored?.id === flight.record?.id)
+      (ownsNote(flight) || (!flight.keyed && same.some(ownsNote)))
         ? await this.#clearSentFrom(composer, flight, keepFiles)
         : null
     await this.#dropKept(flight, cleared)
@@ -1164,8 +1180,7 @@ export class DraftBook {
 
   /**
    * Removes the record under a composer that still holds exactly the text a prompt took, and clears
-   * the text, whatever record the composer holds: the one the prompt was set apart under, a copy of
-   * it, or none because the store would not take it.
+   * the text only while that composer still holds the submitted note.
    *
    * A record the store would not remove stays owed, at the version it was asked to remove. What the
    * person wrote in the composer while the store was answering, and every file they added since, are
@@ -1661,6 +1676,7 @@ export class DraftBook {
       this.#handOverFailure(flight.id, key)
       this.#adopt(key, sent, composer, flight.earlier)
       flight.returnedTo = flight.earlier?.id ?? null
+      flight.returnedRevision = this.#find(key)?.revision
       flight.earlier = null
       return true
     }
@@ -1670,7 +1686,9 @@ export class DraftBook {
       flight.endedAs === 'refused' && sent.attachments.length === 0 &&
       composer.revision === sent.revision && holdsTextSent(composer, sent) &&
       composer.stored !== null && this.#track(key).savedKey === contentKey(composer)
-    if (flight.pairedNoteId === undefined && (same || savedInlineNote)) {
+    // Do not let an unconfirmed send adopt a later note with the same text.
+    const sameRecord = flight.endedAs !== 'unknown' || record?.id === composer.stored?.id
+    if (flight.pairedNoteId === undefined && ((same && sameRecord) || savedInlineNote)) {
       // The screen put the text back and it was stored under the composer's own record. The record
       // set apart for the prompt says the same thing, and goes.
       this.#clearFailure(flight.id)

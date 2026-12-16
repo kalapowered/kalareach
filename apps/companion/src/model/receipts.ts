@@ -109,10 +109,17 @@ export interface Submission {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+// A paired prompt always names the execution owner and its binding at the press.
+export function hasSentTarget(target: Submission['sentTo']): boolean {
+  return typeof target?.applicationInstanceId === 'string' && UUID.test(target.applicationInstanceId) &&
+    typeof target.agentBindingRevision === 'string' && /^[1-9][0-9]{0,19}$/.test(target.agentBindingRevision) &&
+    BigInt(target.agentBindingRevision) <= 18446744073709551615n
+}
+
 // Old submissions have no ordered list. They cannot establish a later bind.
 export function submittedDraft(entry: Submission): Submission['pairedDraft'] {
   const copy = entry.pairedDraft
-  if (!copy || typeof copy !== 'object' || entry.shown?.files !== true ||
+  if (!copy || typeof copy !== 'object' || entry.shown?.files !== true || !hasSentTarget(entry.sentTo) ||
     typeof copy.noteId !== 'string' || !UUID.test(copy.noteId) || copy.noteId !== entry.storedDraftId ||
     typeof copy.draftId !== 'string' || !UUID.test(copy.draftId) ||
     typeof copy.revision !== 'string' || !/^[1-9][0-9]{0,19}$/.test(copy.revision) ||
