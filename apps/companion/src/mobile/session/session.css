@@ -862,6 +862,47 @@
   background: var(--line);
 }
 
+/* Android shortens the window. WebKit keeps the window and covers its lower edge. */
+.m-session .sheet:has(.ms-new-message) {
+  --message-room: var(--visible-height, 100dvh);
+  inset-block-end: max(0px, calc(var(--keyboard) - var(--pan, 0px)));
+  max-height: min(max(88dvh, 12rem), var(--message-room) - max(8px, var(--safe-top)));
+}
+
+.ms-new-message textarea {
+  font-size: max(16px, 0.75rem);
+  --field-leading: 1.25;
+  line-height: var(--field-leading);
+  resize: none;
+}
+
+/* Leave a full line and the field padding above the keyboard, even at double text size. */
+.m-session[data-keyboard] .sheet:has(.ms-new-message) > .dialog-header {
+  padding: 4px 12px 8px;
+  gap: 8px;
+}
+
+.m-session[data-keyboard] .sheet:has(.ms-new-message) > .dialog-header h2 {
+  font-size: var(--chrome-unit);
+  line-height: 1.2;
+}
+
+.m-session[data-keyboard] .dialog-body:has(.ms-new-message) {
+  padding: 8px 12px;
+}
+
+.m-session[data-keyboard] .ms-new-message {
+  margin-block-end: 8px;
+}
+
+.m-session[data-keyboard] .ms-new-message textarea {
+  max-height: max(1lh + 20px, var(--message-room) - 8rem);
+}
+
+.m-session[data-keyboard] .ms-new-message ~ .btn {
+  padding: 4px 8px;
+}
+
 /* The attach choices stand in the sheet's body, one under the other. */
 .ms-attach .m-composer-actions {
   display: grid;

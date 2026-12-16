@@ -161,6 +161,20 @@ export function fitField(area: HTMLTextAreaElement, most: number | null, lineEnd
     area.style.alignSelf = alignment
   }
   const shown = area.clientHeight
+  const stride = revealFieldCaret(area, lineEnd, style)
+  const lines = Math.max(1, Math.round((taken - inner) / stride))
+  return { lines, whole: taken <= shown + 1 }
+}
+
+/** Keep the active end of the selection visible without changing the field's size. */
+export function revealFieldCaret(
+  area: HTMLTextAreaElement,
+  lineEnd: number | null,
+  style = getComputedStyle(area)
+): number {
+  const line = parseFloat(style.lineHeight)
+  if (!(line > 0)) return 0
+  const shown = area.clientHeight
   const stride = area.value === '' ? line : rowHeight(area, style, line)
   const caret = area.selectionDirection === 'forward' ? area.selectionEnd : area.selectionStart
   if (area.value !== '' && caret === area.value.length && area.ownerDocument.activeElement === area) {
@@ -176,6 +190,5 @@ export function fitField(area: HTMLTextAreaElement, most: number | null, lineEnd
     if (bottom > area.scrollTop + shown) area.scrollTop = bottom - shown
     else if (top < area.scrollTop) area.scrollTop = Math.max(0, top - (parseFloat(style.paddingTop) || 0))
   }
-  const lines = Math.max(1, Math.round((taken - inner) / stride))
-  return { lines, whole: taken <= shown + 1 }
+  return stride
 }

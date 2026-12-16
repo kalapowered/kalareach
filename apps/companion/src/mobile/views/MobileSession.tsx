@@ -141,7 +141,7 @@ import { BannerStack } from '../session/BannerStack'
 import { useCompositionGuard } from '../session/composition-guard'
 import { useAfterRelease } from '../session/use-after-release'
 import { useDraftPlace } from '../session/use-draft-place'
-import { fitField, tappedLineEnd } from '../session/field-fit'
+import { fitField, revealFieldCaret, tappedLineEnd } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
 import { AgentSetup, setupPrompt } from '../session/AgentSetup'
 import { Palette } from '../session/Palette'
@@ -2247,7 +2247,31 @@ export function MobileSession({
   const [writing] = useAfterRelease(different !== null)
   const newField = useRef<HTMLTextAreaElement>(null)
   useLayoutEffect(() => {
-    if (writing) newField.current?.focus()
+    const field = newField.current
+    if (!writing || !field) return
+    field.focus({ preventScroll: true })
+    const body = field.closest<HTMLElement>('.dialog-body')
+    if (!body) return
+    // Keep the controls below the field in view as far as its focus ring allows.
+    // Only the sheet body moves. A scroll to read the warning stays put until the next edit.
+    const reveal = () => {
+      if (document.activeElement !== field) return
+      body.scrollTop += field.getBoundingClientRect().top - body.getBoundingClientRect().top - 6
+    }
+    reveal()
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      if (document.activeElement !== field) return
+      // The field can shrink around a selection while the keyboard changes height.
+      if (field.scrollHeight > field.clientHeight) revealFieldCaret(field, null)
+      reveal()
+    })
+    watch?.observe(body)
+    watch?.observe(field)
+    field.addEventListener('input', reveal)
+    return () => {
+      watch?.disconnect()
+      field.removeEventListener('input', reveal)
+    }
   }, [writing])
   // Returning to the same text after an edit still needs a new press.
   const currentMessage = useRef<{ key: string } | null>(null)
@@ -2984,7 +3008,7 @@ export function MobileSession({
           </CommitButton>
         ) : (
           <>
-            <label className="form-field">
+            <label className="form-field ms-new-message">
               New message
               <textarea ref={newField} rows={3} value={different} onChange={event => setDifferent(event.currentTarget.value)} />
             </label>
