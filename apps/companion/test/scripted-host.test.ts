@@ -283,6 +283,58 @@ describe('the scripted host and attention, review and sharing', () => {
     expect(again.value?.review).toMatchObject({ acknowledged_version: '2', outstanding: false })
   })
 
+  it('keeps a closing session in the active list until the close completes', async () => {
+    const { port, controls } = fakeHost()
+    const active = async () => (await port.sessionList({ environment_id: null, include_closed: false })).sessions
+    const id = controls.addShellSession()
+    controls.setForeground(id, 'Claude Code')
+    const initial = await active()
+    const request = { session_id: id }
+    const subject = { sessionId: id, sessionEpoch: '1' }
+    controls.withCloseAnswer('closing')
+    await port.sessionClose(request, subject)
+    const closing = await active()
+    expect(closing.find(row => row.session_id === id)).toMatchObject({ state: 'closing', closure: null })
+
+    controls.withCloseAnswer('held')
+    const pending = port.sessionClose(request, subject)
+    expect(await active()).toEqual(closing)
+    controls.answerHeldCloses()
+    const closed = await pending
+    const others = initial.filter(row => row.session_id !== id)
+    expect(await active()).toEqual(others)
+    expect((await port.sessionNumbers()).value.sessions).toEqual(others)
+    const all = await port.sessionList({ environment_id: null, include_closed: true })
+    const { session } = await port.sessionRead(request)
+    expect(all.sessions).toEqual([...others, session])
+    expect(session).toMatchObject({
+      session_id: id, display_number: '4', state: 'closed', closure: closed.value?.closure,
+      root_process: null, application_state: null, attachment_count: '0'
+    })
+    expect(session.application).toBeUndefined()
+    expect(controls.addShellSession()).not.toBe(id)
+  })
+
+  it('keeps a held close on the original computer when both list the same session ID', async () => {
+    const { port, controls } = fakeHost()
+    const choose = (reference: string) => controls.setHostInUse({ kind: 'paired', reference, name: 'Studio' })
+    const active = async () => (await port.sessionList({ environment_id: null, include_closed: false })).sessions
+    controls.reachAsPairedDevice()
+    choose('first')
+    const initial = await active()
+    const opening = 'visit'
+    await port.openSession({ sessionId: SESSION_MAIN, grantId: null, opening })
+    controls.withCloseAnswer('held')
+    const pending = port.sessionClose({ session_id: SESSION_MAIN }, { sessionId: SESSION_MAIN, sessionEpoch: '1' }, opening)
+    await active()
+    choose('second')
+    controls.answerHeldCloses()
+    await pending
+    expect(await active()).toEqual(initial)
+    choose('first')
+    expect(await active()).toEqual(initial.filter(row => row.session_id !== SESSION_MAIN))
+  })
+
   it('answers the inbox and the numbers under the one key the owner reads under, in the shape native code answers', async () => {
     const { port, controls } = fakeHost()
     const params = { session_id: null, include_acknowledged: false, max_items: '200', after: null }

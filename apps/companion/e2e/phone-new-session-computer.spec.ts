@@ -2,6 +2,7 @@ import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { brokenWords, overrunning } from './layout'
 import { expect, test, type Locator, type Page } from './page-errors'
+import { ATTENTION_READ_CADENCE_MS } from '../src/model/attention'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 import { LARGEST, SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
@@ -441,7 +442,12 @@ test.describe('New session and Close', () => {
       await changeComputer(page, '41b2')
       const selected = await currentComputer(page)
       expect(selected.reference).toBe(build.reference)
-      await expect(page.getByTestId('session-second-line').first()).toBeVisible()
+      const rows = page.locator('.pl-row[data-session]')
+      const numbers = rows.getByTestId('session-number')
+      const sessionsBefore = ['Session 1', 'Session 2', 'Session 3']
+      await expect(numbers).toHaveText(sessionsBefore)
+      const identifiers = () => rows.evaluateAll(items => items.map(item => item.getAttribute('data-session')))
+      const original = await identifiers()
       await opener.tap()
       const sheet = await sheetAtRest(page)
       const computer = sheet.getByTestId('new-session-computer')
@@ -522,7 +528,11 @@ test.describe('New session and Close', () => {
       await expect(page.locator('.toast')).toContainText('Session 4 closed.')
       await expect(page.getByTestId('computer-heading')).toContainText('41b2')
       await expect.poll(effects).toEqual({ ...launched, closes: [visit], leaves: [visit] })
+      await expect(numbers).toHaveText(sessionsBefore, { timeout: 2 * ATTENTION_READ_CADENCE_MS })
+      expect(await identifiers()).toEqual(original)
+      await expect(page.locator(`.pl-row[data-session="${sessionId}"]`)).toHaveCount(0)
       expect(await currentComputer(page)).toEqual(selected)
+      await picture('closed')
     })
   }
 

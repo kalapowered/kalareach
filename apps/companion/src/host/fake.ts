@@ -1658,7 +1658,24 @@ export function fakeHost(
     mode: 'managed',
     source: 'default'
   }
-  const listed = (): SessionSummaryOf[] => [...sessions().sessions, ...created]
+  // A session ID can appear on two computers. A held close belongs to the original computer.
+  const endings = new Map<string, SessionCloseResult>()
+  const sessionKey = (id: string) => {
+    const { host, environment_id } = connectionBody()
+    return JSON.stringify([host?.kind === 'paired' ? host.reference : null, environment_id, id])
+  }
+  const listed = (): SessionSummaryOf[] => [...sessions().sessions, ...created].map((row) => {
+    const ending = endings.get(sessionKey(row.session_id))
+    if (!ending) return row
+    const summary = { ...row, state: ending.state, closure: ending.closure }
+    if (ending.state === 'closed') {
+      delete summary.application
+      summary.application_state = null
+      summary.root_process = null
+      summary.attachment_count = '0'
+    }
+    return summary
+  })
   /** The shell a session runs when it runs a stock one, or null for a managed session. */
   const stockShellOf = (sessionId: string): LaunchShell | null =>
     listed().some((each) => each.session_id === sessionId && each.shell_mode === 'native_compat')
@@ -2342,7 +2359,7 @@ export function fakeHost(
     if (sessionListRefused) {
       refuse('PERMISSION_DENIED', 'This device may not list the sessions of this host.')
     }
-    return { sessions: anotherHost ? [] : listed() }
+    return { sessions: anotherHost ? [] : listed().filter((row) => given.include_closed || row.state !== 'closed') }
   }
   /** The key the owner reads under now: the host in use, its epoch and the connection's number. */
   const keyedNow = <T,>(value: T): Keyed<T> => {
@@ -2811,8 +2828,30 @@ export function fakeHost(
           "over a host this device is paired with, this is asked from the session's own screen"
         )
       }
+      const key = sessionKey(sessionId)
       const state = closeAnswer === 'closing' ? 'closing' : 'closed'
       const answered = (): { receipt: null; action_id: null; answer_lost: false; value: SessionCloseResult } => {
+        const value: SessionCloseResult = {
+          session_id: sessionId,
+          state,
+          durability: state === 'closed' ? 'durable' : 'volatile',
+          closure:
+            state === 'closing'
+              ? null
+              : {
+                  session_id: sessionId,
+                  session_epoch: subject.sessionEpoch ?? '1',
+                  closed_at_ms: String(FAKE_NOW_MS),
+                  durability: 'durable',
+                  ownership_coverage: 'complete',
+                  reason: 'close_requested',
+                  root_exit_code: null,
+                  root_signal: null,
+                  surviving: [],
+                  terminated: []
+                }
+        }
+        endings.set(key, value)
         if (state === 'closed') {
           emit({
             stream_id: `session_state:${sessionId}`,
@@ -2820,31 +2859,7 @@ export function fakeHost(
             body: { kind: 'session_closed', session_id: sessionId }
           })
         }
-        return {
-          receipt: null,
-          answer_lost: false,
-          action_id: null,
-          value: {
-            session_id: sessionId,
-            state,
-            durability: state === 'closed' ? 'durable' : 'volatile',
-            closure:
-              state === 'closing'
-                ? null
-                : {
-                    session_id: sessionId,
-                    session_epoch: subject.sessionEpoch ?? '1',
-                    closed_at_ms: String(FAKE_NOW_MS),
-                    durability: 'durable',
-                    ownership_coverage: 'complete',
-                    reason: 'close_requested',
-                    root_exit_code: null,
-                    root_signal: null,
-                    surviving: [],
-                    terminated: []
-                  }
-          }
-        }
+        return { receipt: null, answer_lost: false, action_id: null, value }
       }
       if (closeAnswer === 'held') {
         return new Promise<ReturnType<typeof answered>>((resolve) => {
