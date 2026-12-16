@@ -369,6 +369,8 @@ export function TerminalDock({
           onBlur={cancelSpace}
           onCompositionStart={cancelSpace}
           onKeyDown={(event) => {
+            // Control can end while Enter is down in the program field. Its repeats now reach this switch.
+            if (event.key === 'Enter' && event.repeat) event.preventDefault()
             if (!plainSpace(event.nativeEvent) || event.defaultPrevented) {
               cancelSpace()
               return

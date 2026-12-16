@@ -1184,6 +1184,70 @@ test.describe('Android terminal switch state', () => {
   }
 })
 
+test.describe('Enter after a control handoff', () => {
+  test('a held Enter from the field cannot take control again', async ({ page }) => {
+    await openTerminal(page, 390, 844)
+    await takeControl(page)
+    const field = page.getByLabel('Type to the program')
+    const take = page.getByRole('switch', { name: 'Take control', exact: true })
+    const sent = () => page.evaluate(() =>
+      window.krTestHost?.terminalViews.at(-1)?.inputs.map((input) =>
+        input.kind === 'key' ? [input.key, input.event] : input.kind
+      )
+    )
+    const pressed = ['take', ['Enter', 'press']]
+    await field.focus()
+    await expect(field).toBeFocused()
+    await page.keyboard.down('Enter')
+    await expect.poll(sent).toEqual(pressed)
+    await page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.loseControl())
+    await expect(field).toHaveCount(0)
+    await expect(take).not.toBeChecked()
+    await expect(take).toBeFocused()
+    const downs = await take.evaluateHandle((button) => {
+      const seen: boolean[][] = []
+      button.addEventListener('keydown', (event) => {
+        if (event instanceof KeyboardEvent && event.key === 'Enter') seen.push([event.isTrusted, event.repeat])
+      })
+      return seen
+    })
+    await page.keyboard.down('Enter')
+    await afterTasks(page)
+    const onRepeat = await sent()
+    await page.keyboard.up('Enter')
+    await afterTasks(page)
+    expect(await downs.jsonValue()).toEqual([[true, true]])
+    expect(onRepeat, 'a repeated Enter must not request control').toEqual(pressed)
+    expect(await sent()).toEqual(pressed)
+    await expect(take).not.toBeChecked()
+    await expect(take).toBeFocused()
+
+    await page.keyboard.press('Enter')
+    await expect(take).toBeChecked()
+    expect(await downs.jsonValue()).toEqual([[true, true], [true, false]])
+    await expect.poll(sent).toEqual([...pressed, 'take'])
+  })
+
+  for (const method of ['pointer', 'click without a key or pointer'] as const) {
+    test(`takes control once after a handoff by ${method}`, async ({ page }) => {
+      await openTerminal(page, 390, 844)
+      await takeControl(page)
+      const field = page.getByLabel('Type to the program')
+      const take = page.getByRole('switch', { name: 'Take control', exact: true })
+      await field.focus()
+      await expect(field).toBeFocused()
+      await page.evaluate(() => window.krTestHost?.terminalViews.at(-1)?.loseControl())
+      await expect(take).not.toBeChecked()
+      await expect(take).toBeFocused()
+      if (method === 'pointer') await take.click()
+      else await take.dispatchEvent('click', { detail: 0 })
+      await expect(take).toBeChecked()
+      await afterTasks(page)
+      expect(await inputs(page)).toEqual(['take', 'take'])
+    })
+  }
+})
+
 test.describe('terminal dock targets', () => {
   test.use({ hasTouch: true })
 
