@@ -39,7 +39,6 @@ async function openChat(initial?: Agent) {
   const { port, controls } = fakeHost()
   const { records } = controls
   const session = controls.addShellSession()
-  const shell = records.sessionAgents(session)
   controls.offerAgents(2)
 
   // Give the two instances distinct lists at the same binding revision, with no chat history.
@@ -54,7 +53,12 @@ async function openChat(initial?: Agent) {
   }
   const exit = () => {
     controls.setForeground(session, null)
-    vi.spyOn(records, 'sessionAgents').mockReturnValue(shell)
+    // The worker counts the exit and removes the instance from the live list.
+    const live = records.sessionAgents(session)
+    vi.spyOn(records, 'sessionAgents').mockReturnValue({
+      ...live,
+      instances: { sequence: String(BigInt(live.instances.sequence) + 1n), instances: [] }
+    })
   }
   if (initial) switchTo(initial)
   render(<AppProvider port={port}><Chat session={session} /></AppProvider>)
@@ -138,15 +142,25 @@ it('withdraws Codex while Claude commands are delayed and restores the empty she
   await act(async () => { commands.release() })
   expectCommands(CLAUDE)
 
+  const agents = controls.hold('sessionAgents')
   const shortcuts = controls.hold('launchSurface')
   await away(exit)
+  expect(agents.count).toBe(1)
+  expect(shortcuts.count).toBe(0)
+  expect(screen.queryByTestId('palette')).toBeNull()
+
+  await act(async () => { agents.release() })
   expect(shortcuts.count).toBe(1)
   expect(screen.queryByTestId('palette')).toBeNull()
   expect(screen.queryByText('No messages to show.')).toBeNull()
   expect(screen.queryByText('No terminal shortcuts for this session.')).toBeNull()
   await act(async () => { shortcuts.release() })
   expectShortcuts()
+  expect(screen.getByRole('button', { name: 'Try Codex CLI' })).toBeEnabled()
   expect(controls.standings.opens).toHaveLength(1)
+  expect(controls.terminalViews).toEqual([])
+  expect(controls.launches).toEqual([])
+  expect(controls.submissions).toBe(0)
 })
 
 it('does not reuse a previous Claude label when the new offer is absent', async () => {
