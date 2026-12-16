@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef, useImperativeHandle, type Ref } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -300,3 +300,103 @@ for (const count of [0, 1]) {
     expect(p.queue).not.toHaveBeenCalled()
   }, 15000)
 }
+
+it('keeps an interrupted file note while another Queue in the same session is pending', async () => {
+  const p = await reopen(0, true)
+  const { controls, person } = p
+  controls.records.withoutCapability(session, 'agent.prompt')
+  controls.records.setCapability(session, 'agent.prompt.queue', 'qualified_available')
+  const rows = () => restore(deviceStore(localStorage)).submissions
+  const [original] = rows()
+  const write = async () => {
+    await person.click(await screen.findByRole('button', { name: 'Review earlier prompt' }))
+    const sheet = within(await screen.findByRole('dialog', { name: 'Review earlier prompt' }))
+    expect(sheet.getByText('Your note and files stay on this draft.')).toBeVisible()
+    await person.click(sheet.getByRole('button', { name: 'Write a new message' }))
+    const field = await sheet.findByRole('textbox', { name: 'New message' })
+    expect(sheet.queryByRole('button', { name: 'Send new message' })).toBeNull()
+    return { sheet, field, queue: sheet.getByRole('button', { name: 'Queue new message' }) }
+  }
+
+  // The first message predates file labels and has no native marker or action ID.
+  await p.ready(await p.mount())
+  expect(retry()).toBeNull()
+  const first = await write()
+  const queued = 'Count the columns.'
+  await person.type(first.field, queued)
+  p.untouched()
+  controls.holdSendsAsReceived()
+  controls.readReceiptsAs('unknown')
+  await person.click(first.queue)
+  await waitFor(() => expect(rows()[1]?.actionId).toEqual(expect.any(String)), timeout)
+  const id = rows()[1].actionId
+  if (!id) throw new Error('Missing Queue action')
+  await waitFor(() => expect(controls.readActions).toContain(id), timeout)
+  cleanup()
+  const saved = rows()
+  expect(saved).toHaveLength(2)
+  expect(saved[0]).toEqual(original)
+  expect(saved[1]).toMatchObject({
+    actionId: id, state: 'unknown', text: queued, shown: { files: false, queued: true }
+  })
+  const unchanged = () => {
+    expect(p.queue).toHaveBeenCalledTimes(1)
+    expect(controls.queuedParams).toMatchObject([{ draft_id: null, text: queued }])
+    expect(p.submit).not.toHaveBeenCalled()
+    expect(p.edit).not.toHaveBeenCalled()
+    expect(controls.submissions).toBe(1)
+    expect(controls.drafts.all().map(d => d.text)).toEqual([note])
+    expect(p.files.kept(session)).toEqual(p.saved)
+    expect(p.files.ended).toEqual([])
+    expect(rows()).toEqual(saved)
+    expect(p.read.mock.calls.every(([params, , purpose]) =>
+      params.action_id === id && purpose !== 'pairedDraft')).toBe(true)
+  }
+  const wake = async (state: 'accepted' | 'dispatching' | 'unknown') => {
+    const before = controls.readActions.length
+    controls.readReceiptsAs(state)
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await waitFor(() => expect(controls.readActions.length).toBeGreaterThan(before), timeout)
+  }
+  const processing = 'The host is still processing the earlier prompt.'
+  controls.readReceiptsAs('accepted')
+  await p.ready(await p.mount())
+  expect(await screen.findByText(processing)).toBeInTheDocument()
+  expect(review()).toBeNull()
+  expect(retry()).toBeNull()
+  unchanged()
+
+  await wake('unknown')
+  const { field, queue, sheet } = await write()
+  await person.type(field, queued)
+  expect(queue).toBeDisabled()
+  await person.clear(field)
+  await person.type(field, 'Show the headers.')
+  expect(queue).toBeEnabled()
+  const touch = { button: 0, pointerId: 15, pointerType: 'touch', isPrimary: true, clientX: 0, clientY: 0 }
+  fireEvent.pointerDown(queue, touch)
+  await wake('dispatching')
+  fireEvent.pointerUp(queue, touch)
+  fireEvent.click(queue, { detail: 1 })
+  expect(queue).toBeDisabled()
+  expect(sheet.getByRole('status')).toHaveTextContent(processing)
+  expect(field).toHaveFocus()
+  await person.type(field, ' Include dates.')
+  await wake('unknown')
+  expect(queue).toBeDisabled()
+  await person.click(await sheet.findByRole('button', { name: 'Review result' }))
+  await waitFor(() => expect(queue).toBeEnabled(), timeout)
+  unchanged()
+
+  fireEvent.pointerDown(queue, touch)
+  controls.records.restartAgent(session)
+  await wake('unknown')
+  await waitFor(() => expect(sheet.getByRole('status')).toHaveTextContent('This session changed.'), timeout)
+  fireEvent.pointerUp(queue, touch)
+  fireEvent.click(queue, { detail: 1 })
+  fireEvent.click(queue, { detail: 0 })
+  expect(queue).toBeDisabled()
+  expect(field).toHaveFocus()
+  expect(field).toHaveValue('Show the headers. Include dates.')
+  unchanged()
+}, 30000)
