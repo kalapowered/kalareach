@@ -3121,6 +3121,22 @@ impl Store {
         if changed == 0 {
             return Ok(None);
         }
+        // A rebind replaces only this draft's grant. Read its ID before replacing the row.
+        if binding.state == InsertionState::Recorded {
+            transaction
+                .execute(
+                    "UPDATE grants SET revoked = 1
+                       WHERE grant_id = (SELECT grant_id FROM draft_attachments
+                                          WHERE draft_id = ?1 AND transfer_id = ?2)
+                         AND grant_id IS NOT ?3",
+                    params![
+                        uuid_sql(binding.draft_id.get()),
+                        uuid_sql(binding.transfer_id.get()),
+                        binding.grant_id.map(|id| uuid_sql(id.get())),
+                    ],
+                )
+                .map_err(TransferError::store)?;
+        }
         // An offer that is no longer being made has no use for the read grant its claim issued.
         if binding.state != InsertionState::Inserting
             && let Some(claim_grant) = binding.claim_grant

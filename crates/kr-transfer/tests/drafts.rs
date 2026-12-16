@@ -3497,3 +3497,139 @@ fn a_draft_read_without_a_target_or_files_returns_an_empty_list() {
     assert_eq!(read.revision, created.revision);
     assert!(read.files.is_empty());
 }
+
+fn rebind_request(
+    draft: &kr_protocol::transfer::DraftRecord,
+    handle: &AttachmentHandle,
+    method: InsertionMethod,
+) -> AgentDraftAddAttachmentParams {
+    AgentDraftAddAttachmentParams {
+        draft_id: draft.draft_id,
+        expected_revision: draft.revision,
+        transfer_id: handle.transfer_id,
+        contribution: contribution(handle, method),
+    }
+}
+
+#[test]
+fn a_manual_rebind_revokes_only_the_superseded_grant_even_before_clear() {
+    let h = Harness::create();
+    let method = InsertionMethod::ManualTerminalWorkflow;
+    let a = manual_file(&h, &draft(&h), 1);
+    let both = manual_file(&h, &a, 2);
+    let handle = &both.attachments[0].handle;
+    let old = both.attachments[0].read_grant.as_ref().unwrap();
+    let sibling = both.attachments[1].read_grant.as_ref().unwrap();
+    let other = h
+        .service
+        .draft_add_attachment(
+            &h.actor,
+            &rebind_request(&draft(&h), handle, method),
+            None,
+            None,
+        )
+        .unwrap();
+    let separate = other.attachment.read_grant.as_ref().unwrap();
+    let resolve = |id| h.service.read_grant(id);
+    assert_eq!(resolve(old.grant_id).unwrap(), *old);
+    let changed = h
+        .service
+        .draft_add_attachment(&h.actor, &rebind_request(&both, handle, method), None, None)
+        .unwrap();
+    let new = changed.attachment.read_grant.as_ref().unwrap();
+    assert_ne!(old.grant_id, new.grant_id);
+    let before_clear = resolve(old.grant_id).err().map(|e| e.code());
+    for grant in [new, sibling, separate] {
+        assert_eq!(resolve(grant.grant_id).unwrap(), *grant);
+    }
+    h.service
+        .draft_discard(&h.actor, &reviewed_discard(&changed.draft), None)
+        .unwrap();
+    let after_clear = resolve(old.grant_id).err().map(|e| e.code());
+    for grant in [new, sibling] {
+        assert_eq!(
+            resolve(grant.grant_id).unwrap_err().code(),
+            ErrorCode::PermissionDenied
+        );
+    }
+    assert_eq!(resolve(separate.grant_id).unwrap(), *separate);
+    assert_eq!(
+        h.service
+            .attachment_handle(&h.actor, handle.transfer_id)
+            .unwrap(),
+        *handle
+    );
+    assert_eq!(
+        (before_clear, after_clear),
+        (
+            Some(ErrorCode::PermissionDenied),
+            Some(ErrorCode::PermissionDenied)
+        ),
+        "superseded grant before and after Clear"
+    );
+}
+
+#[test]
+fn replacing_a_manual_binding_without_a_new_grant_revokes_the_old_one() {
+    let h = Harness::create();
+    let prior = manual_file(&h, &draft(&h), 1);
+    let file = &prior.attachments[0];
+    let old = file.read_grant.as_ref().unwrap();
+    assert_eq!(h.service.read_grant(old.grant_id).unwrap(), *old);
+    let changed = h
+        .service
+        .draft_add_attachment(
+            &h.actor,
+            &rebind_request(&prior, &file.handle, InsertionMethod::TypedSubmission),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(changed.attachment.read_grant.as_ref().is_none());
+    assert_eq!(
+        h.service.read_grant(old.grant_id).err().map(|e| e.code()),
+        Some(ErrorCode::PermissionDenied),
+        "the typed binding superseded the manual grant"
+    );
+}
+
+#[test]
+fn a_failed_rebind_keeps_the_previous_grant_and_revision() {
+    let h = Harness::create();
+    let first = manual_file(&h, &draft(&h), 1);
+    let file = &first.attachments[0];
+    let grant = file.read_grant.as_ref().unwrap();
+    let request = rebind_request(
+        &first,
+        &file.handle,
+        InsertionMethod::ManualTerminalWorkflow,
+    );
+    let db =
+        rusqlite::Connection::open(kr_transfer::StagingArea::store_path(&h.host.environment()))
+            .unwrap();
+    // Fail after the replacement row, before the new grant commits.
+    db.execute_batch(
+        "CREATE TRIGGER refuse_grant BEFORE INSERT ON grants
+                      BEGIN SELECT RAISE(ABORT, 'reject replacement grant'); END;",
+    )
+    .unwrap();
+    let failure = h
+        .service
+        .draft_add_attachment(&h.actor, &request, None, None)
+        .unwrap_err();
+    assert!(
+        matches!(failure, kr_transfer::TransferError::StoreUnavailable { .. }),
+        "{failure:?}"
+    );
+    assert_eq!(h.service.draft(&h.actor, first.draft_id).unwrap(), first);
+    assert_eq!(h.service.read_grant(grant.grant_id).unwrap(), *grant);
+    db.execute_batch("DROP TRIGGER refuse_grant").unwrap();
+    let changed = manual_file(&h, &first, 2);
+    let stale = h
+        .service
+        .draft_add_attachment(&h.actor, &request, None, None)
+        .unwrap_err();
+    assert_eq!(stale.code(), ErrorCode::DraftConflict);
+    assert_eq!(h.service.draft(&h.actor, first.draft_id).unwrap(), changed);
+    assert_eq!(h.service.read_grant(grant.grant_id).unwrap(), *grant);
+}
