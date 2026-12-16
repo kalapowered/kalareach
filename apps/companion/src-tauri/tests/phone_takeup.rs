@@ -720,6 +720,48 @@ impl DraftAtForget {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_forgets_for_one_pairing_remove_its_draft_once() {
+    let owner = DeviceKeys::generate().expect("keys");
+    let host = Host::start(&owner).await;
+    let phone = unpaired_phone_controlled(&host, &LinkControl::new());
+    let companion = &phone.companion;
+    pair(&phone, &host, &owner, &[ActionRight::SessionView]).await;
+    assert_eq!(
+        until_in_use(companion, TAKEN_WITHIN).await,
+        Some(declared_by(&host))
+    );
+    until_no_choice_is_under_way(companion).await;
+    let draft = DraftAtForget::seed(&phone, &host).await;
+    // Both callers already resolved the reference before either reaches the gate.
+    let current = listed_by(companion).pop().expect("the pairing");
+    let ready = Arc::new(tokio::sync::Barrier::new(2));
+    let start = || {
+        let app = companion.app.handle().clone();
+        let current = current.clone();
+        let ready = Arc::clone(&ready);
+        tokio::spawn(async move {
+            ready.wait().await;
+            companion_tauri::hosts::forget_host(&app, &current).await
+        })
+    };
+    let first = start();
+    let second = start();
+    let (one, two) = tokio::time::timeout(TAKEN_WITHIN, async { tokio::join!(first, second) })
+        .await
+        .expect("both calls finish");
+    let answers = [one.unwrap(), two.unwrap()];
+    assert_eq!(answers.iter().filter(|answer| answer.is_ok()).count(), 1);
+    let duplicate = answers
+        .into_iter()
+        .find_map(Result::err)
+        .expect("the duplicate");
+    assert!(duplicate.message.contains("this computer forgot the host."));
+    assert!(listed_by(companion).is_empty());
+    draft.removed();
+    host.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_forget_that_names_an_earlier_endpoint_keeps_the_current_pairing_and_draft() {
     let owner = DeviceKeys::generate().expect("keys");
     let host = Host::start(&owner).await;
@@ -1773,8 +1815,8 @@ async fn a_forget_whose_records_cannot_be_read_again_ends_the_connection_and_lea
         "the session links were let go with the host"
     );
 
-    draft.preserved(false);
     waiting.release();
+    draft.removed();
     until_no_choice_is_under_way(companion).await;
     assert_eq!(
         in_use(companion),

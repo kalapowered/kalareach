@@ -395,7 +395,6 @@ impl AppState {
         forget: impl FnOnce(PairingId) -> std::result::Result<Removal, ForgetFailure>,
     ) -> Settled<Option<CommandError>, ForgetFailure> {
         let gate = self.lock_choice_gate();
-        let mut cleanup = None;
         let act = forget(pairing).map(|removal| {
             let forgotten = self.contact.forget(
                 pairing.host_device_id,
@@ -406,20 +405,26 @@ impl AppState {
                 self.plugin_setup.clear();
                 self.paired_links.close_all();
             }
+            (removal, withdrawal)
+        });
+        let Settled { act, read } = self.settled(act);
+        drop(gate);
+        let act = act.map(|(removal, withdrawal)| {
+            // A failed read after the write can leave the result unknown until this settle.
+            if matches!(removal, Removal::Gone(_))
+                || read
+                    .as_ref()
+                    .and_then(|step| step.lists(pairing.host_device_id))
+                    == Some(false)
+            {
+                withdrawal.clean();
+            }
             match removal {
-                Removal::Gone(error) => {
-                    cleanup = Some(withdrawal);
-                    error
-                }
+                Removal::Gone(error) => error,
                 Removal::Unknown(error) => Some(error),
             }
         });
-        let settled = self.settled(act);
-        drop(gate);
-        if let Some(withdrawal) = cleanup {
-            withdrawal.clean();
-        }
-        settled
+        Settled { act, read }
     }
 
     /// Installs a live connection with no host in use, for a suite that holds a connection of its
