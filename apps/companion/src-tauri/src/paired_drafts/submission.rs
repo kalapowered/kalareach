@@ -1,0 +1,1157 @@
+//! Correlate a paired draft with one dispatch. A marker can prove delivery, never replay it.
+
+use super::*;
+use crate::agent::Link;
+use crate::state::AppState;
+use kr_client::pairing::checkpoint::PairingId;
+use kr_protocol::agent::{AgentMutationResult, AgentPromptParams};
+use kr_protocol::method::{MethodName, MethodVersion};
+use kr_protocol::receipt::{Receipt, ReceiptState};
+use kr_protocol::scalars::Digest256;
+use kr_transport::listener::device_principal;
+use std::sync::Weak;
+
+const MARKED_VERSION: u32 = 2;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(super) struct Submission {
+    pub(super) action_id: ActionId,
+    method: MethodName,
+    method_version: MethodVersion,
+    proof: Digest256,
+}
+
+// Absence is the v1 representation. An explicit null is not a marker.
+pub(super) fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Submission>, D::Error> {
+    Submission::deserialize(deserializer).map(Some)
+}
+
+impl DraftFile {
+    pub(super) fn submission_valid(&self) -> bool {
+        match &self.submission {
+            None => self.version == DRAFT_VERSION,
+            Some(sent) => {
+                self.version == MARKED_VERSION
+                    && self.draft_id.is_some()
+                    && self.revision.is_some_and(|r| r.get() > 0)
+                    && self.create.is_none()
+                    && self.discard.is_none()
+                    && matches!(
+                        sent.method.method(),
+                        Some(Method::AgentPromptSubmit | Method::AgentPromptQueue)
+                    )
+                    && sent.method_version == MethodVersion::V1
+            }
+        }
+    }
+
+    pub(super) fn set_submission(&mut self, submission: Option<Submission>) {
+        self.version = if submission.is_some() {
+            MARKED_VERSION
+        } else {
+            DRAFT_VERSION
+        };
+        self.submission = submission;
+    }
+
+    // Hash only the ordered projection the owner confirmed. Keep every binding on disk.
+    fn proof(
+        &self,
+        pairing: &PairingId,
+        action: ActionId,
+        method: &MethodName,
+        version: MethodVersion,
+        payload: Digest256,
+    ) -> Result<Digest256> {
+        let mut shown = self.clone();
+        shown.keep_latest();
+        let order: Vec<_> = shown
+            .attachments
+            .iter()
+            .map(|row| row.handle.transfer_id)
+            .collect();
+        let bytes = kr_cbor::to_canonical_vec(&(
+            "kr-paired-draft-submission/1",
+            (
+                pairing.host_device_id,
+                pairing.host_endpoint_id,
+                pairing.device_id,
+            ),
+            (
+                self.environment_id,
+                self.device_id,
+                &self.account,
+                self.session_id,
+                &self.target,
+            ),
+            (self.draft_id, self.revision, order),
+            (action, method, version, payload),
+        ))
+        .map_err(|_| mismatch())?;
+        Ok(Digest256::from_bytes(kr_cbor::sha256(&bytes)))
+    }
+
+    fn marked(&self, pairing: &PairingId, composed: &ComposedMutation) -> Result<Self> {
+        let request = composed.request();
+        let params: AgentPromptParams = request.params.to_typed().map_err(|_| mismatch())?;
+        let expected = kr_protocol::action::expected_draft_revision(&request.expected)
+            .map_err(|_| mismatch())?;
+        if pairing.device_id != self.device_id
+            || request.target.environment_id != self.environment_id
+            || request.target.session_id.0 != Some(self.session_id)
+            || request.target.session_epoch != self.target.session_epoch
+            || request.target.application_instance_id.0
+                != Some(params.target.subject.application_instance_id)
+            || request.target.agent_binding_revision.0 != Some(params.target.binding_revision)
+            || params.target.subject.session_id != self.session_id
+            || params.draft_id.0 != self.draft_id
+            || params.text.is_present()
+            || expected != self.revision
+            || expected.is_none()
+        {
+            return Err(changed_draft());
+        }
+        let actor = device_principal(&self.device_id);
+        let payload =
+            kr_protocol::digest::mutation_digest(request, &actor).map_err(|_| mismatch())?;
+        let proof = self.proof(
+            pairing,
+            request.action_id,
+            &request.method,
+            request.method_version,
+            payload,
+        )?;
+        let mut next = self.clone();
+        next.set_submission(Some(Submission {
+            action_id: request.action_id,
+            method: request.method.clone(),
+            method_version: request.method_version,
+            proof,
+        }));
+        if !next.consistent() {
+            return Err(changed_draft());
+        }
+        Ok(next)
+    }
+
+    fn decision(&self, pairing: &PairingId, asked: ActionId, reply: &Receipt) -> Option<Decision> {
+        if !self.matches_receipt(pairing, asked, reply) {
+            return None;
+        }
+        match reply.state {
+            ReceiptState::Applied => Some(Decision::Applied),
+            ReceiptState::Refused | ReceiptState::Rejected => Some(Decision::Refused),
+            _ => None,
+        }
+    }
+
+    fn matches_receipt(&self, pairing: &PairingId, asked: ActionId, receipt: &Receipt) -> bool {
+        let Some(sent) = &self.submission else {
+            return false;
+        };
+        self.device_id == pairing.device_id
+            && sent.action_id == asked
+            && receipt.action_id == asked
+            && receipt.actor_id == device_principal(&self.device_id)
+            && receipt.method == sent.method
+            && receipt.method_version == sent.method_version
+            && self
+                .proof(
+                    pairing,
+                    asked,
+                    &receipt.method,
+                    receipt.method_version,
+                    receipt.payload_digest,
+                )
+                .ok()
+                == Some(sent.proof)
+    }
+}
+
+// A worker opening can outlive the main connection. Never obtain a new permission
+// from a later opening or from the account that happens to be signed in on return.
+pub(crate) struct Delivery<'a> {
+    state: &'a AppState,
+    pairing: PairingId,
+    generation: u64,
+    opening: Option<&'a str>,
+    who: Who,
+    session: SessionId,
+    permit: Weak<()>,
+}
+
+impl<'a> Delivery<'a> {
+    pub(crate) fn new(
+        state: &'a AppState,
+        pairing: PairingId,
+        generation: u64,
+        opening: Option<&'a str>,
+        who: Who,
+        session: SessionId,
+    ) -> Result<Self> {
+        if pairing.device_id != who.device_id || state.paired_links().generation() != generation {
+            return Err(changed_draft());
+        }
+        let permit = state.paired_drafts().pending_send(who.device_id)?;
+        Ok(Self {
+            state,
+            pairing,
+            generation,
+            opening,
+            who,
+            session,
+            permit,
+        })
+    }
+
+    pub(crate) async fn for_read(
+        state: &'a AppState,
+        session: SessionId,
+        opening: Option<&'a str>,
+    ) -> Option<Self> {
+        let generation = state.paired_links().generation();
+        let host = state.paired_context().ok()??.host;
+        let who = state.paired_who().await.ok()?;
+        if host.proposed_grant.organisation.is_present() != who.account.is_some() {
+            return None;
+        }
+        Self::new(
+            state,
+            PairingId::of(&host),
+            generation,
+            opening,
+            who,
+            session,
+        )
+        .ok()
+    }
+
+    // Called inside the publication mutex. Neither check takes another lock.
+    fn permitted(&self) -> bool {
+        self.permit.strong_count() != 0 && self.state.paired_links().generation() == self.generation
+    }
+
+    async fn owner(&self, link: &Arc<Link>) -> bool {
+        if !self.permitted()
+            || link.ids.session_id != self.session
+            || self
+                .who
+                .environment_id
+                .is_some_and(|e| e != link.ids.environment_id)
+        {
+            return false;
+        }
+        let Ok(now) = self.state.paired_who().await else {
+            return false;
+        };
+        let Ok(Some(context)) = self.state.paired_context() else {
+            return false;
+        };
+        if now.device_id != self.who.device_id
+            || now.account != self.who.account
+            || now
+                .environment_id
+                .is_some_and(|e| e != link.ids.environment_id)
+            || context.host.proposed_grant.organisation.is_present() != now.account.is_some()
+            || PairingId::of(&context.host) != self.pairing
+        {
+            return false;
+        }
+        self.permitted()
+    }
+
+    fn current_link(&self, link: &Arc<Link>) -> bool {
+        if !link.session.can_write() {
+            return false;
+        }
+        let links = self.state.paired_links();
+        let same = match self.opening {
+            Some(token) => links
+                .opened_link(self.session, token, &self.pairing)
+                .is_ok_and(|now| Arc::ptr_eq(now.link(), link)),
+            None => links
+                .held_for(self.session)
+                .iter()
+                .any(|now| Arc::ptr_eq(now, link)),
+        };
+        same && self.permitted()
+    }
+
+    pub(crate) async fn retire(&self, link: &Arc<Link>, asked: ActionId, receipt: &Receipt) {
+        if !receipt.state.is_terminal() || receipt.action_id != asked || !self.permitted() {
+            return;
+        }
+        let mut who = self.who.clone();
+        if who
+            .environment_id
+            .is_some_and(|id| id != link.ids.environment_id)
+        {
+            return;
+        }
+        who.environment_id = Some(link.ids.environment_id);
+        let drafts = self.state.paired_drafts();
+        let Ok((key, file)) = drafts.for_prompt(&who, self.session) else {
+            return;
+        };
+        let Some(decision) = file.decision(&self.pairing, asked, receipt) else {
+            return;
+        };
+        let _turn = drafts.turn_by_key(key).await;
+        if !self.owner(link).await {
+            return;
+        }
+        // The exact helpers re-read under the common lock. The old action has
+        // no authority over a replacement, even at the same draft revision.
+        drafts.resolve_submission(&file, decision, self.current_link(link), || {
+            self.permitted()
+        });
+    }
+}
+
+pub(crate) struct Claim<'a> {
+    drafts: &'a Drafts,
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+    file: Box<DraftFile>,
+}
+
+impl Drafts {
+    fn for_prompt(&self, who: &Who, session_id: SessionId) -> Result<(Uuid, Box<DraftFile>)> {
+        let environment = who.environment_id.ok_or_else(changed_draft)?;
+        let key = key_from(
+            environment,
+            who.device_id,
+            session_id,
+            &who.account.map(AccountMark::to_hex).unwrap_or_default(),
+        );
+        match Self::read_file(&self.path(key)?) {
+            Read::Entry(file) if file.session_id == session_id && file.belongs_to(who) => {
+                Ok((key, file))
+            }
+            Read::Other => Err(CommandError::refused(NEWER_DRAFT)),
+            _ => Err(changed_draft()),
+        }
+    }
+
+    pub(crate) async fn claim_shown(
+        &self,
+        who: &Who,
+        session: SessionId,
+        shown: &ShownDraft,
+    ) -> Result<Claim<'_>> {
+        let (key, before) = self.for_prompt(who, session)?;
+        let turn = self.turn_by_key(key).await;
+        let (_, file) = self.for_prompt(who, session)?;
+        if file != before || !shown.confirmed(&mut (*file).clone()) {
+            return Err(changed_draft());
+        }
+        Ok(Claim {
+            drafts: self,
+            _turn: turn,
+            file,
+        })
+    }
+}
+
+// A definitive negative answer invalidates the association alone. Deleting the
+// draft also requires a live link to the worker that supplied the positive proof.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Applied,
+    Refused,
+    Conflict,
+}
+
+impl Drafts {
+    fn resolve_submission(
+        &self,
+        marked: &DraftFile,
+        decision: Decision,
+        live: bool,
+        permitted: impl Fn() -> bool,
+    ) {
+        match decision {
+            Decision::Applied if live => {
+                let _ = self.remove_exact(marked, permitted);
+            }
+            Decision::Applied => {}
+            Decision::Refused | Decision::Conflict => {
+                let mut next = marked.clone();
+                next.set_submission(None);
+                if decision == Decision::Conflict {
+                    next.revision = None;
+                }
+                let _ = self.replace_exact(marked, &next, permitted);
+            }
+        }
+    }
+}
+
+impl Claim<'_> {
+    // Staging can report an error after rename. If our marker reached disk but
+    // the request never started, put back just the record this claim replaced.
+    fn prepare(
+        &self,
+        marked: &DraftFile,
+        permitted: impl Fn() -> bool,
+        current: impl FnOnce() -> bool,
+    ) -> Result<()> {
+        let prepared = self
+            .drafts
+            .replace_exact(&self.file, marked, &permitted)
+            .and_then(|()| {
+                let path = self.drafts.path(key_of_file(marked))?;
+                if !matches!(Drafts::read_file(&path),Read::Entry(file) if file.as_ref()==marked)
+                    || !current()
+                {
+                    return Err(changed_draft());
+                }
+                Ok(())
+            });
+        if prepared.is_err() {
+            let _ = self.drafts.replace_exact(marked, &self.file, permitted);
+        }
+        prepared
+    }
+
+    pub(crate) async fn submit(
+        self,
+        delivery: &Delivery<'_>,
+        link: &Arc<Link>,
+        composed: &ComposedMutation,
+    ) -> Result<kr_client::Result<Answered>> {
+        let marked = self.file.marked(&delivery.pairing, composed)?;
+        if !marked.belongs_to(&delivery.who)
+            || !delivery.owner(link).await
+            || !delivery.current_link(link)
+        {
+            return Err(changed_draft());
+        }
+        // No suspension between the final opening check and polling the send.
+        self.prepare(
+            &marked,
+            || delivery.permitted(),
+            || delivery.current_link(link),
+        )?;
+        let answer = link.session.send_once(composed).await;
+        if delivery.owner(link).await {
+            self.finish(
+                &marked,
+                &delivery.pairing,
+                composed,
+                &answer,
+                delivery.current_link(link),
+                || delivery.permitted(),
+            );
+        }
+        Ok(answer)
+    }
+
+    fn finish(
+        &self,
+        marked: &DraftFile,
+        pairing: &PairingId,
+        composed: &ComposedMutation,
+        answer: &kr_client::Result<Answered>,
+        live: bool,
+        permitted: impl Fn() -> bool,
+    ) {
+        let decision = match answer {
+            Ok(Answered::Receipt(reply)) => {
+                let Some(decision) = marked.decision(pairing, composed.action_id(), reply) else {
+                    return;
+                };
+                decision
+            }
+            Ok(Answered::Result(value)) => {
+                let Ok(applied) = value.to_typed::<AgentMutationResult>() else {
+                    return;
+                };
+                if !applied.provenance.is_authoritative()
+                    || Some(applied.binding_revision)
+                        != composed.request().target.agent_binding_revision.0
+                {
+                    return;
+                }
+                Decision::Applied
+            }
+            Err(ClientError::Host(error)) if error.code == ErrorCode::DraftConflict => {
+                Decision::Conflict
+            }
+            Err(ClientError::Host(error))
+                if error.code.retry_category()
+                    != kr_protocol::error::RetryCategory::OutcomeUnknown =>
+            {
+                Decision::Refused
+            }
+            // send_once reports a failed write as SubmissionUncertain. These failures
+            // occur before dispatch and leave the previous action, if any, in force.
+            Err(
+                ClientError::ConnectionEnded
+                | ClientError::Withheld
+                | ClientError::Misdirected { .. }
+                | ClientError::StillAccounting
+                | ClientError::TooManyOutstandingMutations { .. }
+                | ClientError::TooManyUnresolvedActions { .. }
+                | ClientError::Cbor(_),
+            ) => {
+                let _ = self.drafts.replace_exact(marked, &self.file, permitted);
+                return;
+            }
+            Err(_) => return,
+        };
+        self.drafts
+            .resolve_submission(marked, decision, live, permitted);
+    }
+}
+
+#[cfg(all(test, feature = "testing", target_os = "linux"))]
+mod held_reply;
+
+// The original caller fixtures supply a synthetic answer without composing a wire request.
+// They drive the same turn and exact removal, and cannot retire a marked submission.
+#[cfg(feature = "testing")]
+impl Drafts {
+    /// Exercise a synthetic unmarked submission in the keeper tests.
+    ///
+    /// # Errors
+    ///
+    /// Reject a changed draft or a withdrawn pairing.
+    pub async fn send_shown(
+        &self,
+        who: &Who,
+        session_id: SessionId,
+        shown: &ShownDraft,
+        submit: impl std::future::Future<Output = Result<crate::commands::Settled>>,
+    ) -> Result<crate::commands::Settled> {
+        let pending = self.pending_send(who.device_id)?;
+        let claim = self.claim_shown(who, session_id, shown).await?;
+        if claim.file.submission.is_some() {
+            return Err(changed_draft());
+        }
+        let answer = submit.await?;
+        if !answer.answer_lost
+            && answer.receipt.as_ref().map_or_else(
+                || answer.value.is_some(),
+                |receipt| receipt.state == ReceiptState::Applied,
+            )
+        {
+            let _ = self.remove_exact(&claim.file, || pending.strong_count() != 0);
+        }
+        Ok(answer)
+    }
+}
+
+#[cfg(all(test, feature = "testing", target_os = "linux"))]
+mod tests {
+    use super::super::stored_environments::example;
+    use super::*;
+    use kr_protocol::agent::{AgentMutationTarget, AgentSubject};
+    use kr_protocol::ids::{ActorId, AgentBindingRevision, ApplicationInstanceId};
+    use kr_protocol::scalars::{EndpointKey, TimestampMs, U64};
+    use serde_json::{Value, json};
+    use std::future::{Future, poll_fn};
+    use std::task::Poll;
+
+    fn pairing(file: &DraftFile) -> PairingId {
+        PairingId {
+            device_id: file.device_id,
+            host_device_id: DeviceId::new(Uuid::from_bytes([13; 16])),
+            host_endpoint_id: EndpointKey::from_bytes([14; 32]),
+        }
+    }
+
+    async fn prompt(
+        paired: &Paired,
+        file: &DraftFile,
+        method: Method,
+    ) -> (ComposedMutation, Receipt) {
+        let application_instance_id = ApplicationInstanceId::new(kr_ipc::new_uuid());
+        let binding_revision = AgentBindingRevision::new(13);
+        let params = AgentPromptParams {
+            target: AgentMutationTarget {
+                subject: AgentSubject {
+                    session_id: file.session_id,
+                    application_instance_id,
+                },
+                binding_revision,
+            },
+            draft_id: Nullable(file.draft_id),
+            text: Nullable::null(),
+        };
+        let mut target = file.target.clone();
+        target.application_instance_id = Nullable::some(application_instance_id);
+        target.agent_binding_revision = Nullable::some(binding_revision);
+        let expected = std::collections::BTreeMap::from([(
+            kr_protocol::action::DRAFT_REVISION_KEY,
+            file.revision.unwrap(),
+        )]);
+        let composed = paired
+            .session
+            .compose(
+                method,
+                ActionId::new(kr_ipc::new_uuid()),
+                target,
+                None,
+                &expected,
+                &params,
+                MUTATION_TTL,
+            )
+            .await
+            .unwrap();
+        let actor_id = device_principal(&file.device_id);
+        let receipt = Receipt {
+            action_id: composed.action_id(),
+            payload_digest: kr_protocol::digest::mutation_digest(composed.request(), &actor_id)
+                .unwrap(),
+            actor_id,
+            method: method.into(),
+            method_version: method.entry().version,
+            state: ReceiptState::Applied,
+            revision: U64::new(3),
+            reason: Nullable::null(),
+            accepted_deadline_ms: Nullable::null(),
+            error: Nullable::null(),
+            error_withheld: false,
+            updated_at_ms: TimestampMs::new(9),
+        };
+        (composed, receipt)
+    }
+
+    fn storage(paired: &Paired, file: &DraftFile) -> (tempfile::TempDir, Drafts) {
+        let root = tempfile::tempdir().unwrap();
+        let drafts = Drafts::default();
+        drafts.keep_at(crate::open_transfers::kept_in(root.path()));
+        drafts.admit_fixture(paired);
+        drafts.write(paired, file).unwrap();
+        (root, drafts)
+    }
+
+    fn shown(file: &DraftFile) -> ShownDraft {
+        let mut projected = file.clone();
+        projected.keep_latest();
+        ShownDraft {
+            draft_id: projected.draft_id.unwrap(),
+            revision: Nullable(projected.revision),
+            transfer_ids: projected
+                .attachments
+                .iter()
+                .map(|a| a.handle.transfer_id)
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn one_closed_marker_preserves_every_legacy_binding_and_unmarked_byte() {
+        let (paired, file) = example(true);
+        let original = serde_json::to_vec(&file).unwrap();
+        assert!(json!(file).get("submission").is_none());
+        let (composed, receipt) = prompt(&paired, &file, Method::AgentPromptQueue).await;
+        let identity = pairing(&file);
+        let marked = file.marked(&identity, &composed).unwrap();
+        let (_root, drafts) = storage(&paired, &marked);
+        let path = drafts.path(key_of_file(&file)).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        let kept = drafts.kept(&paired, file.session_id).unwrap();
+        assert_eq!(kept.submitted_action_id, Some(receipt.action_id));
+        assert_eq!(kept.attachments, file.attachments[1..]);
+        assert_eq!(marked.attachments, file.attachments);
+        assert_eq!(std::fs::read(&path).unwrap(), raw);
+        let mut projected = marked.clone();
+        projected.keep_latest();
+        assert!(projected.matches_receipt(&identity, receipt.action_id, &receipt));
+        let mut unmarked = marked.clone();
+        unmarked.set_submission(None);
+        assert_eq!(serde_json::to_vec(&unmarked).unwrap(), original);
+        let m = json!(marked);
+        assert_eq!(m["submission"].as_object().unwrap().len(), 4);
+        assert_eq!(m["version"], 2);
+        for field in ["actionId", "proof", "method", "methodVersion"] {
+            assert!(m["submission"].get(field).is_some());
+        }
+        for case in 0..10 {
+            let mut bad = m.clone();
+            match case {
+                0 => bad["version"] = json!(1),
+                1 => bad["version"] = json!(3),
+                2 => {
+                    bad.as_object_mut().unwrap().remove("submission");
+                }
+                3 => bad["submission"] = Value::Null,
+                4 => bad["submission"]["method"] = json!("draft.discard"),
+                5 => bad["submission"]["methodVersion"] = json!(2),
+                6 => bad["submission"]["body"] = json!("unexpected"),
+                7 => bad["revision"] = Value::Null,
+                8 => bad["submission"]["proof"] = json!("broken"),
+                _ => {
+                    bad["version"] = json!(1);
+                    bad["submission"] = Value::Null;
+                }
+            }
+            let bytes = serde_json::to_vec(&bad).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                drafts.kept(&paired, file.session_id).unwrap_err().message,
+                NEWER_DRAFT
+            );
+            assert!(drafts.remove_exact(&marked, || true).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_proof_names_the_device_pairing_actor_scope_order_and_exact_call() {
+        let (paired, file) = example(true);
+        let identity = pairing(&file);
+        for method in [Method::AgentPromptSubmit, Method::AgentPromptQueue] {
+            let (composed, receipt) = prompt(&paired, &file, method).await;
+            let marked = file.marked(&identity, &composed).unwrap();
+            let action = receipt.action_id;
+            assert!(marked.matches_receipt(&identity, action, &receipt));
+            for case in 0..14 {
+                let mut host = identity;
+                let mut current = marked.clone();
+                let mut reply = receipt.clone();
+                let mut asked = action;
+                match case {
+                    0 => host.host_device_id = DeviceId::new(kr_ipc::new_uuid()),
+                    1 => host.host_endpoint_id = EndpointKey::from_bytes([45; 32]),
+                    2 => host.device_id = DeviceId::new(kr_ipc::new_uuid()),
+                    3 => current.account = None,
+                    4 => current.environment_id = EnvironmentId::new(kr_ipc::new_uuid()),
+                    5 => current.session_id = SessionId::new(kr_ipc::new_uuid()),
+                    6 => current.draft_id = Some(DraftId::new(kr_ipc::new_uuid())),
+                    7 => current.revision = Some(DraftRevision::new(8)),
+                    8 => current.attachments.swap(1, 2),
+                    9 => reply.actor_id = ActorId::new("device:other").unwrap(),
+                    10 => reply.action_id = ActionId::new(kr_ipc::new_uuid()),
+                    11 => reply.method = Method::AgentTurnSteer.into(),
+                    12 => reply.method_version = MethodVersion(2),
+                    _ => asked = ActionId::new(kr_ipc::new_uuid()),
+                }
+                assert!(
+                    !current.matches_receipt(&host, asked, &reply),
+                    "field {case}"
+                );
+            }
+            let mut different = receipt.clone();
+            different.payload_digest = Digest256::from_bytes([0; 32]);
+            assert!(!marked.matches_receipt(&identity, action, &different));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_verified_applied_answer_removes_a_marked_draft() {
+        let (paired, file) = example(false);
+        let identity = pairing(&file);
+        let (_root, drafts) = storage(&paired, &file);
+        let (composed, receipt) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let marked = file.marked(&identity, &composed).unwrap();
+        let who = paired.who();
+        let claim = drafts
+            .claim_shown(&who, file.session_id, &shown(&file))
+            .await
+            .unwrap();
+        for &state in ReceiptState::ALL {
+            drafts.write(&paired, &marked).unwrap();
+            let mut reply = receipt.clone();
+            reply.state = state;
+            claim.finish(
+                &marked,
+                &identity,
+                &composed,
+                &Ok(Answered::Receipt(Box::new(reply))),
+                true,
+                || true,
+            );
+            let current = drafts.entry(&paired, file.session_id).unwrap();
+            match state {
+                ReceiptState::Applied => assert!(current.is_none()),
+                ReceiptState::Refused | ReceiptState::Rejected => {
+                    assert_eq!(current.as_ref(), Some(&file))
+                }
+                _ => assert_eq!(current.as_ref(), Some(&marked)),
+            }
+        }
+        drafts.write(&paired, &marked).unwrap();
+        let mut wrong = receipt.clone();
+        wrong.payload_digest = Digest256::from_bytes([19; 32]);
+        claim.finish(
+            &marked,
+            &identity,
+            &composed,
+            &Ok(Answered::Receipt(Box::new(wrong))),
+            true,
+            || true,
+        );
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+            Some(&marked)
+        );
+        let answer = Ok(Answered::Receipt(Box::new(receipt)));
+        claim.finish(&marked, &identity, &composed, &answer, true, || false);
+        assert!(answer.as_ref().unwrap().receipt().is_some());
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+            Some(&marked)
+        );
+        claim.finish(&marked, &identity, &composed, &answer, true, || true);
+        assert!(drafts.entry(&paired, file.session_id).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn replacement_and_withdrawal_fence_old_receipts_even_on_the_same_revision() {
+        let (paired, file) = example(true);
+        let identity = pairing(&file);
+        let (_root, drafts) = storage(&paired, &file);
+        let (a, earlier) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let (b, later) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let first = file.marked(&identity, &a).unwrap();
+        let second = first.marked(&identity, &b).unwrap();
+        assert_ne!(earlier.action_id, later.action_id);
+        assert_eq!(first.attachments, second.attachments);
+        assert_eq!(first.revision, second.revision);
+        let claim = drafts
+            .claim_shown(&paired.who(), file.session_id, &shown(&file))
+            .await
+            .unwrap();
+        drafts.replace_exact(&file, &first, || true).unwrap();
+        drafts.replace_exact(&first, &second, || true).unwrap();
+        assert!(!second.matches_receipt(&identity, earlier.action_id, &earlier));
+        assert!(second.matches_receipt(&identity, later.action_id, &later));
+        claim.finish(
+            &first,
+            &identity,
+            &a,
+            &Ok(Answered::Receipt(Box::new(earlier))),
+            true,
+            || true,
+        );
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+            Some(&second)
+        );
+        let token = drafts.pending_send(file.device_id).unwrap();
+        drop(drafts.withdraw(file.device_id));
+        assert!(
+            drafts
+                .remove_exact(&second, || token.strong_count() != 0)
+                .is_err()
+        );
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+            Some(&second)
+        );
+        let current = drafts.pending_send(file.device_id).unwrap();
+        drafts
+            .remove_exact(&second, || current.strong_count() != 0)
+            .unwrap();
+        assert!(drafts.entry(&paired, file.session_id).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_marked_edit_or_bind_cannot_keep_old_removal_authority() {
+        for editing in [true, false] {
+            let (paired, file) = example(false);
+            let identity = pairing(&file);
+            let (sent, receipt) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+            let marked = file.marked(&identity, &sent).unwrap();
+            let (_root, drafts) = storage(&paired, &marked);
+            if editing {
+                let mut write = Box::pin(drafts.set_text(
+                    paired.clone(),
+                    file.target.clone(),
+                    file.session_id,
+                    "separate edit".into(),
+                    shown(&file),
+                ));
+                assert!(
+                    poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+            } else {
+                let row = &file.attachments[0];
+                let mut write = Box::pin(drafts.bind(
+                    paired.clone(),
+                    file.target.clone(),
+                    Bind {
+                        session_id: file.session_id,
+                        transfer_id: row.handle.transfer_id,
+                        text: String::new(),
+                        contribution: AttachmentContribution {
+                            operation_id: "attach".to_owned(),
+                            accepted_media_types: vec![row.handle.declared_media_type.clone()],
+                            max_byte_len: row.handle.byte_len,
+                            max_count: U64::new(3),
+                            model_media_capability: false,
+                            insertion_method: row.insertion_method,
+                            external_destination: row.external_destination.clone(),
+                        },
+                    },
+                ));
+                assert!(
+                    poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx)))
+                        .await
+                        .is_pending()
+                );
+            }
+            let next = drafts.entry(&paired, file.session_id).unwrap().unwrap();
+            assert!(drafts.try_turn(&paired, file.session_id).is_some());
+            assert_eq!(next.version, DRAFT_VERSION);
+            assert!(next.submission.is_none() && next.revision.is_none());
+            assert_eq!(next.attachments, file.attachments);
+            assert!(!next.matches_receipt(&identity, receipt.action_id, &receipt));
+            assert!(drafts.remove_exact(&marked, || true).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn unrelated_receipts_do_not_wait_for_the_turn_and_replacements_survive() {
+        let (paired, file) = example(false);
+        let identity = pairing(&file);
+        let (sent, receipt) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let marked = file.marked(&identity, &sent).unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let state = AppState::new();
+        let drafts = state.paired_drafts();
+        drafts.keep_at(crate::open_transfers::kept_in(data.path()));
+        drafts.admit_fixture(&paired);
+        drafts.write(&paired, &marked).unwrap();
+        let delivery = Delivery::new(
+            &state,
+            identity,
+            state.paired_links().generation(),
+            None,
+            paired.who(),
+            file.session_id,
+        )
+        .unwrap();
+        let link = crate::standing::tests::setup_worker(file.environment_id, file.session_id, None);
+        let turn = drafts.turn(&paired, file.session_id).await;
+        let mut other = receipt.clone();
+        other.action_id = ActionId::new(kr_ipc::new_uuid());
+        let mut skip = Box::pin(delivery.retire(&link, other.action_id, &other));
+        assert!(
+            poll_fn(|cx| Poll::Ready(skip.as_mut().poll(cx)))
+                .await
+                .is_ready()
+        );
+        let mut wait = Box::pin(delivery.retire(&link, receipt.action_id, &receipt));
+        assert!(
+            poll_fn(|cx| Poll::Ready(wait.as_mut().poll(cx)))
+                .await
+                .is_pending()
+        );
+        drafts.replace_exact(&marked, &file, || true).unwrap();
+        drop(turn);
+        wait.await;
+        assert_eq!(drafts.entry(&paired, file.session_id).unwrap(), Some(file));
+    }
+    #[tokio::test]
+    async fn losing_the_opening_after_publication_restores_only_the_exact_previous_record() {
+        let (paired, file) = example(true);
+        let identity = pairing(&file);
+        let (old, _) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let (next, _) = prompt(&paired, &file, Method::AgentPromptQueue).await;
+        let previous = file.marked(&identity, &old).unwrap();
+        for before in [&file, &previous] {
+            let (_root, drafts) = storage(&paired, before);
+            let path = drafts.path(key_of_file(before)).unwrap();
+            let original = std::fs::read(&path).unwrap();
+            let claim = drafts
+                .claim_shown(&paired.who(), file.session_id, &shown(before))
+                .await
+                .unwrap();
+            let marked = before.marked(&identity, &next).unwrap();
+            let failed = claim.prepare(
+                &marked,
+                || true,
+                || {
+                    assert_eq!(
+                        drafts
+                            .kept(&paired, file.session_id)
+                            .unwrap()
+                            .submitted_action_id,
+                        Some(next.action_id())
+                    );
+                    false
+                },
+            );
+            assert_eq!(failed.unwrap_err().code, ErrorCode::DraftConflict);
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert!(paired.session.submitted_actions().await.is_empty());
+
+            let mut replacement = file.clone();
+            replacement.revision = Some(DraftRevision::new(9));
+            let second = Drafts::default();
+            second.keep_at(drafts.root().unwrap());
+            claim
+                .prepare(
+                    &marked,
+                    || true,
+                    || {
+                        second
+                            .replace_exact(&marked, &replacement, || true)
+                            .unwrap();
+                        false
+                    },
+                )
+                .expect_err("opening replaced");
+            assert_eq!(
+                drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+                Some(&replacement)
+            );
+            assert!(paired.session.submitted_actions().await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_known_unsent_action_is_retracted_but_an_uncertain_write_keeps_its_marker() {
+        let (paired, file) = example(false);
+        let identity = pairing(&file);
+        let (sent, _) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let marked = file.marked(&identity, &sent).unwrap();
+        let (_root, drafts) = storage(&paired, &file);
+        let claim = drafts
+            .claim_shown(&paired.who(), file.session_id, &shown(&file))
+            .await
+            .unwrap();
+        claim.prepare(&marked, || true, || true).unwrap();
+        paired.session.close();
+        let refused = paired.session.send_once(&sent).await;
+        assert!(matches!(&refused, Err(ClientError::ConnectionEnded)));
+        assert!(paired.session.submitted_actions().await.is_empty());
+        claim.finish(&marked, &identity, &sent, &refused, false, || true);
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+            Some(&file)
+        );
+        claim.prepare(&marked, || true, || true).unwrap();
+        let lost = Err(ClientError::SubmissionUncertain {
+            action_id: sent.action_id(),
+        });
+        claim.finish(&marked, &identity, &sent, &lost, false, || true);
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+            Some(&marked)
+        );
+        let denied = Err(ClientError::Host(kr_protocol::error::ProtocolError::new(
+            ErrorCode::PermissionDenied,
+            "refused",
+        )));
+        claim.finish(&marked, &identity, &sent, &denied, false, || true);
+        assert_eq!(
+            drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+            Some(&file)
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_matching_terminal_negative_can_clear_the_marker_without_a_live_link() {
+        let (paired, file) = example(true);
+        let identity = pairing(&file);
+        let (sent, receipt) = prompt(&paired, &file, Method::AgentPromptQueue).await;
+        let marked = file.marked(&identity, &sent).unwrap();
+        let (_root, drafts) = storage(&paired, &marked);
+        for &state in ReceiptState::ALL {
+            drafts.write(&paired, &marked).unwrap();
+            let mut reply = receipt.clone();
+            reply.state = state;
+            assert!(
+                marked
+                    .decision(&identity, ActionId::new(kr_ipc::new_uuid()), &reply)
+                    .is_none()
+            );
+            if let Some(decision) = marked.decision(&identity, sent.action_id(), &reply) {
+                drafts.resolve_submission(&marked, decision, false, || true);
+            }
+            let expected = match state {
+                ReceiptState::Rejected | ReceiptState::Refused => &file,
+                _ => &marked,
+            };
+            assert_eq!(
+                drafts.entry(&paired, file.session_id).unwrap().as_ref(),
+                Some(expected)
+            );
+            assert_eq!(
+                drafts.kept(&paired, file.session_id).unwrap().attachments,
+                file.attachments[1..]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_typed_acknowledgement_can_remove_its_own_copy_and_never_a_phone_note() {
+        use crate::drafts::{DraftDesk, SaveParams};
+        use kr_protocol::broker::ActionProvenance;
+        let (paired, file) = example(false);
+        let identity = pairing(&file);
+        let (sent, _) = prompt(&paired, &file, Method::AgentPromptSubmit).await;
+        let marked = file.marked(&identity, &sent).unwrap();
+        let (root, drafts) = storage(&paired, &file);
+        let mut other = file.clone();
+        other.session_id = SessionId::new(kr_ipc::new_uuid());
+        other.target.session_id = Nullable::some(other.session_id);
+        other.draft_id = Some(DraftId::new(kr_ipc::new_uuid()));
+        for row in &mut other.attachments {
+            row.handle.session_id = Nullable::some(other.session_id);
+        }
+        drafts.write(&paired, &other).unwrap();
+        let notes = DraftDesk::default();
+        notes.keep_at(root.path().to_owned());
+        let saved = notes
+            .save(
+                SaveParams {
+                    id: None,
+                    expected_revision: None,
+                    session_id: file.session_id,
+                    application_instance_id: None,
+                    agent_binding_revision: None,
+                    state: DraftState::Open,
+                    text: "personal edit".to_owned(),
+                    attachments: vec![],
+                },
+                TimestampMs::new(100),
+            )
+            .unwrap()
+            .draft;
+        let claim = drafts
+            .claim_shown(&paired.who(), file.session_id, &shown(&file))
+            .await
+            .unwrap();
+        claim.prepare(&marked, || true, || true).unwrap();
+        for (provenance, revision, live, removed) in [
+            (ActionProvenance::TerminalInput, 13, true, false),
+            (ActionProvenance::UpstreamTypedRpc, 14, true, false),
+            (ActionProvenance::UpstreamTypedRpc, 13, false, false),
+            (ActionProvenance::UpstreamTypedRpc, 13, true, true),
+        ] {
+            let result = AgentMutationResult {
+                binding_revision: AgentBindingRevision::new(revision),
+                provenance,
+                upstream_request_id: Nullable::null(),
+                turn_id: Nullable::null(),
+            };
+            let answer = Ok(Answered::Result(
+                kr_protocol::envelope::ParamsValue::from_typed(&result).unwrap(),
+            ));
+            claim.finish(&marked, &identity, &sent, &answer, live, || true);
+            assert_eq!(
+                drafts.entry(&paired, file.session_id).unwrap().is_none(),
+                removed
+            );
+            assert_eq!(
+                drafts.entry(&paired, other.session_id).unwrap().as_ref(),
+                Some(&other)
+            );
+            let copies = notes.read().unwrap();
+            assert_eq!(copies.drafts.len(), 1);
+            assert_eq!(copies.drafts[0].id, saved.id);
+            assert_eq!(copies.drafts[0].text, "personal edit");
+            assert_eq!(copies.drafts[0].revision, saved.revision);
+        }
+    }
+}

@@ -1409,80 +1409,72 @@ async fn send_prompt(
         }
     };
     who.environment_id = Some(environment);
-    state
-        .paired_drafts()
-        .send_shown(&who, session_id, shown, async {
-            // Waiting for the turn may have outlived the account, pairing or opening.
-            let current = state.paired_who_for(mark).await?;
-            if current.device_id != who.device_id
-                || current.account != who.account
-                || current.environment_id.is_some_and(|id| id != environment)
-                || state.paired_links().generation() != generation
-                || state
-                    .paired_context()?
-                    .is_none_or(|now| PairingId::of(&now.host) != pairing)
-            {
-                return Err(changed_draft());
-            }
-            let link = match opening {
-                Some(name) => state
-                    .paired_links()
-                    .opened_link(session_id, name, &pairing)?,
-                None => {
-                    state
-                        .paired_links()
-                        .ambient_link(
-                            &crate::standing::Dial::new(context.device, context.host),
-                            session_id,
-                            generation,
-                        )
-                        .await?
-                }
-            };
-            if link.ids.environment_id != environment || link.ids.session_id != session_id {
-                return Err(changed_draft());
-            }
-            require_draft_revision(&link.session)?;
-            let envelope = link.target(
-                Some(target.subject.application_instance_id),
-                Some(target.binding_revision),
-            );
-            envelope
-                .validate()
-                .map_err(|error| CommandError::invalid(error.to_string()))?;
-            // A dedicated link can still submit after the main connection ends.
-            // Capture publication permission before the response, never from a later pairing.
-            let publisher = state.paired_snapshot().ok().and_then(
-                |(device_id, environment_id, session, link)| {
-                    (device_id == who.device_id
-                        && environment_id == environment
-                        && state.paired_links().generation() == generation)
-                        .then_some(crate::open_transfers::Paired {
-                            device_id,
-                            environment_id,
-                            session,
-                            link,
-                            account: who.account,
-                        })
-                },
-            );
-            let answer = links
-                .submit(link.link(), method, envelope, &expected, &typed)
-                .await;
-            if let Err(kr_client::ClientError::Host(error)) = &answer
-                && error.code == kr_protocol::error::ErrorCode::DraftConflict
-                && let Some(paired) = publisher
-            {
-                state
-                    .paired_drafts()
-                    .unconfirm(&paired, session_id, shown)?;
-            }
-            if answer.as_ref().is_err_and(crate::agent::ends_the_link) {
-                links.forget(state, session_id, link.link());
-            }
-            submitted(answer)
-        })
-        .await
+    let delivery = crate::paired_drafts::Delivery::new(
+        state,
+        pairing,
+        generation,
+        opening,
+        who.clone(),
+        session_id,
+    )?;
+    let drafts = state.paired_drafts();
+    let claim = drafts.claim_shown(&who, session_id, shown).await?;
+    // Waiting for the turn may have outlived the account, pairing or opening.
+    let current = state.paired_who_for(mark).await?;
+    if current.device_id != who.device_id
+        || current.account != who.account
+        || current.environment_id.is_some_and(|id| id != environment)
+        || state.paired_links().generation() != generation
+        || state
+            .paired_context()?
+            .is_none_or(|now| PairingId::of(&now.host) != pairing)
+    {
+        return Err(changed_draft());
+    }
+    let link = match opening {
+        Some(name) => state
+            .paired_links()
+            .opened_link(session_id, name, &pairing)?,
+        None => {
+            state
+                .paired_links()
+                .ambient_link(
+                    &crate::standing::Dial::new(context.device, context.host),
+                    session_id,
+                    generation,
+                )
+                .await?
+        }
+    };
+    if link.ids.environment_id != environment || link.ids.session_id != session_id {
+        return Err(changed_draft());
+    }
+    require_draft_revision(&link.session)?;
+    let envelope = link.target(
+        Some(target.subject.application_instance_id),
+        Some(target.binding_revision),
+    );
+    envelope
+        .validate()
+        .map_err(|error| CommandError::invalid(error.to_string()))?;
+    let _flight = crate::standing::Flight::enter(link.link());
+    let composed = link
+        .session
+        .compose(
+            method,
+            kr_protocol::ids::ActionId::new(kr_ipc::new_uuid()),
+            envelope,
+            link.grant_id,
+            &expected,
+            &typed,
+            MUTATION_TTL,
+        )
+        .await?;
+    let answer = claim.submit(&delivery, link.link(), &composed).await?;
+    if answer.as_ref().is_err_and(crate::agent::ends_the_link) {
+        links.forget(state, session_id, link.link());
+    }
+    submitted(answer)
 }
 
 /// Submits a prompt to the bound agent: a draft or inline text, and never both.

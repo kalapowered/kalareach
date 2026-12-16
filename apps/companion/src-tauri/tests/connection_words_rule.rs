@@ -162,7 +162,7 @@ struct Exception {
 
 /// Every place outside `HOME` that reads a code or words or handles a refused connection, and why it
 /// does not decide what a connection that was not opened means.
-const EXCEPTIONS: [Exception; 84] = [
+const EXCEPTIONS: [Exception; 86] = [
     Exception {
         file: "account/mod.rs",
         function: "usage",
@@ -468,8 +468,22 @@ const EXCEPTIONS: [Exception; 84] = [
         file: "paired_drafts.rs",
         function: "set_text",
         needle: COMPARED,
+        lines: 2,
+        reason: "the host reports a text conflict or the local comparison finds a replacement after an uncertain update. Neither decides why a connection failed to open",
+    },
+    Exception {
+        file: "paired_drafts/submission.rs",
+        function: "finish",
+        needle: COMPARED,
         lines: 1,
-        reason: "the host's conflict on a draft's text, answered on a connection that is open; it decides nothing about a connection that was not opened",
+        reason: "a draft conflict invalidates the saved revision after a prompt on an open worker link",
+    },
+    Exception {
+        file: "paired_drafts/submission.rs",
+        function: "finish",
+        needle: CATEGORY,
+        lines: 1,
+        reason: "a host reply with an unknown outcome retains the submitted action on an open worker link",
     },
     Exception {
         file: "push.rs",

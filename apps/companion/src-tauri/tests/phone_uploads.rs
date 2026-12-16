@@ -10817,6 +10817,32 @@ mod draft_revision {
         HostText,
         Unsupported,
         Lost,
+        Late,
+        Offline,
+        Edited,
+        Bound,
+    }
+
+    // The marker and format number are the only permitted changes to the original bytes.
+    fn check_marker(phone: &Phone, initial: &[u8], method: Method) -> Value {
+        let disk = draft_file(phone).1;
+        let saved: Value = serde_json::from_slice(&disk).unwrap();
+        let mark = &saved["submission"];
+        assert_eq!(saved["version"], 2);
+        assert_eq!(mark.as_object().unwrap().len(), 4);
+        assert_eq!(mark["method"], method.as_str());
+        assert_eq!(mark["methodVersion"], 1);
+        let _: kr_protocol::scalars::Digest256 =
+            serde_json::from_value(mark["proof"].clone()).unwrap();
+        let _: kr_protocol::ids::ActionId =
+            serde_json::from_value(mark["actionId"].clone()).unwrap();
+        let text = std::str::from_utf8(&disk).unwrap();
+        let (head, tail) = text.split_once(",\"submission\":").unwrap();
+        let (_, rows) = tail.split_once(",\"attachments\":").unwrap();
+        let plain =
+            format!("{head},\"attachments\":{rows}").replacen("\"version\":2", "\"version\":1", 1);
+        assert_eq!(plain.as_bytes(), initial);
+        mark["actionId"].clone()
     }
 
     async fn check(queue: bool, order: Order) {
@@ -10970,6 +10996,103 @@ mod draft_revision {
             assert_eq!(draft_file(&phone).1, initial);
             assert!(!submitted(a_id) && !submitted(b_id));
             assert!(upstream.prompts().is_empty());
+        } else if matches!(
+            order,
+            Order::Late | Order::Offline | Order::Edited | Order::Bound
+        ) {
+            // Hold the actual answer after the scripted upstream acknowledged the request.
+            // Closing the worker link loses the reply, without forging a receipt.
+            let pause = Arc::new(tokio::sync::Notify::new());
+            *control.next_prompt_reply.lock().unwrap() = Some(Arc::clone(&pause));
+            let sending = c.start_call(command, body);
+            control.until_the_host_answers(1, method).await;
+            assert_eq!(upstream.prompts().len(), 1);
+            assert!(!sending.is_finished());
+            let action = check_marker(&phone, &initial, method);
+            assert_eq!(control.sent_actions(method), [action.as_str().unwrap()]);
+            let state = c.app.state::<companion_tauri::AppState>();
+            state.paired_links().lose_connection(session);
+            pause.notify_one();
+            let lost = tokio::time::timeout(WATCHDOG, sending)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(lost["answer_lost"], true);
+            assert_eq!(lost["action_id"], action);
+            c.call(
+                "session_leave",
+                json!({"sessionId":session,"opening":"current"}),
+            )
+            .unwrap();
+            open_screen("reopened");
+            let restarted = companion_tauri::paired_drafts::Drafts::default();
+            restarted.keep_at(folder(&phone));
+            let view = json!(restarted.kept(&paired, session).unwrap());
+            assert_eq!(view["submittedActionId"], action);
+            assert_eq!(kept(c, session).await, view);
+            let params =
+                json!({"params":{"action_id":action,"session_id":session},"opening":"reopened"});
+            let held = Arc::new(tokio::sync::Notify::new());
+            *control.next_action_reply.lock().unwrap() = Some(Arc::clone(&held));
+            let lookup = c.start_call("action_read", params.clone());
+            control.until_the_host_answers(1, Method::ActionRead).await;
+            assert!(!lookup.is_finished());
+            let changed = match order {
+                Order::Edited => {
+                    let update = set_text(c, session, "next note").unwrap();
+                    assert_eq!(update["revision"], "4");
+                    assert_eq!(service.draft(&actor, id).unwrap().text, "next note");
+                    Some(draft_file(&phone).1)
+                }
+                Order::Bound => {
+                    assert_eq!(made_draft(&bind(c, session, &b).unwrap()), id);
+                    assert_eq!(kept_transfer_order(&kept(c, session).await), [a_id, b_id]);
+                    Some(draft_file(&phone).1)
+                }
+                Order::Offline => {
+                    control.hold();
+                    paired.session.transport().close();
+                    until("main link ended", || {
+                        c.call("connection_state", json!({}))
+                            .is_ok_and(|state| state["connected"] != true)
+                    })
+                    .await;
+                    None
+                }
+                _ => None,
+            };
+            held.notify_one();
+            let answer = tokio::time::timeout(WATCHDOG, lookup)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(answer["receipt"]["state"], "applied");
+            assert_eq!(answer["receipt"]["action_id"], action);
+            assert_eq!(answer["receipt"]["actor_id"], json!(actor));
+            assert_eq!(answer["receipt"]["method"], method.as_str());
+            let now = json!(restarted.kept(&paired, session).unwrap());
+            assert!(now.get("submittedActionId").unwrap().is_null());
+            if let Some(bytes) = changed {
+                assert_eq!(now["made"], true);
+                assert_eq!(now["revision"], "4");
+                assert_eq!(draft_file(&phone).1, bytes);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&bytes).unwrap()["version"],
+                    1
+                );
+            } else {
+                assert_eq!(now["made"], false);
+                assert_eq!(drafts_in(&folder(&phone)), 0);
+            }
+            if order == Order::Offline {
+                control.stop_holding();
+            }
+            assert_eq!(control.sent(method), 1);
+            assert_eq!(upstream.prompts().len(), 1);
+            assert_eq!(control.sent(Method::DraftDiscard), 0);
+            assert_eq!(control.sent(Method::ActionRead), 1);
         } else if order == Order::Lost {
             control.lose_only_the_answer_after(0, method);
             let reply = c.call(command, body).unwrap();
@@ -10980,7 +11103,7 @@ mod draft_revision {
                 control.sent_actions(method),
                 [reply["action_id"].as_str().unwrap().to_owned()]
             );
-            assert_eq!(draft_file(&phone).1, initial);
+            assert_eq!(check_marker(&phone, &initial, method), reply["action_id"]);
             let kept_after_loss = companion_tauri::paired_drafts::Drafts::default();
             kept_after_loss.keep_at(folder(&phone));
             let view = kept_after_loss.kept(&paired, session).unwrap();
@@ -11002,7 +11125,8 @@ mod draft_revision {
                     let first = poll_fn(|cx| Poll::Ready(late.as_mut().poll(cx))).await;
                     assert!(first.is_pending());
                     assert_eq!(control.sent(Method::AgentDraftAddAttachment), 1);
-                    assert_eq!(draft_file(&phone).1, initial);
+                    let action = check_marker(&phone, &initial, method);
+                    assert_eq!(kept(c, session).await["submittedActionId"], action);
                 }
                 Order::Other => {
                     let other = adopted.workers[1].session_id;
@@ -11122,6 +11246,46 @@ mod draft_revision {
             upstream.prompts().len()
         );
         adopted.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_late() {
+        check(false, Order::Late).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_offline() {
+        check(false, Order::Offline).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_edited() {
+        check(false, Order::Edited).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn submit_bound() {
+        check(false, Order::Bound).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_late() {
+        check(true, Order::Late).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_offline() {
+        check(true, Order::Offline).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_edited() {
+        check(true, Order::Edited).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn queue_bound() {
+        check(true, Order::Bound).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -11639,7 +11803,7 @@ mod reviewed_clear {
         let confirmed = kept(c, session).await;
         assert_eq!(
             confirmed,
-            json!({"discardPending":false,"discardUnknown":false,"made":true,"draftId":draft_id,"revision":"3",
+            json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"made":true,"draftId":draft_id,"revision":"3",
                                      "attachments":device_files(&original.attachments)})
         );
         assert!(open(c).is_empty());
@@ -11797,7 +11961,7 @@ mod reviewed_clear {
         assert_eq!(open(c), listed);
         assert_eq!(reread(), after);
         published();
-        let empty = json!({"discardPending":false,"discardUnknown":false,"made":false,"draftId":null,"revision":null,"attachments":[]});
+        let empty = json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"made":false,"draftId":null,"revision":null,"attachments":[]});
         let record = match std::fs::read(&path) {
             Ok(current) => {
                 assert_eq!(current, bytes);
@@ -12076,7 +12240,7 @@ mod clear_authority {
         let draft_id = serde_json::from_value(seen["draftId"].clone()).unwrap();
         assert_eq!(
             seen,
-            json!({"discardPending":false,"discardUnknown":false,"made":true,"draftId":draft_id,"revision":null,"attachments":[]})
+            json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"made":true,"draftId":draft_id,"revision":null,"attachments":[]})
         );
         let host = service.draft(&actor, draft_id).unwrap();
         assert_eq!(host.attachments.len(), 1);
@@ -12380,7 +12544,7 @@ async fn an_uncertain_first_bind_cannot_release_a_populated_slot() {
     assert_eq!(&service.read_grant(grant.grant_id).unwrap(), grant);
     assert_eq!(
         kept(c, session).await,
-        json!({"discardPending":false,"discardUnknown":false,"made":true,"draftId":id,"revision":null,"attachments":[]})
+        json!({"discardPending":false,"discardUnknown":false,"submittedActionId":null,"made":true,"draftId":id,"revision":null,"attachments":[]})
     );
     assert_eq!(open(c)[0]["handle"], pending);
     adopted.stop().await;

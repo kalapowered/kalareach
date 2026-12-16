@@ -1778,6 +1778,8 @@ pub struct LinkControl {
     pub without_clear: std::sync::atomic::AtomicBool,
     pub discard_frames: Mutex<Vec<kr_protocol::envelope::MutationRequest>>,
     pub setup_writer: OnceLock<WriterHold>,
+    pub next_prompt_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    pub next_action_reply: Mutex<Option<Arc<tokio::sync::Notify>>>,
     pub setup_spends: Mutex<Vec<kr_protocol::ids::ActionId>>,
     pub hide_setup: std::sync::atomic::AtomicBool,
     pub draft_revision_main_only: OnceLock<kr_protocol::ids::ConnectionId>,
@@ -3371,7 +3373,21 @@ impl Tapped {
                     self.control.answer_read(CALL_OVER_ANSWER);
                 }
             }
-            let delay = if method == kr_protocol::method::Method::AgentDraftAddAttachment.as_str() {
+            let delay = if method == kr_protocol::method::Method::AgentPromptSubmit.as_str()
+                || method == kr_protocol::method::Method::AgentPromptQueue.as_str()
+            {
+                self.control
+                    .next_prompt_reply
+                    .lock()
+                    .expect("prompt reply")
+                    .take()
+            } else if method == kr_protocol::method::Method::ActionRead.as_str() {
+                self.control
+                    .next_action_reply
+                    .lock()
+                    .expect("receipt reply")
+                    .take()
+            } else if method == kr_protocol::method::Method::AgentDraftAddAttachment.as_str() {
                 self.control
                     .next_bind_reply
                     .lock()

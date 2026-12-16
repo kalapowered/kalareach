@@ -20,7 +20,9 @@
 
 mod clear;
 mod publication;
+mod submission;
 pub use clear::{Review, Visit};
+pub(crate) use submission::Delivery;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -50,7 +52,7 @@ use crate::commands::{MUTATION_TTL, NoPreconditions};
 use crate::error::{CommandError, Result};
 use crate::open_transfers::{Paired, Who, host_words};
 
-/// The format of a draft entry this build writes, recorded in it as `version`.
+/// The format of an entry without a submitted action.
 pub const DRAFT_VERSION: u32 = 1;
 
 /// The host cannot check the files the person reviewed.
@@ -235,6 +237,12 @@ struct DraftFile {
     // the last such identity, with no executable frame. Older entries omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_unknown_discard: Option<DraftReadCondition>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "submission::present"
+    )]
+    submission: Option<submission::Submission>,
     attachments: Vec<DraftAttachment>,
 }
 
@@ -273,7 +281,7 @@ impl DraftFile {
     }
 
     fn consistent(&self) -> bool {
-        if self.version != DRAFT_VERSION
+        if !self.submission_valid()
             || self.target.validate().is_err()
             || self.target.environment_id != self.environment_id
             || self
@@ -375,6 +383,8 @@ pub struct KeptView {
     pub discard_pending: bool,
     /// A review could not determine an earlier discard's outcome.
     pub discard_unknown: bool,
+    /// The marked action to ask about, never an instruction to resubmit.
+    pub submitted_action_id: Option<ActionId>,
     /// The files this device bound to it.
     pub attachments: Vec<DraftAttachment>,
 }
@@ -746,6 +756,7 @@ impl Drafts {
             create: None,
             discard: None,
             last_unknown_discard: None,
+            submission: None,
             attachments: Vec::new(),
         }
     }
@@ -761,6 +772,7 @@ impl Drafts {
         let none = KeptView {
             discard_pending: false,
             discard_unknown: false,
+            submitted_action_id: None,
             made: false,
             draft_id: None,
             revision: None,
@@ -772,6 +784,7 @@ impl Drafts {
                 Ok(KeptView {
                     discard_pending: file.discard.is_some(),
                     discard_unknown: file.last_unknown_discard.is_some(),
+                    submitted_action_id: file.submission.as_ref().map(|sent| sent.action_id),
                     made: true,
                     draft_id: file.draft_id,
                     revision: file.revision,
@@ -780,53 +793,6 @@ impl Drafts {
             }
             _ => Ok(none),
         }
-    }
-
-    /// Submit only the draft that was shown. Cancellation drops the turn and keeps the record.
-    ///
-    /// # Errors
-    ///
-    /// Refuse a stale or unreadable entry before polling the submission.
-    pub async fn send_shown(
-        &self,
-        who: &Who,
-        session_id: SessionId,
-        shown: &ShownDraft,
-        submit: impl std::future::Future<Output = Result<crate::commands::Settled>>,
-    ) -> Result<crate::commands::Settled> {
-        let environment = who.environment_id.ok_or_else(changed_draft)?;
-        let key = key_from(
-            environment,
-            who.device_id,
-            session_id,
-            &who.account.map(AccountMark::to_hex).unwrap_or_default(),
-        );
-        let _turn = self.turn_by_key(key).await;
-        let path = self.path(key)?;
-        let pending = self.pending_send(who.device_id)?;
-        let original = match Self::read_file(&path) {
-            Read::Entry(file)
-                if file.session_id == session_id
-                    && file.belongs_to(who)
-                    && shown.confirmed(&mut (*file).clone()) =>
-            {
-                file
-            }
-            Read::Other => return Err(CommandError::refused(NEWER_DRAFT)),
-            _ => return Err(changed_draft()),
-        };
-        let answer = submit.await?;
-        // A newer entry must survive. Never take the same turn recursively or turn an
-        // applied answer into a retry if local cleanup fails.
-        if !answer.answer_lost
-            && answer.receipt.as_ref().map_or_else(
-                || answer.value.is_some(),
-                |receipt| receipt.state == kr_protocol::receipt::ReceiptState::Applied,
-            )
-        {
-            let _ = self.remove_exact(&original, || pending.strong_count() != 0);
-        }
-        Ok(answer)
     }
 
     /// Whether an entry of `who`'s account on this host holds an attachment that came from the
@@ -924,6 +890,7 @@ impl Drafts {
             kept.upstream_evidence.clone_from(&actual.upstream_evidence);
             kept.failure_detail.clone_from(&actual.failure_detail);
         }
+        file.set_submission(None);
         file.revision = Some(draft.revision);
         Ok(())
     }
@@ -959,6 +926,7 @@ impl Drafts {
                 .await?;
         }
         // Only a first bind can retry. A revision alone cannot confirm earlier files.
+        let previous = file.submission.clone();
         let confirmed = file.revision;
         let mut expected = confirmed;
         for attempt in 0..2 {
@@ -966,7 +934,10 @@ impl Drafts {
                 break;
             };
             // A stop or a lost reply leaves the confirmed files at an unknown revision.
-            self.change(&paired, &mut file, |next| next.revision = None)?;
+            self.change(&paired, &mut file, |next| {
+                next.set_submission(None);
+                next.revision = None;
+            })?;
             let asked = paired
                 .session
                 .mutate(
@@ -1051,27 +1022,15 @@ impl Drafts {
                 }
                 // Anything else did not change the draft: its revision is the one it was.
                 Err(error) => {
-                    self.change(&paired, &mut file, |next| next.revision = confirmed)?;
+                    self.change(&paired, &mut file, |next| {
+                        next.revision = confirmed;
+                        next.set_submission(previous.clone());
+                    })?;
                     return Err(error.into());
                 }
             }
         }
         Err(CommandError::unavailable(CHANGED_AGAIN))
-    }
-
-    // The caller holds the draft turn. Keep the original bindings, including older
-    // rebinds. A host conflict cannot supply a replacement revision.
-    pub(crate) fn unconfirm(
-        &self,
-        paired: &Paired,
-        session_id: SessionId,
-        shown: &ShownDraft,
-    ) -> Result<()> {
-        let mut original = self.entry(paired, session_id)?.ok_or_else(changed_draft)?;
-        if !shown.confirmed(&mut original.clone()) {
-            return Err(changed_draft());
-        }
-        self.change(paired, &mut original, |next| next.revision = None)
     }
 
     /// Set text only on the displayed revision. The previous press cannot confirm a later edit.
@@ -1099,6 +1058,14 @@ impl Drafts {
         }
         let draft_id = shown.draft_id;
         let expected_revision = shown.revision_for(draft_id)?;
+        // A cancelled edit can have reached the host. Retire its old proof before the write.
+        let marked = file.submission.as_ref().map(|_| file.clone());
+        if marked.is_some() {
+            self.change(&paired, &mut file, |next| {
+                next.set_submission(None);
+                next.revision = None;
+            })?;
+        }
         let asked = paired
             .session
             .mutate(
@@ -1120,7 +1087,13 @@ impl Drafts {
                 if result.draft.text != text {
                     return Err(mismatch());
                 }
-                self.save_reply(&paired, &mut file, expected_revision, &result.draft, None)?;
+                if let Some(mut after) = marked {
+                    after.set_submission(None);
+                    Self::apply_reply(&paired, &mut after, expected_revision, &result.draft, None)?;
+                    self.write_main(&paired, Some(&file), &after)?;
+                } else {
+                    self.save_reply(&paired, &mut file, expected_revision, &result.draft, None)?;
+                }
                 Ok(Updated {
                     draft_id,
                     revision: result.draft.revision,
@@ -1139,10 +1112,23 @@ impl Drafts {
                 error @ (ClientError::SubmissionUncertain { .. }
                 | ClientError::OutcomeUnknown { .. }),
             ) => {
-                self.change(&paired, &mut file, |next| next.revision = None)?;
+                // A marked edit already invalidated its revision before dispatch.
+                // If another writer replaced our entry, its copy stays and the
+                // host's answer to this edit is still unknown.
+                if file.revision.is_some()
+                    && let Err(local) = self.change(&paired, &mut file, |next| next.revision = None)
+                    && local.code != ErrorCode::DraftConflict
+                {
+                    return Err(local);
+                }
                 Err(error.into())
             }
-            Err(error) => Err(error.into()),
+            Err(error) => {
+                if let Some(original) = marked {
+                    self.write_main(&paired, Some(&file), &original)?;
+                }
+                Err(error.into())
+            }
         }
     }
 
@@ -1446,7 +1432,10 @@ impl Drafts {
         self.unchanged(paired, file)?;
         if kept.is_none() {
             let pending = KeptRequest::of(&composed)?;
-            self.change(paired, file, |next| next.discard = Some(pending))?;
+            self.change(paired, file, |next| {
+                next.set_submission(None);
+                next.discard = Some(pending);
+            })?;
         }
         let _screen = if let Some((visit, _)) = press {
             match visit.check_link() {
@@ -2071,7 +2060,7 @@ mod stored_environments {
     use kr_protocol::scalars::TimestampMs;
     use kr_protocol::transfer::AttachmentReadGrant;
 
-    fn example(organisation: bool) -> (Paired, DraftFile) {
+    pub(super) fn example(organisation: bool) -> (Paired, DraftFile) {
         let (connection, _, _) = crate::contact::tests::connection_of_an_account(21);
         let paired = Paired {
             device_id: DeviceId::new(Uuid::from_bytes([2; 16])),
@@ -2738,6 +2727,9 @@ mod stored_environments {
         use kr_protocol::pairing::{NetworkConfig, ProposedGrant};
         use kr_protocol::rights::ActionRight;
         use kr_protocol::scalars::CanonicalSet;
+
+        mod shared_store;
+
         fn paired() -> PairedHost {
             let keys = kr_crypto::keys::DeviceKeys::generate()
                 .expect("keys")

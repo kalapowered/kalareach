@@ -256,11 +256,24 @@ impl WorkerLinks {
         opening: Option<&str>,
         params: &kr_protocol::receipt::ActionReadParams,
     ) -> Result<kr_protocol::receipt::ActionReadResult> {
+        let delivery = crate::paired_drafts::Delivery::for_read(state, session_id, opening).await;
         let link = self
             .link_of_action(state, session_id, opening, params.action_id)
             .await?;
         let answer = link.session.read_receipt(params).await;
-        self.settle(state, session_id, link.link(), answer)
+        let read = self.settle(state, session_id, link.link(), answer)?;
+        if let Some(delivery) = delivery
+            && params.session_id == Some(session_id)
+            && read.receipt.state.is_terminal()
+        {
+            // Keep the identity, not the lease, while an edit or bind owns the draft turn.
+            let worker = Arc::clone(link.link());
+            drop(link);
+            delivery
+                .retire(&worker, params.action_id, &read.receipt)
+                .await;
+        }
+        Ok(read)
     }
 
     /// Lets the link that answered `action_id` stop counting it as unresolved.
