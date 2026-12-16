@@ -785,7 +785,7 @@ describe('a submission whose commands wait while the account changes', () => {
     expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue('read the file')
   })
   for (const action of ['Send', 'Queue'] as const) {
-    it(`keeps the account mark through the edit, confirmed read and ${action}`, async () => {
+    it(`keeps the account mark through the edit and both draft reads around ${action}`, async () => {
       const { controls, person, port } = await composer()
       const edit = vi.spyOn(port, 'draftSetText')
       const read = vi.spyOn(port, 'draftCreate')
@@ -797,13 +797,20 @@ describe('a submission whose commands wait while the account changes', () => {
       await person.click(screen.getByRole('button', { name: action === 'Send' ? /^Send/ : 'Queue' }))
       await waitFor(() => {
         expect(controls.promptParams.length + controls.queuedParams.length).toBe(1)
+        expect(read).toHaveBeenCalledTimes(2)
       })
       expect(edit.mock.calls.map((call) => call[3])).toEqual(['aa'])
-      expect(read.mock.calls.map((call) => call[2])).toEqual(['aa'])
+      expect(read.mock.calls.map((call) => call[2])).toEqual(['aa', 'aa'])
       expect(submit.mock.calls.map((call) => call[3])).toEqual(action === 'Send' ? ['aa'] : [])
       expect(queue.mock.calls.map((call) => call[2])).toEqual(action === 'Queue' ? ['aa'] : [])
-      expect(edit).toHaveBeenCalledBefore(read)
-      expect(read).toHaveBeenCalledBefore(action === 'Send' ? submit : queue)
+      const prompt = action === 'Send' ? submit : queue
+      const [confirmed, after] = read.mock.invocationCallOrder
+      expect(edit.mock.invocationCallOrder[0]).toBeLessThan(confirmed)
+      expect(confirmed).toBeLessThan(prompt.mock.invocationCallOrder[0])
+      expect(prompt.mock.invocationCallOrder[0]).toBeLessThan(after)
+      const draftId = prompt.mock.calls[0][0].draft_id
+      await expect(read.mock.results[0].value).resolves.toMatchObject({ value: { made: true, draftId } })
+      await expect(read.mock.results[1].value).resolves.toMatchObject({ value: { made: false, draftId: null } })
     })
   }
 
