@@ -2729,7 +2729,7 @@ mod stored_environments {
             let environment = source.environment_id();
             drop(source);
             let connection = Connection::assembled(
-                Arc::try_unwrap(session).ok().expect("one session"),
+                Arc::try_unwrap(session).expect("one session"),
                 environment,
                 Standing::Paired {
                     device_id: host.device_id,
