@@ -2202,6 +2202,19 @@ export function MobileSession({
       </span>
     </span>
   )
+  // Send and Queue carry the same draft. The first read can restore files without a text edit.
+  const promptFiles = paired ? boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found) : []
+  const prompt = {
+    target: JSON.stringify([
+      sessionId, token, grantId, liveInstance, liveBinding?.binding_revision,
+      draft.target.applicationInstanceId, draft.target.agentBindingRevision, draft.draftId, draft.revision,
+      draft.attachments.map((file) => [file.localId, file.transferId]),
+      promptFiles.map((row) => [row.key, row.handle?.transfer_id]),
+      promptFiles.length > 0 ? pairedFiles.shown : null
+    ]),
+    stored: draft.stored?.id,
+    owner: () => JSON.stringify([account.changes, uploads.cycle, openings.tokenOf(sessionId)])
+  }
   // Queueing a prompt behind the turn that is running is held back as sending one is. It is shown
   // only where the agent and the host allow it.
   const sharedReason = (recoveryBlocked || heldForFiles) && ownIndex >= 0 ? whyIds[ownIndex] : undefined
@@ -3122,6 +3135,7 @@ export function MobileSession({
                   // Returning from file review starts the same settle time as a new opening.
                   key={`send:${sessionId}:${token ?? ''}:${reviewing || clearing !== null ? 'review' : 'draft'}`}
                   sendId={sendId}
+                  prompt={prompt}
                   describedBy={describedBy}
                   sendDisabled={
                     !hasSuccessfulRead ||

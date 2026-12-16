@@ -81,6 +81,7 @@ export interface Press {
   readonly version: number
   /** A separate count lets the status distinguish an edit from a change of button. */
   readonly edit: number
+  readonly prompt: object | null
   /** Whether the begin lay before the time that the control was ready from: decided at the begin, kept to the click. */
   readonly early: boolean
   readonly by: 'pointer' | 'key'
@@ -127,21 +128,37 @@ export function createPressRecord(): PressRecord {
   }
 }
 
+interface Prompt {
+  readonly target: string
+  readonly stored: string | undefined
+  readonly owner: () => string
+}
+
 // The sheet and tray keep focus when a poll replaces one running turn with another.
 // Each target change invalidates presses in progress, even if the first target returns.
-export function useTurnPress(turn: string | null): PressGuard {
-  const shown = useRef({ since: 0 })
+export function useTurnPress(turn: string | null, prompt?: Prompt): PressGuard {
+  const stored = prompt?.stored
+  const shown = useRef({ since: 0, turn, stored })
   useLayoutEffect(() => {
-    shown.current = { since: performance.now() }
-  }, [turn])
+    // A first save names the same draft. Replacing a named draft cancels the press.
+    if (shown.current.turn === turn && shown.current.stored === undefined && stored !== undefined) {
+      shown.current.stored = stored
+    } else {
+      shown.current = { since: performance.now(), turn, stored }
+    }
+  }, [turn, stored])
   return {
-    begin: (_button, began) => turn !== null && began >= shown.current.since ? shown.current : null,
-    end: (_button, kept) => turn !== null && kept === shown.current
+    begin: (_button, began) => turn !== null && began >= shown.current.since
+      ? { target: shown.current, owner: prompt?.owner() }
+      : null,
+    end: (_button, kept) => turn !== null && 'target' in kept && kept.target === shown.current &&
+      'owner' in kept && kept.owner === prompt?.owner()
   }
 }
 
 export function SendControl({
   sendId,
+  prompt,
   describedBy,
   sendDisabled,
   onSend,
@@ -158,6 +175,7 @@ export function SendControl({
   focusWhenGone
 }: {
   readonly sendId: string
+  readonly prompt?: Prompt
   readonly describedBy: string | undefined
   readonly sendDisabled: boolean
   readonly onSend: () => void
@@ -195,6 +213,8 @@ export function SendControl({
   const stopInSlot = stop !== null && fieldEmpty
   const sheetStop = useTurnPress(stop !== null && !stopInSlot && !stop.disabled ? stop.turn : null)
   const sheetSteer = useTurnPress(steer !== null && !steer.disabled ? steer.turn : null)
+  const sheetQueue = useTurnPress(queue !== null && !queue.disabled ? prompt?.target ?? queue.id : null, prompt)
+  const mainSend = useTurnPress(sendDisabled || stopInSlot ? null : prompt?.target ?? sendId, prompt)
   const role: Role = stopInSlot ? 'stop' : 'send'
   // Whether the control in the place takes a press now.
   const live = !(stopInSlot ? stop.disabled : sendDisabled)
@@ -408,9 +428,12 @@ export function SendControl({
       onDropped(role)
       return
     }
-    if (counted?.role === 'send' && counted.edit !== edit.current) {
-      onDropped('edit')
-      return
+    if (role === 'send') {
+      const kept = counted === null ? mainSend.begin(event.currentTarget, beganAt(event.timeStamp)) : counted.prompt
+      if ((counted !== null && counted.edit !== edit.current) || kept === null || !mainSend.end(event.currentTarget, kept)) {
+        onDropped('edit')
+        return
+      }
     }
     onDropped(null)
     if (role === 'stop' && stop !== null) stop.run()
@@ -464,12 +487,14 @@ export function SendControl({
           // A disabled control takes no press, though an engine passes the pointer to it: a record of it would
           // go on to drop, with words, a press that the control never took.
           if (event.isPrimary && live) {
+            const began = beganAt(event.timeStamp)
             pressed.write({
               mount,
               role,
               version: version.current,
               edit: edit.current,
-              early: beganAt(event.timeStamp) < readyFrom.current,
+              prompt: mainSend.begin(event.currentTarget, began),
+              early: began < readyFrom.current,
               by: 'pointer',
               pointer: event.pointerId,
               ended: false
@@ -480,15 +505,22 @@ export function SendControl({
         onPointerMove={stopInSlot ? undefined : press.handlers.onPointerMove}
         onContextMenu={stopInSlot ? undefined : press.handlers.onContextMenu}
         onKeyDown={(event) => {
-          if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
+          if (event.key === 'Enter' || event.key === ' ') {
+            // A repeated Enter would otherwise produce a click with no press record.
+            if (event.repeat) {
+              event.preventDefault()
+              return
+            }
             onDropped(null)
             // Enter clicks at the key's press, Space at its release: a press has ended when its click comes.
+            const began = beganAt(event.timeStamp)
             pressed.write({
               mount,
               role,
               version: version.current,
               edit: edit.current,
-              early: beganAt(event.timeStamp) < readyFrom.current,
+              prompt: mainSend.begin(event.currentTarget, began),
+              early: began < readyFrom.current,
               by: 'key',
               pointer: -1,
               ended: event.key === 'Enter'
@@ -549,7 +581,7 @@ export function SendControl({
             <CommitButton
               key={kind}
               id={action.id}
-              guard={kind === 'stop' ? sheetStop : kind === 'steer' ? sheetSteer : undefined}
+              guard={kind === 'stop' ? sheetStop : kind === 'steer' ? sheetSteer : sheetQueue}
               data-testid={action.testId}
               aria-label={name}
               aria-describedby={[`${action.id}-what`, action.describedBy].filter(Boolean).join(' ')}

@@ -72,6 +72,13 @@ function keyOf(view: AccountView): string | null | undefined {
  */
 export class AccountMark {
   #mark: string | undefined
+  #changes = 0
+
+  /** A press can span two account changes without a render, even back to the original mark. */
+  get changes(): number {
+    return this.#changes
+  }
+
   /** The account the page has settled on: undefined before the first read, null for none. */
   #settled: string | null | undefined
 
@@ -128,13 +135,16 @@ export class AccountMark {
   /** An event moves the mark commands carry; the read that follows it decides whether the account changed. */
   #note(view: AccountView): void {
     const key = keyOf(view)
-    if (key !== undefined) this.#mark = key ?? undefined
+    if (key !== undefined && this.#mark !== (key ?? undefined)) {
+      this.#changes += 1
+      this.#mark = key ?? undefined
+    }
   }
 
   #settle(view: AccountView, onChange: ((change: AccountChange) => void) | undefined): void {
     const key = keyOf(view)
     if (key === undefined) return
-    this.#mark = key ?? undefined
+    this.#note(view)
     const before = this.#settled
     this.#settled = key
     if (before !== undefined && before !== key) onChange?.({ from: before, to: key })
