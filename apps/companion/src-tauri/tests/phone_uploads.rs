@@ -1371,16 +1371,14 @@ async fn kr_req_23_41_the_reader_takes_the_revision_from_the_real_conflict_messa
     adopted.stop().await;
 }
 
-/// KR-REQ-23.41: a bind at a revision the draft has moved past takes the revision from the host's
-/// words and goes on: the draft is not ended and no second one is made.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn kr_req_23_41_a_stale_revision_is_taken_from_the_message_and_the_bind_goes_on() {
+async fn kr_req_23_41_a_revision_alone_cannot_confirm_the_files_of_a_later_bind() {
     use kr_protocol::ids::{DraftId, DraftRevision};
     use kr_protocol::method::Method;
     use kr_protocol::transfer::{DraftUpdateParams, DraftUpdateResult};
 
     let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
+    let (phone, control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
     let first = bind(companion, session, &handed(companion)).expect("the first bind");
@@ -1410,13 +1408,18 @@ async fn kr_req_23_41_a_stale_revision_is_taken_from_the_message_and_the_bind_go
         .to_typed()
         .expect("a result");
 
-    let next = bind(companion, session, &handed(companion)).expect("the bind goes on");
+    let refusal =
+        bind(companion, session, &handed(companion)).expect_err("a later revision needs review");
     assert_eq!(
-        next["value"]["draftId"], first["value"]["draftId"],
-        "{next}"
+        refusal["message"],
+        companion_tauri::paired_drafts::REMOVE_FIRST
     );
-    assert_eq!(next["value"]["revision"], "4", "{next}");
-    assert_eq!(kept(companion, session).await["revision"], "4");
+    let shown = kept(companion, session).await;
+    assert_eq!(shown["draftId"], first["value"]["draftId"]);
+    assert!(shown["revision"].is_null());
+    assert_eq!(shown["attachments"].as_array().unwrap().len(), 1);
+    assert_eq!(control.sent(Method::AgentDraftAddAttachment), 2);
+    assert_eq!(control.sent(Method::DraftDiscard), 0);
     adopted.stop().await;
 }
 
@@ -7075,7 +7078,7 @@ async fn host_draft(
 }
 
 /// KR-REQ-23.41: the host counts a device's open drafts for every account of the device. A creation
-/// the host refuses for that count discards the other account's known drafts, each by its own
+/// the host refuses for that count discards the other account's empty drafts, each by its own
 /// account's entry and in its own turn, and is tried once more; the new account's own entry is not
 /// touched.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
@@ -10926,5 +10929,352 @@ mod draft_revision {
     #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
     async fn queue_lost() {
         check(true, Order::Lost).await;
+    }
+}
+
+mod bind_recovery {
+    use super::*;
+    use companion_tauri::paired_drafts::{Bind, Drafts, REMOVE_FIRST};
+    use kr_protocol::error::{ErrorCode, ProtocolError};
+    use kr_protocol::method::Method;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Cause {
+        Conflict,
+        Unknown,
+        LostAnswer,
+        ChangedMembers,
+    }
+
+    async fn second(cause: Cause) {
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let companion = &phone.companion;
+        let session = adopted.workers[0].session_id;
+        let paired = paired_of(companion).await;
+        let actor = kr_transport::listener::device_principal(&paired.device_id);
+        let service = adopted.host.controller().transfer().service();
+        let id =
+            made_draft(&bind(companion, session, &handed(companion)).expect("a confirmed file"));
+        let old = service.draft(&actor, id).unwrap();
+        let first = old.attachments[0].handle.transfer_id;
+        let grant = old.attachments[0]
+            .read_grant
+            .as_ref()
+            .expect("manual grant")
+            .grant_id;
+        assert_eq!(service.read_grant(grant).unwrap().transfer_id, first);
+        let pending = handed(companion);
+        let second: kr_protocol::ids::TransferId =
+            serde_json::from_value(pending["transfer_id"].clone()).unwrap();
+        let method = Method::AgentDraftAddAttachment;
+        match cause {
+            Cause::Conflict => control.refuse_request(Some((
+                method,
+                ProtocolError::new(ErrorCode::DraftConflict, "the draft changed"),
+            ))),
+            Cause::Unknown => control.refuse_request(Some((
+                method,
+                ProtocolError::new(ErrorCode::OutcomeUnknown, "no final result"),
+            ))),
+            Cause::LostAnswer => control.lose_only_the_answer_after(control.sent(method), method),
+            Cause::ChangedMembers => {
+                let other = handed(companion);
+                let params = page_bind(session, &other);
+                service
+                    .draft_add_attachment(
+                        &actor,
+                        &kr_protocol::transfer::AgentDraftAddAttachmentParams {
+                            draft_id: id,
+                            expected_revision: old.revision,
+                            transfer_id: serde_json::from_value(other["transfer_id"].clone())
+                                .unwrap(),
+                            contribution: serde_json::from_value(params["contribution"].clone())
+                                .unwrap(),
+                        },
+                        None,
+                        None,
+                    )
+                    .expect("another writer adds a file");
+            }
+        }
+        let before = control.sent(method);
+        let result = bind(companion, session, &pending);
+        control.refuse_request(None);
+        control.lose_the_answer_to(None);
+        let discards = control.sent(Method::DraftDiscard);
+        let attempts = control.sent(method) - before;
+        if cause == Cause::LostAnswer && discards == 0 {
+            // The fixture drops the answer as soon as the request leaves the phone.
+            until("the host committed the second file", || {
+                service
+                    .draft(&actor, id)
+                    .is_ok_and(|d| d.attachments.iter().any(|a| a.handle.transfer_id == second))
+            })
+            .await;
+        }
+        let reopened = Drafts::default();
+        reopened.keep_at(folder(&phone));
+        let local = reopened.kept(&paired, session).expect("phone draft");
+        let earlier = local.draft_id == Some(id)
+            && local.attachments.len() == 1
+            && local.attachments[0].handle.transfer_id == first;
+        let host = service.draft(&actor, id).ok();
+        let bound = host.as_ref().is_some_and(|d| {
+            d.attachments
+                .first()
+                .is_some_and(|a| a.handle.transfer_id == first)
+        });
+        let accepted = host
+            .as_ref()
+            .is_some_and(|d| d.attachments.iter().any(|a| a.handle.transfer_id == second));
+        let readable = service
+            .read_grant(grant)
+            .is_ok_and(|g| g.transfer_id == first);
+        let prior = host.as_ref().map_or(0, |d| d.attachments.len());
+        let pending_discard = local.made
+            && !serde_json::from_slice::<Value>(&draft_file(&phone).1).unwrap()["discard"]
+                .is_null();
+        let recovery = result
+            .as_ref()
+            .err()
+            .is_some_and(|err| err["code"] == "DRAFT_CONFLICT" && err["message"] == REMOVE_FIRST);
+        println!(
+            "RECOVER {cause:?} attempts={attempts} discards={discards} local={earlier} host={bound} grant={readable} files={prior} new={accepted} unknown={} discard_pending={pending_discard} recovery={recovery}",
+            local.revision.is_none()
+        );
+        // A refusal injected by the fixture stops the request before it reaches the transport.
+        let writes = usize::from(matches!(cause, Cause::LostAnswer | Cause::ChangedMembers));
+        assert!(
+            earlier
+                && bound
+                && readable
+                && discards == 0
+                && attempts == writes
+                && local.revision.is_none()
+                && !pending_discard
+                && recovery,
+            "ordinary Add must preserve the confirmed file"
+        );
+        assert_eq!(accepted, cause == Cause::LostAnswer);
+        assert_eq!(
+            prior,
+            if matches!(cause, Cause::LostAnswer | Cause::ChangedMembers) {
+                2
+            } else {
+                1
+            }
+        );
+        let bytes = draft_file(&phone).1;
+        let retry: Bind = serde_json::from_value(page_bind(session, &pending)).unwrap();
+        let blocked = reopened
+            .bind(
+                paired.clone(),
+                net_support::on_the_session(&adopted.host, session),
+                retry,
+            )
+            .await
+            .expect_err("a later Add needs explicit recovery");
+        assert_eq!(blocked.message, REMOVE_FIRST);
+        assert_eq!(draft_file(&phone).1, bytes);
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        assert_eq!(control.sent(method), before + writes);
+        adopted.stop().await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn unrecognised_conflict() {
+        second(Cause::Conflict).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn uncertain_bind() {
+        second(Cause::Unknown).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn lost_after_commit() {
+        second(Cause::LostAnswer).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn changed_membership() {
+        second(Cause::ChangedMembers).await;
+    }
+    async fn empty_first(code: ErrorCode) {
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let companion = &phone.companion;
+        let session = adopted.workers[0].session_id;
+        let pending = handed(companion);
+        control.refuse_request(Some((
+            Method::AgentDraftAddAttachment,
+            ProtocolError::new(code, "changed"),
+        )));
+        assert!(bind(companion, session, &pending).is_err());
+        control.refuse_request(None);
+        assert_eq!(control.sent(Method::DraftDiscard), 1);
+        assert_eq!(kept(companion, session).await["made"], false);
+        bind(companion, session, &pending).expect("first bind can start again");
+        assert_eq!(control.sent(Method::DraftCreate), 2);
+        adopted.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn empty_first_bind() {
+        empty_first(ErrorCode::DraftConflict).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn unknown_first_bind() {
+        empty_first(ErrorCode::OutcomeUnknown).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn a_known_empty_draft_can_retry_the_first_bind() {
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let c = &phone.companion;
+        let session = adopted.workers[0].session_id;
+        let paired = paired_of(c).await;
+        let actor = kr_transport::listener::device_principal(&paired.device_id);
+        let draft_id = host_draft(&adopted, &paired, session).await;
+        let expected_revision = kr_protocol::ids::DraftRevision::new(1);
+        let target = net_support::on_the_session(&adopted.host, session);
+        c.app
+            .state::<companion_tauri::AppState>()
+            .paired_drafts()
+            .keep_for_test(
+                &paired,
+                session,
+                &target,
+                Some(draft_id),
+                Some(expected_revision),
+            );
+        adopted
+            .host
+            .controller()
+            .transfer()
+            .service()
+            .draft_update(
+                &actor,
+                &kr_protocol::transfer::DraftUpdateParams {
+                    draft_id,
+                    expected_revision,
+                    text: "later".to_owned(),
+                },
+                None,
+            )
+            .expect("the text moves on");
+        let result = bind(c, session, &handed(c)).expect("first bind");
+        assert_eq!(made_draft(&result), draft_id);
+        assert_eq!(result["value"]["revision"], "3");
+        assert_eq!(control.sent(Method::AgentDraftAddAttachment), 2);
+        assert_eq!(control.sent(Method::DraftDiscard), 0);
+        adopted.stop().await;
+    }
+    async fn quota(after_collection: bool) {
+        use kr_client::services::AccountMark;
+        let adopted = Adopted::start(1).await;
+        let (phone, control) = phone_for(&adopted).await;
+        let c = &phone.companion;
+        let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
+        let paired = paired_of(c).await;
+        let earlier = Paired {
+            account: Some(AccountMark::from_bytes([1; 32])),
+            ..paired.clone()
+        };
+        let now = Paired {
+            account: Some(AccountMark::from_bytes([2; 32])),
+            ..paired.clone()
+        };
+        let session = adopted.workers[0].session_id;
+        let target = net_support::on_the_session(&adopted.host, session);
+        let desk = desk_of(c);
+        let make_bind = async |who: &Paired, byte: u8| {
+            let bytes = vec![byte; 64];
+            let handle = desk
+                .send(
+                    who.clone(),
+                    request(
+                        &adopted,
+                        &bytes,
+                        Arc::new(Held::new(bytes.clone())),
+                        kr_ipc::new_uuid(),
+                    ),
+                )
+                .await
+                .expect("file published");
+            serde_json::from_value::<Bind>(json!({"session_id":session.to_string(),"text":"file","transfer_id":handle.transfer_id,"contribution":contribution()})).unwrap()
+        };
+        let first = make_bind(&earlier, 5).await;
+        let second = make_bind(&now, 6).await;
+        fill_the_hosts_drafts(&adopted, &drafts, &paired, &earlier, &[session]).await;
+        let id = drafts.kept(&earlier, session).unwrap().draft_id.unwrap();
+        let actor = kr_transport::listener::device_principal(&paired.device_id);
+        let service = adopted.host.controller().transfer().service();
+        let a = async || {
+            drafts
+                .bind(earlier.clone(), target.clone(), first)
+                .await
+                .expect("the first account confirms its attachment")
+        };
+        let creates = control.sent(Method::DraftCreate);
+        let discards = control.sent(Method::DraftDiscard);
+        let (bound, answer) = if after_collection {
+            let gate = drafts.hold_after_collecting_for_test();
+            let other = Arc::clone(&drafts);
+            let owner = now.clone();
+            let dest = target.clone();
+            let attempt = tokio::spawn(async move { other.bind(owner, dest, second).await });
+            until("quota recovery collected the entry", || gate.passed() >= 1).await;
+            let confirmed = a().await;
+            gate.release();
+            (confirmed, attempt.await.expect("quota result"))
+        } else {
+            let confirmed = a().await;
+            (
+                confirmed,
+                drafts.bind(now.clone(), target.clone(), second).await,
+            )
+        };
+        assert_eq!(bound.draft_id, id);
+        let first_id = bound.attachment.handle.transfer_id;
+        let grant = bound
+            .attachment
+            .read_grant
+            .as_ref()
+            .expect("manual grant")
+            .grant_id;
+        let local = drafts.kept(&earlier, session).unwrap();
+        let earlier_file = local.draft_id == Some(id)
+            && local.attachments.len() == 1
+            && local.attachments[0].handle.transfer_id == first_id;
+        let host = service.draft(&actor, id).is_ok_and(|d| {
+            d.attachments.len() == 1 && d.attachments[0].handle.transfer_id == first_id
+        });
+        let readable = service
+            .read_grant(grant)
+            .is_ok_and(|g| g.transfer_id == first_id);
+        let ended = control.sent(Method::DraftDiscard) - discards;
+        let created = control.sent(Method::DraftCreate) - creates;
+        println!(
+            "QUOTA after_collection={after_collection} discards={ended} creates={created} local={earlier_file} host={host} grant={readable} refused={}",
+            answer.is_err()
+        );
+        assert!(
+            earlier_file && host && readable && ended == 0 && created == 1 && answer.is_err(),
+            "quota recovery must preserve another account's confirmed file"
+        );
+        assert!(!drafts.kept(&now, session).unwrap().made);
+        let reopened = Drafts::default();
+        reopened.keep_at(folder(&phone));
+        let kept = reopened.kept(&earlier, session).unwrap();
+        assert_eq!(kept.draft_id, Some(id));
+        assert_eq!(kept.revision, Some(bound.revision));
+        assert_eq!(kept.attachments.len(), 1);
+        adopted.stop().await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn quota_confirmed_before_scan() {
+        quota(false).await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn quota_confirmed_after_scan() {
+        quota(true).await;
     }
 }

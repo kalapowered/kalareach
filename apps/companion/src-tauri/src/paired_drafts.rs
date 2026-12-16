@@ -858,15 +858,14 @@ impl Drafts {
         if file.draft_id.is_none() {
             self.make(&paired, &target, &bind, &mut file).await?;
         }
-        // A conflict gives a revision for the retry but no list of files to save with it.
+        // Only a first bind can retry. A revision alone cannot confirm earlier files.
         let confirmed = file.revision;
         let mut expected = confirmed;
         for attempt in 0..2 {
             let (Some(draft_id), Some(expected_revision)) = (file.draft_id, expected) else {
                 break;
             };
-            // The revision is not known while the call is out: a stop here leaves a draft that is
-            // ended, and not one whose revision is guessed.
+            // A stop or a lost reply leaves the confirmed files at an unknown revision.
             file.revision = None;
             self.write(&paired, &file)?;
             let asked = paired
@@ -901,6 +900,17 @@ impl Drafts {
                         revision: result.draft.revision,
                         attachment: result.attachment,
                     });
+                }
+                Err(error)
+                    if !file.attachments.is_empty()
+                        && (error.code() == ErrorCode::DraftConflict
+                            || matches!(
+                                &error,
+                                ClientError::SubmissionUncertain { .. }
+                                    | ClientError::OutcomeUnknown { .. }
+                            )) =>
+                {
+                    return Err(CommandError::stated(ErrorCode::DraftConflict, REMOVE_FIRST));
                 }
                 Err(error) if error.code() == ErrorCode::DraftConflict => {
                     let said = host_words(&error).map_or_else(|| error.to_string(), str::to_owned);
@@ -1057,9 +1067,9 @@ impl Drafts {
                         return Err(CommandError::refused(GONE));
                     }
                     // The host counts open drafts for every account of this device, and an account
-                    // cannot see the drafts another left. A refusal for the count frees those, once,
-                    // and the creation is tried once more. A freeing that another creation made
-                    // meanwhile counts: the place it freed may be this one's.
+                    // cannot see the drafts another left. Free only entries with no confirmed
+                    // attachments and retry once. A place another creation freed
+                    // meanwhile may be available to this one.
                     if is_the_count_refusal(&error)
                         && !asked_for_places
                         && (self.free_places(paired).await
@@ -1085,7 +1095,7 @@ impl Drafts {
         }
     }
 
-    /// Discards the drafts that other accounts of this device keep for this host, one at a time, for
+    /// Discards only drafts with no confirmed files from other accounts of this device, for
     /// a creation the host refused for the device's count of open drafts, and says whether a place
     /// was freed. Each draft is taken by its own account's key, in its turn, and read again there: a
     /// draft that is gone, or whose creation was not answered, is left, and so is one whose turn
@@ -1140,7 +1150,8 @@ impl Drafts {
             let Ok(Some(mut file)) = self.entry(&theirs, session_id) else {
                 continue;
             };
-            if file.draft_id.is_none() || file.create.is_some() {
+            // A bind can finish after the scan. Check the files under the draft's turn.
+            if file.draft_id.is_none() || file.create.is_some() || !file.attachments.is_empty() {
                 continue;
             }
             // The storage is the draft's own account's: `theirs` names it, and carries the
