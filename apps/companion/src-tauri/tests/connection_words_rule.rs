@@ -419,8 +419,8 @@ const EXCEPTIONS: [Exception; 86] = [
         file: "paired_drafts.rs",
         function: "discard_once",
         needle: COMPARED,
-        lines: 2,
-        reason: "the host's refusal of a repeated discard of a draft, answered on a connection that is open; it decides nothing about a connection that was not opened",
+        lines: 3,
+        reason: "the phone checks a repeated discard for an unknown outcome, denied permission or an unsupported capability. These replies on an open connection guide draft recovery",
     },
     Exception {
         file: "paired_drafts.rs",
