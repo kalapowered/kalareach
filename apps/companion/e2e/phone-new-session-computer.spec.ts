@@ -2,7 +2,8 @@ import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { brokenWords, overrunning } from './layout'
 import { expect, test, type Locator, type Page } from './page-errors'
-import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
+import { SETTLE_MS } from '../src/mobile/session/settle'
+import { LARGEST, SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 
 type Surface = keyof typeof TARGET
 const INSET = 34
@@ -397,6 +398,133 @@ for (const surface of ['ios', 'android'] as const) {
 
 test.describe('New session and Close', () => {
   test.use({ reducedMotion: 'reduce', serviceWorkers: 'block', viewport: { width: 390, height: 844 } })
+
+  for (const { name, scale } of TEXTS) {
+    test('starts in the default folder and closes only the selected Studio session at ' + name, async ({ page, browserName }) => {
+      test.setTimeout(55_000)
+      const surface = browserName === 'webkit' ? 'ios' : 'android'
+      const { width, height } = scale === 1 ? SCREENS[0] : SCREENS[1]
+      await page.setViewportSize({ width, height })
+      await withSystemTextScale(page, scale)
+      const { build } = await sessions(page, surface, 'Studio', 'Studio')
+      await page.evaluate(() => {
+        const host = window.krTestHost
+        if (!host || '__TAURI_INTERNALS__' in window) throw new Error('Expected the scripted host')
+        host.reachAsPairedDevice()
+        host.withDefaultShell('managed', 'default')
+        host.offerAgents(1)
+      })
+      const picture = (step: string) => page.screenshot({
+        path: screenshotPath(['studio-close', browserName, String(width), step].join('-'))
+      })
+      const effects = () => page.evaluate(() => {
+        const host = window.krTestHost!
+        const calls = (name: string) => host.standings.carried.filter(call => call.command === name)
+          .map(({ sessionId, opening }) => ({ sessionId, opening }))
+        return {
+          choices: host.usedHosts,
+          creates: host.sessionCreates.map(({ cwd, presentation, environment_id }) => ({ cwd, presentation, environment_id })),
+          opens: host.standings.opens.map(({ sessionId, opening }) => ({ sessionId, opening })),
+          leaves: host.standings.leaves,
+          views: calls('openTerminalView'), closes: calls('sessionClose'),
+          launches: host.launches.map(({ sessionId, command }) => ({ sessionId, command })),
+          shortcuts: host.shortcutPresses.length,
+          inputs: host.terminalViews.flatMap(view => view.inputs.map(input => input.kind)).filter(kind => kind !== 'release'),
+          sends: host.submissions + host.queuedParams.length + host.promptParams.length, interrupts: host.interrupts
+        }
+      })
+
+      const opener = page.getByTestId('new-session-control')
+      await opener.tap()
+      const first = await sheetAtRest(page)
+      await expect(first.getByTestId('new-session-computer')).toHaveText('On Studio 3fa9')
+      await changeComputer(page, '41b2')
+      const selected = await currentComputer(page)
+      expect(selected.reference).toBe(build.reference)
+      await expect(page.getByTestId('session-second-line').first()).toBeVisible()
+      await opener.tap()
+      const sheet = await sheetAtRest(page)
+      const computer = sheet.getByTestId('new-session-computer')
+      await expect(computer).toHaveText('On Studio 41b2')
+      await expect(computer.locator('.pl-mark')).toBeInViewport({ ratio: 0.99 })
+      const folder = sheet.getByRole('radio', { name: 'Default folder' })
+      await expect(folder).not.toBeChecked()
+      await folder.tap()
+      await expect(folder).toBeChecked()
+      const start = await checkStart(sheet, surface)
+      await expect(start).toHaveAccessibleDescription('On Studio 41b2')
+      await picture('start')
+      expect((await effects()).creates).toEqual([])
+      await start.tap()
+
+      const chat = page.getByRole('tab', { name: 'Chat', exact: true })
+      const terminal = page.getByRole('tab', { name: 'Terminal', exact: true })
+      const shortcut = page.getByRole('button', { name: 'Try Claude Code' })
+      await expect(chat).toHaveAttribute('aria-selected', 'true')
+      await expect(page.getByRole('heading', { level: 1 })).toHaveAccessibleName('Session 4')
+      await expect(shortcut).toBeEnabled()
+      const initial = await effects()
+      expect(initial).toEqual({
+        choices: [build.reference], creates: [{ cwd: null, presentation: 'invisible', environment_id: selected.environment }],
+        opens: [{ sessionId: '8a7b6c50-22bb-4c3d-8e4f-000000000204', opening: expect.any(String) }],
+        leaves: [], views: [], closes: [], launches: [], shortcuts: 0, inputs: [], sends: 0, interrupts: 0
+      })
+      const [visit] = initial.opens
+      const { sessionId } = visit
+      await shortcut.scrollIntoViewIfNeeded()
+      await page.waitForTimeout(SETTLE_MS + 100)
+      await shortcut.tap()
+      await expect(terminal).toHaveAttribute('aria-selected', 'true')
+      await expect.poll(async () => (await effects()).launches).toHaveLength(1)
+      const launched = {
+        ...initial, views: [visit], inputs: ['take'], shortcuts: 1,
+        launches: [{ sessionId, command: { arguments: ['claude'] } }]
+      }
+      expect(await effects()).toEqual(launched)
+      await page.evaluate(id => {
+        const host = window.krTestHost!
+        host.setForeground(id, 'Claude Code')
+        host.records.restartAgent(id)
+        host.records.bindPlugin(id, 'kalareach/claude-code')
+        host.records.beginWith(id, 'message', 'Ready for the next task.')
+      }, sessionId)
+
+      const actions = page.getByRole('button', { name: 'Session actions' })
+      const question = page.getByRole('dialog', { name: 'Close this session?' })
+      const ask = async (choice: 'Cancel' | 'Close session') => {
+        await actions.tap()
+        const menu = page.getByRole('dialog', { name: 'Session actions' })
+        await expect(menu).toHaveAttribute('data-presentation', 'here')
+        await menu.getByRole('button', { name: 'Close session', exact: true }).tap()
+        await expect(question.getByRole('button', { name: 'Cancel' })).toBeFocused()
+        const words = question.getByTestId('close-session-words')
+        await expect(words).toHaveText('Its terminal on Studio 41b2 ends. A program that runs in it stops.')
+        const mark = words.locator('.pl-mark')
+        await mark.scrollIntoViewIfNeeded()
+        await expect(mark).toBeInViewport({ ratio: 0.99 })
+        await expect(question.getByTestId('close-session-confirm')).toHaveAccessibleDescription('Studio 41b2')
+        const button = question.getByRole('button', { name: choice, exact: true })
+        await expect(button).toBeInViewport({ ratio: 0.99 })
+        expect(await currentComputer(page)).toEqual(selected)
+        await picture(choice === 'Cancel' ? 'cancel' : 'confirm')
+        await button.tap()
+      }
+      await ask('Cancel')
+      await expect(actions).toBeFocused()
+      await expect(terminal).toHaveAttribute('aria-selected', 'true')
+      expect(await effects()).toEqual(launched)
+      await chat.tap()
+      await expect(page.getByText('Ready for the next task.', { exact: true })).toBeVisible({ timeout: 12_000 })
+      await expect(chat).toHaveAttribute('aria-selected', 'true')
+      expect(await effects()).toEqual(launched)
+      await ask('Close session')
+      await expect(page.getByRole('heading', { level: 1, name: 'Sessions' })).toBeVisible()
+      await expect(page.locator('.toast')).toContainText('Session 4 closed.')
+      await expect(page.getByTestId('computer-heading')).toContainText('41b2')
+      await expect.poll(effects).toEqual({ ...launched, closes: [visit], leaves: [visit] })
+      expect(await currentComputer(page)).toEqual(selected)
+    })
+  }
 
   test('identifies each Studio when its session number and ID match the other computer', async ({
     page, context, baseURL, browserName

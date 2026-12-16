@@ -1,6 +1,7 @@
 import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
+import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
 import { screenshotPath } from './evidence'
 import { SETTLE_MS } from '../src/mobile/session/settle'
 
@@ -34,6 +35,18 @@ function state(page: Page) {
   })
 }
 
+function reportCodex() {
+  window.krTestHost!.setSetup({
+    visit: 'found', host_device_id: 'studio', environment_id: 'local',
+    rows: [{ plugin_id: 'kalareach/codex', label: 'Codex CLI', attempt: 'fresh', status: 'available',
+      reference: 'offer', previous_attempt: null, earlier_unknown: false, previous: null }]
+  }, { hosts_known: true, ceremony: 'passcode', requests: [{
+    reference: 'review', host_name: 'Studio', title: 'Set up Codex CLI', detail: null, value: null,
+    facts: [{ label: 'Package', value: 'kalareach/codex', code: true }], notice: 'Access requested',
+    statement: null, placement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60_000
+  }] }, 'completed')
+}
+
 test.use({ hasTouch: true, reducedMotion: 'reduce', actionTimeout: 10_000 })
 
 test('Chat follows new replies after a setup tap removes its button', async ({ page, browserName }) => {
@@ -51,18 +64,10 @@ test('Chat follows new replies after a setup tap removes its button', async ({ p
     const instance = host.records.restartAgent(id)
     host.records.bindPlugin(id, 'kalareach/claude-code')
     host.records.beginWith(id, 'message', text)
-    host.setSetup({
-      visit: 'found', host_device_id: 'studio', environment_id: 'local',
-      rows: [{ plugin_id: 'kalareach/codex', label: 'Codex CLI', attempt: 'fresh', status: 'available',
-        reference: 'offer', previous_attempt: null, earlier_unknown: false, previous: null }]
-    }, { hosts_known: true, ceremony: 'passcode', requests: [{
-      reference: 'review', host_name: 'Studio', title: 'Set up Codex CLI', detail: null, value: null,
-      facts: [{ label: 'Package', value: 'kalareach/codex', code: true }], notice: 'Access requested',
-      statement: null, placement: null, reading: null, checkable: true, expires_at_ms: Date.now() + 60_000
-    }] }, 'completed')
     document.dispatchEvent(new Event('visibilitychange'))
     return { id, instance }
   }, reply)
+  await page.evaluate(reportCodex)
   await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).tap()
   await page.locator('.pl-row[data-session="' + id + '"]').tap()
   await expect(page.getByText(reply, { exact: true })).toBeVisible(read)
@@ -239,5 +244,157 @@ for (const pane of ['Chat', 'Terminal']) {
       commands: next.launches.map(launch => launch.command), prompts: next.launches.map(launch => launch.promptGeneration),
       takes: next.takes, writes: next.writes, otherInputs: next.otherInputs, submissions: next.submissions
     }))
+  })
+}
+
+for (const { name, scale } of TEXTS) {
+  test('Chat adds a confirmed shortcut and follows the active plugin at ' + name, async ({ page, browserName }) => {
+    test.setTimeout(55_000)
+    const surface = browserName === 'webkit' ? 'ios' : 'android'
+    const { width, height } = scale === 1 ? SCREENS[0] : SCREENS[1]
+    await page.setViewportSize({ width, height })
+    await withSystemTextScale(page, scale)
+    await page.goto('/harness.html?surface=' + surface + '&tab=attention')
+    await page.waitForSelector('.m-shell')
+    await page.evaluate(() => {
+      const host = window.krTestHost
+      if (!host || '__TAURI_INTERNALS__' in window) throw new Error('Expected the scripted host')
+      const rights = host.connectionHistory().at(-1)?.rights
+      if (!rights) throw new Error('Missing owner rights')
+      host.reachAsPhone({ host: 'Studio', rights })
+      host.withDefaultShell('managed', 'default')
+      host.offerAgents(1)
+    })
+    const show = async (entry: Locator, step: string) => {
+      await expect(entry).toBeEnabled(read)
+      await entry.scrollIntoViewIfNeeded()
+      await entry.tap({ trial: true })
+      await expect(entry).toBeInViewport({ ratio: 0.99 })
+      const box = await entry.boundingBox()
+      expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(TARGET[surface])
+      await page.screenshot({ path: screenshotPath(['palette-setup', browserName, String(width), step].join('-')) })
+    }
+    const setup = () => page.evaluate(() => {
+      const host = window.krTestHost!
+      return { requests: host.setupCalls.filter(call => /^(ask|finish):/.test(call)), reviewed: host.reviewed }
+    })
+    await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).tap()
+    await page.getByRole('button', { name: 'New session', exact: true }).tap()
+    const sheet = page.getByRole('dialog', { name: 'New session' })
+    await expect(sheet).toHaveAttribute('data-presentation', 'here')
+    await sheet.getByRole('button', { name: 'Start', exact: true }).tap()
+    const chat = page.getByRole('tab', { name: 'Chat' })
+    const terminal = page.getByRole('tab', { name: 'Terminal' })
+    const starts = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button')
+    const offer = page.getByRole('button', { name: 'Set up Codex CLI' })
+    const commands = page.getByTestId('palette-commands')
+    await expect(chat).toHaveAttribute('aria-selected', 'true', read)
+    await expect(page.getByRole('button', { name: 'Refresh setup' })).toBeEnabled(read)
+    await expect(offer).toHaveCount(0)
+    await expect(commands).toHaveCount(0)
+    await expect(starts).toHaveText(['Try Claude Code'])
+    await show(starts, 'shell')
+    const before = await state(page)
+    expect(before).toMatchObject({ opens: 1, creates: 1, presses: 0, takes: 0, launches: [], otherInputs: [], writes: [] })
+
+    // The computer finds Codex while the phone is away. Returning to Chat should suffice.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await page.evaluate(reportCodex)
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, 'visibilityState')
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await show(offer, 'found')
+    await expect(offer).not.toHaveClass(/btn-primary/)
+    const later = page.getByRole('button', { name: 'Not now: Codex CLI' })
+    await expect(later).toBeInViewport({ ratio: 0.99 })
+    const box = await later.boundingBox()
+    expect(Math.min(box?.width ?? 0, box?.height ?? 0)).toBeGreaterThanOrEqual(TARGET[surface])
+    expect(box?.y).toBe((await offer.boundingBox())?.y)
+    await later.tap()
+    await expect(offer).toHaveCount(0)
+    await page.getByRole('button', { name: 'Show hidden agents' }).tap()
+    await expect(offer).toBeEnabled()
+    expect(await setup()).toEqual({ requests: [], reviewed: [] })
+    await expect(starts).toHaveText(['Try Claude Code'])
+    await tapEntry(page, offer)
+    const review = page.getByRole('region', { name: 'Review setup on Studio' })
+    await expect(review).toContainText('kalareach/codex')
+    const confirm = review.getByRole('button', { name: 'Confirm with your passcode' })
+    await show(confirm, 'review')
+    expect(await setup()).toEqual({ requests: ['ask:offer'], reviewed: [] })
+    await tapEntry(page, confirm)
+    await expect(page.getByText('Codex CLI: Previous request: Setup complete')).toBeVisible()
+    const completed = { requests: ['ask:offer', 'finish:offer'], reviewed: ['review'] }
+    expect(await setup()).toEqual(completed)
+    await expect(offer).toHaveCount(0)
+    await expect(starts).toHaveText(['Try Claude Code'])
+
+    // A setup receipt alone grants no shortcut. Wait for the host's new list.
+    await page.evaluate(() => window.krTestHost!.offerAgents(2))
+    await expect(starts).toHaveText(['Try Claude Code', 'Try Codex CLI'], read)
+    const codex = page.getByRole('button', { name: 'Try Codex CLI' })
+    await show(codex, 'ready')
+    await expect(page.getByRole('group', { name: 'Agent setup' })).toBeFocused()
+    const history = page.getByLabel('Codex CLI: Setup complete', { exact: true })
+    const receipt = page.getByText('Codex CLI: Previous request: Setup complete')
+    await expect(receipt).toBeHidden()
+    await history.tap()
+    await expect(receipt).toBeVisible()
+    await history.tap()
+    await expect(receipt).toBeHidden()
+    await page.getByRole('button', { name: 'Refresh setup' }).tap()
+    await expect(history).toBeVisible()
+    await expect(receipt).toBeHidden()
+    expect(await setup()).toEqual(completed)
+    expect(await state(page)).toEqual(before)
+    await tapEntry(page, codex)
+    await expect(terminal).toHaveAttribute('aria-selected', 'true')
+    await expect.poll(async () => (await state(page)).launches.length, read).toBe(1)
+    const launched = await state(page)
+    expect(launched).toEqual({
+      ...before, presses: 1, takes: 1,
+      launches: [{ sessionId: before.session, command: { arguments: ['codex'] }, promptGeneration: expect.any(String) }]
+    })
+
+    // Give each scripted instance a different command at the same binding revision.
+    const foreground = (label: string, plugin: string, command: string, summary: string) =>
+      page.evaluate(({ id, label, plugin, command, summary }) => {
+        const host = window.krTestHost!
+        host.setForeground(id, label)
+        const { records } = host
+        records.restartAgent(id)
+        records.bindPlugin(id, plugin)
+        records.beginWith(id, 'thread.started', label + ' started.')
+        const binding = records.agentOf(id).binding
+        records.setTerminalCommands(id, { raw: { state: 'listed', binding, commands: [{ name: command, summary }] } })
+      }, { id: before.session, label, plugin, command, summary })
+    await foreground('Codex CLI', 'kalareach/codex', 'help', 'Shows shortcuts.')
+    await expect(page.getByLabel('Message this session')).toBeVisible(read)
+    await chat.tap()
+    await expect(commands).toHaveAccessibleName('Codex CLI commands', read)
+    const entry = commands.getByRole('button')
+    await expect(entry).toHaveText([/\/help\s*Shows shortcuts\./])
+    await expect(starts).toHaveCount(0)
+    const cue = page.getByText('Shows Terminal', { exact: true })
+    await expect(entry).toHaveAccessibleDescription('Shows Terminal')
+    await show(entry, 'codex')
+    await expect(cue).toBeInViewport({ ratio: 0.99 })
+    await expect(page.getByTestId('palette-commands-heading')).toBeInViewport({ ratio: 0.99 })
+    await foreground('Claude Code', 'kalareach/claude-code', 'compact', 'Shortens the chat.')
+    await expect(commands).toHaveAccessibleName('Claude Code commands', read)
+    await expect(entry).toHaveText([/\/compact\s*Shortens the chat\./])
+    await expect(entry).toHaveAccessibleDescription('Shows Terminal')
+    await show(entry, 'claude')
+    await expect(cue).toBeInViewport({ ratio: 0.99 })
+    await expect(page.getByTestId('palette-commands-heading')).toBeInViewport({ ratio: 0.99 })
+    await tapEntry(page, entry)
+    await expect(terminal).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByTestId('mobile-terminal')).toBeVisible()
+    expect(await state(page)).toEqual(launched)
+    expect(await setup()).toEqual(completed)
   })
 }

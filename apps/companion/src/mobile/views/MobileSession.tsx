@@ -2629,6 +2629,12 @@ export function MobileSession({
     <AgentSetup
       key={JSON.stringify([sessionId, token, visit.number, setupGeneration])}
       prompt={setup}
+      activePlugins={
+        setup && palette.kind === 'starts' && palette.lit && paletteReading?.state === 'served' &&
+        paletteReading.surface.session_id === sessionId
+          ? palette.offers.map((offer) => offer.plugin_id)
+          : []
+      }
       port={port}
       session={sessionId}
       opening={token}

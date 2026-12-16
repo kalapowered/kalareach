@@ -115,6 +115,7 @@ describe("a bound agent's terminal commands in the conversation", () => {
   it('says the entry shows the terminal, to assistive technology', async () => {
     openWith('listed')
     const list = await screen.findByTestId('palette-commands', {}, { timeout: 8000 })
+    expect(screen.getByText('Shows Terminal')).toBeVisible()
     for (const entry of within(list).getAllByRole('button')) {
       expect(entry).toHaveAccessibleDescription('Shows Terminal')
     }
@@ -178,6 +179,7 @@ describe("a bound agent's terminal commands in the conversation", () => {
       '/compactShortens the conversation so far.'
     ])
     expect(within(list).queryAllByRole('button')).toEqual([])
+    expect(screen.queryByText('Shows Terminal')).toBeNull()
     expect(screen.queryByTestId('palette-terminal')).toBeNull()
   })
 

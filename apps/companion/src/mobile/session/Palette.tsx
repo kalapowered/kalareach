@@ -130,10 +130,12 @@ export function Palette({
       // writes nothing to it; where the share does not hold the live screen the entries are text and offer no act.
       return (
         <div className="m-palette" data-testid="palette" data-state="commands">
-          <p className="m-caption" id={headingId} data-testid="palette-commands-heading">
-            {state.heading}
-          </p>
-          {state.act ? <span className="visually-hidden" id={showsId}>{SHOWS_TERMINAL_WORDS}</span> : null}
+          <div className="m-command-heading">
+            <p className="m-caption" id={headingId} data-testid="palette-commands-heading">
+              {state.heading}
+            </p>
+            {state.act ? <span id={showsId}>{SHOWS_TERMINAL_WORDS}</span> : null}
+          </div>
           <ul className="m-palette-commands" aria-labelledby={headingId} data-testid="palette-commands">
             {state.commands.map((command) => (
               <li key={command.name} ref={keepCommandFocus}>

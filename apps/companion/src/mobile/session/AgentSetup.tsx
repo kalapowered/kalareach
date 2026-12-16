@@ -264,7 +264,8 @@ function TimeLeft({ expiry }: { readonly expiry: number }): ReactNode {
   )
 }
 
-export function AgentSetup({ port, session, opening, openings, prompt }: Visit & {
+export function AgentSetup({ port, session, opening, openings, prompt, activePlugins }: Visit & {
+  readonly activePlugins: readonly string[]
   readonly prompt: string | null | undefined
 }): ReactNode {
   const [view, show] = useState<Display>({})
@@ -343,9 +344,15 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
   const ownerGuard = useEntryPress({ names: review ? [review.request.reference] : [], live: Boolean(review) })
   const available = shown.filter((row) => row.status === 'available').length
   const canRefresh = prompt ? refresh : undefined
+  // Keep every warning and any result that the current shortcuts cannot account for.
+  const result = list?.rows.length === 1 && !status ? list.rows[0] : null
+  const summary = result?.status === 'completed' && result.previous === 'completed' && result.previous_attempt &&
+    !result.earlier_unknown && !result.reference && !result.attempt && result.plugin_id &&
+    activePlugins.filter((id) => id === result.plugin_id).length === 1 ? result : null
   if (!status && !review && !rows.length && !canRefresh) return null
   return (
-    <div className="m-setup" role="group" aria-label="Agent setup" onFocus={revealControl} tabIndex={-1} ref={focus}>
+    <div className="m-setup" role="group" aria-label="Agent setup" data-shortcuts={activePlugins.length > 0 || undefined}
+      onFocus={revealControl} tabIndex={-1} ref={focus}>
       {status ? <p role="status">{status}</p> : null}
       {createPortal(
         <Sheet
@@ -385,10 +392,19 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
         </Sheet>,
         document.body
       )}
-      {available > 0 ? <p className="m-caption">Agent setup</p> : null}
+      {available > 0 && (activePlugins.length === 0 || shown.length > 1) ? (
+        <p className="m-caption">Agent setup</p>
+      ) : null}
       {list && ask
         ? shown.map((row) =>
-            row.status !== 'available' ? (
+            row === summary ? (
+              <details className="m-setup-history" key={row.plugin_id}>
+                <summary aria-label={`${row.label}: ${words.completed}`}>
+                  <span role="status">{words.completed}</span>
+                </summary>
+                <p>{receipt(row.label, 'completed')}</p>
+              </details>
+            ) : row.status !== 'available' ? (
               <p key={row.plugin_id} role="status">
                 {row.status === 'pending'
                   ? `${row.label}: An earlier confirmation request may still be open. Refresh after two minutes.`
@@ -401,7 +417,7 @@ export function AgentSetup({ port, session, opening, openings, prompt }: Visit &
                 {row.earlier_unknown ? <p role="status">{earlierResult}</p> : null}
                 {row.previous ? <p role="status">{receipt(row.label, row.previous)}</p> : null}
                 <CommitButton
-                  tone={available === 1 ? 'primary' : 'default'}
+                  tone={available === 1 && activePlugins.length === 0 ? 'primary' : 'default'}
                   guard={guard}
                   data-command={row.plugin_id}
                   onTouchStart={(event) => {

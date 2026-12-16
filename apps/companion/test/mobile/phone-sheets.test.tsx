@@ -160,7 +160,7 @@ const SHEETS: readonly PhoneSheet[] = [
           expires_at_ms: Date.now() + 60_000
         }]
       }, 'completed')
-      render(frame(<AgentSetup port={port} session={SESSION} opening="visit" openings={{ tokenOf: () => 'visit' }} prompt="free" />))
+      render(frame(<AgentSetup activePlugins={[]} port={port} session={SESSION} opening="visit" openings={{ tokenOf: () => 'visit' }} prompt="free" />))
       const button = await screen.findByRole('button', { name: 'Set up OpenCode' })
       const settled = performance.now() + SETTLE_MS + 1
       const clock = vi.spyOn(performance, 'now').mockReturnValue(settled)

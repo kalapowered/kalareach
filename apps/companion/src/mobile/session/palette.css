@@ -16,6 +16,36 @@
  * stands in the conversation's foot, which the pane scrolls above the tab bar, and has no motion. A name and
  * a summary wrap inside the room they have, so the largest text on the smallest screen cuts nothing off.
  */
+.m-palette[data-state='commands'] {
+  gap: min(var(--gap-2), 8px);
+  padding-block-end: var(--gap-1);
+}
+
+.m-command-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(40%);
+  align-items: baseline;
+  column-gap: var(--gap-2);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.m-command-heading > span {
+  text-align: end;
+}
+
+.m-command-heading,
+.m-command-heading .m-caption {
+  font-size: calc(0.3125rem + 8px);
+  line-height: 1.25;
+  text-align: start;
+}
+
+.m-command-heading .m-caption {
+  color: var(--text);
+  font-weight: 500;
+}
+
 .m-palette-commands {
   list-style: none;
   margin: 0;
@@ -30,9 +60,12 @@
 }
 
 .m-palette-commands .btn {
+  display: flex;
   inline-size: 100%;
   justify-content: flex-start;
   flex-wrap: wrap;
+  font-size: calc(0.5rem + 5px);
+  line-height: 1.25;
   text-align: start;
   overflow-wrap: anywhere;
 }
@@ -43,6 +76,10 @@
   gap: var(--gap-2, 8px);
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.m-palette-commands .btn .m-palette-summary {
+  font-size: calc(0.375rem + 7px);
 }
 
 .m-palette-summary {
@@ -140,6 +177,33 @@
 
 .m-setup p {
   margin: 0;
+}
+
+.m-setup[data-shortcuts] > .m-caption,
+.m-setup[data-shortcuts] .btn,
+.m-setup-history > summary {
+  font-size: calc(0.375rem + 8px);
+  line-height: 1.25;
+}
+
+.m-setup-history > summary {
+  min-block-size: var(--target);
+  padding-block: var(--gap-2);
+  align-content: center;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.m-setup[data-shortcuts] .m-setup-row > .btn:first-of-type {
+  flex-basis: 0;
+}
+
+.m-setup[data-shortcuts] .m-setup-row > .btn-quiet {
+  max-inline-size: 38%;
+}
+
+.m-setup-history > summary:focus-visible {
+  outline-offset: -2px;
 }
 
 .m-setup-row {
