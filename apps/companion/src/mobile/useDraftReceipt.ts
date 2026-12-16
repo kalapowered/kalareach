@@ -6,7 +6,7 @@ import { RECEIPT_READ_FIRST_MS, RECEIPT_READ_LONGEST_MS } from '../app/receipts'
 import { PROMPT_METHOD, type Supersession } from '../model/receipt-reads'
 
 type State = 'unknown' | 'failed' | 'pending'
-type Later = { kind: 'quote'; quote: Supersession | null }
+type Later = { kind: 'quote'; quote: Supersession | null } | { kind: 'unavailable' }
 type Lookup = { key: string; check: () => void; confirm: () => Promise<Later | undefined> }
 
 // A native marker identifies a request, never the text of a separate phone note.
@@ -78,7 +78,10 @@ export function useDraftReceipt(
       } catch {
         if (!here()) return
         if (applied) finish()
-        else setAnswer({ key, state: 'failed' })
+        else {
+          setAnswer({ key, state: 'failed' })
+          return { kind: 'unavailable' }
+        }
       } finally {
         busy = false
       }

@@ -937,7 +937,7 @@ export function MobileSession({
   const canOverride = restored.canRelease && !interrupted && pendingPrompts.every(row => row.actionId === receiptId)
   const receiptWarning = !authorised && restoringFiles ? 'The earlier prompt is unconfirmed. Reopen with permission to check it.'
     : restored.warning ?? (interrupted ? 'The earlier prompt is unconfirmed. Sending again could run it twice.' : null)
-  const checkFiles = mayCheck && (!restoringFiles || pairedFiles.discardPending) && (pairedFiles.checkRequired || pairedFiles.interrupted)
+  const checkFiles = mayCheck && (!restored.held || pairedFiles.discardPending) && (pairedFiles.checkRequired || pairedFiles.interrupted)
   const checkPress = useTurnPress(checkFiles && !busy && !pairedFiles.checking
     ? JSON.stringify([sessionId, token, pairedFiles.checkTarget]) : null)
   const clearNotice = pairedFiles.heldAfterDelivery ? 'Check the saved files before sending again.' : pairedFiles.discardPending
@@ -1545,13 +1545,22 @@ export function MobileSession({
     (
       action: ComposerAction,
       text: string,
-      retry?: { readonly quote: Supersession | null; readonly mark: string | undefined; readonly cycle: number }
+      retry?: {
+        readonly quote: Supersession | null
+        readonly mark: string | undefined
+        readonly cycle: number
+        readonly independent?: () => boolean
+      }
     ) => {
       // A prompt, sent or queued, names the draft the device keeps when that draft holds files, so it
       // waits until the draft's files are shown: it would carry files the person has not seen. A
       // text-only prompt carries none and does not wait. A steer and an interrupt carry no files.
-      const prompts = action === 'submit' || action === 'queue'
-      if (action !== 'interrupt' && ((restoringFiles && !(retry && canOverride)) || withheld || pairedFiles.checkRequired)) return
+      // The new field sends its own text. It cannot claim the held note or name its files.
+      const independent = retry?.independent
+      if (independent && (action !== 'submit' || !independent())) return
+      const prompts = !independent && (action === 'submit' || action === 'queue')
+      if (action !== 'interrupt' && ((restoringFiles && !(retry && canOverride) && !independent) ||
+        withheld || pairedFiles.checkRequired)) return
       // The file cards are drawn in composer order, followed by the uploads found on this device.
       const shown = prompts && paired
         ? boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)
@@ -1615,7 +1624,7 @@ export function MobileSession({
           : {
               shown: {
                 after: lastRow,
-                files: draft.attachments.length > 0 || pairedDraft,
+                files: !independent && (draft.attachments.length > 0 || pairedDraft),
                 queued: action === 'queue'
               }
             })
@@ -1681,6 +1690,7 @@ export function MobileSession({
         // because a drag can hold the dispatch after the draft read.
         const dispatch = (confirmed: PromptDraft | null) => atLive(async () => {
           if (retry && (account.current !== mark || uploads.cycle !== retry.cycle)) throw new Error(SIGN_IN_AGAIN)
+          if (independent && !independent()) throw new Error('The session changed. Nothing was sent.')
           if (action === 'interrupt') return await marked.composerInterrupt({ target, turn_id: turn }, opening)
           if (action === 'steer') return await marked.composerSteer({ target, turn_id: turn, text }, opening)
           if (confirmed !== null && !current()) return null
@@ -1828,7 +1838,7 @@ export function MobileSession({
               say(
                 action === 'interrupt'
                   ? 'The host refused the interrupt.'
-                  : 'The host refused it. What you wrote is still here.',
+                  : independent ? 'The host refused the new message.' : 'The host refused it. What you wrote is still here.',
                 'danger'
               )
             }
@@ -2083,7 +2093,7 @@ export function MobileSession({
       to: draft.target
     }))
       .then((outcome) => {
-        if (!outcome) return
+        if (!outcome || outcome.kind === 'unavailable') return
         if (account.current !== mark || uploads.cycle !== cycle) {
           say(SIGN_IN_AGAIN, 'danger')
           return
@@ -2214,6 +2224,67 @@ export function MobileSession({
   const showingEarlier = earlierReview !== null && earlierReview === earlierKey
   if (earlierReview !== null && !showingEarlier) setEarlierReview(null)
   const earlierPress = useTurnPress(earlierKey)
+  const [different, setDifferent] = useState<string | null>(null)
+  if (!showingEarlier && different !== null) setDifferent(null)
+  const newRoute = authorised && hasSuccessfulRead && turnConfirmed && submitOffer.offered && !over &&
+    !withheld && filesShown && !pairedFiles.checkRequired && !pairedFiles.checking &&
+    draft.state === 'bound' && currentTarget !== null &&
+    draft.target.applicationInstanceId === currentTarget.applicationInstanceId &&
+    draft.target.agentBindingRevision === currentTarget.agentBindingRevision
+    ? JSON.stringify([sessionId, token, account.changes, uploads.cycle, currentTarget])
+    : null
+  const writeAllowed = newRoute !== null && !busy && showingEarlier &&
+    pendingPrompts.every(mayHaveFiles)
+  const comparable = (text: string) => text.replace(/\r\n?/g, '\n').trim()
+  const newText = comparable(different ?? '')
+  const duplicate = newText !== '' && (newText === comparable(draft.text) ||
+    inFlight.some(entry => comparable(entry.text) === newText))
+  const readyText = writeAllowed && different !== null && !duplicate &&
+    promptTextProblem(different) === undefined && submittable({ ...draft, text: different, attachments: [] })
+  const messageKey = readyText ? JSON.stringify([earlierKey, newRoute, different]) : null
+  const sendNewPress = useTurnPress(messageKey)
+  const startWriting = useTurnPress(writeAllowed ? earlierKey : null)
+  const [writing] = useAfterRelease(different !== null)
+  const newField = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    if (writing) newField.current?.focus()
+  }, [writing])
+  // Returning to the same text after an edit still needs a new press.
+  const currentMessage = useRef<{ key: string } | null>(null)
+  const route = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    currentMessage.current = messageKey ? { key: messageKey } : null
+    route.current = newRoute
+    return () => {
+      currentMessage.current = null
+      route.current = null
+    }
+  }, [messageKey, newRoute])
+  const sendNew = async () => {
+    const editor = newField.current
+    const request = currentMessage.current
+    if (!editor || !messageKey || request?.key !== messageKey || different === null || !newRoute || reading.current) return
+    const mark = account.current
+    const cycle = uploads.cycle
+    const visit = uploads.promptTurn(sessionId)
+    const current = () => visit.current() && account.current === mark &&
+      route.current === newRoute && openings.isCurrent(sessionId, token)
+    reading.current = true
+    try {
+      const result = restored.held ? await restored.confirm() : { kind: 'unavailable' as const }
+      if (!result || !current() || newField.current !== editor) return
+      if (currentMessage.current !== request) {
+        say('The message changed. Nothing was sent.', 'danger')
+        return
+      }
+      send('submit', different, { mark, cycle, independent: current,
+        quote: result.kind === 'quote' ? result.quote : null })
+      // A fast reply can clear busy before the next render.
+      setEarlierReview(null)
+    } finally {
+      reading.current = false
+    }
+  }
   const canRelease = restoringFiles ? canOverride : waiting.length > 0 && waiting.every((each) => each.state === 'unknown')
   const releaseDisabled =
     !hasSuccessfulRead || !submittable(draft, carriesFiles) || !submitOffer.offered || busy || pairedFiles.checking || heldForFiles
@@ -2906,6 +2977,24 @@ export function MobileSession({
       >
         <p>The earlier prompt may still run. Check the session before sending another message.</p>
         <p>Your note and files stay on this draft.</p>
+        {different === null || !writing ? (
+          <CommitButton style={{ minBlockSize: target }} disabled={!writeAllowed} guard={startWriting}
+            onCommit={() => setDifferent('')}>
+            Write a new message
+          </CommitButton>
+        ) : (
+          <>
+            <label className="form-field">
+              New message
+              <textarea ref={newField} rows={3} value={different} onChange={event => setDifferent(event.currentTarget.value)} />
+            </label>
+            {duplicate ? <p role="status">Write a different message.</p> : null}
+            <CommitButton style={{ minBlockSize: target }} disabled={!readyText} guard={sendNewPress}
+              onCommit={() => { void sendNew() }}>
+              Send new message
+            </CommitButton>
+          </>
+        )}
       </Sheet>
       <Sheet
         open={reviewing}
