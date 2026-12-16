@@ -1527,7 +1527,7 @@ group = 'rust'
 what = '''the client's session over the local connection'''
 platforms = ['windows']
 reading = 'cargo'
-command = ['cargo', 'test', '--locked', '-p', 'kr-client', '--test', 'session']
+command = ['cargo', 'test', '--locked', '-p', 'kr-client', '--test', 'session', '--test', 'session_ordered']
 
 [[step]]
 id = 'rust-the-shared-directory-flush'

@@ -2675,7 +2675,7 @@ jobs:
       - name: Test the client's session over the local connection
         if: ${{ !cancelled() && matrix.part == 'second' }}
         timeout-minutes: 20
-        run: cargo test --locked -p kr-client --test session
+        run: cargo test --locked -p kr-client --test session --test session_ordered
 
       # The root editor's own transport on this platform. The bridge endpoint is a named pipe
       # rather than a socket, so the client keeps one asynchronous read in flight and collects it
