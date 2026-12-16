@@ -1237,11 +1237,16 @@ async fn kr_req_23_41_a_conflicting_earlier_copy_does_not_establish_ownership() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn kr_req_23_41_an_edit_does_not_adopt_an_unrecognised_host_binding() {
+    use kr_protocol::method::Method;
+
     let adopted = Adopted::start(1).await;
-    let (phone, _control) = phone_for(&adopted).await;
+    let (phone, control) = phone_for(&adopted).await;
     let companion = &phone.companion;
     let session = adopted.workers[0].session_id;
     let first = bind(companion, session, &handed(companion)).expect("known binding");
+    let original = kept(companion, session).await;
+    assert_eq!(original["revision"], "2");
+    assert_eq!(kept_transfer_order(&original).len(), 1);
     let (path, before) = draft_file(&phone);
     let other = handed(companion);
     let request = page_bind(session, &other);
@@ -1263,14 +1268,41 @@ async fn kr_req_23_41_an_edit_does_not_adopt_an_unrecognised_host_binding() {
             None,
         )
         .expect("another writer binds a second file");
-    let result = set_text(companion, session, "review");
-    let after = std::fs::read(&path).unwrap();
+    let updates = control.sent(Method::DraftUpdate);
+    let refusal = set_text(companion, session, "review").expect_err("the binding changed");
+    assert_eq!(refusal["code"], "DRAFT_CONFLICT");
+    assert_eq!(control.sent(Method::DraftUpdate), updates + 1);
+
+    // Only the revision loses confirmation. Keep every other byte of the original record.
+    let raw = std::str::from_utf8(&before).unwrap();
+    let expected = raw.replacen(r#""revision":"2""#, r#""revision":null"#, 1);
+    assert_ne!(expected, raw);
+    assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
+    let interrupted = kept(companion, session).await;
+    assert_eq!(interrupted["draftId"], original["draftId"]);
+    assert!(interrupted["revision"].is_null());
+    assert_eq!(interrupted["attachments"], original["attachments"]);
+    let stale = set_text(companion, session, "again").unwrap_err();
+    assert_eq!(stale["code"], "DRAFT_CONFLICT");
+    assert_eq!(control.sent(Method::DraftUpdate), updates + 1);
+    assert_eq!(control.sent(Method::DraftRead), 0);
+    assert_eq!(control.sent(Method::DraftDiscard), 0);
+    assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
+
+    clear_screen(companion, session);
+    let review = companion
+        .call("draft_read", remove_shown(session, &interrupted))
+        .expect("explicit review");
+    let mut ids = kept_transfer_order(&original);
+    ids.push(serde_json::from_value(other["transfer_id"].clone()).unwrap());
+    assert_eq!(review["revision"], "3");
+    assert_eq!(kept_transfer_order(&review), ids);
+    assert_eq!(control.sent(Method::DraftRead), 1);
+    assert_eq!(control.sent(Method::DraftDiscard), 0);
+    assert_eq!(control.sent(Method::DraftUpdate), updates + 1);
+    assert_eq!(kept(companion, session).await, interrupted);
+    assert_eq!(std::fs::read(&path).unwrap(), expected.as_bytes());
     adopted.stop().await;
-    assert!(
-        result.is_err(),
-        "the edit accepted a file the draft did not hold"
-    );
-    assert_eq!(after, before);
 }
 
 /// The message the host's refusal of a draft update carries.
@@ -13178,6 +13210,10 @@ mod clear_continuity {
 
         impl Routed {
             async fn start() -> Self {
+                Self::with_two_files(false).await
+            }
+
+            async fn with_two_files(second: bool) -> Self {
                 let adopted = Adopted::start(1).await;
                 let session = adopted.workers[0].session_id;
                 let (phone, tap) = phone_for(&adopted).await;
@@ -13185,6 +13221,9 @@ mod clear_continuity {
                 let initial = paired_of(c).await;
                 first_sweep_ended(&initial).await;
                 let id = made_draft(&bind(c, session, &handed(c)).unwrap());
+                if second {
+                    bind(c, session, &handed(c)).unwrap();
+                }
                 let prior = kept(c, session).await;
                 let press = remove_shown(session, &prior);
                 let note = c
@@ -13327,6 +13366,120 @@ mod clear_continuity {
                     payload_digest: digest,
                 },
             )
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+        async fn contradictory_unknown_discards_cannot_replace_or_authorise_a_draft() {
+            let f = Routed::start().await;
+            let c = &f.phone.companion;
+            let mut overlap = f.saved();
+            overlap["lastUnknownDiscard"] = json!(f.condition);
+            let mut orphan = overlap.clone();
+            orphan["discard"] = Value::Null;
+            orphan["draftId"] = Value::Null;
+            orphan["revision"] = Value::Null;
+            orphan["attachments"] = json!([]);
+            let mut creating = overlap.clone();
+            creating["create"] = overlap["discard"].clone();
+            creating["discard"] = Value::Null;
+            let mut extra = creating.clone();
+            extra["create"] = Value::Null;
+            extra["lastUnknownDiscard"]["request"] = json!("unexpected");
+            for damaged in [overlap, orphan, creating, extra] {
+                let bytes = serde_json::to_vec(&damaged).unwrap();
+                std::fs::write(&f.pending.0, &bytes).unwrap();
+                let failure = try_kept(c, f.session).await.unwrap_err();
+                assert_eq!(
+                    failure["message"],
+                    companion_tauri::paired_drafts::NEWER_DRAFT
+                );
+                assert!(c.call("draft_end", f.press.clone()).is_err());
+                assert_eq!(std::fs::read(&f.pending.0).unwrap(), bytes);
+            }
+            assert_eq!(f.tap.sent(Method::DraftDiscard), 0);
+            assert_eq!(f.tap.sent(Method::DraftRead), 0);
+            std::fs::write(&f.pending.0, &f.pending.1).unwrap();
+            assert_eq!(kept(c, f.session).await["discardPending"], true);
+            f.no_effect();
+            f.adopted.stop().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+        async fn an_unknown_revision_needs_a_new_review_after_a_change_of_opening() {
+            let f = Routed::start().await;
+            let c = &f.phone.companion;
+            let mut file = f.saved();
+            file["revision"] = Value::Null;
+            std::fs::write(&f.pending.0, serde_json::to_vec(&file).unwrap()).unwrap();
+            let shown = kept(c, f.session).await;
+            f.expire();
+            c.call("draft_read", remove_shown(f.session, &shown))
+                .unwrap();
+            let after = kept(c, f.session).await;
+            assert!(after["revision"].is_null());
+            assert_eq!(after["discardUnknown"], true);
+            let saved = draft_file(&f.phone);
+            let opened = c
+                .call(
+                    "session_open",
+                    json!({"sessionId":f.session,"grantId":null,"opening":"after-recovery"}),
+                )
+                .unwrap();
+            assert_eq!(opened["state"], "open");
+            let mut press = remove_shown(f.session, &after);
+            press["opening"] = json!("after-recovery");
+            let refused = c.call("draft_end", press.clone()).unwrap_err();
+            assert_eq!(refused["code"], "DRAFT_CONFLICT");
+            assert_eq!(draft_file(&f.phone), saved);
+            assert_eq!(f.tap.sent(Method::DraftDiscard), 1);
+            assert_eq!(f.tap.sent(Method::DraftRead), 1);
+            let review = c.call("draft_read", press).unwrap();
+            assert_eq!(kept_transfer_order(&review), kept_transfer_order(&f.prior));
+            assert_eq!(review["revision"], f.prior["revision"]);
+            assert_eq!(f.tap.sent(Method::DraftDiscard), 1);
+            f.no_effect();
+            let mut clear = remove_shown(f.session, &review);
+            clear["opening"] = json!("after-recovery");
+            c.call("draft_end", clear)
+                .expect("reviewed in the new opening");
+            assert_eq!(f.tap.sent(Method::DraftDiscard), 2);
+            assert_eq!(kept(c, f.session).await["made"], false);
+            assert_eq!(std::fs::read(&f.note.0).unwrap(), f.note.1);
+            f.adopted.stop().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+        async fn the_same_revision_cannot_confirm_a_different_transfer_order() {
+            let f = Routed::with_two_files(true).await;
+            let c = &f.phone.companion;
+            let mut disk = f.saved();
+            let files = disk["attachments"].as_array_mut().unwrap();
+            assert_eq!(files.len(), 2);
+            files.reverse();
+            let bytes = serde_json::to_vec(&disk).unwrap();
+            std::fs::write(&f.pending.0, &bytes).unwrap();
+            let local = kept(c, f.session).await;
+            assert_eq!(local["revision"], f.prior["revision"]);
+            let mut ids = kept_transfer_order(&f.prior);
+            ids.reverse();
+            assert_eq!(kept_transfer_order(&local), ids);
+            f.expire();
+            let press = remove_shown(f.session, &local);
+            let refused = c.call("draft_read", press).unwrap_err();
+            assert_eq!(refused["code"], "DRAFT_CONFLICT");
+            assert_eq!(f.tap.sent(Method::DraftRead), 1);
+            assert_eq!(std::fs::read(&f.pending.0).unwrap(), bytes);
+            assert_eq!(kept(c, f.session).await["discardPending"], true);
+            f.no_effect();
+            std::fs::write(&f.pending.0, &f.pending.1).unwrap();
+            let review = c.call("draft_read", f.press.clone()).unwrap();
+            assert_eq!(kept_transfer_order(&review), kept_transfer_order(&f.prior));
+            let restored = kept(c, f.session).await;
+            assert_eq!(restored["revision"], f.prior["revision"]);
+            assert_eq!(restored["discardPending"], false);
+            assert_eq!(restored["discardUnknown"], true);
+            f.no_effect();
+            f.adopted.stop().await;
         }
 
         #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
