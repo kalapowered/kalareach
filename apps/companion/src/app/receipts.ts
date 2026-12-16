@@ -124,7 +124,8 @@ export function useReceiptReads({
           try {
             const params = { action_id: each.actionId, session_id: sessionId }
             const owner = account.current
-            const current = () => live && owner === account.current
+            const changes = account.changes
+            const current = () => live && owner === account.current && changes === account.changes
             const files = paired && mayHaveFiles(each, uploads.ready(sessionId) ? holdsDraft : null)
             if (files === null) continue
             const record = files
