@@ -673,6 +673,8 @@ describe('the draft the application keeps across a restart', () => {
           expect(uploads.ready(SESSION)).toBe(true)
           expect(send()).toBeEnabled()
           expect(remove()).toBeEnabled()
+          expect(line()).toBe('Added to this draft')
+          expect(screen.getByTestId('m-upload')).toHaveAttribute('data-tone', 'done')
           expect(field()).toHaveValue(text)
         })
       }
@@ -692,10 +694,14 @@ describe('the draft the application keeps across a restart', () => {
         expect(await reach(person, 'Queue')).toBeEnabled()
         await person.keyboard('{Escape}')
       } else {
-        const why = state === 'null' ? /The last change is unconfirmed/ : /Reopen this session to check the draft files/
+        const why = state === 'null' ? /Reopen the session or use Clear draft files/ : /Reopen this session to check the draft files/
         await waitFor(() => expect(send()).toHaveAccessibleDescription(why))
         expect(field()).toHaveAccessibleDescription(why)
         expect(send()).toBeDisabled()
+        if (state === 'null' || state === 'cached refusal') {
+          expect(line()).toBe('Draft status unknown')
+          expect(screen.getByTestId('m-upload')).toHaveAttribute('data-tone', 'warning')
+        }
         if (state === 'null') {
           const clear = screen.getByRole('button', { name: 'Clear draft files, including review.pdf' })
           expect(clear).toBeEnabled()
@@ -788,7 +794,7 @@ describe('the draft the application keeps across a restart', () => {
       return current.draftId === prior ? { ...current, revision: null } : current
     })
     const { person } = await mountPhone(port, 'ios')
-    await screen.findByText('Added to this draft')
+    await screen.findByText('Draft status unknown')
     await pick(person, 'next.pdf')
     const key = await started(controls)
     act(() => { host.finish(key) })
@@ -844,7 +850,7 @@ describe('the draft the application keeps across a restart', () => {
         if (action === 'clear') expect(send).toBeEnabled()
         else {
           expect(send).toBeDisabled()
-          expect(send).toHaveAccessibleDescription(/The last change is unconfirmed/)
+          expect(send).toHaveAccessibleDescription(/Reopen the session or use Clear draft files/)
           expect(screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' })).toBeEnabled()
         }
         expect(host.kept(SESSION).attachments).toHaveLength(action === 'clear' ? 0 : 1)
@@ -914,7 +920,7 @@ describe('the draft the application keeps across a restart', () => {
       const kept = host.kept.bind(host)
       vi.spyOn(host, 'kept').mockImplementation((id) => ({ ...kept(id), revision: null }))
       const { person } = await mountPhone(port, 'ios')
-      await screen.findByText('Added to this draft')
+      await screen.findByText('Draft status unknown')
       await pick(person, 'next.pdf')
       const key = await started(controls)
       act(() => { host.finish(key) })
@@ -1633,7 +1639,9 @@ describe('a paired file bound while the phone replaces its window', () => {
     expect(read).toHaveBeenCalledTimes(1)
     const revision = timing === 'during the write' ? null : timing === 'before the read' ? '3' : '2'
     await expect(read.mock.results[0]?.value).resolves.toMatchObject({ value: { draftId: initial.draftId, revision } })
-    expect(lineOfFile('shown.pdf').getByTestId('upload-line')).toHaveTextContent('Added to this draft')
+    expect(lineOfFile('shown.pdf').getByTestId('upload-line')).toHaveTextContent(
+      timing === 'during the write' ? 'Draft status unknown' : 'Added to this draft'
+    )
     if (timing !== 'before the read') {
       expect(lineOfFile('later.pdf').getByTestId('upload-line')).toHaveTextContent('Not added to a draft yet')
       if (timing !== 'after confirmation') await finish()

@@ -1971,7 +1971,7 @@ export function MobileSession({
     : notSubmittableBecause(draft, carriesFiles, connected !== false)
   const draftReason = heldForFiles && !recoveryBlocked
     ? interrupted
-      ? 'The last change is unconfirmed. Reopen this session to check, or choose Clear draft files to start over.'
+      ? 'Reopen the session or use Clear draft files.'
       : 'Reopen this session to check the draft files.'
     : blockedReason
   const hints: readonly string[] = over
@@ -2451,6 +2451,7 @@ export function MobileSession({
                   actions={actionsFor(pairedFiles, row, filesShown && !busy, heldForFiles ? sharedReason : undefined)}
                   target={target}
                   recovering={recovering}
+                  unconfirmed={heldForFiles}
                   others={boundOthers(pairedFiles.rows, sessionId, attachment.localId)}
                 />
               )
@@ -2486,6 +2487,7 @@ export function MobileSession({
               actions={actionsFor(pairedFiles, row, filesShown && !busy, heldForFiles ? sharedReason : undefined)}
               target={target}
               recovering={recovering}
+              unconfirmed={heldForFiles}
               others={0}
             />
           ))}

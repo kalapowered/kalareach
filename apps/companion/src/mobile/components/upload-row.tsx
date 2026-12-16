@@ -44,6 +44,7 @@ export function UploadRowView({
   actions,
   target,
   recovering,
+  unconfirmed,
   others
 }: {
   readonly row: UploadRow
@@ -52,6 +53,7 @@ export function UploadRowView({
   readonly actions: UploadActions
   readonly target: number
   readonly recovering: boolean
+  readonly unconfirmed: boolean
   /** How many other files are bound to the same draft. */
   readonly others: number
 }): ReactNode {
@@ -59,7 +61,10 @@ export function UploadRowView({
   const effectId = useId()
   const held = needsDraftClear(row.phase)
   const clear = recovering && row.phase.kind === 'bound'
-  const line = lineOf(held && !recovering ? { kind: 'kept', words: null } : row.phase)
+  // The last local list can outlive the revision or a failed read.
+  const line = unconfirmed && row.phase.kind === 'bound'
+    ? { text: 'Draft status unknown', progress: null, tone: 'warning' }
+    : lineOf(held && !recovering ? { kind: 'kept', words: null } : row.phase)
   const phase = row.phase.kind
   const percent = line.progress === null ? null : Math.round(line.progress * 100)
   const cancelling = phase === 'cancelling'
