@@ -544,6 +544,7 @@ describe('a card the device kept for an earlier sign-in', () => {
     renderHook(
       () =>
         usePairedFiles({
+          alreadyApplied: () => false,
           active: true,
           busy: false,
           surface: 'ios',
@@ -578,6 +579,7 @@ describe('a card the device kept for an earlier sign-in', () => {
     renderHook(
       () =>
         usePairedFiles({
+          alreadyApplied: () => false,
           active: true,
           busy: false,
           surface: 'ios',
@@ -854,6 +856,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
       ({ busy }: { busy: boolean }) => {
         context.current = useApp()
         return usePairedFiles({
+          alreadyApplied: () => false,
           active: true,
           busy,
           surface: 'ios',
@@ -1146,7 +1149,7 @@ describe('the host the window was last connected to, as the phone follows the co
 
 describe('paired account cache', () => {
   const subject = { sessionId: SESSION, sessionEpoch: '1' }
-  const empty = { made: false, draftId: null, revision: null, attachments: [], discardPending: false, discardUnknown: false }
+  const empty = { made: false, draftId: null, revision: null, attachments: [], discardPending: false, discardUnknown: false, submittedActionId: null }
   const denied = { code: 'PERMISSION_DENIED', message: SIGN_IN_AGAIN }
 
   function fixture(organisation = true) {
@@ -1175,7 +1178,7 @@ describe('paired account cache', () => {
       const { draftId, revision } = controls.pairedUploads.kept(SESSION)
       if (!draftId || !revision) throw new Error('Missing pasted draft')
       const expected = { draftId, revision, transferIds: [handle.transfer_id] }
-      return { handle, expected, view: { made: true, draftId, revision, attachments: [{ handle }], discardPending: false, discardUnknown: false } }
+      return { handle, expected, view: { made: true, draftId, revision, attachments: [{ handle }], discardPending: false, discardUnknown: false, submittedActionId: null } }
     }
     return { port, controls, select, upload, publish, paste, bind, read }
   }
@@ -1237,6 +1240,7 @@ describe('paired account cache', () => {
       const view = renderHook(({ active }: { active: boolean }) => {
         const app = useApp()
         usePairedFiles({
+          alreadyApplied: () => false,
           active, surface: 'ios', busy: false, sessionId: SESSION, draft, nameSession: () => Promise.resolve(subject),
           removed: { current: new Set<string>() }, changeFiles: (change) => { files = change(files) }
         })
@@ -1320,8 +1324,10 @@ describe('paired account cache', () => {
           ? port.composerSubmit(prompt, undefined, undefined, 'aa')
           : port.composerQueue(prompt, undefined, 'aa')
         const next = { ...view, attachments: [...view.attachments] }
+        const submitted = controls.pairedUploads.kept(SESSION).submittedActionId
         try {
           expect(held.count).toBe(1)
+          expect(submitted).toEqual(expect.any(String))
           if (state === 'edited') {
             const edit = await port.draftSetText(subject, SESSION, { expected, text: 'later' }, 'aa')
             expect(edit.revision).not.toBe(expected.revision)
@@ -1340,7 +1346,8 @@ describe('paired account cache', () => {
             expect(replacement.draftId).not.toBe(expected.draftId)
             next.draftId = replacement.draftId
           }
-          expect(await read('aa')).toEqual(next)
+          const changed = state === 'edited' || state === 'extended' || state === 'replacement'
+          expect(await read('aa')).toEqual({ ...next, submittedActionId: changed ? null : submitted })
         } finally {
           held.release()
         }
@@ -1351,9 +1358,88 @@ describe('paired account cache', () => {
           expect(answer).toMatchObject({ value: null, receipt: { state: 'applied' } })
         } else expect(answer.value).not.toBeNull()
         const released = state === 'unchanged' || state === 'applied receipt'
-        expect(await read('aa'), 'draft after the delayed reply').toEqual(released ? empty : next)
+        const marked = state === 'received' || state === 'unconfirmed'
+        if (marked) expect(answer.action_id).toBe(submitted)
+        expect(await read('aa'), 'draft after the delayed reply').toEqual(
+          released ? empty : { ...next, submittedActionId: marked ? answer.action_id : null }
+        )
       })
     }
+  }
+
+  for (const action of ['Send', 'Queue'] as const) {
+    for (const change of ['other account', 'later action', 'replacement', 'edited', 'order'] as const) {
+      it(`preserves a different draft on a late ${action} receipt after ${change}`, async () => {
+        const { controls, port, paste, read, select } = fixture()
+        const initial = await paste('first', 'aa')
+        const host = controls.pairedUploads
+        const expected = { ...initial.expected }
+        if (change === 'order') {
+          const second = await paste('second', 'aa')
+          expected.revision = second.expected.revision
+          expected.transferIds = [...expected.transferIds, second.handle.transfer_id]
+        }
+        const press = await promptFor(port, expected)
+        const send = async () => {
+          controls.leaveNextSendUnconfirmed()
+          const response = action === 'Send' ? await port.composerSubmit(press, undefined, undefined, 'aa')
+            : await port.composerQueue(press, undefined, 'aa')
+          if (!response.action_id) throw new Error('Missing action')
+          expect(host.kept(SESSION).submittedActionId).toBe(response.action_id)
+          return response.action_id
+        }
+        const actionId = await send()
+        if (change === 'replacement') {
+          host.sent(SESSION)
+          await paste('new draft', 'aa')
+        }
+        if (change === 'later action') expect(await send()).not.toBe(actionId)
+        if (change === 'edited') host.setText(SESSION, 'newer note')
+        if (change === 'order') host.kept(SESSION).attachments.reverse()
+        if (change === 'other account') {
+          select('bb')
+          await paste('other owner', 'bb')
+        }
+        const key = change === 'other account' ? 'bb' : 'aa'
+        const before = structuredClone(await read(key))
+        expect(host.kept(SESSION).submittedActionId).not.toBe(actionId)
+        controls.readReceiptsAs('applied')
+        const later = await port.actionRead({ action_id: actionId, session_id: SESSION })
+        expect(later.receipt.state).toBe('applied')
+        expect(await read(key)).toEqual(before)
+        expect(controls.submissions).toBe(change === 'later action' ? 2 : 1)
+      })
+    }
+  }
+
+  for (const action of ['Send', 'Queue'] as const) {
+    it(`records only the latest ${action} before the original reply returns`, async () => {
+      const { controls, port, paste } = fixture()
+      const { expected } = await paste('one', 'aa')
+      const params = await promptFor(port, expected)
+      const host = controls.pairedUploads
+      const waiting = controls.holdMutation()
+      const submit = () => {
+        controls.leaveNextSendUnconfirmed()
+        return action === 'Send' ? port.composerSubmit(params, undefined, undefined, 'aa') :
+          port.composerQueue(params, undefined, 'aa')
+      }
+      const first = submit()
+      const earlier = host.kept(SESSION).submittedActionId
+      const second = submit()
+      const current = host.kept(SESSION).submittedActionId
+      waiting.release()
+      if (!earlier || !current) throw new Error('Missing action while the answer was held')
+      expect(earlier).not.toBe(current)
+      expect((await first).action_id).toBe(earlier)
+      expect((await second).action_id).toBe(current)
+      controls.readReceiptsAs('applied', 'applied')
+      await port.actionRead({ action_id: earlier, session_id: SESSION })
+      expect(host.kept(SESSION).submittedActionId).toBe(current)
+      await port.actionRead({ action_id: current, session_id: SESSION })
+      expect(host.kept(SESSION)).toEqual(empty)
+      expect(controls.submissions).toBe(2)
+    })
   }
 
   async function checkOriginalOwner(action: 'Send' | 'Queue') {

@@ -2266,7 +2266,7 @@ export function fakeHost(
   let nextApprovalUnconfirmed = false
   /** Whether the host answers a composer send as received, and what a read of each such action says. */
   let holdingAsReceived = false
-  const receivedActions = new Map<string, Receipt['state']>()
+  const receivedActions = new Map<string, { session: string; method: string; state: Receipt['state'] }>()
   const readActions: string[] = []
   /** What the next reads of a receipt the worker holds say, in order, before it reads unknown. */
   const scriptedReceiptStates: Receipt['state'][] = []
@@ -2291,27 +2291,33 @@ export function fakeHost(
    * The answer to a composer send: the host's own, or, while a test holds sends as received, a
    * receipt that says the host has the action and has not done it.
    */
-  const answeredOrReceived = <
-    T extends { readonly receipt: Receipt | null; readonly action_id: string | null; readonly value: unknown }
-  >(
-    answer: T
-  ) => {
-    if (!holdingAsReceived) return answer
-    const action = nextActionId()
-    receivedActions.set(action, 'received')
-    return { ...answer, receipt: receipt(action, 'received', 'agent.prompt'), action_id: action, value: null }
-  }
   const answerPrompt = (params: AgentPromptParams, queued: boolean) => {
-    const answer = records.prompt(params, queued)
-    if (nextSendUnconfirmed) {
-      nextSendUnconfirmed = false
-      return answeredWhenReleased({ ...answer, receipt: null, value: null })
-    }
+    const session = params.target.subject.session_id
     const draftId = pairedDevice ? params.draft_id : null
-    const release = draftId === null ? null : pairedUploads.releaseOnApply(params.target.subject.session_id, draftId)
-    return answeredWhenReleased(answeredOrReceived(answer)).then((result) => {
-      // Like native code, release only the named draft once the application sees it applied.
-      if (!result.answer_lost && answeredState(result) === 'applied') release?.()
+    const lost = nextSendUnconfirmed
+    nextSendUnconfirmed = false
+    const pending = lost || holdingAsReceived
+    const action = pending || draftId !== null ? nextActionId() : null
+    const finish = draftId && action ? pairedUploads.capturePrompt(session, draftId, action) : null
+    let answer
+    try {
+      answer = records.prompt(params, queued)
+    } catch (failure) {
+      finish?.(false)
+      throw failure
+    }
+    if (lost && draftId === null) return answeredWhenReleased({ ...answer, value: null, receipt: null })
+    const method = queued ? 'agent.prompt.queue' : 'agent.prompt.submit'
+    if (pending && action !== null) {
+      receivedActions.set(action, { session, method, state: lost ? 'unknown' : 'received' })
+    }
+    const reply = !pending ? answer : {
+      ...answer, receipt: lost || action === null ? null : receipt(action, 'received', method), action_id: action, value: null
+    }
+    return answeredWhenReleased(reply).then((result) => {
+      const state = answeredState(result)
+      if (!result.answer_lost && state === 'applied') finish?.(true)
+      else if (state === 'refused' || state === 'rejected') finish?.(false)
       return result
     })
   }
@@ -3205,7 +3211,15 @@ export function fakeHost(
       // A send the host answered as received reads as it stands until the test settles it.
       const received = receivedActions.get(params.action_id)
       if (received !== undefined) {
-        return Promise.resolve({ receipt: receipt(params.action_id, received, 'agent.prompt'), result: null })
+        if (params.session_id != null && params.session_id !== received.session) {
+          return refuse('INVALID_ARGUMENT', 'The prompt belongs to another session.')
+        }
+        const state = scriptedReceiptStates.shift() ?? received.state
+        received.state = state
+        if (state === 'applied' || state === 'refused' || state === 'rejected') {
+          pairedUploads.settlePrompt(received.session, params.action_id, state === 'applied')
+        }
+        return Promise.resolve({ receipt: receipt(params.action_id, state, received.method), result: null })
       }
       // The answers the host could not confirm are the only receipts the scripted host keeps, and
       // each reads unknown unless a test scripts what the next reads say before it does.
@@ -5109,7 +5123,9 @@ export function fakeHost(
         },
         settle() {
           holdingAsReceived = false
-          for (const action of receivedActions.keys()) receivedActions.set(action, 'applied')
+          for (const action of receivedActions.values()) {
+            if (action.state === 'received') action.state = 'applied'
+          }
         }
       }
     },

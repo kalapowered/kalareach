@@ -74,6 +74,9 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
     !('made' in view && 'draftId' in view && 'revision' in view) ||
     !('discardPending' in view && typeof view.discardPending === 'boolean') ||
     !('discardUnknown' in view && typeof view.discardUnknown === 'boolean') ||
+    !('submittedActionId' in view && (view.submittedActionId === null ||
+      (view.made && typeof view.submittedActionId === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(view.submittedActionId)))) ||
     (!view.made && (view.discardPending || view.discardUnknown)) ||
     !(view.made === true && typeof view.draftId === 'string' && view.draftId.trim() !== '' &&
       (view.revision === null || (typeof view.revision === 'string' && /^\d+$/.test(view.revision))) ||
@@ -87,7 +90,8 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
   ) throw new Error('')
   return {
     draftId: view.draftId, revision: view.revision, held, boundIds,
-    discardPending: view.discardPending, discardUnknown: view.discardUnknown
+    discardPending: view.discardPending, discardUnknown: view.discardUnknown,
+    submittedActionId: view.submittedActionId
   }
 }
 
@@ -98,10 +102,16 @@ interface Saved {
   readonly revision: string | null
   readonly discardPending: boolean
   readonly discardUnknown: boolean
+  readonly submittedActionId: string | null
+  readonly heldAfterDelivery: boolean
+}
+
+function needsClearCheck(saved: Saved) {
+  return saved.discardPending || (saved.discardUnknown && saved.revision === null)
 }
 
 function needsCheck(saved: Saved) {
-  return saved.discardPending || (saved.discardUnknown && saved.revision === null)
+  return saved.heldAfterDelivery || needsClearCheck(saved)
 }
 
 interface Decision extends ClearReview {
@@ -116,10 +126,13 @@ export interface PairedFiles {
   readonly checking: boolean
   readonly review: (ClearReview & { readonly serial: number }) | null
   readonly checkDraft: () => void
+  readonly settleApplied: (actionId: string, releaseNote: () => void) => void
   readonly checkRequired: boolean
   readonly checkTarget: string | null
   readonly discardPending: boolean
   readonly discardUnknown: boolean
+  readonly submittedActionId: string | null
+  readonly heldAfterDelivery: boolean
   readonly confirmClear: () => void
   readonly dismissReview: () => void
   /** No upload list was available. Only the local stored card can be removed. */
@@ -142,6 +155,7 @@ export interface PairedFiles {
 
 export function usePairedFiles({
   active,
+  alreadyApplied,
   busy,
   sessionId,
   draft,
@@ -152,6 +166,8 @@ export function usePairedFiles({
 }: {
   /** Whether the host is one this device is paired with and in contact. */
   readonly active: boolean
+  /** A receipt can outlive the screen that first showed it. */
+  readonly alreadyApplied: (actionId: string) => boolean
   /** A bound removal would discard the whole draft while this screen checks or sends it. */
   readonly busy: boolean
   /** The phone this runs on: it decides how a picked file is read for the hand-over. */
@@ -174,9 +190,10 @@ export function usePairedFiles({
     setShown((prior) => {
       if (draftId === null) return null
       if (prior?.sessionId === sessionId && prior.cycle === cycle && prior.draftId === draftId) {
-        return needsCheck(prior) ? prior : { ...prior, revision }
+        return needsCheck(prior) ? prior : { ...prior, revision, submittedActionId: null }
       }
-      return { sessionId, cycle, draftId, revision, discardPending: false, discardUnknown: false }
+      return { sessionId, cycle, draftId, revision, discardPending: false, discardUnknown: false,
+        submittedActionId: null, heldAfterDelivery: false }
     })
   }, [sessionId, cycle])
 
@@ -188,9 +205,9 @@ export function usePairedFiles({
   )
 
   // What a reconciliation uses is the newest of these, whichever render it was made in.
-  const latest = useRef({ files, nameSession, changeFiles, busy })
+  const latest = useRef({ files, nameSession, changeFiles, busy, alreadyApplied })
   useEffect(() => {
-    latest.current = { files, nameSession, changeFiles, busy }
+    latest.current = { files, nameSession, changeFiles, busy, alreadyApplied }
   })
 
   // The application's account of the uploads, and the draft it keeps for this session: what a
@@ -212,8 +229,14 @@ export function usePairedFiles({
         const subject = await latest.current.nameSession()
         return { listed, ...(await readKeptDraft(port, sessionId, subject)) }
       },
-      apply: ({ listed, held, boundIds, draftId, revision, discardPending, discardUnknown }) => {
-        setShown(draftId === null ? null : { sessionId, cycle, draftId, revision, discardPending, discardUnknown })
+      apply: ({ listed, held, boundIds, draftId, revision, discardPending, discardUnknown, submittedActionId }) => {
+        const applied = submittedActionId !== null && latest.current.alreadyApplied(submittedActionId)
+        setShown((prior) => draftId === null ? null : {
+          sessionId, cycle, draftId, revision, discardPending, discardUnknown, submittedActionId,
+          heldAfterDelivery: applied || (prior?.heldAfterDelivery === true && prior.sessionId === sessionId &&
+            prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision &&
+            prior.submittedActionId === submittedActionId)
+        })
         const { files: composer, changeFiles: change } = latest.current
         // The stored drafts keep no account, so a restart restores the cards of whoever was signed in
         // before. A card is kept only for a file this window has a row for, the application lists for
@@ -511,6 +534,33 @@ export function usePairedFiles({
     [bind, changeFiles, cycle, files, say, sessionId, uploads]
   )
 
+  const [settling, setSettling] = useState(0)
+  const settleApplied = useCallback((actionId: string, releaseNote: () => void) => {
+    const opening = openings.tokenOf(sessionId)
+    if (!opening || !active || cycle !== uploads.cycle) return
+    const mark = account.current
+    const turn = uploads.promptTurn(sessionId)
+    const current = () => turn.current() && openings.isCurrent(sessionId, opening) && account.current === mark
+    setSettling((n) => n + 1)
+    void turn.run(async () => {
+      if (!current()) return
+      const subject = await nameSession()
+      if (!current()) return
+      const saved = await readKeptDraft(portUnderMark(port, mark), sessionId, subject)
+      if (!current()) return
+      if (saved.draftId === null) releaseNote()
+    }).catch(() => {
+      if (current()) say('Check the saved draft before sending again.', 'danger')
+    }).finally(async () => {
+      if (current()) await uploads.reconcile(sessionId)
+      // The refresh can succeed after a failed first read. Only the native marker
+      // on the refreshed record identifies the copy that still needs review.
+      if (current()) setShown((saved) => saved?.sessionId === sessionId && saved.cycle === cycle &&
+        saved.submittedActionId === actionId ? { ...saved, heldAfterDelivery: true } : saved)
+      setSettling((n) => n - 1)
+    })
+  }, [account, active, cycle, nameSession, openings, port, say, sessionId, uploads])
+
   const [offered, setDecision] = useState<Decision | null>(null)
   // CommitButton acts on pointerup. Let its tap finish before a new sheet takes focus.
   const [decision] = useAfterRelease(offered)
@@ -568,6 +618,7 @@ export function usePairedFiles({
         const saved = await readKeptDraft(marked, sessionId, subject)
         if (!current()) throw new ResetError()
         if (saved.draftId !== shown.draftId || saved.held.length !== transferIds.length ||
+          (shown.heldAfterDelivery && shown.submittedActionId !== saved.submittedActionId) ||
           saved.held.some((file, i) => file.transfer_id !== transferIds[i]) ||
           (saved.revision !== null && saved.revision !== shown.revision)) throw new Error(CHANGED_BEFORE_REMOVE)
         return {
@@ -607,8 +658,8 @@ export function usePairedFiles({
       if (result === null) return true
       const list = checkedReview(result, shown.draftId)
       const local = recovery ? await refresh() : shown
-      if (recovery) {
-        if (local.discardPending) throw new Error(CHANGED_BEFORE_REMOVE)
+      if (recovery && local.discardPending) throw new Error(CHANGED_BEFORE_REMOVE)
+      if (recovery && !local.heldAfterDelivery) {
         const sameFiles = list.files.length === transferIds.length && list.files.every((file, i) => file.key === transferIds[i])
         if (!sameFiles && shown.revision === list.expected.revision) throw new Error(CHANGED_BEFORE_REMOVE)
         if (local.revision !== null && local.revision === list.expected.revision && sameFiles) {
@@ -617,8 +668,8 @@ export function usePairedFiles({
           return false
         }
         if (local.revision !== null) throw new Error(CHANGED_BEFORE_REMOVE)
-        setShown(local)
       }
+      if (recovery) setShown(local)
       next = { ...list, current, local, key, serial: ++serial.current }
       return false
     }).then((gone) => {
@@ -644,7 +695,7 @@ export function usePairedFiles({
       if (failureCode(failure) === 'RESOURCE_UNAVAILABLE' && failureWords(failure) === UPDATE_THE_HOST_TO_END_A_DRAFT) {
         say(UPDATE_THE_HOST_TO_END_A_DRAFT, 'danger')
       } else if (reading) {
-        say(needsCheck(shown) ? 'Could not confirm Clear. Check again later.' : 'Could not check the draft files.', 'danger')
+        say(needsClearCheck(shown) ? 'Could not confirm Clear. Check again later.' : 'Could not check the draft files.', 'danger')
       } else {
         say(wordsOf(failure) || (row ? `${row.name} was not removed.` : 'The draft files were not removed.'), 'danger')
       }
@@ -683,7 +734,10 @@ export function usePairedFiles({
     : null
   return {
     rows, found, send, cancel, add, remove, remember, shown: known, interrupted, unlisted, review,
-    checking: checking || offered !== decision,
+    checking: checking || offered !== decision || settling > 0,
+    submittedActionId: visible ? shown.submittedActionId : null,
+    heldAfterDelivery: visible && shown.heldAfterDelivery,
+    settleApplied,
     checkRequired,
     checkTarget: visible && (checkRequired || interrupted)
       ? JSON.stringify([shown, files.map((file) => file.transferId), found.map((row) => row.handle?.transfer_id)]) : null,

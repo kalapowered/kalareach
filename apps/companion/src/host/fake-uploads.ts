@@ -56,6 +56,12 @@ interface Live {
   readonly reject: (failure: ScriptedFailure) => void
 }
 
+interface Submitted {
+  readonly actionId: string
+  readonly revision: number
+  readonly files: string[]
+}
+
 interface HostDraft {
   readonly draftId: string
   revision: number
@@ -76,6 +82,7 @@ export class FakeUploads {
   readonly texts: { readonly sessionId: string; readonly text: string }[] = []
   readonly ended: string[] = []
   readonly #live = new Map<string, Live>()
+  readonly #submitted = new WeakMap<HostDraft, Submitted>()
   readonly #byOwner = new Map<Owner, Map<string, HostDraft>>()
   /** The handle of each upload this host published, by transfer: a draft's attachment carries the handle it was bound with. */
   readonly #handles = new Map<string, { readonly owner: Owner; readonly handle: AttachmentHandle }>()
@@ -267,13 +274,13 @@ export class FakeUploads {
   }
 
   kept(sessionId: string): { made: boolean; draftId: string | null; revision: string | null; attachments: unknown[]
-    discardPending: boolean; discardUnknown: boolean } {
+    discardPending: boolean; discardUnknown: boolean; submittedActionId: string | null } {
     const draft = this.#drafts.get(sessionId)
     return draft === undefined
-      ? { made: false, draftId: null, revision: null, attachments: [], discardPending: false, discardUnknown: false }
+      ? { made: false, draftId: null, revision: null, attachments: [], discardPending: false, discardUnknown: false, submittedActionId: null }
       : {
           made: true, draftId: draft.draftId, revision: String(draft.revision), attachments: draft.attachments,
-          discardPending: false, discardUnknown: false
+          discardPending: false, discardUnknown: false, submittedActionId: this.#matching(draft)?.actionId ?? null
         }
   }
 
@@ -341,20 +348,32 @@ export class FakeUploads {
     this.#drafts.delete(sessionId)
   }
 
-  /** Keep the original account and draft while the answer is in flight. */
-  releaseOnApply(sessionId: string, draftId: string): () => void {
+  #matching(draft: HostDraft): Submitted | null {
+    const saved = this.#submitted.get(draft)
+    if (!saved || saved.revision !== draft.revision || saved.files.length !== draft.attachments.length ||
+      saved.files.some((id, i) => id !== draft.attachments[i].handle.transfer_id)) return null
+    return saved
+  }
+
+  /** A delayed answer belongs to the record that was current at the press. */
+  capturePrompt(sessionId: string, draftId: string, actionId: string): (applied: boolean) => void {
     const drafts = this.#drafts
     const draft = drafts.get(sessionId)
     if (draft?.draftId !== draftId) return () => undefined
-    const revision = draft.revision
-    const files = draft.attachments.map(({ handle }) => handle.transfer_id)
-    return () => {
-      if (
-        drafts.get(sessionId) === draft && draft.revision === revision &&
-        draft.attachments.length === files.length &&
-        draft.attachments.every(({ handle }, i) => handle.transfer_id === files[i])
-      ) drafts.delete(sessionId)
+    const saved = { actionId, revision: draft.revision, files: draft.attachments.map(({ handle }) => handle.transfer_id) }
+    this.#submitted.set(draft, saved)
+    return (applied) => {
+      if (drafts.get(sessionId) !== draft || this.#matching(draft) !== saved) return
+      if (applied) drafts.delete(sessionId)
+      else this.#submitted.delete(draft)
     }
+  }
+
+  settlePrompt(sessionId: string, actionId: string, applied: boolean): void {
+    const draft = this.#drafts.get(sessionId)
+    if (!draft || this.#matching(draft)?.actionId !== actionId) return
+    if (applied) this.#drafts.delete(sessionId)
+    else this.#submitted.delete(draft)
   }
 
   /** The prompt named the draft and the host took it: the draft is the session's now. */

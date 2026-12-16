@@ -827,11 +827,20 @@ export function MobileSession({
     [changeFiles, nameSession, paths, port, say, sessionId, surface]
   )
 
+  // One list for as long as the submissions and the session stand, so that what is drawn from it is not drawn again for
+  // a render that changed neither (a key typed in the composer).
+  const { submissions } = lifecycle.state
+  const mine = useMemo(
+    () => submissions.filter((submission) => isForSession(submission.localId, sessionId)),
+    [submissions, sessionId]
+  )
+
   // Over a host this phone is paired with the application owns each upload, and the composer shows
   // where it stands and what the person can do about it.
   const pairedFiles = usePairedFiles({
     busy,
     active: paired && connected === true,
+    alreadyApplied: (id) => mine.some((entry) => entry.actionId === id && entry.state === 'applied'),
     sessionId,
     draft,
     nameSession,
@@ -857,10 +866,32 @@ export function MobileSession({
   const storedFiles = paired && draft.attachments.some((file) => file.upload === 'uploaded' && file.handle !== null)
   const mayCheck = paired && filesShown && connected === true && standing?.state === 'open' &&
     standing.via === 'pairing' && rights?.includes('session.view') === true && rights.includes('files.upload')
+  // Only a submission missing from the ordinary receipt reader needs a restart lookup.
+  const { submittedActionId, settleApplied } = pairedFiles
+  const tracked = mine.some((entry) => entry.actionId === submittedActionId)
+  const restoreKey = submittedActionId && token && !tracked && mayCheck && rights.includes('agent.prompt') && grantId === null
+    ? JSON.stringify([sessionId, token, uploads.cycle, submittedActionId]) : null
+  const [checkedKey, setCheckedKey] = useState<string | null>(null)
+  const restoringFiles = restoreKey !== null && checkedKey !== restoreKey
+  const lookup = useRef<string | null>(null)
+  useEffect(() => {
+    if (!restoreKey || !token || !submittedActionId || lookup.current === restoreKey) return
+    lookup.current = restoreKey
+    const mark = account.current
+    const scope = uploads.promptTurn(sessionId)
+    void port.actionRead({ session_id: sessionId, action_id: submittedActionId }, token).then(({ receipt }) => {
+      if (!scope.current() || !openings.isCurrent(sessionId, token) || mark !== account.current ||
+        receipt.action_id !== submittedActionId || receipt.state !== 'applied') return
+      // Nothing identifies the web note when the submission is missing.
+      settleApplied(submittedActionId, () => undefined)
+    }).catch(() => {
+      // The note remains editable. A later opening can check again.
+    }).finally(() => { if (lookup.current === restoreKey) setCheckedKey(restoreKey) })
+  }, [account, openings, port, restoreKey, sessionId, settleApplied, submittedActionId, token, uploads])
   const checkFiles = mayCheck && (pairedFiles.checkRequired || pairedFiles.interrupted)
   const checkPress = useTurnPress(checkFiles && !busy && !pairedFiles.checking
     ? JSON.stringify([sessionId, token, pairedFiles.checkTarget]) : null)
-  const clearNotice = pairedFiles.discardPending
+  const clearNotice = pairedFiles.heldAfterDelivery ? 'Check the saved files before sending again.' : pairedFiles.discardPending
     ? pairedFiles.discardUnknown ? 'Clear is pending. An earlier Clear is unconfirmed.' : 'Clear is pending.'
     : pairedFiles.discardUnknown ? 'An earlier Clear is unconfirmed.' : null
   const clearing = mayCheck ? pairedFiles.review : null
@@ -875,7 +906,7 @@ export function MobileSession({
   // A share or a restricted pairing cannot review the other opening's list.
   const withheld = currentReview && !reviewing
   if (review !== null && !currentReview) setReview(null)
-  const heldForFiles = withheld || pairedFiles.checkRequired || (holdsDraft && pairedFiles.shown === null) ||
+  const heldForFiles = restoringFiles || withheld || pairedFiles.checkRequired || (holdsDraft && pairedFiles.shown === null) ||
     ((holdsDraft || storedFiles) && !filesShown)
 
   // A draft written before the agent was read keeps the first conversation it learns, so that a
@@ -1471,7 +1502,7 @@ export function MobileSession({
       // waits until the draft's files are shown: it would carry files the person has not seen. A
       // text-only prompt carries none and does not wait. A steer and an interrupt carry no files.
       const prompts = action === 'submit' || action === 'queue'
-      if (action !== 'interrupt' && (withheld || pairedFiles.checkRequired)) return
+      if (action !== 'interrupt' && (restoringFiles || withheld || pairedFiles.checkRequired)) return
       // The file cards are drawn in composer order, followed by the uploads found on this device.
       const shown = prompts && paired
         ? boundFiles(sessionId, draft.attachments, pairedFiles.rows, pairedFiles.found)
@@ -1794,6 +1825,7 @@ export function MobileSession({
       pairedFiles.checking,
       pairedFiles.checkRequired,
       withheld,
+      restoringFiles,
       rememberDraft,
       uploads,
       nameSession,
@@ -1882,13 +1914,6 @@ export function MobileSession({
     }
   }, [canControl, inProgram, controlling, control?.number, pane, currentShortcut, olderLoss, typingToProgram, controlTake])
 
-  // One list for as long as the submissions and the session stand, so that what is drawn from it is not drawn again for
-  // a render that changed neither (a key typed in the composer).
-  const { submissions } = lifecycle.state
-  const mine = useMemo(
-    () => submissions.filter((submission) => isForSession(submission.localId, sessionId)),
-    [submissions, sessionId]
-  )
   // A message that did not come to be done is said once, where the passing message of the send path did
   // not say it: that one speaks only while the screen holds the opening the press was made under.
   const openingIsCurrent = useCallback(
@@ -1905,26 +1930,24 @@ export function MobileSession({
   const settleFromRecord = useCallback(
     (localId: string, receipt: Parameters<typeof applyReceipt>[1]) => {
       const before = submissionsNow.current.find((each) => each.localId === localId)
-      if (before === undefined) return
+      if (before === undefined || before.actionId !== receipt.action_id) return
       const after = applyReceipt(before, receipt)
       if (after === before) return
       lifecycle.setSubmissions((current) =>
         current.map((each) => (each.localId === localId ? applyReceipt(each, receipt) : each))
       )
-      // A run that started after the prompt was sent holds nothing of it but its text.
-      book.sendSettled(localId, after.state, {
+      const settle = () => book.sendSettled(localId, after.state, {
         sessionId,
         text: before.text,
         storedDraftId: before.storedDraftId,
         sentTo: before.sentTo
       })
-      // Read the device's current bindings. A later upload can belong to a new draft.
       if (paired && after.state === 'applied' &&
         [...uploads.snapshot().values()].some((row) => row.sessionId === sessionId && row.phase.kind === 'bound')) {
-        void uploads.reconcile(sessionId)
-      }
+        settleApplied(receipt.action_id, settle)
+      } else settle()
     },
-    [lifecycle, book, sessionId, paired, uploads]
+    [lifecycle, book, sessionId, paired, uploads, settleApplied]
   )
   useReceiptReads({ sessionId, connected, submissions: mine, onReceipt: settleFromRecord, gate })
   // "I checked; send anyway" reads the record of the earlier prompt again first, so the request
@@ -2023,7 +2046,7 @@ export function MobileSession({
         : 'To send text only, choose Hide this file for each remaining upload.'
       : 'Files still block text-only messages.'
     : notSubmittableBecause(draft, carriesFiles, connected !== false)
-  const draftReason = withheld ? 'The files changed. Check your file access.' :
+  const draftReason = restoringFiles ? 'Checking the saved files.' : withheld ? 'The files changed. Check your file access.' :
     pairedFiles.checkRequired ? clearNotice : checkFiles && !holdsDraft ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
     ? recovering
       ? 'Reopen the session or use Clear draft files.'
@@ -2542,7 +2565,7 @@ export function MobileSession({
                   key={attachment.localId}
                   row={row}
                   attachment={attachment}
-                  actions={actionsFor(pairedFiles, row, filesShown && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
+                  actions={actionsFor(pairedFiles, row, filesShown && !restoringFiles && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
                   target={target}
                   recovering={recovering}
                   unconfirmed={heldForFiles}
@@ -2578,7 +2601,7 @@ export function MobileSession({
               key={row.key}
               row={row}
               attachment={null}
-              actions={actionsFor(pairedFiles, row, filesShown && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
+              actions={actionsFor(pairedFiles, row, filesShown && !restoringFiles && !busy && !pairedFiles.checking, heldForFiles ? sharedReason : undefined)}
               target={target}
               recovering={recovering}
               unconfirmed={heldForFiles}
@@ -3130,7 +3153,7 @@ export function MobileSession({
                 <AttachControl
                   session={sessionId}
                   drawn={showsComposer || fileOffer.offered}
-                  disabled={!fileOffer.offered || withheld || pairedFiles.checkRequired}
+                  disabled={!fileOffer.offered || restoringFiles || withheld || pairedFiles.checkRequired}
                   target={target}
                   leaveField={leaveField}
                   onPress={guard.pressed}
@@ -3140,13 +3163,13 @@ export function MobileSession({
                     <AttachmentPicker
                       surface={surface}
                       camera={camera}
-                      disabled={!fileOffer.offered || withheld || pairedFiles.checkRequired}
+                      disabled={!fileOffer.offered || restoringFiles || withheld || pairedFiles.checkRequired}
                       onPicked={(files) => {
                         close()
                         // A file belongs to the session that asked for it, and goes to no other session's draft,
                         // however long the system's picker stayed open. The same session under a new opening takes
                         // it as it takes any picked file, whether attaching is offered again yet or not.
-                        if (asked !== sessionId || withheld || pairedFiles.checkRequired) return
+                        if (asked !== sessionId || restoringFiles || withheld || pairedFiles.checkRequired) return
                         for (const { picked, file } of files) {
                           const admission = admit(picked, surface)
                           if (!admission.admitted) {

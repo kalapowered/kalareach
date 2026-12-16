@@ -7,7 +7,6 @@ import { MobileApp } from '../../src/mobile/MobileApp'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 
 const session = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
-const action = '00000000-0000-4000-8000-00000000abcd'
 const mark = 'aa'
 const finger = { pointerId: 7, button: 0, isPrimary: true, pointerType: 'touch', clientX: 0, clientY: 0 }
 const retry = () => screen.getByRole('button', { name: 'I checked; send anyway' })
@@ -40,21 +39,14 @@ async function changedFiles() {
   const first = await bind('first.pdf', 'f7000000-0000-4000-8000-000000000001')
   const draftId = uploads.kept(session).draftId
   const edit = vi.spyOn(port, 'draftSetText')
-  const send = port.composerSubmit.bind(port)
-  // Keep the real scripted admission and give its unconfirmed answer an action to read.
   controls.leaveNextSendUnconfirmed()
-  const submit = vi.spyOn(port, 'composerSubmit').mockImplementationOnce(async (...args) => ({
-    ...(await send(...args)), action_id: action
-  }))
+  const submit = vi.spyOn(port, 'composerSubmit')
   let revision = '7'
-  const reads = vi.spyOn(port, 'actionRead').mockImplementation(async () => ({
-    result: null,
-    receipt: {
-      action_id: action, actor_id: 'owner:local', error: null, method: 'agent.prompt.submit',
-      method_version: 1, payload_digest: '0'.repeat(64), reason: null, revision,
-      state: 'unknown', updated_at_ms: '0', accepted_deadline_ms: null
-    }
-  }))
+  const lookup = port.actionRead.bind(port)
+  const reads = vi.spyOn(port, 'actionRead').mockImplementation(async (...args) => {
+    const result = await lookup(...args)
+    return { ...result, receipt: { ...result.receipt, revision } }
+  })
   render(<AppProvider port={port}><MobileApp surface="ios" storage={null} /></AppProvider>)
   await advance()
   fireEvent.click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
@@ -73,6 +65,8 @@ async function changedFiles() {
     { draft_id: draftId, text: null, expected: { draftId, revision: '3', transferIds: [first] } },
     opening, undefined, mark
   ])
+  const action = uploads.kept(session).submittedActionId
+  if (!action) throw new Error('The submitted draft has no action')
   expect(reads).toHaveBeenCalledWith({ session_id: session, action_id: action }, opening)
   expect(retry()).toBeEnabled()
 
