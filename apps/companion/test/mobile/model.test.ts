@@ -530,6 +530,9 @@ describe('camera, library and file input (KR-REQ-13.17)', () => {
   })
 
   it('describes a size the way a person reads one', () => {
+    expect(describeBytes(0)).toBe('0 bytes')
+    expect(describeBytes(1)).toBe('1 byte')
+    expect(describeBytes(2)).toBe('2 bytes')
     expect(describeBytes(512)).toBe('512 bytes')
     expect(describeBytes(2048)).toBe('2 KB')
     expect(describeBytes(3 * 1024 * 1024)).toBe('3.0 MB')
