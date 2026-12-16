@@ -15,6 +15,7 @@ import { platform } from 'node:os'
 
 import { expect, test, type Locator, type Page } from './page-errors'
 
+import { PRESENTATION_DEADLINE } from './bounds'
 import { screenshotPath } from './evidence'
 import { underPointer } from './hover'
 import { overrunning } from './layout'
@@ -308,6 +309,16 @@ for (const surface of ['ios', 'android'] as const) {
             await words.press('End')
             await expect.poll(() => words.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop))
               .toBeLessThanOrEqual(1)
+            // End can still be moving one pixel from the bottom. Resize only at rest.
+            await expect.poll(() => words.evaluate(async (node) => {
+              const bottom = node.scrollHeight - node.clientHeight
+              if (bottom <= 0 || node.scrollTop !== bottom) return false
+              for (let frame = 0; frame < 3; frame++) {
+                await new Promise<void>((done) => requestAnimationFrame(() => done()))
+                if (!node.isConnected || node.scrollTop !== bottom || node.scrollHeight - node.clientHeight !== bottom) return false
+              }
+              return true
+            }), { timeout: PRESENTATION_DEADLINE, message: 'End reaches the bottom of the notice and stops' }).toBe(true)
             await checkPosition()
           }
           await expect.poll(() => words.evaluate((node, edge) => {
