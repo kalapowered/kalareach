@@ -172,7 +172,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "NAMED_COMMANDS",
-                            now: "c31cefa8199e5e99fa7ca0b78e5e9325bc36a546eb4ca2ecd6ba6722b8046a96",
+                            now: "9486ebb6da1b24f1d40d418003df7965ef5bb0a05ee2e9d264c4457927d6cbf4",
                             across: &[
                                 (
                                     "absent",
@@ -641,7 +641,7 @@ pub const NARROWER: &[Narrower] = &[
                             // The daemon passes `items_readable` in `Vouched`. The six methods
                             // keep the caller's application instance and binding revision.
                             name: "RemoteConnection::forwarded_mutation",
-                            now: "eab56a0a979ab7049709c5f297a06058629b58db38b444ccadebf9bef9326137",
+                            now: "f5ec4ea080c33fcd2c3c7108895cb2b6e5d7e4ad16a0b82824a1cc7041255edd",
                             across: &[],
                         },
                     ],
@@ -895,7 +895,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_protocol_gen",
                 name: "described_in",
                 kinds: &[SightKind::Names],
-                now: "cdeaf78079ae001898aef40a25bfd431e2f0855eb58b062a17acf8e4563b5c5a",
+                now: "b97de3bcfca4b0daaaa3bae21ab3ae6e8758319b5a3a5985068ca86fe492c352",
                 why: "Gives, for each method, the section of a guide that describes it and that the method index links to (`item.create` to Quiet items, `plugin.setup` to Two activations, each atomic on its own); it names the methods and builds no request.",
             },
             Account {

@@ -202,7 +202,7 @@ const SAME: &[Same] = &[
     },
     Same {
         root: "Question",
-        digest: "134552f1221f74477666f0fa571ed81387c3ca561f2871d0816b6eb841c4e016",
+        digest: "299e0375b4f114d84e9a0e28aa00cec5e6a90df7719e3774c488b85e3873d707",
         reason: "A member that is null, and absent from the wire, for every question but a quiet \
                  item, which no worker of the retained level writes, so this build's daemon reads \
                  that level's questions as before. This build's worker writes the member of an \
@@ -211,10 +211,12 @@ const SAME: &[Same] = &[
                  whose connection offered the capability of the item's form, which no earlier \
                  build offers: every other reader is answered as for an identifier nobody holds, \
                  so no reader of the retained level is given an item of either form. This build \
-                 bounds a file item's name and size where it reads them, and the retained \
-                 level's workers write no item, so nothing that level writes is refused more \
-                 than before. The retained level's daemon does not retain this build's level, so \
-                 it exchanges nothing but the hello with this build's worker.",
+                 bounds a file item's size where it reads it, and reads its name only as the \
+                 cleaner of an offered name makes it, which now also drops the default ignorable \
+                 code points; the retained level's workers write no item, so nothing that level \
+                 writes is refused more than before. The retained level's daemon does not retain \
+                 this build's level, so it exchanges nothing but the hello with this build's \
+                 worker.",
     },
     Same {
         root: "AttentionQuestionRecord",
