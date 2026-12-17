@@ -155,6 +155,13 @@ async fn check(order: Order) {
         assert!(lost["revision"].is_null());
         assert_eq!(lost["submission"]["actionId"], action);
         assert!(lost["submission"]["proof"].is_null());
+        // The host commits the edit after the caller was told the connection ended.
+        until("the lost text edit committed", || {
+            service
+                .draft(&actor, id)
+                .is_ok_and(|d| d.text == "changed after the check")
+        })
+        .await;
         let host = service.draft(&actor, id).unwrap();
         let (phone, tap, _paired) = if order == Order::LostEditRestart {
             reopen(phone, &tap, paired, session).await
@@ -261,7 +268,8 @@ async fn check(order: Order) {
                     "the held refusal was not marked for the screen"
                 );
                 assert!(held["noPairedProof"].is_null());
-                assert_eq!(tap.sent(Method::DraftRead), 1);
+                // A request the host refuses is not counted among those sent.
+                assert_eq!(tap.sent(Method::DraftRead), 0);
                 assert_eq!(draft_file(&phone), saved);
                 reads = 2;
             }
@@ -274,7 +282,7 @@ async fn check(order: Order) {
             // The host cannot say which binding the stopped bind made: the draft
             // keeps its saved files and its unknown revision, and the record stays.
             assert_eq!(tap.sent(Method::ActionRead), reads);
-            assert_eq!(tap.sent(Method::DraftRead), reads);
+            assert_eq!(tap.sent(Method::DraftRead), 1);
             assert_eq!(draft_file(&phone), saved);
             assert_eq!(service.draft(&actor, id).unwrap(), host);
             assert_eq!(std::fs::read(path).unwrap(), words);
