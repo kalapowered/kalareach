@@ -849,6 +849,9 @@ CLI_SEAMS = (
 CLIENT_DEFAULT = (
     "kr-client's `default` is `terminal` and nothing else, `terminal` is on in {job} (no difference is listed for it), and no code names `default`, so the build is the same"
 )
+PASTE_SEAMS = (
+    "kr-worker's paste seams: a scripted control-daemon endpoint (the `scripted_paste` module of `daemon_link.rs`) and a method that records one blocked hook, with its helper (`record_wait_during_paste_for_test` in `service/paste.rs`), all compiled in only with the feature or in the crate's own unit-test build, and taken by the crate's own tests through its dev-dependency on itself; no other code of the crate differs when it is off, the cases that call them are those tests, which are `tests-3`'s and run with the feature, and a package of {job} that called one would not compile"
+)
 
 FEATURE_ROWS = [
     ("tests-3", "target", ('kr-changeset', 'kr-controller'), CHANGESET_HOOKS, (("kr-changeset", "fault-injection"),)),
@@ -875,6 +878,7 @@ FEATURE_ROWS = [
     ("tests-3", "target", ('kr-client', 'kr-codex-stand-in', 'kr-controller', 'kr-transport'), ITEMS, (("num-bigint", "default"),)),
     ("tests-3", "target", ('kr-client', 'kr-controller', 'kr-describe-model', 'kr-transport'), ITEMS, (("tracing-core", "default"),)),
     ("tests-3", "target", ('kr-client', 'kr-controller', 'kr-transport'), ITEMS, (("chrono", "clock iana-time-zone"), ("iroh-metrics", "service"), ("iroh-relay", "server test-utils"), ("nom@7.1.3", "default"), ("noq", "platform-verifier"), ("noq-proto", "platform-verifier"), ("reqwest", "json"), ("ring", "std"), ("simdutf8", "default"),)),
+    ("rust tests-2", "target", ('kr-worker',), PASTE_SEAMS, (("kr-worker", "paste-stand-in"),)),
     ("tests-2 tests-3", "target", ('kr-plugin-sdk',), PLUGIN_SDK_ORDER, (("kr-plugin-sdk", "testing"),)),
     ("tests-3", "target", ('kr-controller', 'kr-ipc'), PROTOCOL_LEVEL, (("kr-protocol", "testing"),)),
     ("tests-2", "target", ('kr-term', 'kr-worker'), TERM_ACCESSORS, (("kr-term", "testing"),)),

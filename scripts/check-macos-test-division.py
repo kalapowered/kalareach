@@ -321,6 +321,8 @@ FEATURE_ROWS = [
      OTHER),
     ('tests-2 tests-3', 'kr-transfer', 'testing',
      "turned on by kr-transfer's own tests, which are tests-1's; it adds seams that act only where a case sets them"),
+    ('tests-1 tests-3', 'kr-worker', 'paste-stand-in',
+     "turned on by kr-worker's own tests (its dev-dependency on itself), which are tests-2's; it compiles in a scripted control-daemon endpoint (the `scripted_paste` module of `daemon_link.rs`) and a method that records one blocked hook, with its helper (`record_wait_during_paste_for_test` in `service/paste.rs`), items only, which only those tests call, and no other code of the crate differs when it is off"),
     ('tests-2', 'log', 'alloc std',
      OTHER),
     ('tests-2', 'nom', 'default',
