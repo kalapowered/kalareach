@@ -525,7 +525,9 @@
  * scrolling, never cut; the field's line and the state of the newest send stand under the box at their own height.
  * Without the bound a reason is as tall as its words are many, and at the largest text it is taller than the window.
  * A scroll that reaches the box's end does not carry on into the screen, and the ring of a control in the box is drawn
- * inside the control, which the box's scrolling would cut at its edges.
+ * inside the control, which the box's scrolling would cut at its edges. The box shows no scroll bar: a bar drawn over the
+ * box's content keeps a strip at its right edge that takes the hit of a press and sends no click, and a control that
+ * fills the line (the way past a held send) would lose that strip of its own width.
  */
 .m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above {
   display: grid;
@@ -535,6 +537,11 @@
   min-block-size: 0;
   overflow: hidden auto;
   overscroll-behavior-y: contain;
+  scrollbar-width: none;
+}
+
+.m-session[data-pane='semantic'][data-composer='line'] .ms-compose > .ms-compose-above::-webkit-scrollbar {
+  display: none;
 }
 
 /*
