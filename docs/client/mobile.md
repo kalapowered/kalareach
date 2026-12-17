@@ -249,10 +249,10 @@ files.
 To send only text, use **Remove** or **Clear draft files** on an unsent session draft. Select
 **Hide this file** on the remaining uploads that offer it. If the prompt was recorded on the
 host before the agent connection rejected it, the draft remains on the host. Tap **Remove**.
-If **Review draft files** opens, check the file names and sizes. To keep the files, tap
-**Back to draft**. Otherwise, if available, tap **Remove from phone** to remove all the
-listed files from the message composer on your phone. This will not affect the record on the
-computer and your draft message remains on your phone. Once the composer has no files, tap
+If **Review draft files** opens, check the file names and sizes, then tap **Back to draft**.
+If it is offered, tap **Remove from phone** in the line above the message field to remove
+all the listed files from the message composer on your phone. This will not affect the
+record on the computer and your draft message remains on your phone. Once the composer has no files, tap
 **Send** if available. If the channel offers only **Queue**, tap **More ways to send**. Tap
 **Queue**, if available. This channel accepts text only, and queueing the text does not
 guarantee the agent received it.
