@@ -15,7 +15,7 @@ import { submittedDraft, type Submission } from '../model/receipts'
 import type { Draft, DraftAttachment } from '../model/drafts'
 import type { AttachmentHandle, HostPort, PromptDraft, SessionSubject } from '../host/port'
 import { failureCode, failureRetry, failureWords } from '../host/port'
-import { checkedReview, releaseFits, type ClearReview } from './model/draft-review'
+import { checkedReview, type ClearReview } from './model/draft-review'
 import { portUnderMark } from '../host/stamped'
 import { attachContribution } from '../model/manual-paths'
 import type { UploadRow } from '../model/paired-uploads'
@@ -140,7 +140,6 @@ function needsCheck(saved: Saved) {
 }
 
 interface Decision extends ClearReview {
-  readonly localRelease?: string
   readonly key: string | null
   readonly current: () => boolean
   readonly local: object
@@ -151,8 +150,12 @@ interface Decision extends ClearReview {
 export interface PairedFiles {
   readonly removal: { readonly target: string; readonly owner: () => string }
   readonly checking: boolean
-  readonly review: (ClearReview & Pick<Decision, 'serial' | 'localRelease'>) | null
+  readonly review: (ClearReview & Pick<Decision, 'serial'>) | null
   readonly checkDraft: () => void
+  /** The draft is not confirmed, or is held after a send: Remove from phone is offered, whatever the host says. */
+  readonly canRemove: boolean
+  /** Removes this phone's copy of the draft and its files. It asks the host for nothing. */
+  readonly removeFromPhone: () => void
   readonly checkNotes: (entries: readonly Submission[], decide: (saved: Kept) => void) => () => void
   readonly settleApplied: (actionId: string, sent: Submission | undefined, releaseNote: (pairedRemoved: boolean) => void) => void
   readonly checkRequired: boolean
@@ -654,18 +657,16 @@ export function usePairedFiles({
   if (offered && (!live(offered) || offered.local !== shown)) setDecision(null)
 
   // Drop the review as it leaves. Keep the file names out of the announcement.
-  const [notice, setNotice] = useState<{ local: boolean } | null>(null)
+  const [notice, setNotice] = useState<object | null>(null)
   if (refused && !review) {
     setRefused(null)
-    if (!offered && shown === refused.local && live(refused.choice)) setNotice({ local: refused.choice.localRelease !== undefined })
+    if (!offered && shown === refused.local && live(refused.choice)) setNotice({})
   }
   useEffect(() => {
-    if (notice) say(notice.local
-      ? 'Could not confirm removal from this phone. Check the files again.'
-      : 'Clear failed. The files are still on this draft.', 'danger')
+    if (notice) say('Clear failed. The files are still on this draft.', 'danger')
   }, [notice, say])
 
-  const actOnDraft = useCallback((key: string | null, action: 'read' | 'remove' | Decision) => {
+  const actOnDraft = useCallback((key: string | null, action: 'read' | 'remove' | 'local' | Decision) => {
     const opening = openings.tokenOf(sessionId)
     if (!opening || !active || latest.current.busy || pending.current ||
       cycle !== uploads.cycle || !uploads.ready(sessionId)) return
@@ -703,6 +704,12 @@ export function usePairedFiles({
     let unconfirmed = false
     void uploads.end(sessionId, key, async () => {
       if (!current()) throw new ResetError()
+      if (action === 'local') {
+        // Remove from phone asks the host nothing: the host keeps its draft until its own Clear.
+        await marked.draftRemoveLocal(sessionId, expected)
+        if (!current()) throw new ResetError()
+        return true
+      }
       const subject = await nameSession()
       if (!current()) throw new ResetError()
       // A passive read can report the native record. Only a deliberate Check may resolve it.
@@ -720,18 +727,11 @@ export function usePairedFiles({
       }
       if (!reading) {
         try {
-          const localRelease = typeof action === 'object' ? action.localRelease : undefined
-          await marked.draftEnd(subject, sessionId, localRelease === undefined ? press : { ...press, localRelease })
+          await marked.draftEnd(subject, sessionId, press)
           if (!current()) throw new ResetError()
           return true
         } catch (failure) {
           if (!current()) throw new ResetError()
-          // A failed phone-only decision must never turn into another host Clear.
-          if (typeof action === 'object' && action.localRelease !== undefined) {
-            setDecision(null)
-            setRefused({ choice: action, local: shown })
-            return false
-          }
           if (leavesOutcomeUnknown({ code: failureCode(failure) ?? '', retry: failureRetry(failure) })) {
             unconfirmed = true
             setShown({ ...shown, discardPending: true })
@@ -776,17 +776,6 @@ export function usePairedFiles({
         }
       }
       if (recovery) setShown(local)
-      // Equality by itself cannot distinguish a recorded refusal from an ordinary conflict.
-      const { localRelease } = result
-      if (localRelease !== undefined) {
-        if (typeof localRelease !== 'string' || !localRelease.trim() || local.submittedActionId !== null ||
-          local.discardPending || local.discardUnknown || local.heldAfterDelivery ||
-          !releaseFits({ revision: local.revision, transferIds }, list, expected)) {
-          throw new Error(CHANGED_BEFORE_REMOVE)
-        }
-        next = { ...list, current, local, key, localRelease, serial: ++serial.current }
-        return false
-      }
       // A refused Clear can return exactly the list the person just reviewed.
       if (typeof action === 'object' && expected.revision === list.expected.revision &&
         expected.transferIds.length === list.files.length &&
@@ -800,6 +789,7 @@ export function usePairedFiles({
     }).then((gone) => {
       if (gone === null) {
         if (key !== null) removed.current.delete(key)
+        if (action === 'local' && current()) say(CHANGED_BEFORE_REMOVE, 'danger')
         return
       }
       for (const each of gone) removed.current.add(each)
@@ -816,7 +806,9 @@ export function usePairedFiles({
         say('Lost answer to Clear. Check the draft files.', 'danger')
         return
       }
-      if (failureCode(failure) === 'DRAFT_CONFLICT' && !needsCheck(shown)) void uploads.reconcile(sessionId)
+      if (action === 'local' || (failureCode(failure) === 'DRAFT_CONFLICT' && !needsCheck(shown))) {
+        void uploads.reconcile(sessionId)
+      }
       if (failureCode(failure) === 'RESOURCE_UNAVAILABLE' && failureWords(failure) === UPDATE_THE_HOST_TO_END_A_DRAFT) {
         say(UPDATE_THE_HOST_TO_END_A_DRAFT, 'danger')
       } else if (reading) {
@@ -826,7 +818,10 @@ export function usePairedFiles({
           say(needsClearCheck(shown) ? 'Could not confirm Clear. Check again later.' : 'Could not check the draft files.', 'danger')
         }
       } else {
-        say(wordsOf(failure) || (row ? `${row.name} was not removed.` : 'The draft files were not removed.'), 'danger')
+        const fallback = action === 'local'
+          ? 'Could not remove the draft from this phone.'
+          : row ? `${row.name} was not removed.` : 'The draft files were not removed.'
+        say(wordsOf(failure) || fallback, 'danger')
       }
     }).finally(() => {
       pending.current = false
@@ -886,6 +881,14 @@ export function usePairedFiles({
       const first = [...files.map((file) => rows.get(file.localId)), ...found]
         .find((row) => row?.phase.kind === 'bound' && row.sessionId === sessionId)
       actOnDraft(first?.key ?? null, 'read')
+    },
+    // Only the draft's own state decides this: no receipt, review or host answer is needed.
+    canRemove: visible && (checkRequired || interrupted || shown.submittedActionId !== null ||
+      shown.heldAfterDelivery || shown.discardPending || shown.discardUnknown),
+    removeFromPhone: () => {
+      const first = [...files.map((file) => rows.get(file.localId)), ...found]
+        .find((row) => row?.phase.kind === 'bound' && row.sessionId === sessionId)
+      actOnDraft(first?.key ?? null, 'local')
     },
     confirmClear: () => { if (review && review === offered) actOnDraft(review.key, review) },
     dismissReview: () => { if (offered) setDecision(null) }

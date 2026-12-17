@@ -73,14 +73,6 @@ interface Submitted extends Delivery {
   readonly files: string[]
 }
 
-interface Release {
-  readonly actionId: string
-  readonly opening: number
-  readonly revision: number
-  readonly files: readonly Pick<AttachmentHandle, 'transfer_id' | 'original_file_name' | 'byte_len'>[]
-  readonly reviewed: boolean
-}
-
 interface HostDraft {
   readonly draftId: string
   revision: number
@@ -105,7 +97,6 @@ export class FakeUploads {
   // One phone record per owner and session. The host keeps its own draft reference.
   readonly #byOwner = new Map<Owner, Map<string, HostDraft | Retired>>()
   readonly #recorded = new Set<string>()
-  readonly #release = new WeakMap<HostDraft, Release>()
   #nextPrompt: 'refused' | 'interrupted' | 'invalid' | 'channel' | null = null
   #rejected: { owner: Owner; draft: HostDraft } | undefined
   readonly rejectionSteps: string[] = []
@@ -143,14 +134,6 @@ export class FakeUploads {
   #active(sessionId: string): HostDraft | undefined {
     const entry = this.#drafts.get(sessionId)
     return entry && !('retired' in entry) ? entry : undefined
-  }
-
-  invalidateReviews(sessionId?: string): void {
-    for (const entries of this.#byOwner.values()) {
-      for (const [session, entry] of entries) {
-        if ((sessionId === undefined || sessionId === session) && !('retired' in entry)) this.#release.delete(entry)
-      }
-    }
   }
 
   forget(): void {
@@ -384,74 +367,43 @@ export class FakeUploads {
     })
   }
 
-  #eligible(sessionId: string, draft: HostDraft, opening: number): boolean {
-    const current = this.kept(sessionId)
-    return opening > 0 && draft.attachments.length > 0 && current.revision !== null &&
-      this.recorded(draft.draftId) && !this.#submitted.has(draft) &&
-      !current.discardPending && !current.discardUnknown
-  }
-
-  #takeOffer(sessionId: string, draft: HostDraft, opening: number): Release | undefined {
-    const offer = this.#release.get(draft)
-    this.#release.delete(draft)
-    if (!offer || offer.opening !== opening || offer.revision !== draft.revision ||
-      offer.files.length !== draft.attachments.length ||
-      offer.files.some((file, i) => {
-        const current = draft.attachments[i].handle as AttachmentHandle
-        return file.transfer_id !== current.transfer_id || file.original_file_name !== current.original_file_name ||
-          file.byte_len !== current.byte_len
-      }) ||
-      !this.#eligible(sessionId, draft, opening)) return undefined
-    return offer
-  }
-
-  review(sessionId: string, expected: ShownDraft, opening: number): DraftReview & { localRelease?: string } {
+  review(sessionId: string, expected: ShownDraft): DraftReview {
     this.#checkShown(sessionId, expected)
     const draft = this.#active(sessionId)
     if (!draft) this.#throw({ code: 'DRAFT_CONFLICT', message: NO_DRAFT })
     if (this.#rejected?.draft === draft) this.rejectionSteps.push('review')
-    const offer = this.#takeOffer(sessionId, draft, opening)
-    if (offer) this.#release.set(draft, { ...offer, reviewed: true })
     return {
-      ...(offer && { localRelease: offer.actionId }),
       draftId: draft.draftId,
       revision: String(draft.revision),
       attachments: this.#metadata(draft).map(handle => ({ handle }))
     }
   }
 
-  end(sessionId: string, expected: ShownDraft, opening: number, nextAction: () => string, localRelease?: string): void {
+  /** The host's Clear. A prompt that recorded the draft keeps it on the host, so the host refuses. */
+  end(sessionId: string, expected: ShownDraft): void {
     this.#checkShown(sessionId, expected)
     const draft = this.#active(sessionId)
     if (!draft) this.#throw({ code: 'DRAFT_CONFLICT', message: NO_DRAFT })
-    if (this.#rejected?.draft === draft) this.rejectionSteps.push(localRelease === undefined ? 'discard' : 'remove')
-    if (localRelease !== undefined) {
-      // Check the current owner list again. A local release never asks the host to discard.
-      const offer = this.#takeOffer(sessionId, draft, opening)
-      if (!offer?.reviewed || localRelease !== offer.actionId) {
-        this.#throw({ code: 'DRAFT_CONFLICT', message: CHANGED_BEFORE_REMOVE })
-      }
-      this.#drafts.delete(sessionId)
-      return
-    }
-    this.#release.delete(draft)
+    if (this.#rejected?.draft === draft) this.rejectionSteps.push('discard')
     if (this.#endRefused !== null) {
       const failure = this.#endRefused
       this.#endRefused = null
       this.#throw(failure)
     }
-    // A recorded prompt protects the host draft even after a worker refusal.
-    if (this.recorded(draft.draftId)) {
-      if (this.#eligible(sessionId, draft, opening)) {
-        this.#release.set(draft, {
-          actionId: nextAction(), opening, revision: draft.revision,
-          files: this.#metadata(draft),
-          reviewed: false
-        })
-      }
-      this.#throw({ code: 'DRAFT_CONFLICT', message: CHANGED_BEFORE_REMOVE })
-    }
+    if (this.recorded(draft.draftId)) this.#throw({ code: 'DRAFT_CONFLICT', message: CHANGED_BEFORE_REMOVE })
     this.ended.push(sessionId)
+    this.#drafts.delete(sessionId)
+  }
+
+  /**
+   * Remove from phone: drops this phone's record of the draft and asks the host for nothing, so the
+   * host's draft and any prompt that used it stay. A press for a draft that is gone removes nothing.
+   */
+  removeLocal(sessionId: string, expected: ShownDraft): void {
+    const draft = this.#active(sessionId)
+    if (!draft) return
+    this.#checkShown(sessionId, expected)
+    if (this.#rejected?.draft === draft) this.rejectionSteps.push('remove')
     this.#drafts.delete(sessionId)
   }
 
@@ -521,7 +473,6 @@ export class FakeUploads {
     const drafts = this.#drafts
     const draft = this.#active(sessionId)
     if (draft?.draftId !== draftId) return () => undefined
-    this.#release.delete(draft)
     const saved = { draftId, actionId, method, localId, revision: draft.revision,
       files: draft.attachments.map(({ handle }) => handle.transfer_id) }
     this.#submitted.set(draft, saved)

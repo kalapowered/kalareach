@@ -225,11 +225,6 @@ export interface HostError {
   /** Native storage confirmed that this action has no matching delivery proof. */
   readonly noPairedProof?: true
   /**
-   * The host refused the prompt and this phone verified it, but the draft's revision is not
-   * confirmed yet. The refusal is final; only the check of the draft waits.
-   */
-  readonly heldRefusal?: true
-  /**
    * How the computer's KalaReach compares with this application's, only where native code has data
    * that the difference explains this failure: the computer answered in a shape this build cannot
    * read, or it refused a method that its release does not have. A failure that has no such cause,
@@ -2331,8 +2326,6 @@ export interface DraftPress {
 
 /** Only native code verifies which files this account may review. The result is for Clear alone. */
 export interface DraftReview {
-  /** The refused discard that native code matched to this exact list. */
-  readonly localRelease?: string
   readonly draftId: string
   readonly revision: string
   readonly attachments: readonly {
@@ -2871,7 +2864,12 @@ export interface HostPort {
    */
   uploadCancel(transferKey: string, mark?: string): Promise<UploadCancelled>
   /** Ends the draft this device keeps for the session on a paired host, because its files were dropped. */
-  draftEnd(subject: SessionSubject, sessionId: string, press: DraftPress & { readonly localRelease?: string }, mark?: string): Promise<void>
+  draftEnd(subject: SessionSubject, sessionId: string, press: DraftPress, mark?: string): Promise<void>
+  /**
+   * Removes this phone's own copy of the draft as it was shown, an unconfirmed one included. It asks
+   * the host for nothing and waits for no answer: the host keeps its draft.
+   */
+  draftRemoveLocal(sessionId: string, expected: ShownDraft, mark?: string): Promise<void>
   /** A null reply confirms completion of a previously submitted Clear. */
   draftRead(subject: SessionSubject, sessionId: string, press: DraftPress, mark?: string): Promise<DraftReview | null>
   /**

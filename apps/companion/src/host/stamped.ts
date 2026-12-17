@@ -21,6 +21,7 @@ const STAMPED = {
   uploadsOpen: 0,
   uploadCancel: 1,
   draftEnd: 3,
+  draftRemoveLocal: 2,
   draftRead: 3,
   draftSetText: 3,
   composerSubmit: 3,

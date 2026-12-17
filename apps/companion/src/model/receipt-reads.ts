@@ -120,18 +120,6 @@ export class ReceiptReads {
     return true
   }
 
-  /**
-   * Ends the processing state kept for an action whose refusal the phone verified, while it still
-   * checks the draft. The revision stays the one read, so the later read of the record replaces it,
-   * and the action is no uncertain outcome that a later prompt could quote.
-   */
-  stopProcessing = (actionId: string): void => {
-    const held = this.#reads.get(actionId)
-    if (!held || !processing(held.state)) return
-    this.#reads.set(actionId, { ...held, state: 'refused', change: ++this.#change })
-    for (const listener of this.#listeners) listener()
-  }
-
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener)
     return () => { this.#listeners.delete(listener) }

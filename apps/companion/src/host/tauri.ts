@@ -177,7 +177,6 @@ export function receivedFailure(native: {
   readonly retry: HostError['retry']
   readonly start_again_for?: string
   readonly noPairedProof?: boolean
-  readonly heldRefusal?: boolean
   readonly version_fit?: string
 }): HostError {
   const said = failureWords(native)
@@ -194,7 +193,6 @@ export function receivedFailure(native: {
     message: native.message,
     retry: native.retry,
     ...(native.noPairedProof === true && native.code === 'OUTCOME_UNKNOWN' && { noPairedProof: true as const }),
-    ...(native.heldRefusal === true && native.code === 'OUTCOME_UNKNOWN' && { heldRefusal: true as const }),
     ...(native.start_again_for === undefined ? {} : { startAgainFor: native.start_again_for }),
     ...(fit === undefined ? {} : { versionFit: fit }),
     line: action === undefined ? said : `${sentence}${/[.!?…]$/.test(sentence) ? '' : '.'} ${action}`
@@ -621,8 +619,9 @@ export function tauriPort(): HostPort {
       mutate<Settled>('draft_add_attachment', params, subject, { mark }),
     uploadsOpen: (mark) => call('uploads_open', { mark }),
     uploadCancel: (transferKey, mark) => call('upload_cancel', { transferKey, mark }),
-    draftEnd: (subject, sessionId, { expected, opening, localRelease }, mark) =>
-      call('draft_end', { subject, sessionId, expected, opening, mark, ...(localRelease !== undefined && { localRelease }) }),
+    draftEnd: (subject, sessionId, { expected, opening }, mark) =>
+      call('draft_end', { subject, sessionId, expected, opening, mark }),
+    draftRemoveLocal: (sessionId, expected, mark) => call('draft_remove_local', { sessionId, expected, mark }),
     draftRead: (subject, sessionId, { expected, opening }, mark) =>
       call('draft_read', { subject, sessionId, expected, opening, mark }),
     draftSetText: (subject, sessionId, { text, expected }, mark) =>

@@ -1978,9 +1978,7 @@ export function fakeHost(
   let releaseDeletionStatus: (() => void) | null = null
   const accountListeners = new Set<(view: AccountView) => void>()
   const setAccount = (view: AccountView) => {
-    const before = uploadOwner()
     accountView = view
-    if (uploadOwner() !== before) pairedUploads.invalidateReviews()
     for (const listener of accountListeners) listener(view)
   }
   const settleSignIn = (view: AccountView) => {
@@ -2305,7 +2303,6 @@ export function fakeHost(
   const tellStanding = (sessionId: string, opening: string, standing: SessionStanding) => {
     const record = openings.get(sessionId)
     if (record?.token === opening) {
-      if (standing.state !== 'open') pairedUploads.invalidateReviews(sessionId)
       if (eligible(record.standing) !== eligible(standing)) record.epoch = ++nextOpeningEpoch
       record.standing = standing
       record.revision += 1
@@ -2714,12 +2711,6 @@ export function fakeHost(
     listen: (heard) => register(connectionListeners, heard)
   })
 
-  const reviewOpening = (sessionId: string, subject: Parameters<HostPort['draftEnd']>[0]) => {
-    const screen = openings.get(sessionId)
-    return pairedDevice && subject.sessionId === sessionId && subject.sessionEpoch === '1' &&
-      screen?.grantId === null && screen.standing.state === 'open' &&
-      uploadOwner() !== null ? screen.epoch : 0
-  }
   const port: HostPort = {
     connectionState: () => reading('connectionState', publishedNow),
     connectionSince: (after) => Promise.resolve(connectionSinceNow(after)),
@@ -3316,15 +3307,20 @@ export function fakeHost(
       checkUploadMark(mark)
       requireWholeSubject(subject)
       checkOpening('draftRead', sessionId, opening)
-      return Promise.resolve(pairedUploads.review(sessionId, expected, reviewOpening(sessionId, subject)))
+      return Promise.resolve(pairedUploads.review(sessionId, expected))
     },
-    draftEnd: (subject, sessionId, press, mark) => {
-      const { expected, opening, localRelease }: typeof press & { readonly localRelease?: string } = press
+    draftEnd: (subject, sessionId, { expected, opening }, mark) => {
       requireConnection()
       checkUploadMark(mark)
       requireWholeSubject(subject)
       checkOpening('draftEnd', sessionId, opening)
-      pairedUploads.end(sessionId, expected, reviewOpening(sessionId, subject), nextActionId, localRelease)
+      pairedUploads.end(sessionId, expected)
+      return Promise.resolve()
+    },
+    // The application answers from what it holds: no connection to the host, no opening.
+    draftRemoveLocal: (sessionId, expected, mark) => {
+      checkUploadMark(mark)
+      pairedUploads.removeLocal(sessionId, expected)
       return Promise.resolve()
     },
     draftSetText: (subject, sessionId, { text, expected }, mark) => {

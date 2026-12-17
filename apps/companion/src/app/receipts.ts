@@ -139,10 +139,7 @@ export function useReceiptReads({
             // Only a record that says more than the submission does is taken, so that a read of the
             // same answer again changes nothing.
             if (applyReceipt(each, record.receipt) !== each) settle.current(each.localId, record.receipt, record.statusOnly)
-          } catch (failure) {
-            // A verified refusal that waits for the draft check is not the host still working. An
-            // answer to a read that the account or the screen has left since is kept out, as any other.
-            if (current() && isHostError(failure) && failure.heldRefusal === true) receiptReads.stopProcessing(each.actionId)
+          } catch {
             // The host is not asked twice as fast for failing: the next read is a wait away.
           }
         }

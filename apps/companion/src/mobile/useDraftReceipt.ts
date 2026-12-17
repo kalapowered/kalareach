@@ -1,12 +1,11 @@
 import type { Receipt } from '@kalareach/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApp } from '../app/state'
-import { isHostError } from '../host/port'
 import { readOnCadence } from '../app/cadence'
 import { readFilePrompt, RECEIPT_READ_FIRST_MS, RECEIPT_READ_LONGEST_MS } from '../app/receipts'
 import { PROMPT_METHOD, type Supersession } from '../model/receipt-reads'
 
-type State = 'unknown' | 'failed' | 'held' | 'pending' | 'applied' | 'refused'
+type State = 'unknown' | 'failed' | 'pending' | 'applied' | 'refused'
 type Answer = { key: string; visit: string; state: State; stamp: string; statusOnly: boolean }
 type Later = { kind: 'quote'; quote: Supersession | null; stamp: string } | { kind: 'unavailable'; stamp: string }
 type Lookup = { key: string; check: () => void; confirm: () => Promise<Later | undefined> }
@@ -58,7 +57,6 @@ export function useDraftReceipt(
       reads.stop()
     }
     let pending = false
-    let refusedBefore = false
     const read = async (): Promise<Later | undefined> => {
       const here = asRead()
       if (busy || !here() || document.visibilityState === 'hidden') return
@@ -99,18 +97,12 @@ export function useDraftReceipt(
           report('pending', statusOnly, receipt.revision)
           settle.current(receipt, statusOnly)
         }
-      } catch (failure) {
+      } catch {
         if (!here()) return
         if (applied) finish()
         else {
-          // The host's refusal is final while the phone still checks the draft: the host is not working.
-          const held = isHostError(failure) && failure.heldRefusal === true
-          // A later read that fails for another reason does not unsay a refusal the phone verified.
-          if (held) refusedBefore = true
-          if (pending && !held) return
-          pending = false
-          if (held) receiptReads.stopProcessing(action)
-          return { kind: 'unavailable', stamp: report(refusedBefore ? 'held' : 'failed', false) }
+          if (pending) return
+          return { kind: 'unavailable', stamp: report('failed', false) }
         }
       } finally {
         busy = false
@@ -139,12 +131,11 @@ export function useDraftReceipt(
   return {
     remember, held, result,
     canCheck: held && active,
-    canReview: held && active && (state === 'failed' || state === 'held'),
+    canReview: held && active && state === 'failed',
     canRelease: held && active && state === 'unknown',
     warning: !held ? null : !active ? 'The earlier prompt is unconfirmed. Reopen with permission to check it.'
       : state === undefined ? 'Checking the saved files.' : state === 'pending'
-      ? 'The host is still processing the earlier prompt.' : state === 'held'
-      ? 'The host refused the earlier prompt. Its draft is still being checked.'
+      ? 'The host is still processing the earlier prompt.'
       : 'The earlier prompt is unconfirmed. Sending again could run it twice.',
     check: () => { if (current.current?.key === key) current.current.check() },
     confirm: () => current.current?.key === key ? current.current.confirm() : Promise.resolve(undefined)

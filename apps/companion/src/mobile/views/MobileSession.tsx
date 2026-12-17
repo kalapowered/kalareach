@@ -322,8 +322,7 @@ function ReviewFiles({ files, message }: {
   )
 }
 
-function ClearDecision({ pending, onClear, target, local }: {
-  readonly local: boolean
+function ClearDecision({ pending, onClear, target }: {
   readonly pending: boolean
   readonly onClear: () => void
   readonly target: number
@@ -333,7 +332,7 @@ function ClearDecision({ pending, onClear, target, local }: {
     const timer = window.setTimeout(() => setSettled(true), SETTLE_MS)
     return () => window.clearTimeout(timer)
   }, [])
-  const guard = useTurnPress(settled && !pending ? (local ? 'local' : 'clear') : null)
+  const guard = useTurnPress(settled && !pending ? 'clear' : null)
   return (
     <CommitButton
       tone="danger"
@@ -342,7 +341,7 @@ function ClearDecision({ pending, onClear, target, local }: {
       onCommit={onClear}
       style={{ minBlockSize: target, minInlineSize: target }}
     >
-      {local ? 'Remove from phone' : 'Clear draft files'}
+      Clear draft files
     </CommitButton>
   )
 }
@@ -1024,12 +1023,13 @@ export function MobileSession({
     ? JSON.stringify([sessionId, token, pairedFiles.checkTarget]) : null)
   const clearNotice = pairedFiles.heldAfterDelivery ? 'Check the saved files before sending again.' : pairedFiles.discardPending
     ? pairedFiles.discardUnknown ? 'Clear is pending. An earlier Clear is unconfirmed.' : 'Clear is pending.'
-    : pairedFiles.discardUnknown ? 'An earlier Clear is unconfirmed.' : pairedFiles.checkRequired ? 'Check the changed draft files.' : null
-  const local = pairedFiles.review?.localRelease !== undefined
-  const canReview = mayCheck && (!local || (authorised && pendingPrompts.length === 0 && !restoringFiles &&
-    !pairedFiles.discardPending && !pairedFiles.discardUnknown && pairedFiles.submittedActionId === null))
-  const clearing = canReview ? pairedFiles.review : null
-  if (!canReview && pairedFiles.review) pairedFiles.dismissReview()
+    : pairedFiles.discardUnknown ? 'An earlier Clear is unconfirmed.' : pairedFiles.checkRequired ? 'Check the changed draft files.'
+      : pairedFiles.interrupted ? 'The host has not confirmed this draft. Your text and files stay here.' : null
+  // Remove from phone needs no host answer, receipt or review: the draft's own state offers it.
+  const removePress = useTurnPress(pairedFiles.canRemove && !busy && !pairedFiles.checking
+    ? JSON.stringify([sessionId, token, pairedFiles.removal.target]) : null)
+  const clearing = mayCheck ? pairedFiles.review : null
+  if (!mayCheck && pairedFiles.review) pairedFiles.dismissReview()
 
   // A review belongs to this opening and account. Keep no copy of the file names.
   const [review, setReview] = useState<{ current: () => boolean } | null>(null)
@@ -2360,14 +2360,14 @@ export function MobileSession({
   const blockedReason = recoveryBlocked
     ? canExplainRecovery
       ? recovering
-        ? 'To send text only, choose Clear draft files. Then choose Hide this file for each remaining upload.'
+        ? 'To send text only, choose Remove from phone. Then choose Hide this file for each remaining upload.'
         : 'To send text only, choose Hide this file for each remaining upload.'
       : 'Files still block text-only messages.'
     : notSubmittableBecause(draft, carriesFiles, connected !== false || unreadHost !== null)
   const draftReason = restoringFiles ? receiptWarning : withheld ? 'The files changed. Check your file access.' :
     pairedFiles.checkRequired ? clearNotice : checkFiles && !holdsDraft ? 'The last draft change is unconfirmed.' : heldForFiles && !recoveryBlocked
     ? recovering
-      ? 'Reopen the session or use Clear draft files.'
+      ? 'Reopen the session or choose Remove from phone.'
       : 'Reopen this session to check the draft files.'
     : blockedReason
   const hints: readonly string[] = over
@@ -3267,7 +3267,8 @@ export function MobileSession({
   // sends. It has no bound and no scroll of its own: under the terminal it is a part of the one group that scrolls.
   const aboveField = (
     <div className="ms-compose-above">
-      {reasonFirst === null && release === null && retarget === null && !checkFiles && !clearNotice ? null : (
+      {reasonFirst === null && release === null && retarget === null && !checkFiles && !clearNotice &&
+        !pairedFiles.canRemove ? null : (
         <div className="ms-reason-line" data-recovery={clearNotice || restoringFiles ? '' : undefined}>
           {clearNotice && (!pairedFiles.checkRequired || ownIndex < 0)
             ? <p role="status" className="m-hint">{clearNotice}</p> : null}
@@ -3292,6 +3293,17 @@ export function MobileSession({
               onCommit={pairedFiles.checkDraft}
             >
               Check draft files
+            </CommitButton>
+          ) : null}
+          {pairedFiles.canRemove ? (
+            <CommitButton
+              tone="danger"
+              disabled={busy || pairedFiles.checking}
+              guard={removePress}
+              style={{ minBlockSize: target }}
+              onCommit={pairedFiles.removeFromPhone}
+            >
+              Remove from phone
             </CommitButton>
           ) : null}
           {release}
@@ -3402,12 +3414,10 @@ export function MobileSession({
       >
         {clearing ? (
           <>
-            <ReviewFiles files={clearing.files} message={local
-              ? 'The computer keeps its record of these files. Your message stays on this phone.'
-              : pairedFiles.discardUnknown
-                ? 'The earlier Clear is unconfirmed. Clear removes every file listed here.'
-                : 'Check the host’s list. Clear removes all files from this draft.'} />
-            <ClearDecision local={local} pending={pairedFiles.checking} onClear={pairedFiles.confirmClear} target={target} />
+            <ReviewFiles files={clearing.files} message={pairedFiles.discardUnknown
+              ? 'The earlier Clear is unconfirmed. Clear removes every file listed here.'
+              : 'Check the host’s list. Clear removes all files from this draft.'} />
+            <ClearDecision pending={pairedFiles.checking} onClear={pairedFiles.confirmClear} target={target} />
           </>
         ) : null}
       </Sheet>
