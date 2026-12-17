@@ -1074,8 +1074,13 @@ test.describe('reading the active command list', () => {
   test('keeps the last long command in view across rotation and a visit to Terminal', async ({ page, browserName }) => {
     const phone = browserName === 'webkit' ? PHONES[0] : PHONES[1]
     await openSession(page, { phone, size: SIZES[2], height: SHORT_WINDOW, answer: 'listed', share: false })
-    const summary = 'Shows the shortcuts the agent takes. Shortens the conversation so far.'
-    const commands = Array.from({ length: 6 }, (_, i) => ({ name: 'compact'.repeat(9) + String(i + 1), summary }))
+    const brief = 'Shows the shortcuts the agent takes. Shortens the conversation so far.'
+    // The last command stays taller than the pane in the wide and the narrow window at any command type size.
+    const summary = Array.from({ length: 16 }, () => brief).join(' ')
+    const commands = Array.from({ length: 6 }, (_, i) => ({
+      name: 'compact'.repeat(9) + String(i + 1),
+      summary: i === 5 ? summary : brief
+    }))
     await page.evaluate(({ session, commands }) => {
       const records = window.krTestHost!.records
       const binding = records.agentOf(session).binding
