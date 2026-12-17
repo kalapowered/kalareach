@@ -1692,7 +1692,6 @@ pub(super) fn sync_failure(error: SyncError) -> CommandError {
             retry: error.code().retry_category(),
             start_again_for: None,
             no_paired_proof: None,
-            held_refusal: None,
             version_fit: crate::fit::Fit::Unknown,
         },
     }

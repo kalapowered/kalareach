@@ -127,6 +127,8 @@ pub const NAMED_COMMANDS: &[(&str, Option<Method>)] = &[
     // The draft this device keeps for a session on a paired host ends when the composer drops it.
     ("draft_end", None),
     ("draft_read", None),
+    // The phone's own copy of that draft leaves with no call to the host.
+    ("draft_remove_local", None),
     // The text a draft on a paired host holds, which the prompt that names the draft sends.
     ("draft_set_text", None),
     ("attachment_upload", Some(Method::UploadBegin)),
@@ -794,6 +796,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static
         draft_add_attachment,
         draft_end,
         draft_read,
+        draft_remove_local,
         draft_set_text,
         attachment_upload,
         attachment_upload_bytes,
@@ -2725,7 +2728,6 @@ pub async fn draft_add_attachment(
 #[tauri::command]
 pub async fn draft_end(
     state: State<'_, AppState>,
-    local_release: Option<kr_protocol::ids::ActionId>,
     subject: Subject,
     session_id: String,
     expected: Value,
@@ -2738,16 +2740,31 @@ pub async fn draft_end(
     let visit =
         crate::paired_drafts::Visit::enter(&state, &subject, session_id, &opening, mark.as_deref())
             .await?;
-    let shown = decode(expected)?;
-    match local_release {
-        Some(action) => {
-            state
-                .paired_drafts()
-                .release_local(&visit, shown, action)
-                .await
-        }
-        None => state.paired_drafts().end(&visit, shown).await,
-    }
+    state.paired_drafts().end(&visit, decode(expected)?).await
+}
+
+/// Removes this phone's own copy of the paired draft the person pressed. It asks the host for
+/// nothing and waits for no answer: the host keeps its draft, and the prompt that used it can
+/// still run. The press names the draft as shown, an unknown revision included.
+#[tauri::command]
+pub async fn draft_remove_local(
+    state: State<'_, AppState>,
+    session_id: String,
+    expected: Value,
+    mark: Option<String>,
+) -> Result<()> {
+    let session_id = session_id
+        .parse()
+        .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
+    let shown: crate::paired_drafts::ShownDraft = decode(expected)?;
+    // A change of account or pairing after this point ends the press.
+    let generation = state.paired_links().generation();
+    let who = state.paired_who_for(mark.as_deref()).await?;
+    state
+        .paired_drafts()
+        .remove_local(&who, session_id, &shown, || {
+            state.paired_links().generation() == generation
+        })
 }
 
 /// Read the current files for a new Clear decision. A resolved prior Clear has no list.
@@ -5536,6 +5553,7 @@ mod tests {
         "upload_cancel",
         "draft_end",
         "draft_read",
+        "draft_remove_local",
         "draft_set_text",
         "question_kept",
         "question_dismiss_kept",
@@ -5916,6 +5934,7 @@ mod tests {
                 "upload_cancel",
                 "draft_end",
                 "draft_read",
+                "draft_remove_local",
                 "draft_set_text",
                 // The drafts this device keeps, in a store of its own.
                 "device_drafts",

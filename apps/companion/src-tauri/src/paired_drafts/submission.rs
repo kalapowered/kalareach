@@ -575,128 +575,14 @@ impl<'a> Delivery<'a> {
                 None
             };
             let current = bound.as_deref().unwrap_or(file);
-            // A stopped bind or a lost edit answer leaves no confirmed revision. Only the
-            // host can confirm it, so the refusal is settled after a read of the draft.
-            if decision == Decision::Refused
-                && (current.revision.is_none() || drafts.edit_unconfirmed(current))
-            {
-                return self.settle_unconfirmed(link, current).await;
-            }
-            // The store re-reads this exact entry under the common lock.
+            // The verdict is the host's receipt for this action. The draft is never read to
+            // settle it: a refusal at an unknown revision only ends the association.
             drafts.resolve_submission(
                 current,
                 decision,
                 || self.current_link(link),
                 || self.permitted(),
             );
-        }
-        Ok(())
-    }
-
-    // The refusal is verified and the check of the draft is what waits. The mark tells the
-    // screen that the host is not processing the prompt.
-    fn held() -> CommandError {
-        let mut error = Self::unverified();
-        error.message =
-            "The host refused the prompt. The check of its draft is still waiting.".to_owned();
-        error.held_refusal = Some(true);
-        error
-    }
-
-    // A verified refusal leaves the draft at an unknown revision after a stopped bind
-    // or a lost edit answer. Read the draft from the host, under the draft turn, and
-    // take its revision only when the host lists exactly the files this phone saved.
-    // A list that differs holds a binding that this phone cannot account for: the record
-    // takes no revision and drops no file. It is marked, and only the person's own Clear
-    // or removal from the phone can end it. Either way the refusal ends the association
-    // with the prompt. A read that fails without a final answer ends nothing, and neither
-    // does a write that is not made; a final answer to the read ends the refusal
-    // (`after_unread`).
-    async fn settle_unconfirmed(&self, link: &Arc<Link>, current: &DraftFile) -> Result<()> {
-        let mark = self.who.account.map(AccountMark::to_hex);
-        let paired = self
-            .state
-            .paired_for(mark.as_deref())
-            .await
-            .map_err(|_| Self::held())?;
-        if paired.device_id != self.who.device_id
-            || paired.account != self.who.account
-            || self
-                .who
-                .environment_id
-                .is_some_and(|id| id != paired.environment_id)
-            || !self.owner(link).await
-        {
-            return Err(Self::held());
-        }
-        let answer = match clear::asked(&paired, current, None).await {
-            Ok(answer) => answer,
-            Err(unread) => return self.after_unread(link, &paired, current, unread).await,
-        };
-        if !self.owner(link).await {
-            return Err(Self::held());
-        }
-        let mut saved = current.clone();
-        saved.keep_latest();
-        // The order counts: a bind of a file the draft already holds moves it to the end on the
-        // host, and a later check of the draft compares its list in order.
-        let listed = answer.files.len() == saved.attachments.len()
-            && answer
-                .files
-                .iter()
-                .zip(&saved.attachments)
-                .all(|(file, item)| {
-                    item.handle.transfer_id == file.transfer_id
-                        && item.handle.original_file_name == file.original_file_name
-                        && item.handle.byte_len == file.byte_len
-                });
-        let mut next = current.clone();
-        next.set_submission(None);
-        if listed {
-            next.revision = Some(answer.revision);
-        } else {
-            next.revision = None;
-            next.other_files = true;
-        }
-        if !next.consistent() {
-            return Err(Self::held());
-        }
-        // The store compares the whole record under its lock. An edit that came between
-        // the read and this write, or a link that is no longer current, leaves the record as
-        // it is. The refusal then stays held, so that the next read settles it.
-        self.state
-            .paired_drafts()
-            .replace_exact(current, &next, || {
-                self.permitted() && self.current_link(link)
-            })
-            .map_err(|_| Self::held())
-    }
-
-    // A read that gave no draft ends the refusal when its answer is final, because another read
-    // would say the same: the host does not serve the read, it holds another draft than this
-    // phone's, or it holds no such draft or session. Where it holds none, its word is final for the
-    // phone's copy too, and the copy goes, as it does for a bind or an edit that the host refuses.
-    // Any other failure holds the refusal until a read is answered.
-    async fn after_unread(
-        &self,
-        link: &Arc<Link>,
-        paired: &Paired,
-        current: &DraftFile,
-        unread: clear::Unread,
-    ) -> Result<()> {
-        let gone = match unread {
-            clear::Unread::NotServed | clear::Unread::NotThisDraft => false,
-            clear::Unread::Host(error) => match discard_outcome(&error) {
-                Ended::Failed => return Err(Self::held()),
-                Ended::Gone => true,
-                Ended::Conflict | Ended::OlderHost => false,
-            },
-        };
-        if gone {
-            if !self.owner(link).await {
-                return Err(Self::held());
-            }
-            self.state.paired_drafts().remove_gone(paired, current);
         }
         Ok(())
     }
@@ -765,18 +651,23 @@ impl Drafts {
         live: impl Fn() -> bool,
         permitted: impl Fn() -> bool,
     ) {
-        if marked.revision.is_none() || !marked.tracks_decision(decision) {
+        if !marked.tracks_decision(decision) {
             return;
         }
         match decision {
             Decision::Pending => {}
+            // Only a copy at a confirmed revision can be retired.
             Decision::Applied => {
-                let _ = self.retire_exact(marked, || permitted() && live());
+                if marked.revision.is_some() {
+                    let _ = self.retire_exact(marked, || permitted() && live());
+                }
             }
             Decision::Refused | Decision::Conflict => {
                 let mut next = marked.clone();
                 next.set_submission(None);
-                if decision == Decision::Conflict {
+                // A copy at an unknown revision stays unconfirmed: its text and files stay,
+                // and only an answer to the phone's own request can give it a revision.
+                if decision == Decision::Conflict || self.edit_unconfirmed(marked) {
                     next.revision = None;
                 }
                 // A detached record belongs to a later edit. Recheck its opening

@@ -91,7 +91,7 @@ async fn rejects_a_channel_draft_then_queues_the_text_once() {
     let id = made_draft(&bind(c, session, &handed(c)).unwrap());
     let _ = set_text(c, session, "Check this report.").unwrap();
     let shown = kept(c, session).await;
-    let mut press = remove_shown(session, &shown);
+    let press = remove_shown(session, &shown);
     let mut params = draft_prompt(session, instance, id);
     let body = json!({"params":params, "opening":"clear-review", "expected":press["expected"],
         "localId":format!("local:{session}:1-ipc")});
@@ -117,11 +117,15 @@ async fn rejects_a_channel_draft_then_queues_the_text_once() {
     let review = c.call("draft_read", press.clone()).unwrap();
     assert_eq!(review["revision"], shown["revision"]);
     assert_eq!(kept_transfer_order(&review), [transfer]);
-    assert!(review["localRelease"].is_string());
-    press["localRelease"] = review["localRelease"].clone();
-    c.call("draft_end", press).unwrap();
+    assert!(review.get("localRelease").is_none());
+    // Remove from phone is a press of its own: it needs no review and asks the host nothing.
+    c.call(
+        "draft_remove_local",
+        json!({"sessionId":press["sessionId"],"expected":press["expected"]}),
+    )
+    .unwrap();
     assert_eq!(tap.sent(Method::DraftDiscard), 1);
-    assert_eq!(tap.sent(Method::DraftRead), 2);
+    assert_eq!(tap.sent(Method::DraftRead), 1);
     assert_eq!(kept(c, session).await["made"], false);
     assert_eq!(service.draft(&actor, id).unwrap(), before);
     params["draft_id"] = Value::Null;

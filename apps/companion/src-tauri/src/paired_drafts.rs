@@ -267,10 +267,11 @@ struct DraftFile {
     // the last such identity, with no executable frame. Older entries omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_unknown_discard: Option<DraftReadCondition>,
-    // A verified refusal ended while the host listed other files than this record holds, so
-    // the revision stays unknown. Only the person's own press ends or releases such a draft.
-    // Older entries omit it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    // A test build of this change set wrote this flag for a draft that the host listed with
+    // other files. Such a draft is now plainly unconfirmed (no revision, files kept), so the flag
+    // is read and dropped at the next write and never written. Remove this field one store
+    // release after the first one that ships this change: no earlier release wrote it.
+    #[serde(default, skip_serializing)]
     other_files: bool,
     #[serde(
         default,
@@ -494,7 +495,6 @@ enum Sent {
 /// What a discard step came to.
 enum Step {
     Ended,
-    Recorded(ActionId),
     Review,
     // Only the owner's explicit review can ask the host to prove the old execution has ended.
     Check(DraftReadCondition),
@@ -1472,7 +1472,7 @@ impl Drafts {
         }
         match self.discard_once(paired, file, None).await? {
             Step::Ended => Ok(()),
-            Step::Review | Step::Recorded(_) => Err(changed_draft()),
+            Step::Review => Err(changed_draft()),
             Step::Check(_) => Err(pending_discard()),
         }
     }
@@ -1642,15 +1642,6 @@ impl Drafts {
                 }
                 Sent::Refused(error) => {
                     match discard_outcome(&error) {
-                        // Only the exact response to a fresh checked discard can
-                        // lead to a separate offer to remove the phone copy.
-                        Ended::Conflict
-                            if kept.is_none()
-                                && press.is_some()
-                                && host_words(&error) == Some(clear::RECORDED) =>
-                        {
-                            Ok(Step::Recorded(action))
-                        }
                         Ended::Conflict => Ok(Step::Review),
                         Ended::Gone if press.is_none() => Ok(Step::Ended),
                         Ended::OlderHost => {

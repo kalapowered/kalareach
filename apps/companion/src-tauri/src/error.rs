@@ -29,10 +29,6 @@ pub struct CommandError {
     /// Only for a verified local absence. This permits no change to a draft.
     #[serde(rename = "noPairedProof", skip_serializing_if = "Option::is_none")]
     pub(crate) no_paired_proof: Option<bool>,
-    /// Only for a prompt that the host refused and this phone verified, whose paired draft still
-    /// lacks a revision that the host must confirm. The refusal is final; the check is what waits.
-    #[serde(rename = "heldRefusal", skip_serializing_if = "Option::is_none")]
-    pub(crate) held_refusal: Option<bool>,
     /// How the host's release compares with this application's, for a failure that the difference
     /// of releases explains: a failure to open a connection to the host that was made after the
     /// host said which release it is, and a read of the list of sessions, of their numbers or of
@@ -66,7 +62,6 @@ impl CommandError {
             retry: code.retry_category(),
             start_again_for: None,
             no_paired_proof: None,
-            held_refusal: None,
             version_fit: Fit::Unknown,
         }
     }
@@ -87,7 +82,6 @@ impl CommandError {
             retry: code.retry_category(),
             start_again_for: None,
             no_paired_proof: None,
-            held_refusal: None,
             version_fit: Fit::Unknown,
         }
     }
@@ -185,7 +179,6 @@ impl From<kr_client::ClientError> for CommandError {
             retry: code.retry_category(),
             start_again_for: None,
             no_paired_proof: None,
-            held_refusal: None,
             version_fit: Fit::Unknown,
         }
     }

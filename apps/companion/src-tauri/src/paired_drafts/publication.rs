@@ -5,13 +5,15 @@ use std::path::Path;
 use std::sync::{Arc, MutexGuard, PoisonError, Weak};
 
 use kr_client::Session;
-use kr_protocol::ids::{DeviceId, EnvironmentId};
+use kr_protocol::ids::{DeviceId, EnvironmentId, SessionId};
 
-use super::{DraftFile, Drafts, NEWER_DRAFT, Read, Retired, changed_draft, key_of_file, unkept};
+use super::{
+    DraftFile, Drafts, NEWER_DRAFT, Read, Retired, ShownDraft, changed_draft, key_of_file, unkept,
+};
 use crate::connection::{Connection, Standing};
 use crate::contact::ContactOwner;
 use crate::error::{CommandError, Result};
-use crate::open_transfers::Paired;
+use crate::open_transfers::{Paired, Who};
 
 #[derive(Clone, Copy)]
 pub(super) enum Record<'a> {
@@ -75,7 +77,6 @@ impl Drop for StoreLock {
 #[derive(Clone, Copy)]
 enum Authority<'a> {
     Main(&'a Paired),
-    Local(&'a Paired, &'a dyn Fn() -> bool),
     Worker(&'a dyn Fn() -> bool),
     Forget(DeviceId),
 }
@@ -195,9 +196,7 @@ impl Drafts {
         let connections = self.connections();
         let cleaning = connections.cleaning.contains_key(&device);
         let allowed = match authority {
-            Authority::Main(paired) | Authority::Local(paired, _) => {
-                !cleaning && connections.permits(paired)
-            }
+            Authority::Main(paired) => !cleaning && connections.permits(paired),
             Authority::Worker(_) => !cleaning,
             Authority::Forget(owner) => cleaning && owner == device,
         };
@@ -215,7 +214,7 @@ impl Drafts {
         }
         // A leave can end one opening without changing the pairing generation.
         // Check the worker after both waits and the exact comparison, on every attempt.
-        if let Authority::Worker(permitted) | Authority::Local(_, permitted) = authority
+        if let Authority::Worker(permitted) = authority
             && !permitted()
         {
             return Err(withdrawn());
@@ -362,16 +361,43 @@ impl Drafts {
         self.unlink(Record::Active(before), Authority::Worker(&permitted))
     }
 
-    pub(super) fn remove_reviewed(
+    /// Removes this phone's own copy of the draft the person pressed, and asks the host for
+    /// nothing: the host keeps its draft. The record is compared whole under the store lock, so a
+    /// draft that changed since the press stays. A record that retired after an applied prompt is
+    /// proof of that prompt and holds no file, so it stays too. A press for a draft that is no
+    /// longer kept leaves nothing to remove.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a press that names another draft than the one kept now, and a pairing that
+    /// `permitted` no longer allows.
+    pub fn remove_local(
         &self,
-        paired: &Paired,
-        before: &DraftFile,
-        live: impl Fn() -> bool,
+        who: &Who,
+        session_id: SessionId,
+        shown: &ShownDraft,
+        permitted: impl Fn() -> bool,
     ) -> Result<()> {
-        if !before.belongs_to(&paired.who()) {
-            return Err(changed_draft());
+        let listing = match std::fs::read_dir(self.root()?) {
+            Ok(listing) => listing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(unkept(error)),
+        };
+        for item in listing.flatten() {
+            let Read::Entry(file) = Self::read_file(&item.path()) else {
+                continue;
+            };
+            if file.session_id != session_id || !file.belongs_to(who) {
+                continue;
+            }
+            let mut projection = (*file).clone();
+            projection.keep_latest();
+            if !shown.matches(&projection) {
+                return Err(changed_draft());
+            }
+            return self.unlink(Record::Active(&file), Authority::Worker(&permitted));
         }
-        self.unlink(Record::Active(before), Authority::Local(paired, &live))
+        Ok(())
     }
 
     pub(super) fn remove_main(&self, paired: &Paired, before: &DraftFile) -> Result<()> {

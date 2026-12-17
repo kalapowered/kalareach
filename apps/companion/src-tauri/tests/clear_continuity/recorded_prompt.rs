@@ -29,17 +29,19 @@ impl UpstreamDispatch for TextOnly {
 const RECORDED: &str = "a prompt sent this draft to a session, so it is kept as the record of what the session was sent";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_recorded_prompt_refusal_leaves_the_host_copy_and_identifies_the_local_choice() {
+async fn remove_from_phone_leaves_the_host_copy_and_asks_the_host_nothing() {
     removal(Mode::Local).await;
+}
+
+/// The press for Remove from phone: the session and the draft as shown, never a review or a link.
+pub(super) fn local_press(press: &Value) -> Value {
+    json!({"sessionId":press["sessionId"],"expected":press["expected"]})
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Local,
     Generic,
-    ReadFailed,
-    Revised,
-    Replaced,
 }
 
 async fn removal(mode: Mode) {
@@ -116,12 +118,15 @@ async fn removal(mode: Mode) {
         let list = c.call("draft_read", press.clone()).unwrap();
         assert_eq!(list["revision"], shown["revision"]);
         assert!(list.get("localRelease").is_none());
-        let mut forged = press;
-        forged["localRelease"] = json!(kr_ipc::new_uuid());
-        assert!(c.call("draft_end", forged).is_err());
         assert_eq!(tap.sent(Method::DraftDiscard), 1);
         assert_eq!(tap.sent(Method::DraftRead), 1);
         assert_eq!(draft_file(&phone), bytes);
+        assert_eq!(service.draft(&actor, id).unwrap(), before);
+        // The host's words decide nothing about the person's own press.
+        c.call("draft_remove_local", local_press(&press)).unwrap();
+        assert_eq!(tap.sent(Method::DraftDiscard), 1);
+        assert_eq!(tap.sent(Method::DraftRead), 1);
+        assert_eq!(kept(c, session).await["made"], false);
         assert_eq!(service.draft(&actor, id).unwrap(), before);
         adopted.stop().await;
         return;
@@ -148,57 +153,18 @@ async fn removal(mode: Mode) {
     );
     assert_eq!(wire, Some((ErrorCode::DraftConflict, RECORDED.to_owned())));
     assert!(
-        review.get("localRelease").is_some(),
-        "no local offer after recorded refusal"
+        review.get("localRelease").is_none(),
+        "a review offers no removal of the phone's copy"
     );
-    let mut local = press;
-    local["localRelease"] = review["localRelease"].clone();
-    assert_eq!(local["localRelease"], json!(sent.action_id));
-    if mode != Mode::Local {
-        let mut expected = bytes.clone();
-        match mode {
-            Mode::ReadFailed => tap.refuse_request(Some((
-                Method::DraftRead,
-                kr_protocol::error::ProtocolError::new(ErrorCode::PermissionDenied, "unavailable"),
-            ))),
-            Mode::Revised => {
-                service
-                    .draft_update(
-                        &actor,
-                        &DraftUpdateParams {
-                            draft_id: id,
-                            expected_revision: before.revision,
-                            text: "another editor".to_owned(),
-                        },
-                        None,
-                    )
-                    .unwrap();
-            }
-            Mode::Replaced => {
-                // A second writer replaced the local copy with different grant
-                // metadata. No visible revision or transfer ID changed.
-                let mut file: Value = serde_json::from_slice(&bytes.1).unwrap();
-                let grant = &mut file["attachments"][0]["read_grant"];
-                assert!(grant.is_object());
-                grant["grant_id"] = json!(kr_ipc::new_uuid());
-                expected.1 = serde_json::to_vec(&file).unwrap();
-                std::fs::write(&expected.0, &expected.1).unwrap();
-                assert_eq!(kept_transfer_order(&kept(c, session).await), [transfer]);
-            }
-            _ => unreachable!(),
-        }
-        let after = service.draft(&actor, id).unwrap();
-        assert!(c.call("draft_end", local.clone()).is_err());
-        tap.refuse_request(None);
-        assert!(c.call("draft_end", local).is_err());
-        assert_eq!(draft_file(&phone), expected);
-        assert_eq!(tap.sent(Method::DraftDiscard), 1);
-        assert_eq!(service.draft(&actor, id).unwrap(), after);
-        adopted.stop().await;
-        return;
-    }
-    c.call("draft_end", local.clone()).unwrap();
-    assert_eq!(tap.sent(Method::DraftRead), 2);
+    let local = local_press(&press);
+    // A press that names another revision than the one kept removes nothing.
+    let mut stale = local.clone();
+    stale["expected"]["revision"] = Value::Null;
+    assert!(c.call("draft_remove_local", stale).is_err());
+    assert_eq!(draft_file(&phone), bytes);
+    c.call("draft_remove_local", local.clone()).unwrap();
+    // The press asks the host for nothing: no read and no second discard.
+    assert_eq!(tap.sent(Method::DraftRead), 1);
     assert_eq!(tap.sent(Method::DraftDiscard), 1);
     assert_eq!(kept(c, session).await["made"], false);
     assert!(!bytes.0.exists());
@@ -209,27 +175,13 @@ async fn removal(mode: Mode) {
             .unwrap()
             .submitted
     );
-    assert!(c.call("draft_end", local).is_err());
+    // A press for a draft that is no longer kept leaves nothing to remove.
+    c.call("draft_remove_local", local).unwrap();
     assert_eq!(tap.sent(Method::DraftDiscard), 1);
     adopted.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_failed_final_owner_read_keeps_the_phone_copy() {
-    removal(Mode::ReadFailed).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_new_host_revision_ends_the_local_offer() {
-    removal(Mode::Revised).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_replaced_entry_at_the_same_revision_survives_local_removal() {
-    removal(Mode::Replaced).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_similar_conflict_cannot_offer_local_removal() {
+async fn a_conflict_in_other_words_leaves_the_same_press_to_the_person() {
     removal(Mode::Generic).await;
 }
