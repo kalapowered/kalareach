@@ -174,18 +174,24 @@ pub(super) struct Reviewed {
 #[derive(Clone)]
 struct Release {
     action: ActionId,
+    /// The list the host refused to clear with its recorded words: the phone's own list, or
+    /// the host's list that the person reviewed while the phone's revision is unknown.
+    shown: ShownDraft,
     stamp: [u8; 32],
     main: u64,
     worker: std::sync::Weak<crate::agent::Link>,
 }
 
 impl Release {
+    // Whether the phone's copy is a plain record that stands for no prompt. Its revision is
+    // known, or it is the draft that a verified refusal left apart from the host's list. The
+    // press that offers a release says which list it may name.
     fn eligible(file: &DraftFile) -> bool {
         file.create.is_none()
             && file.discard.is_none()
             && file.submission.is_none()
             && file.last_unknown_discard.is_none()
-            && file.revision.is_some()
+            && (file.revision.is_some() || file.other_files)
             && !file.attachments.is_empty()
     }
 
@@ -387,10 +393,23 @@ impl Drafts {
         let live = visit.current().await?;
         match outcome {
             Step::Recorded(action) => {
-                if expected == original && Release::eligible(&file) {
+                // The host keeps this draft as a record, so only the phone's copy can go. A
+                // copy at an unknown revision cannot be named by its own list: the person's
+                // press names the host's list that was read and shown to them. Every file the
+                // phone holds is on that list (`check_files`), so the removal drops no file
+                // that the host does not also keep.
+                let own = expected == original && file.revision.is_some();
+                let reviewed = if file.revision.is_none() {
+                    self.reviewed(visit, &original)
+                        .filter(|review| review.shown() == expected)
+                } else {
+                    None
+                };
+                if (own || reviewed.is_some()) && Release::eligible(&file) {
                     self.unchanged(paired, &file)?;
                     let release = Release {
                         action,
+                        shown: expected,
                         stamp: Self::edit_stamp(&file)?,
                         main: paired.link,
                         worker: Arc::downgrade(live.link()),
@@ -404,7 +423,7 @@ impl Drafts {
                                 opening: visit.opening.to_owned(),
                                 generation: visit.generation,
                                 original,
-                                review: None,
+                                review: reviewed,
                                 release: Some(release),
                             },
                         );
@@ -433,7 +452,7 @@ impl Drafts {
         let release = self
             .take_release(visit, &original, &file)
             .ok_or_else(changed_draft)?;
-        if expected != original
+        if expected != release.shown
             || review.shown() != expected
             || review.local_release != Some(action)
             || release.action != action
@@ -513,8 +532,8 @@ impl Drafts {
             self.write_main(paired, Some(&before), &file)?;
             self.disarm(condition.action_id);
         }
-        release =
-            release.filter(|offer| shown == original && original == expected && offer.live(visit));
+        release = release
+            .filter(|offer| shown == offer.shown && expected == offer.shown && offer.live(visit));
         review.local_release = release.as_ref().map(|offer| offer.action);
         self.reviews
             .lock()

@@ -16,6 +16,9 @@ enum Order {
     InterruptedBindDraftGone,
     InterruptedBindSessionClosed,
     InterruptedBindReadNotServed,
+    StoppedBindUnsettled,
+    StoppedBindClear,
+    StoppedBindRemove,
     LostEdit,
     LostEditRestart,
     LostEditWriteRefused,
@@ -56,6 +59,27 @@ fn negative(reply: &Value, action: &Value) {
         "expected a terminal negative: {:?}",
         reply["receipt"]["state"]
     );
+}
+
+// What a person does when the host lists other files than the phone's copy. Remove names the
+// phone's own list and is refused, the host's list is read and shown, and Clear names that list.
+// The host refuses the Clear of a draft that a prompt recorded, with its recorded words.
+// Returns the host's list as the review showed it and the Clear press on it.
+fn read_then_clear(c: &Companion, session: SessionId, own: &Value) -> (Value, Value) {
+    assert_eq!(
+        c.call("draft_end", own.clone()).unwrap_err()["code"],
+        "DRAFT_CONFLICT"
+    );
+    let review = c.call("draft_read", own.clone()).unwrap();
+    assert!(review["localRelease"].is_null());
+    assert_eq!(review["draftId"], own["expected"]["draftId"]);
+    assert!(!review["revision"].is_null());
+    let hosts = remove_shown(session, &review);
+    assert_eq!(
+        c.call("draft_end", hosts.clone()).unwrap_err()["code"],
+        "DRAFT_CONFLICT"
+    );
+    (review, hosts)
 }
 
 async fn check(order: Order) {
@@ -261,6 +285,9 @@ async fn check(order: Order) {
             | Order::InterruptedBindDraftGone
             | Order::InterruptedBindSessionClosed
             | Order::InterruptedBindReadNotServed
+            | Order::StoppedBindUnsettled
+            | Order::StoppedBindClear
+            | Order::StoppedBindRemove
     );
     if matches!(order, Order::DuringBind | Order::RefusalFirst) || stopped {
         let release = Arc::new(tokio::sync::Notify::new());
@@ -285,7 +312,11 @@ async fn check(order: Order) {
             assert_eq!(record["submission"]["actionId"], action);
             let host = service.draft(&actor, id).unwrap();
             assert_eq!(host.attachments.len(), 2);
-            let (phone, tap) = if order == Order::InterruptedBindLive {
+            let live = matches!(
+                order,
+                Order::InterruptedBindLive | Order::StoppedBindUnsettled | Order::StoppedBindClear
+            );
+            let (phone, tap) = if live {
                 (phone, tap)
             } else {
                 let (phone, tap, _paired) = reopen(phone, &tap, paired, session).await;
@@ -358,20 +389,88 @@ async fn check(order: Order) {
                 adopted.stop().await;
                 return;
             }
+            let on_disk = || serde_json::from_slice::<Value>(&draft_file(&phone).1).unwrap();
+            if order == Order::StoppedBindUnsettled {
+                // The refusal was not read: the marker stays and the revision is unknown. That
+                // draft is not one the person may release from the phone, whatever list is named.
+                let c = &phone.companion;
+                let own = remove_shown(session, &kept(c, session).await);
+                let (_review, hosts) = read_then_clear(c, session, &own);
+                assert_eq!(tap.sent(Method::DraftDiscard), 2);
+                let offer = c.call("draft_read", hosts.clone()).unwrap();
+                assert!(
+                    offer["localRelease"].is_null(),
+                    "a draft whose refusal was not read was offered for release"
+                );
+                let mut local = hosts;
+                local["localRelease"] = json!(tap.discard_frames.lock().unwrap()[1].action_id);
+                assert_eq!(
+                    c.call("draft_end", local).unwrap_err()["code"],
+                    "DRAFT_CONFLICT"
+                );
+                assert_eq!(on_disk(), record);
+                assert_eq!(service.draft(&actor, id).unwrap(), host);
+                assert_eq!(std::fs::read(&path).unwrap(), words);
+                assert_eq!(tap.sent(Method::DraftDiscard), 2);
+                assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
+                adopted.stop().await;
+                return;
+            }
             let reply = phone.companion.call("action_read", lookup);
             assert!(
                 reply.is_ok(),
                 "a verified refusal after a stopped bind must end: {reply:?}"
             );
             negative(&reply.unwrap(), &action);
-            // The host cannot say which binding the stopped bind made: the draft
-            // keeps its saved files and its unknown revision, and the record stays.
+            // The host lists a file that the stopped bind bound. The refusal ends its association
+            // with the prompt. The draft takes no revision and drops no file, and it is marked as
+            // apart from the host's list.
             assert_eq!(tap.sent(Method::ActionRead), reads);
             assert_eq!(tap.sent(Method::DraftRead), 1);
-            assert_eq!(draft_file(&phone), saved);
+            let mut settled = record.clone();
+            settled["version"] = json!(1);
+            settled["otherFiles"] = json!(true);
+            settled.as_object_mut().unwrap().remove("submission");
+            assert_eq!(on_disk(), settled);
             assert_eq!(service.draft(&actor, id).unwrap(), host);
-            assert_eq!(std::fs::read(path).unwrap(), words);
+            assert_eq!(std::fs::read(&path).unwrap(), words);
             assert_eq!(tap.sent(Method::DraftDiscard), 0);
+            if matches!(order, Order::StoppedBindClear | Order::StoppedBindRemove) {
+                // Remove names the phone's own list and the host's differs. Clear names the host's
+                // reviewed list and the host refuses it with its recorded words. Neither changes
+                // the phone's record or the host's draft.
+                let c = &phone.companion;
+                let own = remove_shown(session, &kept(c, session).await);
+                assert!(own["expected"]["revision"].is_null());
+                let (review, hosts) = read_then_clear(c, session, &own);
+                assert_eq!(kept_transfer_order(&review), [a, b]);
+                assert_eq!(tap.sent(Method::DraftDiscard), 2);
+                assert_eq!(on_disk(), settled);
+                assert_eq!(service.draft(&actor, id).unwrap(), host);
+                // The refused Clear offers the one act that is left: remove the phone's copy.
+                let offer = c.call("draft_read", hosts.clone()).unwrap();
+                let discard = tap.discard_frames.lock().unwrap()[1].action_id;
+                assert_eq!(
+                    offer["localRelease"],
+                    json!(discard),
+                    "a draft apart from the host's list had no way off the phone"
+                );
+                assert_eq!(offer["revision"], review["revision"]);
+                assert_eq!(kept_transfer_order(&offer), [a, b]);
+                assert_eq!(on_disk(), settled);
+                if order == Order::StoppedBindRemove {
+                    let mut local = hosts;
+                    local["localRelease"] = json!(discard);
+                    c.call("draft_end", local).unwrap();
+                    assert_eq!(kept(c, session).await["made"], false);
+                    assert_eq!(tap.sent(Method::DraftDiscard), 2);
+                }
+                assert_eq!(service.draft(&actor, id).unwrap(), host);
+                assert_eq!(std::fs::read(&path).unwrap(), words);
+                assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
+                adopted.stop().await;
+                return;
+            }
             assert_eq!(
                 tap.sent(Method::AgentPromptSubmit),
                 usize::from(order == Order::InterruptedBindLive)
@@ -624,6 +723,21 @@ async fn a_stopped_bind_whose_session_is_closed_ends_the_refusal_and_removes_the
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stopped_bind_on_a_host_that_does_not_serve_the_read_ends_the_refusal() {
     check(Order::InterruptedBindReadNotServed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_refused_clear_of_a_draft_apart_from_the_host_list_offers_removal_from_the_phone() {
+    check(Order::StoppedBindClear).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn removing_a_draft_apart_from_the_host_list_after_restart_drops_only_the_phone_copy() {
+    check(Order::StoppedBindRemove).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_bind_whose_refusal_was_not_read_cannot_be_released_from_the_phone() {
+    check(Order::StoppedBindUnsettled).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

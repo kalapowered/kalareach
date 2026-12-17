@@ -606,9 +606,12 @@ impl<'a> Delivery<'a> {
     // A verified refusal leaves the draft at an unknown revision after a stopped bind
     // or a lost edit answer. Read the draft from the host, under the draft turn, and
     // take its revision only when the host lists exactly the files this phone saved.
-    // A list that differs holds a binding that only the person's review can account
-    // for: the record stays as it is and the refusal ends. A read that fails without a
-    // final answer ends nothing; a final answer to it ends the refusal (`after_unread`).
+    // A list that differs holds a binding that this phone cannot account for: the record
+    // takes no revision and drops no file. It is marked, and only the person's own Clear
+    // or removal from the phone can end it. Either way the refusal ends the association
+    // with the prompt. A read that fails without a final answer ends nothing, and neither
+    // does a write that is not made; a final answer to the read ends the refusal
+    // (`after_unread`).
     async fn settle_unconfirmed(&self, link: &Arc<Link>, current: &DraftFile) -> Result<()> {
         let mark = self.who.account.map(AccountMark::to_hex);
         let paired = self
@@ -643,12 +646,14 @@ impl<'a> Delivery<'a> {
                         && item.handle.byte_len == file.byte_len
                 })
             });
-        if !listed {
-            return Ok(());
-        }
         let mut next = current.clone();
-        next.revision = Some(answer.revision);
         next.set_submission(None);
+        if listed {
+            next.revision = Some(answer.revision);
+        } else {
+            next.revision = None;
+            next.other_files = true;
+        }
         if !next.consistent() {
             return Err(Self::held());
         }

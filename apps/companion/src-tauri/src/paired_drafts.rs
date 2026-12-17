@@ -267,6 +267,11 @@ struct DraftFile {
     // the last such identity, with no executable frame. Older entries omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_unknown_discard: Option<DraftReadCondition>,
+    // A verified refusal ended while the host listed other files than this record holds, so
+    // the revision stays unknown. Only the person's own press ends or releases such a draft.
+    // Older entries omit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    other_files: bool,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -848,6 +853,7 @@ impl Drafts {
             create: None,
             discard: None,
             last_unknown_discard: None,
+            other_files: false,
             submission: None,
             attachments: Vec::new(),
         }

@@ -15,7 +15,7 @@ import { submittedDraft, type Submission } from '../model/receipts'
 import type { Draft, DraftAttachment } from '../model/drafts'
 import type { AttachmentHandle, HostPort, PromptDraft, SessionSubject } from '../host/port'
 import { failureCode, failureRetry, failureWords } from '../host/port'
-import { checkedReview, type ClearReview } from './model/draft-review'
+import { checkedReview, releaseFits, type ClearReview } from './model/draft-review'
 import { portUnderMark } from '../host/stamped'
 import { attachContribution } from '../model/manual-paths'
 import type { UploadRow } from '../model/paired-uploads'
@@ -781,9 +781,7 @@ export function usePairedFiles({
       if (localRelease !== undefined) {
         if (typeof localRelease !== 'string' || !localRelease.trim() || local.submittedActionId !== null ||
           local.discardPending || local.discardUnknown || local.heldAfterDelivery ||
-          local.revision !== list.expected.revision || expected.revision !== list.expected.revision ||
-          transferIds.length !== list.files.length || expected.transferIds.length !== list.files.length ||
-          list.files.some((file, i) => file.key !== transferIds[i] || file.key !== expected.transferIds[i])) {
+          !releaseFits({ revision: local.revision, transferIds }, list, expected)) {
           throw new Error(CHANGED_BEFORE_REMOVE)
         }
         next = { ...list, current, local, key, localRelease, serial: ++serial.current }
