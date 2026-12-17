@@ -6,7 +6,7 @@
 
 import type { ReactNode } from 'react'
 import { act, render, renderHook, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
@@ -301,14 +301,92 @@ describe('an engine that takes the page’s last write back', () => {
     expect(stage.hook.result.current.keeper.view.pinned).toBeNull()
   })
 
-  it('is answered twice for one write, and then the move is the reader’s', () => {
+})
+
+describe('an engine that takes the page’s write back after the pane changed its size', () => {
+  /** The pane that the case has made shorter, and the resize callback that the case runs. */
+  function shortened() {
+    const callbacks: ResizeObserverCallback[] = []
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          callbacks.push(callback)
+        }
+        observe = vi.fn()
+        unobserve = vi.fn()
+        disconnect = vi.fn()
+      }
+    )
     const stage = mounted({ ids: ['first'], rowsKey: 'first', scope: 'opening-a' })
-    for (let again = 0; again < 2; again += 1) {
-      takenBack(stage)
-      expect(stage.top()).toBe(SCROLL)
+    Object.defineProperty(stage.pane, 'clientHeight', { configurable: true, get: () => CLIENT - 60 })
+    return {
+      stage,
+      /** Where the pane stood at the end of its old size. */
+      oldEnd: SCROLL - CLIENT,
+      /** The engine delivers the pane's new size: the page puts the reader at the end. */
+      resized: () => {
+        stage.moveTo(SCROLL - CLIENT)
+        const callback = callbacks.at(-1)
+        if (callback === undefined) throw new Error('no resize observer')
+        act(() => {
+          callback([{ target: stage.pane } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+        })
+      },
+      /** A scroll event reports the pane where it stands. */
+      report: () => {
+        act(() => {
+          stage.pane.dispatchEvent(new Event('scroll'))
+        })
+      }
     }
-    takenBack(stage)
-    expect(stage.top()).toBe(0)
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('is answered with the write again when the report of the write itself came first', () => {
+    const { stage, oldEnd, resized, report } = shortened()
+    resized()
+    expect(stage.top()).toBe(SCROLL)
+    report()
+    stage.moveTo(oldEnd)
+    report()
+    expect(stage.top()).toBe(SCROLL)
+    expect(stage.hook.result.current.keeper.view.pinned).toBeNull()
+  })
+
+  it('is answered each time while the time lasts, and not twice only', () => {
+    const { stage, oldEnd, resized, report } = shortened()
+    resized()
+    for (let again = 0; again < 5; again += 1) {
+      stage.moveTo(oldEnd)
+      report()
+      expect(stage.top()).toBe(SCROLL)
+      report()
+    }
+    expect(stage.hook.result.current.keeper.view.pinned).toBeNull()
+  })
+
+  it('leaves a place that is not the one before the write to the reader', () => {
+    const { stage, resized, report } = shortened()
+    resized()
+    report()
+    stage.scrollAway()
+    expect(stage.hook.result.current.keeper.view.pinned).toBe('first')
+  })
+
+  it('leaves the move to the reader once the time is over', () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(0)
+    const { stage, oldEnd, resized, report } = shortened()
+    resized()
+    report()
+    now.mockReturnValue(5000)
+    stage.moveTo(oldEnd)
+    report()
+    expect(stage.top()).toBe(oldEnd)
     expect(stage.hook.result.current.keeper.view.pinned).toBe('first')
   })
 })

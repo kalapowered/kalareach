@@ -95,9 +95,10 @@ export function useReaderPlace({
   // that is found cut only after the first layout) and the place would then be taken from a layout that has moved it.
   const put = useRef<number | null>(null)
   const settledHeight = useRef(0)
-  // The last position the page wrote to the pane and where the pane stood before it. WebKit can take back a write that is made
-  // while it delivers a resize: the pane then stands where it did before the write, and the scroll event that follows is not
-  // the reader's. The page writes again (twice at most for one write) and does not take the reader to have left the end.
+  // The last position the page wrote to the pane, where the pane stood before it, and until when the engine may still take it
+  // back. WebKit can take back a write that is made while it delivers a resize, and more than once: the pane then stands where
+  // it did before the write, a scroll event says so (one that reported the write itself may have come before), and it is not
+  // the reader's. The page writes again for as long as the time lasts, and does not take the reader to have left the end.
   const written = useRef<Written | null>(null)
   const check = useRef(0)
 
@@ -156,10 +157,11 @@ export function useReaderPlace({
     const pane = paneOf(element)
     if (element === null || pane === null) return
     if (typeof ResizeObserver === 'undefined') return
-    const watch = new ResizeObserver(() => {
+    const watch = new ResizeObserver((entries) => {
       settledHeight.current = pane.clientHeight
       const follows = takesToEnd(latest.current, awayFromEmpty.current)
-      settle(element, pane, follows, keeper, put, written)
+      // A write that the pane's own change of size called for may be taken back after the scroll event that reports it.
+      settle(element, pane, follows, keeper, put, written, follows && entries.some((entry) => entry.target === pane))
       retakeLater(check, () => retake(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put, written))
     })
     watch.observe(pane)
@@ -193,7 +195,8 @@ export function useReaderPlace({
       const ours = put.current !== null && Math.abs(pane.scrollTop - put.current) < 1
       put.current = null
       if (ours) {
-        written.current = null
+        // A write that the pane's change of size called for stays noted: the engine can take it back after this report.
+        if (written.current !== null && !written.current.sticky) written.current = null
         return
       }
       // The engine took the page's last write back: the pane stands where it did before it, and the reader has not moved it.
@@ -230,6 +233,8 @@ export function useReaderPlace({
       // The first finger of a touch has no other finger down: a pointer whose end was never heard is forgotten here.
       if (event.isPrimary) down.clear()
       down.add(event.pointerId)
+      // A finger that lands ends the page's claim on the pane's place: what moves the pane from here is the reader's.
+      written.current = null
       if (!latest.current.following) return
       setAnchor(anchorOf(placed(element), topOf(pane)))
       setKnown(latest.current.ids.length)
@@ -311,7 +316,7 @@ export function useReaderPlace({
 
 /**
  * Puts the place again where the engine has taken the page's last write back (the pane stands where it did before the write),
- * at most twice for one write. Says whether it did.
+ * for as long as the write's time lasts. Says whether it did.
  */
 function retake(
   root: HTMLElement,
@@ -322,10 +327,9 @@ function retake(
   written: { current: Written | null }
 ): boolean {
   const last = written.current
-  if (last === null || last.tries >= 2) return false
+  if (last === null || performance.now() >= last.until) return false
   if (Math.abs(pane.scrollTop - last.before) >= 1 || Math.abs(last.after - last.before) < 1) return false
-  settle(root, pane, following, keeper, put, written)
-  if (written.current !== null) written.current.tries = last.tries + 1
+  settle(root, pane, following, keeper, put, written, last.sticky, last.until)
   return true
 }
 
@@ -341,11 +345,19 @@ function retakeLater(frame: { current: number }, again: () => void): void {
   })
 }
 
-/** A position the page wrote to the pane, where the pane stood before it, and how many times it was written again. */
+/** How long, in milliseconds, after a write the page answers a report of the place before it with the write again. */
+const KEEP_MS = 1000
+
+/**
+ * A position the page wrote to the pane, where the pane stood before it, and the time (of `performance.now`) until which the
+ * engine may take it back. A write that the pane's own change of size called for is kept noted after a scroll event has
+ * reported it (`sticky`): WebKit can take such a write back after that report, and say so in the next one.
+ */
 interface Written {
   readonly before: number
   readonly after: number
-  tries: number
+  readonly until: number
+  readonly sticky: boolean
 }
 
 /**
@@ -358,7 +370,9 @@ function settle(
   following: boolean,
   keeper: Keeper,
   put: { current: number | null },
-  written: { current: Written | null }
+  written: { current: Written | null },
+  sticky = false,
+  until = performance.now() + KEEP_MS
 ): void {
   const before = pane.scrollTop
   if (following) {
@@ -371,7 +385,8 @@ function settle(
     pane.scrollTop += delta
   }
   put.current = pane.scrollTop
-  written.current = put.current === before ? null : { before, after: put.current, tries: 0 }
+  // A write that moves nothing leaves an earlier one noted: the pane stands where that one put it, and the engine may yet take it back.
+  if (put.current !== before) written.current = { before, after: put.current, until, sticky }
   // A resize can restore the reader after the shell has measured its controls.
   // The browser may deliver the scroll event only after the next paint.
   if (put.current !== before) pane.dispatchEvent(new Event('readerplacechange', { bubbles: true }))
