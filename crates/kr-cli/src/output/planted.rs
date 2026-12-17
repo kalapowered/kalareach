@@ -8,10 +8,11 @@
 //! one variant of another is built in each of its own alternatives. A string leaf with no format or
 //! pattern holds the marker, with a colon and a space after it so that no identifier grammar a
 //! validator checks accepts it. A leaf with a format or a pattern holds an example of it, and a type
-//! whose own checks go further than its schema has an example here.
+//! or a leaf whose own checks go further than its schema has an example here.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use kr_protocol::offer::cleaned_name;
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
@@ -251,7 +252,7 @@ impl Build<'_> {
                 }
                 Value::Array(built)
             }
-            "string" => text(schema),
+            "string" => checked_leaf(at).unwrap_or_else(|| text(schema)),
             "integer" => {
                 let minimum = schema.get("minimum").and_then(Value::as_i64).unwrap_or(0);
                 let maximum = schema
@@ -341,6 +342,15 @@ fn pattern_example(pattern: &str) -> Value {
 fn example(name: &str) -> Option<Value> {
     let _ = name;
     None
+}
+
+/// A value for a string leaf whose own checks go further than its schema, by where the leaf is in
+/// the schema of the definition that holds it: the cleaned name of a file item, which the protocol
+/// reads only when [`cleaned_name`] leaves it as it is. The planted text holds the marker through
+/// that cleaning, with the colon written as the cleaner writes it.
+fn checked_leaf(at: &str) -> Option<Value> {
+    (at == "QuietItem/oneOf/1/properties/name/anyOf/0")
+        .then(|| Value::from(cleaned_name(planted_text().as_bytes())))
 }
 
 /// Holds a claim that `T` is closed: no value of it this builds holds the marker anywhere.
