@@ -784,7 +784,7 @@ describe('the draft the application keeps across a restart', () => {
         expect(await reach(person, 'Queue')).toBeEnabled()
         await person.keyboard('{Escape}')
       } else {
-        const why = state === 'null' ? /Reopen the session or use Clear draft files/ : /Reopen this session to check the draft files/
+        const why = state === 'null' ? /Reopen the session or choose Remove from phone/ : /Reopen this session to check the draft files/
         await waitFor(() => expect(send()).toHaveAccessibleDescription(why))
         expect(field()).toHaveAccessibleDescription(why)
         expect(send()).toBeDisabled()
@@ -947,7 +947,9 @@ describe('the draft the application keeps across a restart', () => {
         await drafts.settled()
         expect(send()).toBeDisabled()
         expect(await attachControl()).toBeDisabled()
-        expect(screen.queryByRole('button', { name: /^Remove|^Clear draft/ })).toBeNull()
+        expect(screen.queryByRole('button', { name: /^Remove \S+[.]pdf|^Clear draft/ })).toBeNull()
+        // A pending Clear leaves the way off the phone open: it waits for no host answer.
+        expect(screen.getByRole('button', { name: 'Remove from phone' })).toBeEnabled()
         expect(await reach(person, 'Queue')).toBeDisabled()
         await person.keyboard('{Escape}')
         await act(async () => { await uploads.reconcile(SESSION) })
@@ -1320,7 +1322,9 @@ describe('the draft the application keeps across a restart', () => {
       })
       const end = vi.spyOn(port, 'draftEnd').mockImplementation(async () => { host.sent(SESSION) })
       const { person } = await mountPhone(port, 'ios')
-      expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull()
+      expect(screen.queryByRole('button', { name: /^Remove \S+[.]pdf/ })).toBeNull()
+      // The way off the phone needs no host answer: it shows beside the check.
+      expect(await screen.findByRole('button', { name: 'Remove from phone' })).toBeEnabled()
       await person.click(await screen.findByRole('button', { name: 'Check draft files' }))
       const dialog = await review()
       expect(names(dialog)).toEqual(['unseen.pdf'])
@@ -1372,7 +1376,7 @@ describe('the draft the application keeps across a restart', () => {
       return current.draftId === prior ? { ...current, revision: null } : current
     })
     const { person } = await mountPhone(port, 'ios')
-    expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Remove \S+[.]pdf/ })).toBeNull()
     await pick(person, 'next.pdf')
     const key = await started(controls)
     act(() => { host.finish(key) })
@@ -1627,7 +1631,7 @@ describe('the draft the application keeps across a restart', () => {
       const { person, controls, host } = await interruptedFile()
       const field = screen.getByRole('textbox', { name: 'Message this session' })
       const send = screen.getByRole('button', { name: 'Send' })
-      const hint = 'To send text only, choose Clear draft files. Then choose Hide this file for each remaining upload.'
+      const hint = 'To send text only, choose Remove from phone. Then choose Hide this file for each remaining upload.'
       const remaining = 'To send text only, choose Hide this file for each remaining upload.'
       const hide = () => screen.getByRole('button', { name: 'Hide this file, next.pdf' })
       expect(field).toHaveAccessibleDescription('Files still block text-only messages.')
@@ -1668,7 +1672,7 @@ describe('the draft the application keeps across a restart', () => {
         if (action === 'clear') expect(send).toBeEnabled()
         else {
           expect(send).toBeDisabled()
-          expect(send).toHaveAccessibleDescription(/Reopen the session or use Clear draft files/)
+          expect(send).toHaveAccessibleDescription(/Reopen the session or choose Remove from phone/)
           expect(screen.getByRole('button', { name: 'Clear draft files, including shown.pdf' })).toBeEnabled()
         }
         expect(host.kept(SESSION).attachments).toHaveLength(action === 'clear' ? 0 : 1)

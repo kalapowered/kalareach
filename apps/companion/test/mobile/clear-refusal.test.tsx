@@ -47,6 +47,9 @@ async function submitted(action: 'Send' | 'Queue', state: 'waiting' | 'unconfirm
   await waitFor(() => expect(remove).toBeEnabled())
   expect(end).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
+  // The way off the phone shows at once, whatever the host has or has not said.
+  const local = await screen.findByRole('button', { name: 'Remove from phone' })
+  await waitFor(() => expect(local).toBeEnabled())
   return { files, field, controls, end, read, original, person, remove }
 }
 
@@ -87,6 +90,8 @@ for (const action of ['Send', 'Queue'] as const) {
         .filter((p) => p.textContent === warning)
       expect(spoken).toHaveLength(1)
       expect(spoken[0].closest('[aria-hidden="true"], [inert], [role="dialog"]')).toBeNull()
+      // The refusal leaves the host's draft in place and Remove from phone stays the way off the phone.
+      expect(screen.getByRole('button', { name: 'Remove from phone' })).toBeEnabled()
       await person.click(screen.getByRole('button', { name: 'Dismiss' }))
       await waitFor(() => expect(screen.queryByText(warning)).toBeNull())
       expect(dialog()).toBeNull()

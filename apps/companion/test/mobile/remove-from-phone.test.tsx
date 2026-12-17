@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { RECEIPT_READ_FIRST_MS } from '../../src/app/receipts'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
@@ -194,4 +195,60 @@ it('offers Remove from phone while a submitted prompt is unconfirmed, and asks t
   expect(files.ended).toEqual([])
   expect(controls.submissions).toBe(1)
   expect(field).toHaveValue(note)
+})
+
+it('stays offered and says nothing is refused when the receipt of an unconfirmed prompt cannot be read', async () => {
+  const { files, submit, controls, end, read, removeLocal, field } = await composer()
+  controls.leaveNextSendUnconfirmed()
+  await submit('Send')
+  const id = files.kept(session).submittedActionId
+  if (!id) throw new Error('Missing unconfirmed prompt')
+  controls.failNextReceiptRead(id)
+  const reads = controls.readActions.length
+  await advance(RECEIPT_READ_FIRST_MS * 4 + 1)
+  expect(controls.readActions.length).toBeGreaterThan(reads)
+  // A read that fails or is lost is not the host's word: no refusal is shown or implied.
+  expect(screen.queryByText(/refused/i)).toBeNull()
+  expect(screen.queryByTestId('send-state')?.getAttribute('data-state')).not.toBe('refused')
+  expect(field).toHaveValue(note)
+  expect(local()).toBeEnabled()
+  click(local())
+  await advance()
+  await advance(SETTLE_MS + 1)
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(files.kept(session).made).toBe(false)
+  expect(files.ended).toEqual([])
+  expect(controls.submissions).toBe(1)
+  expect(field).toHaveValue(note)
+})
+
+it('drops a Remove from phone press that an account change overtakes', async () => {
+  const { files, submit, controls, end, read, removeLocal } = await composer()
+  controls.holdSendsAsReceived()
+  await submit('Send')
+  let answer: () => void = () => undefined
+  removeLocal.mockImplementationOnce(() => new Promise<void>((resolve) => { answer = resolve }))
+  click(local())
+  await advance()
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  act(() => {
+    controls.account.set({
+      state: 'signed_in', email: null, name: null, usage_readable: false, machines_readable: false,
+      generation: 'next', mark: 'other', outcome: null
+    })
+  })
+  await act(async () => {
+    answer()
+    await vi.advanceTimersByTimeAsync(SETTLE_MS + 1)
+  })
+  // The answer belongs to the earlier account: the page says nothing about it and asks nothing more.
+  expect(screen.queryByText(CHANGED_BEFORE_REMOVE)).toBeNull()
+  expect(screen.queryByText('Could not remove the draft from this phone.')).toBeNull()
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(controls.submissions).toBe(1)
+  expect(files.ended).toEqual([])
 })

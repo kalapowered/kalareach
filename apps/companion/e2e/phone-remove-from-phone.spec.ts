@@ -48,7 +48,9 @@ for (const surface of ['ios', 'android'] as const) {
     const send = page.getByRole('button', { name: 'Send', exact: true })
     const remove = page.getByRole('button', { name: /^Remove report[.]pdf/ })
     const dialog = page.getByRole('dialog', { name: 'Review draft files' })
-    const local = dialog.getByRole('button', { name: 'Remove from phone' })
+    // The review is for the host's Clear alone. Remove from phone is its own press, outside the sheet.
+    const clear = dialog.getByRole('button', { name: 'Clear draft files' })
+    const local = page.getByRole('button', { name: 'Remove from phone' })
     await expect(remove).toBeEnabled()
     await field.fill(note)
     await expect(send).toBeEnabled()
@@ -59,9 +61,8 @@ for (const surface of ['ios', 'android'] as const) {
     await expect(field).toHaveValue(note)
     await remove.tap()
     await expect(dialog.getByRole('list')).toContainText('report.pdf')
-    await expect(local).toBeVisible()
-    await expect(dialog).toContainText('The computer keeps its record of these files.')
-    await expect(dialog.getByRole('button', { name: 'Clear draft files' })).toHaveCount(0)
+    await expect(clear).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Remove from phone' })).toHaveCount(0)
     const browserName = test.info().project.name
     const body = dialog.locator('.dialog-body')
     const measure = () => dialog.evaluate(sheet => {
@@ -125,7 +126,7 @@ for (const surface of ['ios', 'android'] as const) {
     expect(await state()).toEqual(first)
 
     await remove.tap()
-    await expect(local).toBeEnabled()
+    await expect(clear).toBeEnabled()
     if (surface === 'android') {
       await expect(dialog).toHaveAttribute('data-presentation', 'here')
       const start = await measure()
@@ -188,6 +189,11 @@ for (const surface of ['ios', 'android'] as const) {
       expect(await state()).toEqual(first)
       console.log('REACHED8660', JSON.stringify({ browserName, surface, lines: seen.length, top: position.top }))
     }
+    await expect(clear).toBeEnabled()
+    await dialog.getByRole('button', { name: 'Back to draft' }).tap()
+    await expect(dialog).toHaveCount(0)
+    expect(await state()).toEqual(first)
+    await expect(local).toBeEnabled()
     await local.scrollIntoViewIfNeeded()
     await settled(page)
     const size = await local.evaluate(node => {
@@ -202,7 +208,6 @@ for (const surface of ['ios', 'android'] as const) {
     await expect(local).toBeEnabled()
     await shot('option')
     await local.tap()
-    await expect(dialog).toHaveCount(0)
     await expect(page.getByTestId('m-upload')).toHaveCount(0)
     await expect(send).toBeEnabled()
     // Observe the full guard period before the independent text press.

@@ -95,7 +95,9 @@ for (const surface of ['ios', 'android'] as const) {
         await expect(check).toHaveCount(1)
         await expect(page.getByText('Clear is pending.', { exact: true })).toBeVisible()
         await expect(page.getByTestId('m-upload')).toHaveCount(empty ? 0 : 2)
-        await expect(page.getByRole('button', { name: /^Remove|^Clear draft/ })).toHaveCount(0)
+        await expect(page.getByRole('button', { name: /^Remove \S+[.]pdf|^Clear draft/ })).toHaveCount(0)
+        // A pending Clear leaves the way off the phone open: it waits for no host answer.
+        await expect(page.getByRole('button', { name: 'Remove from phone' })).toBeEnabled()
         await expect(page.getByRole('button', { name: 'Attach a photo or file' })).toBeDisabled()
         await field.fill(NOTE)
         await expect(send).toBeDisabled()

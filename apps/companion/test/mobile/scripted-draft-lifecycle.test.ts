@@ -91,7 +91,7 @@ it('keeps a recorded draft when Clear follows a refused receipt', async () => {
   expect(controls.submissions).toBe(1)
 })
 
-it('keeps the recorded draft without a local offer while a mark waits', async () => {
+it('keeps the recorded draft when Clear follows a mark that still waits', async () => {
   const { controls, files, submit, paired, clear, review } = await draft()
   controls.holdSendsAsReceived()
   const { id } = await submit(true)
@@ -99,7 +99,7 @@ it('keeps the recorded draft without a local offer while a mark waits', async ()
   const before = structuredClone(files.kept(session))
   expect(before.submittedActionId).toBe(id)
   await expect(clear(), 'Clear removed the pending record').rejects.toMatchObject(conflict)
-  expect(await review()).not.toHaveProperty('localRelease')
+  expect(await review()).toMatchObject({ draftId: before.draftId, revision: before.revision })
   expect(files.kept(session)).toEqual(before)
   expect(files.ended).toEqual([])
 })
@@ -177,24 +177,18 @@ it('correlates only the active Send or Queue without changing worker parameters'
   expect(controls.readActions).toEqual([second.id, second.id])
 })
 
-it('keeps the host record after reviewed local removal of a refused Send', async () => {
-  const { controls, files, submit, clear, review, press, port } = await draft()
+it('keeps the host record when Remove from phone follows a refused Send and a refused Clear', async () => {
+  const { controls, files, submit, clear, press, port } = await draft()
   const original = structuredClone(files.kept(session))
   files.refuseNextPrompt()
   const { reply } = await submit(false, `local:${session}:1-denied`)
   expect(reply).toMatchObject({ value: null, receipt: { state: 'refused', method: 'agent.prompt.submit' } })
   expect(files.recorded(press.expected.draftId)).toBe(true)
   expect(files.kept(session)).toEqual(original)
-  expect(await review()).not.toHaveProperty('localRelease')
   await expect(clear()).rejects.toMatchObject(conflict)
   expect(files.kept(session)).toEqual(original)
   expect(files.textOf(session)).toBe(note)
-  const checked = await review()
-  if (!checked || !('localRelease' in checked) || typeof checked.localRelease !== 'string') {
-    throw new Error('Missing local offer after recorded refusal')
-  }
-  const choice = { ...press, localRelease: checked.localRelease }
-  await port.draftEnd(subject, session, choice)
+  await port.draftRemoveLocal(session, press.expected)
   expect(files.kept(session).made).toBe(false)
   expect(files.recorded(press.expected.draftId)).toBe(true)
   expect(files.ended).toEqual([])
@@ -202,61 +196,77 @@ it('keeps the host record after reviewed local removal of a refused Send', async
   expect(controls.promptParams).toHaveLength(1)
 })
 
-it('does not offer local removal for a generic conflict or an unknown discard', async () => {
+it('removes the phone copy of an unconfirmed prompt and asks the host for nothing', async () => {
+  const { controls, files, submit, press, port } = await draft()
+  controls.leaveNextSendUnconfirmed()
+  const { id } = await submit()
+  expect(files.kept(session).submittedActionId).toBe(id)
+  await port.draftRemoveLocal(session, press.expected)
+  expect(files.kept(session).made).toBe(false)
+  await port.draftRemoveLocal(session, press.expected)
+  expect(files.ended).toEqual([])
+  expect(controls.submissions).toBe(1)
+  expect(controls.readActions).toEqual([])
+})
+
+it('keeps the draft after a generic conflict or an unknown Clear', async () => {
   const { files, clear, review, press } = await draft()
   files.refuseNextEnd(conflict)
   await expect(clear()).rejects.toMatchObject(conflict)
-  expect(await review()).not.toHaveProperty('localRelease')
+  expect(await review()).toMatchObject({ draftId: press.expected.draftId, revision: press.expected.revision })
   files.refuseNextEnd({ code: 'OUTCOME_UNKNOWN', message: 'No answer' })
   await expect(clear()).rejects.toMatchObject({ code: 'OUTCOME_UNKNOWN' })
-  expect(await review()).not.toHaveProperty('localRelease')
+  expect(await review()).toMatchObject({ draftId: press.expected.draftId, revision: press.expected.revision })
   expect(files.recorded(press.expected.draftId)).toBe(false)
   expect(files.textOf(session)).toBe(note)
   expect(files.ended).toEqual([])
 })
 
-it('refuses a release after another opening or a changed list', async () => {
-  const { files, submit, port, press, review, clear } = await draft()
+it('refuses Remove from phone for a list that changed after it was shown', async () => {
+  const { files, submit, port, press, clear } = await draft()
   files.refuseNextPrompt()
   const { reply } = await submit(true)
   expect(reply.receipt?.state).toBe('refused')
   await expect(clear()).rejects.toMatchObject(conflict)
-  const first = await review()
-  if (!first || !('localRelease' in first) || typeof first.localRelease !== 'string') throw new Error('No first review')
-  const other = { ...press, opening: 'new-opening', localRelease: first.localRelease }
-  await port.openSession({ sessionId: session, grantId: null, opening: other.opening })
-  await expect(port.draftEnd(subject, session, other)).rejects.toMatchObject(conflict)
-  const next = { ...press, opening: other.opening }
-  await expect(port.draftEnd(subject, session, next)).rejects.toMatchObject(conflict)
-  const later = await port.draftRead(subject, session, next)
-  if (!later || !('localRelease' in later) || typeof later.localRelease !== 'string') throw new Error('No later review')
-  expect(later.localRelease).not.toBe(first.localRelease)
   const extra = { ...file, transfer_id: '8a7b6c50-22bb-4c3d-8e4f-000000000802' }
   files.keep(session, extra)
-  const changed = { ...next, localRelease: later.localRelease, expected: {
-    ...next.expected, transferIds: [file.transfer_id, extra.transfer_id]
-  } }
-  await expect(port.draftEnd(subject, session, changed)).rejects.toMatchObject(conflict)
+  await expect(port.draftRemoveLocal(session, press.expected)).rejects.toMatchObject(conflict)
   expect(files.kept(session).attachments).toEqual([{ handle: file }, { handle: extra }])
+  expect(files.recorded(press.expected.draftId)).toBe(true)
+  expect(files.ended).toEqual([])
+  const current = { ...press.expected, transferIds: [file.transfer_id, extra.transfer_id] }
+  await port.draftRemoveLocal(session, current)
+  expect(files.kept(session).made).toBe(false)
+  expect(files.ended).toEqual([])
+})
+
+it('refuses Remove from phone for an older revision and keeps the newer text', async () => {
+  const { files, submit, port, press, clear } = await draft()
+  files.refuseNextPrompt()
+  await submit()
+  await expect(clear()).rejects.toMatchObject(conflict)
+  const edited = files.setText(session, 'Edited after the refusal.')
+  await expect(port.draftRemoveLocal(session, press.expected)).rejects.toMatchObject(conflict)
+  expect(files.textOf(session)).toBe('Edited after the refusal.')
+  expect(files.kept(session).made).toBe(true)
+  await port.draftRemoveLocal(session, { ...press.expected, revision: edited.revision })
+  expect(files.kept(session).made).toBe(false)
   expect(files.recorded(press.expected.draftId)).toBe(true)
   expect(files.ended).toEqual([])
 })
 
-it('withdraws a release when a later prompt has the same files', async () => {
-  const { controls, files, submit, port, press, review, clear } = await draft()
+it('removes the phone copy after a later prompt that left the draft unconfirmed', async () => {
+  const { controls, files, submit, port, press, clear } = await draft()
   files.refuseNextPrompt()
   await submit()
   await expect(clear()).rejects.toMatchObject(conflict)
-  const checked = await review()
-  if (!checked || !('localRelease' in checked) || typeof checked.localRelease !== 'string') throw new Error('Missing review')
-  const choice = { ...press, localRelease: checked.localRelease }
   controls.leaveNextSendUnconfirmed()
   const { id } = await submit(true, `local:${session}:2-other`)
-  await expect(port.draftEnd(subject, session, choice)).rejects.toMatchObject(conflict)
   expect(files.kept(session)).toMatchObject({ submittedActionId: id, submittedLocalId: `local:${session}:2-other` })
-  expect(await review()).not.toHaveProperty('localRelease')
-  expect(files.textOf(session)).toBe(note)
+  await port.draftRemoveLocal(session, press.expected)
+  expect(files.kept(session).made).toBe(false)
   expect(files.ended).toEqual([])
+  expect(controls.submissions).toBe(2)
 })
 
 it('does not report absent proof on a missing session, wrong scope or failed link', async () => {
@@ -344,25 +354,6 @@ it('rejects a different session or malformed local ID before dispatch', async ()
   expect(controls.promptParams).toEqual([])
 })
 
-it('consumes the review on a mismatched release without deleting the record', async () => {
-  const { files, submit, clear, review, port, press } = await draft()
-  files.refuseNextPrompt()
-  await submit()
-  await expect(clear()).rejects.toMatchObject(conflict)
-  const checked = await review()
-  if (!checked || !('localRelease' in checked) || typeof checked.localRelease !== 'string') throw new Error('No offer')
-  const before = structuredClone(files.kept(session))
-  const wrong = { ...press, localRelease: '8a7b6c50-22bb-4c3d-8e4f-000000000920' }
-  await expect(port.draftEnd(subject, session, wrong)).rejects.toMatchObject(conflict)
-  const repeat = { ...press, localRelease: checked.localRelease }
-  await expect(port.draftEnd(subject, session, repeat)).rejects.toMatchObject(conflict)
-  expect(await review()).not.toHaveProperty('localRelease')
-  expect(files.kept(session)).toEqual(before)
-  expect(files.textOf(session)).toBe(note)
-  expect(files.recorded(press.expected.draftId)).toBe(true)
-  expect(files.ended).toEqual([])
-})
-
 it('allows Clear after interruption before the host records the file prompt', async () => {
   const { files, submit, clear, paired, press, controls } = await draft()
   files.interruptNextPrompt()
@@ -376,19 +367,4 @@ it('allows Clear after interruption before the host records the file prompt', as
   expect(files.ended).toEqual([session])
   expect(controls.submissions).toBe(1)
   expect(files.kept(session).made).toBe(false)
-})
-
-it('keeps the release bound to the reviewed metadata as well as the IDs', async () => {
-  const { files, submit, clear, review, port, press } = await draft()
-  files.refuseNextPrompt()
-  await submit()
-  await expect(clear()).rejects.toMatchObject(conflict)
-  const checked = await review()
-  if (!checked || !('localRelease' in checked) || typeof checked.localRelease !== 'string') throw new Error('No offer')
-  const choice = { ...press, localRelease: checked.localRelease }
-  files.kept(session).attachments[0] = { handle: { ...file, original_file_name: 'different.pdf' } }
-  await expect(port.draftEnd(subject, session, choice)).rejects.toMatchObject(conflict)
-  expect(files.kept(session).made).toBe(true)
-  expect(files.ended).toEqual([])
-  expect(files.recorded(press.expected.draftId)).toBe(true)
 })
