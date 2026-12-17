@@ -120,9 +120,9 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
     })
   }, [receiptReads, store])
 
-  // A processing record is kept for a prompt that has a row here. When its row goes (settled,
-  // dismissed or cleared with the account) the record goes with it; a record that no row here ever
-  // named is a native marker and stays.
+  // A processing record is kept for a prompt that has a row here. When its row is taken out of the
+  // list, the record goes with it; a record that no row here ever named is a native marker and
+  // stays. No product path takes out a row that has an action ID during a run yet.
   const named = useRef(new Set<string>())
   useEffect(() => {
     const now = new Set<string>()

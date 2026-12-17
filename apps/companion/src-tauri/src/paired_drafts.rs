@@ -581,7 +581,8 @@ fn key_from(
 /// What the host's answer to a `draft.discard` means for the entry kept for the draft.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// Only unused empty entries can be released after absence.
+    /// The host holds no such draft or session. After absence only unused empty entries are
+    /// released; the host's own answer to a read of the draft also ends an entry that holds files.
     Gone,
     /// An explicit mismatch always needs another review.
     Conflict,

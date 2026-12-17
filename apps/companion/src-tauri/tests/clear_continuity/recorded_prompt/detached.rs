@@ -710,13 +710,14 @@ async fn a_stopped_bind_with_an_unreadable_host_holds_the_refusal_and_then_settl
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_stopped_bind_whose_draft_is_gone_on_the_host_ends_the_refusal_and_removes_the_phone_copy()
+async fn a_stopped_bind_whose_draft_the_host_answers_is_gone_ends_the_refusal_and_removes_the_phone_copy()
  {
     check(Order::InterruptedBindDraftGone).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_stopped_bind_whose_session_is_closed_ends_the_refusal_and_removes_the_phone_copy() {
+async fn a_stopped_bind_whose_session_the_host_answers_is_closed_ends_the_refusal_and_removes_the_phone_copy()
+ {
     check(Order::InterruptedBindSessionClosed).await;
 }
 
