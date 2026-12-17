@@ -4311,6 +4311,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Lint and type-check the interface
+        env:
+          # The lint of the whole interface needs more than the default heap that Node picks on
+          # the smaller macOS runner (it ran out near 2 GB there); the Linux default is larger.
+          NODE_OPTIONS: --max-old-space-size=4096
         run: |
           pnpm -C apps/companion lint
           pnpm -C apps/companion typecheck
