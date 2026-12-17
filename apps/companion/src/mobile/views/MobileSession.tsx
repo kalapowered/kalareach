@@ -893,6 +893,8 @@ export function MobileSession({
   // where it stands and what the person can do about it.
   const pairedFiles = usePairedFiles({
     busy,
+    // A prompt that may carry the draft's files has no answer yet: the draft stays on the phone.
+    awaiting: paired && mine.some((row) => awaitsHost(row) && mayHaveFiles(row, null) !== false),
     active: paired && connected === true,
     alreadyApplied: (saved) => mine.some((entry) => {
       if (entry.state !== 'applied' || isInterruptSubmission(entry)) return false

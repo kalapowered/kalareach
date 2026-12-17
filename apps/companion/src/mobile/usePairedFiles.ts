@@ -191,6 +191,7 @@ export function usePairedFiles({
   active,
   alreadyApplied,
   busy,
+  awaiting,
   sessionId,
   draft,
   nameSession,
@@ -204,6 +205,8 @@ export function usePairedFiles({
   readonly alreadyApplied: (saved: Kept) => boolean
   /** A bound removal would discard the whole draft while this screen checks or sends it. */
   readonly busy: boolean
+  /** A prompt that may carry this draft's files has not been answered by the host. */
+  readonly awaiting: boolean
   /** The phone this runs on: it decides how a picked file is read for the hand-over. */
   readonly surface: Surface
   readonly sessionId: string
@@ -892,8 +895,9 @@ export function usePairedFiles({
         .find((row) => row?.phase.kind === 'bound' && row.sessionId === sessionId)
       actOnDraft(first?.key ?? null, 'read')
     },
-    // Only the draft's own state decides this: no receipt, review or host answer is needed.
-    canRemove: visible && (checkRequired || interrupted || shown.submittedActionId !== null ||
+    // The draft's own state and the prompts waiting on it decide this: no receipt, review or host answer is needed.
+    // The kept record names its marker only after a later read, so a waiting prompt offers it too.
+    canRemove: visible && (awaiting || checkRequired || interrupted || shown.submittedActionId !== null ||
       shown.heldAfterDelivery || shown.discardPending || shown.discardUnknown || shown.clearRefused),
     removeFromPhone: () => {
       const first = [...files.map((file) => rows.get(file.localId)), ...found]
