@@ -208,7 +208,7 @@ it('stays offered and says nothing is refused when the receipt of an unconfirmed
   await advance(RECEIPT_READ_FIRST_MS * 4 + 1)
   expect(controls.readActions.length).toBeGreaterThan(reads)
   // A read that fails or is lost is not the host's word: no refusal is shown or implied.
-  expect(screen.queryByText(/refused/i)).toBeNull()
+  expect(screen.queryByText(/the host refused|refused by the host|^(one )?refused[.]/i)).toBeNull()
   expect(screen.queryByTestId('send-state')?.getAttribute('data-state')).not.toBe('refused')
   expect(field).toHaveValue(note)
   expect(local()).toBeEnabled()

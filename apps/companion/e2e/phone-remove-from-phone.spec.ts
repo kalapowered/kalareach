@@ -145,6 +145,8 @@ for (const surface of ['ios', 'android'] as const) {
       })
       const client = browserName === 'chromium' ? await page.context().newCDPSession(page) : null
       let position = start
+      // The notice leaves after its time and the sheet may then fit whole and return to the top: the most it scrolled counts.
+      let reached = start.top
       let captured = false
       try {
         for (let turn = 0; turn < 12 && !position.option; turn++) {
@@ -167,6 +169,7 @@ for (const surface of ['ios', 'android'] as const) {
           }
           await settled(page)
           position = await measure()
+          reached = Math.max(reached, position.top)
           console.log('SCROLL8660', JSON.stringify({ browserName, surface, turn, position }))
           expect(position.back).toBe(true)
           const now = [...position.warning, ...position.name]
@@ -182,12 +185,12 @@ for (const surface of ['ios', 'android'] as const) {
         await input.dispose()
         if (client) await client.detach()
       }
-      expect(position.top).toBeGreaterThan(start.top)
+      expect(reached).toBeGreaterThan(start.top)
       expect(seen.every(Boolean)).toBe(true)
       expect(captured).toBe(true)
       expect(position.option).toBe(true)
       expect(await state()).toEqual(first)
-      console.log('REACHED8660', JSON.stringify({ browserName, surface, lines: seen.length, top: position.top }))
+      console.log('REACHED8660', JSON.stringify({ browserName, surface, lines: seen.length, top: reached }))
     }
     await expect(clear).toBeEnabled()
     await dialog.getByRole('button', { name: 'Back to draft' }).tap()
