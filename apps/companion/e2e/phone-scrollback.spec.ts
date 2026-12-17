@@ -352,7 +352,7 @@ function floatingBox(page: Page): Promise<{
   })
 }
 
-test('the floating control keeps its text on one line, and a press of it returns the window, where the terminal is lower than it', async ({
+test('the floating control keeps its text on one line and a press of it returns the window, with the font capped only where the measured room is short', async ({
   page
 }) => {
   // The narrowest phone at the largest text leaves the terminal its one row, which is lower than the control is by
