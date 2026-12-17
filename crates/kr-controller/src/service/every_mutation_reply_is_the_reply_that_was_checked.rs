@@ -998,6 +998,10 @@ async fn the_frames_of_an_offer_are_refused_to_a_local_caller_by_name() {
         };
         assert_eq!(request_id, RequestId::new(0));
         assert_eq!(error.code, ErrorCode::UnsupportedSchema);
+        assert_eq!(
+            error.message,
+            "a worker's answer about an offered file is not taken on a local connection"
+        );
     }
     caller.serving.abort();
 }
