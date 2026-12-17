@@ -127,12 +127,14 @@ async fn check(end: End) {
 
     let registrations = Arc::new(Registrations::default());
     let directory = phone.data.path().join(companion_tauri::push::DIRECTORY);
-    std::fs::create_dir_all(&directory).unwrap();
+    // The desk reads its record only where the directory and the file are the user's alone, whatever
+    // the umask of the process that runs the case: the product's own writers make them so.
+    kr_ipc::paths::create_private_directory(&directory).unwrap();
     let record = directory.join("push.json");
     let fixture = json!({"version": 1, "hosts": {(id.to_string()): {
         "phase": "attention", "words": "fixture", "updated_ms": 1
     }}});
-    std::fs::write(&record, serde_json::to_vec(&fixture).unwrap()).unwrap();
+    kr_ipc::paths::write_owner_only_file(&record, &serde_json::to_vec(&fixture).unwrap()).unwrap();
     let push = PushDesk::open(
         phone.data.path(),
         Arc::clone(&device),
