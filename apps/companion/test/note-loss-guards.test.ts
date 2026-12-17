@@ -185,6 +185,42 @@ it.each(['applied', 'refused', 'rejected'])(
   }
 )
 
+it('takes the host\'s word that it holds no record of a restored unknown prompt', async () => {
+  const { port } = fakeHost()
+  const read = vi.spyOn(port, 'actionRead').mockRejectedValue({
+    code: 'INVALID_ARGUMENT', message: `INVALID_ARGUMENT: no receipt for action ${action}`
+  })
+  const outcome = await readBeforeQuoting({
+    port, receiptReads: new ReceiptReads(), sessionId, opening: undefined, submissions: [restored], to: first,
+    current: () => true
+  })
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(outcome).toEqual({ kind: 'quote', quote: null })
+})
+
+it('sends nothing when the host refuses the first read of a restored unknown prompt for another reason', async () => {
+  const { port } = fakeHost()
+  vi.spyOn(port, 'actionRead').mockRejectedValue({ code: 'INVALID_ARGUMENT', message: 'the parameters are not an object' })
+  const outcome = await readBeforeQuoting({
+    port, receiptReads: new ReceiptReads(), sessionId, opening: undefined, submissions: [restored], to: first,
+    current: () => true
+  })
+  expect(outcome).toEqual({ kind: 'unread' })
+})
+
+it('keeps nothing of a first read, or of the host\'s word of no record, that the press has been overtaken by', async () => {
+  const { port } = fakeHost()
+  const reads = new ReceiptReads()
+  const read = vi.spyOn(port, 'actionRead').mockResolvedValue(answer(receipt('agent.prompt.submit', 'unknown', '7')))
+  const press = {
+    receiptReads: reads, sessionId, opening: undefined, submissions: [restored], to: first, current: () => false
+  }
+  expect(await readBeforeQuoting({ port, ...press })).toEqual({ kind: 'unread' })
+  expect(reads.read(action)).toBeUndefined()
+  read.mockRejectedValue({ code: 'INVALID_ARGUMENT', message: `no receipt for action ${action}` })
+  expect(await readBeforeQuoting({ port, ...press })).toEqual({ kind: 'unread' })
+})
+
 it('keeps nothing of a read that the account change of its press has overtaken', async () => {
   const { port } = fakeHost()
   const reads = new ReceiptReads()

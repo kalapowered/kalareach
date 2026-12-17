@@ -16,7 +16,7 @@ import { useEffect, useRef } from 'react'
 
 import type { Receipt } from '@kalareach/protocol'
 
-import { isHostError, type HostPort } from '../host/port'
+import { failureCode, failureWords, isHostError, type HostPort } from '../host/port'
 import type { Draft } from '../model/drafts'
 import {
   supersessionFor,
@@ -228,8 +228,11 @@ export async function readBeforeQuoting({
       if (!current() || receipt.action_id !== each.actionId || !receiptReads.note(receipt)) return { kind: 'unread' }
       // The host has said what became of it: the same note is not sent again past that.
       if (saysWhatBecame(receipt)) return { kind: 'settled', localId: each.localId, receipt }
-    } catch {
-      return { kind: 'unread' }
+    } catch (failure) {
+      // The host's own word that it holds no record of the action is an answer, not a read that
+      // failed: nothing of it is uncertain at the host, so no quote names it and the host decides.
+      if (!current()) return { kind: 'unread' }
+      if (!hostHoldsNoReceipt(failure)) return { kind: 'unread' }
     }
   }
   const named = supersessionFor(submissions, receiptReads, to)
@@ -251,6 +254,11 @@ export async function readBeforeQuoting({
   }
   if (saysWhatBecame(receipt)) return { kind: 'settled', localId: earlier.localId, receipt }
   return { kind: 'quote', quote: null }
+}
+
+/** Whether the host answered that it holds no receipt for the action asked about. */
+function hostHoldsNoReceipt(failure: unknown): boolean {
+  return failureCode(failure) === 'INVALID_ARGUMENT' && failureWords(failure).startsWith('no receipt for action')
 }
 
 /** Whether a record says that the host applied, refused or rejected the action. */
