@@ -872,7 +872,8 @@ async fn read_loop(
             // The daemon's questions about an offered file, and a worker's answers to them, travel
             // on an offer connection and never on a proxy link. This loop only reads and holds no
             // writer, so a question that arrives here, from a worker that asks nothing, cannot be
-            // refused on the link: the link ends, as it does for each of the answers.
+            // refused on the link: the link ends, as it does for each of the answers. This is a
+            // named fail-closed end, not a refusal: the sender here is a worker, never a device.
             ControlFrame::OfferSource(_)
             | ControlFrame::OfferConfirm(_)
             | ControlFrame::OfferClose(_)
