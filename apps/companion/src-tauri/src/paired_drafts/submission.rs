@@ -605,7 +605,8 @@ impl<'a> Delivery<'a> {
     // or a lost edit answer. Read the draft from the host, under the draft turn, and
     // take its revision only when the host lists exactly the files this phone saved.
     // A list that differs holds a binding that only the person's review can account
-    // for: the record stays as it is and the refusal ends. A failed read ends nothing.
+    // for: the record stays as it is and the refusal ends. A read that fails without a
+    // final answer ends nothing; a final answer to it ends the refusal (`after_unread`).
     async fn settle_unconfirmed(&self, link: &Arc<Link>, current: &DraftFile) -> Result<()> {
         let mark = self.who.account.map(AccountMark::to_hex);
         let paired = self
@@ -623,11 +624,9 @@ impl<'a> Delivery<'a> {
         {
             return Err(Self::held());
         }
-        let answer = match clear::authoritative(&paired, current).await {
+        let answer = match clear::asked(&paired, current, None).await {
             Ok(answer) => answer,
-            // The host answered that the draft is not the one this phone holds.
-            Err(error) if error.code == ErrorCode::DraftConflict => return Ok(()),
-            Err(_) => return Err(Self::held()),
+            Err(unread) => return self.after_unread(link, &paired, current, unread).await,
         };
         if !self.owner(link).await {
             return Err(Self::held());
@@ -659,6 +658,35 @@ impl<'a> Delivery<'a> {
             .replace_exact(current, &next, || {
                 self.permitted() && self.current_link(link)
             });
+        Ok(())
+    }
+
+    // A read that gave no draft ends the refusal when its answer is final, because another read
+    // would say the same: the host does not serve the read, it holds another draft than this
+    // phone's, or it holds no such draft or session. Where it holds none, its word is final for the
+    // phone's copy too, and the copy goes, as it does for a bind or an edit that the host refuses.
+    // Any other failure holds the refusal until a read is answered.
+    async fn after_unread(
+        &self,
+        link: &Arc<Link>,
+        paired: &Paired,
+        current: &DraftFile,
+        unread: clear::Unread,
+    ) -> Result<()> {
+        let gone = match unread {
+            clear::Unread::NotServed | clear::Unread::NotThisDraft => false,
+            clear::Unread::Host(error) => match discard_outcome(&error) {
+                Ended::Failed => return Err(Self::held()),
+                Ended::Gone => true,
+                Ended::Conflict | Ended::OlderHost => false,
+            },
+        };
+        if gone {
+            if !self.owner(link).await {
+                return Err(Self::held());
+            }
+            self.state.paired_drafts().remove_gone(paired, current);
+        }
         Ok(())
     }
 }

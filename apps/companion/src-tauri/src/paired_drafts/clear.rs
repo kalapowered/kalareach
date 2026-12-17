@@ -223,13 +223,38 @@ pub(super) async fn authoritative(paired: &Paired, file: &DraftFile) -> Result<D
     read_owner(paired, file, None).await
 }
 
+/// Why a read of the draft from the host gave no draft the phone can take.
+pub(super) enum Unread {
+    /// The host does not serve the read, by this phone's own check.
+    NotServed,
+    /// The phone keeps no draft id for the entry, or what came back is not the draft it holds.
+    NotThisDraft,
+    /// The host refused the read, or it was not answered.
+    Host(ClientError),
+}
+
 async fn read_owner(
     paired: &Paired,
     file: &DraftFile,
     after_discard: Option<DraftReadCondition>,
 ) -> Result<DraftReadResult> {
-    require_clear(paired)?;
-    let draft_id = file.draft_id.ok_or_else(changed_draft)?;
+    asked(paired, file, after_discard)
+        .await
+        .map_err(|unread| match unread {
+            Unread::NotServed => CommandError::unsupported(UPDATE_THE_HOST),
+            Unread::NotThisDraft => changed_draft(),
+            Unread::Host(error) => error.into(),
+        })
+}
+
+/// Reads the draft from the host and says why it could not, as the settle of a refusal needs it.
+pub(super) async fn asked(
+    paired: &Paired,
+    file: &DraftFile,
+    after_discard: Option<DraftReadCondition>,
+) -> std::result::Result<DraftReadResult, Unread> {
+    require_clear(paired).map_err(|_| Unread::NotServed)?;
+    let draft_id = file.draft_id.ok_or(Unread::NotThisDraft)?;
     let params = match after_discard {
         Some(condition) => DraftReadParams {
             draft_id,
@@ -237,7 +262,11 @@ async fn read_owner(
         },
         None => DraftReadParams::plain(draft_id),
     };
-    let answer: DraftReadResult = paired.session.read(Method::DraftRead, &params).await?;
+    let answer: DraftReadResult = paired
+        .session
+        .read(Method::DraftRead, &params)
+        .await
+        .map_err(Unread::Host)?;
     if answer.draft_id != draft_id
         || answer.environment_id != paired.environment_id
         || answer.session_id.0 != Some(file.session_id)
@@ -246,7 +275,7 @@ async fn read_owner(
         || answer.revision.get() == 0
         || file.revision.is_some_and(|rev| answer.revision < rev)
     {
-        return Err(changed_draft());
+        return Err(Unread::NotThisDraft);
     }
     Ok(answer)
 }

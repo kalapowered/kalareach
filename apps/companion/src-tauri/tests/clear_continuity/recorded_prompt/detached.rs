@@ -13,6 +13,9 @@ enum Order {
     InterruptedBind,
     InterruptedBindLive,
     InterruptedBindReadLost,
+    InterruptedBindDraftGone,
+    InterruptedBindSessionClosed,
+    InterruptedBindReadNotServed,
     LostEdit,
     LostEditRestart,
     PendingClear,
@@ -219,7 +222,12 @@ async fn check(order: Order) {
     let mut binding = None;
     let stopped = matches!(
         order,
-        Order::InterruptedBind | Order::InterruptedBindLive | Order::InterruptedBindReadLost
+        Order::InterruptedBind
+            | Order::InterruptedBindLive
+            | Order::InterruptedBindReadLost
+            | Order::InterruptedBindDraftGone
+            | Order::InterruptedBindSessionClosed
+            | Order::InterruptedBindReadNotServed
     );
     if matches!(order, Order::DuringBind | Order::RefusalFirst) || stopped {
         let release = Arc::new(tokio::sync::Notify::new());
@@ -272,6 +280,50 @@ async fn check(order: Order) {
                 assert_eq!(tap.sent(Method::DraftRead), 0);
                 assert_eq!(draft_file(&phone), saved);
                 reads = 2;
+            }
+            let definite = match order {
+                // The host holds no such draft: its own words for it.
+                Order::InterruptedBindDraftGone => Some(ProtocolError::new(
+                    ErrorCode::InvalidArgument,
+                    "no draft that this device holds",
+                )),
+                Order::InterruptedBindSessionClosed => Some(ProtocolError::new(
+                    ErrorCode::SessionClosed,
+                    "the session has closed",
+                )),
+                // The host of an earlier build does not list the read.
+                Order::InterruptedBindReadNotServed => Some(ProtocolError::new(
+                    ErrorCode::PermissionDenied,
+                    kr_transport::actor::METHOD_NOT_AVAILABLE,
+                )),
+                _ => None,
+            };
+            if let Some(refusal) = definite {
+                // A definite answer to the read ends the refusal; it does not hold it for good.
+                tap.refuse_request(Some((Method::DraftRead, refusal)));
+                let reply = phone.companion.call("action_read", lookup);
+                tap.refuse_request(None);
+                assert!(
+                    reply.is_ok(),
+                    "a definite answer to the draft read must end the refusal: {reply:?}"
+                );
+                negative(&reply.unwrap(), &action);
+                assert_eq!(tap.sent(Method::ActionRead), 1);
+                // A request the host refuses is not counted among those sent.
+                assert_eq!(tap.sent(Method::DraftRead), 0);
+                if order == Order::InterruptedBindReadNotServed {
+                    // The host keeps the draft and cannot be asked: the record stays as it is.
+                    assert_eq!(draft_file(&phone), saved);
+                } else {
+                    // The host's word that the draft or session is gone is final for the phone's copy.
+                    assert_eq!(kept(&phone.companion, session).await["made"], false);
+                }
+                assert_eq!(service.draft(&actor, id).unwrap(), host);
+                assert_eq!(std::fs::read(&path).unwrap(), words);
+                assert_eq!(tap.sent(Method::DraftDiscard), 0);
+                assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
+                adopted.stop().await;
+                return;
             }
             let reply = phone.companion.call("action_read", lookup);
             assert!(
@@ -523,6 +575,22 @@ async fn a_stopped_bind_settles_the_refusal_and_keeps_the_draft_unconfirmed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_stopped_bind_with_an_unreadable_host_holds_the_refusal_and_then_settles_it() {
     check(Order::InterruptedBindReadLost).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_bind_whose_draft_is_gone_on_the_host_ends_the_refusal_and_removes_the_phone_copy()
+ {
+    check(Order::InterruptedBindDraftGone).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_bind_whose_session_is_closed_ends_the_refusal_and_removes_the_phone_copy() {
+    check(Order::InterruptedBindSessionClosed).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_bind_on_a_host_that_does_not_serve_the_read_ends_the_refusal() {
+    check(Order::InterruptedBindReadNotServed).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
