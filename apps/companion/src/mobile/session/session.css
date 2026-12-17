@@ -944,6 +944,29 @@
   padding: 4px 8px;
 }
 
+/* The Move control stands on as many lines as its words need: three at the largest text, which is
+   taller than the body's box under a header that holds the grip, the title and the status line. With
+   a keyboard up, a sheet that holds it is one scroll box instead. The header, the field and the
+   controls move together, and each control can be brought wholly into view above the keyboard. */
+.m-session[data-keyboard] .sheet:has([data-move-new]) {
+  display: block;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y pinch-zoom;
+}
+
+.m-session[data-keyboard] .sheet:has([data-move-new]) > .dialog-body {
+  overflow: visible;
+}
+
+.m-session[data-keyboard] .sheet:has([data-move-new]) > .sheet-grip {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 3;
+  background: var(--raised, var(--surface));
+  touch-action: none;
+}
+
 /* Let the full warning use the width below the title and close control.
    The explanation and both actions must fit when Keep editing takes focus. */
 .m-session .sheet[role='alertdialog']:has([data-prompt-review]) > .dialog-header {

@@ -3460,7 +3460,7 @@ export function MobileSession({
                 Review result
               </CommitButton>
             ) : showChoice ? (
-              <CommitButton style={{ minBlockSize: target }}
+              <CommitButton style={{ minBlockSize: target }} data-move-new=""
                 aria-describedby={destinationName ? destinationId : undefined}
                 aria-disabled={!destinationName || moveWaiting || undefined}
                 onFocusCapture={() => setMoveFocused(true)} onBlurCapture={() => setMoveFocused(false)}

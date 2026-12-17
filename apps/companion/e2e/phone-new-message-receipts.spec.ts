@@ -1,7 +1,7 @@
 import { expect, test, type Page } from './page-errors'
-import { withSystemTextScale } from './phone-sizes'
+import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
 import { screenshotPath } from './evidence'
-import { androidWindow, expectKeyboardDown, keyboard, settled } from './keyboard'
+import { androidWindow, bringAboveKeyboard, expectKeyboardDown, keyboard, settled } from './keyboard'
 import { SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
 
@@ -357,4 +357,72 @@ test.describe('Discard after an automatic receipt', () => {
       await host.dispose()
     })
   }
+})
+
+test.describe('Move new message here at the largest text', () => {
+  test('stands whole above the keyboard, at its own size and as a touch target, and only a press moves the message', async ({
+    page, browserName
+  }) => {
+    test.setTimeout(75_000)
+    const android = browserName === 'chromium'
+    await page.clock.install()
+    await withSystemTextScale(page, LARGEST)
+    await page.goto(`/harness.html?surface=${android ? 'android' : 'ios'}&tab=sessions&restart-phone`)
+    await expect(page.locator('.m-shell')).toBeVisible()
+    await page.evaluate(() => document.fonts.ready.then(() => undefined))
+    expect(await page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize))).toBeCloseTo(16 * LARGEST, 1)
+    const { host } = await reopen(page)
+    const sheet = page.getByRole('dialog', { name: review })
+    const control = (name: string) => sheet.getByRole('button', { name, exact: true })
+    const editor = sheet.getByRole('textbox', { name: 'New message', exact: true })
+    const move = control('Move new message here')
+    const send = control('Send new message')
+    await expect(sheet).toHaveAttribute('data-open', 'true')
+    await page.clock.runFor(1_100)
+    await expect(sheet).toHaveAttribute('data-presentation', 'here')
+    await control('Write a new message').tap()
+    await page.clock.runFor(350)
+    await expect(editor).toBeFocused()
+    if (android) await androidWindow(page, 308, true)
+    else await keyboard(page, 260)
+    await page.clock.runFor(350)
+    await page.keyboard.type(message)
+    await page.clock.resume()
+    const sent = () => host.evaluate(h => ({ submissions: h.submissions, prompts: h.promptParams.length, queued: h.queuedParams.length }))
+    const before = await sent()
+    // The session's agent starts again: the message is no longer written for where it would go.
+    await host.evaluate((h, id) => {
+      h.offerAgents(2)
+      h.records.restartAgent(id)
+      h.records.bindPlugin(id, 'kalareach/claude-code')
+      h.records.appendEntry(id, 'message', 'The second agent is ready.')
+    }, session)
+    // An answer to the earlier prompt that came meanwhile is reviewed first, as a person does, and Move follows it.
+    const result = control('Review result')
+    await expect(move.or(result)).toBeVisible({ timeout: 20_000 })
+    if (await result.isVisible()) {
+      await settled(page)
+      await result.tap()
+    }
+    await expect(move).toBeVisible({ timeout: 20_000 })
+    await expect(move).toBeEnabled()
+    await settled(page)
+    expect(await sent(), 'the change of agent moved or sent nothing by itself').toEqual(before)
+    const seen = await bringAboveKeyboard(move, android ? 0 : 260)
+    await page.screenshot({ path: screenshotPath(`move-new-message-${browserName}`) })
+    expect(seen.found, 'a hit at the middle of Move finds Move').toBe(true)
+    expect(seen.lacking, 'pixels of Move outside the room above the keyboard').toBeLessThanOrEqual(0.5)
+    expect(seen.height, 'Move is a touch target').toBeGreaterThanOrEqual(TARGET[android ? 'android' : 'ios'])
+    expect(seen.room, 'the box that scrolls is taller than Move').toBeGreaterThanOrEqual(seen.height)
+    // Move keeps the type of the other control of the sheet, which the page sets from the system's text size.
+    const type = (name: string) => control(name).evaluate(node => parseFloat(getComputedStyle(node).fontSize))
+    expect(await type('Move new message here')).toBe(await type('Send new message'))
+    expect(await sent(), 'looking at Move moved or sent nothing').toEqual(before)
+    await move.tap()
+    await expect(move).toHaveCount(0)
+    await settled(page)
+    await expect(send).toBeEnabled()
+    expect(await sent(), 'the press on Move moved the message and sent nothing').toEqual(before)
+    await host.dispose()
+  })
 })
