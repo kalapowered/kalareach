@@ -173,7 +173,7 @@ async fn check(order: Order) {
     let b: kr_protocol::ids::TransferId =
         serde_json::from_value(extra["transfer_id"].clone()).unwrap();
     assert_ne!(a, b);
-    let lookup = json!({"params":{"session_id":session,"action_id":action},"opening":"clear-review","pairedDraft":true});
+    let mut lookup = json!({"params":{"session_id":session,"action_id":action},"opening":"clear-review","pairedDraft":true});
     if matches!(
         order,
         Order::LostEdit | Order::LostEditRestart | Order::LostEditWriteRefused
@@ -201,6 +201,7 @@ async fn check(order: Order) {
         };
         let c = &phone.companion;
         let mut reads = 1;
+        let mut screen = "clear-review";
         if order == Order::LostEditWriteRefused {
             // The write that settles the refusal needs this opening's link. It is lost while
             // the host's answer to the draft read is on its way: the refusal stays held.
@@ -226,7 +227,16 @@ async fn check(order: Order) {
                 "a settle whose write was not made ended the refusal"
             );
             assert_eq!(draft_file(&phone), saved);
-            clear_screen(c, session);
+            // The lost connection used this opening up: the person leaves the screen and opens
+            // the session again under a new opening, and the second read goes by that one.
+            c.call(
+                "session_leave",
+                json!({"sessionId":session,"opening":"clear-review"}),
+            )
+            .unwrap();
+            open_as(c, session, "after-the-loss");
+            screen = "after-the-loss";
+            lookup["opening"] = json!(screen);
             reads = 2;
         }
         let reply = c.call("action_read", lookup);
@@ -247,7 +257,8 @@ async fn check(order: Order) {
         assert_eq!(service.draft(&actor, id).unwrap(), host);
         assert_eq!(std::fs::read(&path).unwrap(), words);
         // Only the person's own press removes the phone copy, and the host's record stays.
-        let press = remove_shown(session, &now);
+        let mut press = remove_shown(session, &now);
+        press["opening"] = json!(screen);
         assert_eq!(
             c.call("draft_end", press.clone()).unwrap_err()["code"],
             "DRAFT_CONFLICT"
