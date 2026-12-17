@@ -355,7 +355,7 @@ of a draft by `draft.discard`, which the action's own record traces.
 | `paste_settlements` | The claim and result for `input.paste_path`, keyed by actor and action identifier. |
 | `events`, `cursors` | the outbox and its consumers' positions |
 
-A new journal starts at schema version 7. The step from version 4 adds the two columns that record who
+A new journal starts at schema version 8. The step from version 4 adds the two columns that record who
 claimed a binding and the read grant of that claim. An older build that doesn't know about the
 `inserting` and `unknown` states will refuse to accept a version-5 journal. A journal that still
 holds sessions of an earlier build keeps its older version until they are settled. It has the
@@ -364,7 +364,7 @@ either: a build before this one keeps no binding revision for a draft and record
 names it under whichever revision the prompt is made under, and such a build can read the journal
 until those sessions have ended, so the create is refused until they have.
 
-The daemon will upgrade a v5 journal to v7 by creating the `paste_settlements` table (if
+The daemon will upgrade a v5 or v7 journal to v8 by creating the `paste_settlements` table (if
 necessary), adding any missing columns, and updating the version. Pasting from file paths is still
 not enabled for any product.
 
@@ -421,7 +421,7 @@ journals. If the journal was migrated, it will remain, but readers at schema v5 
 
 When opening a v6 journal, this version of the daemon will first store the agent binding revisions
 stored in that journal to `draft-revisions.sqlite3` in a single transaction, and then update the
-version of the journal to 7. If the daemon exits between these two events, it will store the same
+version of the journal to 8. If the daemon exits between these two events, it will store the same
 records again the next time it starts. If it fails to store the agent binding revisions, it will
 leave the journal at version 6 and refuse to start. `kr host rollback` can be used to roll back to
 a version that uses journal schema v6.
@@ -429,7 +429,9 @@ a version that uses journal schema v6.
 When rolling back to a version that lists this journal but only reads versions below version 7,
 `kr host rollback` will update the version of a v7 journal to 5 without otherwise modifying it
 before examining data stores. The rows in `paste_settlements` will be ignored by readers at version
-5, and this version can read them again after it opens the journal.
+5, and this version can read them again after it opens the journal. A v8 journal, which also holds
+the columns of an offered file's snapshot, is not changed: no step goes back from it, and the
+rollback is refused for it.
 
 When rolling back to a version that lists this journal but only reads versions below version 6,
 `kr host rollback` will additionally store the agent binding revisions stored in each v6 journal
