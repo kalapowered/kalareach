@@ -1429,9 +1429,7 @@ fn a_paste_removing_one_file_preserves_the_other_against_a_stale_clear_and_promp
         .service
         .draft_read(
             &h.actor,
-            &kr_protocol::transfer::DraftReadParams {
-                draft_id: shown.draft_id,
-            },
+            &kr_protocol::transfer::DraftReadParams::plain(shown.draft_id),
         )
         .unwrap();
     let proof = review(&h, shown.draft_id, Some(correlation(&begin)));
