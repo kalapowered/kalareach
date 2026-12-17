@@ -62,8 +62,9 @@ machine.
 
 cargo-about runs offline over the sources cargo has fetched, because online it fetches a missing
 licence file from the crate's repository, and the notice would then depend on that server. The fish
-preparation fetches the pinned fish archive and its crates, and the SPDX licence list is fetched at its
-pinned revision; the rest runs offline.
+preparation fetches the pinned fish archive and its crates, after it applies the package's patch that
+names the fork of rust-pcre2 in fish's `Cargo.toml` and `Cargo.lock`, so that the crates are the ones the
+package is built from; the SPDX licence list is fetched at its pinned revision; the rest runs offline.
 """
 
 import argparse
@@ -101,6 +102,9 @@ FISH_OWN_LICENCES = ["GPL-2.0-only", "LGPL-2.0-or-later", "PSF-2.0"]
 # What a crate of fish's workspace may declare: fish's own licences, `fish-printf`'s MIT and the CC0-1.0
 # of `fish-widecharwidth`, both of which ship their own licence file.
 FISH_MEMBER_LICENCES = set(FISH_OWN_LICENCES) | {"MIT", "CC0-1.0"}
+# The package's patch of fish's `Cargo.toml` and `Cargo.lock`: the crates the package is built from are the
+# ones its lock names after this patch, so the notice fetches them after it.
+FISH_LOCK_PATCH = "fish-pcre2-fork"
 FISH_TARGETS = [
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -507,6 +511,13 @@ def fish_tree(work):
     if len(entries) != 1:
         fail(f"the fish archive unpacks to {len(entries)} directories, not one")
     tree = os.path.join(unpacked, entries[0])
+    patches = [entry for entry in manifest["patches"] if entry["name"] == FISH_LOCK_PATCH]
+    if len(patches) != 1:
+        fail(f"shells/fish/manifest.json lists {len(patches)} patches named {FISH_LOCK_PATCH}, not one")
+    # The flags are those scripts/build-shells.sh applies a patch with: no fuzz, so a patch that does not
+    # fit the pinned release stops the run.
+    run(["patch", f"-p{patches[0].get('strip', 1)}", "--forward", "--batch", "--fuzz=0", "-d", tree,
+         "-i", os.path.join(ROOT, "shells", "fish", patches[0]["file"])])
     run(["cargo", "fetch", "--locked"], cwd=tree, env=environment)
     return tree, environment, fish_features(manifest["configure"])
 
