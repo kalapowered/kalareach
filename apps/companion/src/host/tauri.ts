@@ -170,6 +170,7 @@ export function receivedFailure(native: {
   readonly retry: HostError['retry']
   readonly start_again_for?: string
   readonly noPairedProof?: boolean
+  readonly heldRefusal?: boolean
 }): HostError {
   const said = failureWords(native)
   const action = Object.hasOwn(ACTION_WORDS, native.user_action) ? ACTION_WORDS[native.user_action] : undefined
@@ -179,6 +180,7 @@ export function receivedFailure(native: {
     message: native.message,
     retry: native.retry,
     ...(native.noPairedProof === true && native.code === 'OUTCOME_UNKNOWN' && { noPairedProof: true as const }),
+    ...(native.heldRefusal === true && native.code === 'OUTCOME_UNKNOWN' && { heldRefusal: true as const }),
     ...(native.start_again_for === undefined ? {} : { startAgainFor: native.start_again_for }),
     line: action === undefined ? said : `${sentence}${/[.!?…]$/.test(sentence) ? '' : '.'} ${action}`
   }

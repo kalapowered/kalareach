@@ -575,15 +575,12 @@ impl<'a> Delivery<'a> {
                 None
             };
             let current = bound.as_deref().unwrap_or(file);
-            // A final answer stops checked reads. Keep the association and the
-            // retry if the bind or edit still lacks a confirmed revision.
+            // A stopped bind or a lost edit answer leaves no confirmed revision. Only the
+            // host can confirm it, so the refusal is settled after a read of the draft.
             if decision == Decision::Refused
                 && (current.revision.is_none() || drafts.edit_unconfirmed(current))
             {
-                return Err(CommandError::new(
-                    ErrorCode::OutcomeUnknown,
-                    CHANGED_BEFORE_REMOVE,
-                ));
+                return self.settle_unconfirmed(link, current).await;
             }
             // The store re-reads this exact entry under the common lock.
             drafts.resolve_submission(
@@ -593,6 +590,75 @@ impl<'a> Delivery<'a> {
                 || self.permitted(),
             );
         }
+        Ok(())
+    }
+
+    // The refusal is verified and the check of the draft is what waits. The mark tells the
+    // screen that the host is not processing the prompt.
+    fn held() -> CommandError {
+        let mut error = Self::unverified();
+        error.held_refusal = Some(true);
+        error
+    }
+
+    // A verified refusal leaves the draft at an unknown revision after a stopped bind
+    // or a lost edit answer. Read the draft from the host, under the draft turn, and
+    // take its revision only when the host lists exactly the files this phone saved.
+    // A list that differs holds a binding that only the person's review can account
+    // for: the record stays as it is and the refusal ends. A failed read ends nothing.
+    async fn settle_unconfirmed(&self, link: &Arc<Link>, current: &DraftFile) -> Result<()> {
+        let mark = self.who.account.map(AccountMark::to_hex);
+        let paired = self
+            .state
+            .paired_for(mark.as_deref())
+            .await
+            .map_err(|_| Self::held())?;
+        if paired.device_id != self.who.device_id
+            || paired.account != self.who.account
+            || self
+                .who
+                .environment_id
+                .is_some_and(|id| id != paired.environment_id)
+            || !self.owner(link).await
+        {
+            return Err(Self::held());
+        }
+        let answer = match clear::authoritative(&paired, current).await {
+            Ok(answer) => answer,
+            // The host answered that the draft is not the one this phone holds.
+            Err(error) if error.code == ErrorCode::DraftConflict => return Ok(()),
+            Err(_) => return Err(Self::held()),
+        };
+        if !self.owner(link).await {
+            return Err(Self::held());
+        }
+        let mut saved = current.clone();
+        saved.keep_latest();
+        let listed = answer.files.len() == saved.attachments.len()
+            && answer.files.iter().all(|file| {
+                saved.attachments.iter().any(|item| {
+                    item.handle.transfer_id == file.transfer_id
+                        && item.handle.original_file_name == file.original_file_name
+                        && item.handle.byte_len == file.byte_len
+                })
+            });
+        if !listed {
+            return Ok(());
+        }
+        let mut next = current.clone();
+        next.revision = Some(answer.revision);
+        next.set_submission(None);
+        if !next.consistent() {
+            return Ok(());
+        }
+        // The store compares the whole record under its lock. An edit that came between
+        // the read and this write leaves the record as it is.
+        let _ = self
+            .state
+            .paired_drafts()
+            .replace_exact(current, &next, || {
+                self.permitted() && self.current_link(link)
+            });
         Ok(())
     }
 }

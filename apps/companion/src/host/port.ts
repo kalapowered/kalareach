@@ -219,6 +219,11 @@ export interface HostError {
   readonly startAgainFor?: string
   /** Native storage confirmed that this action has no matching delivery proof. */
   readonly noPairedProof?: true
+  /**
+   * The host refused the prompt and this phone verified it, but the draft's revision is not
+   * confirmed yet. The refusal is final; only the check of the draft waits.
+   */
+  readonly heldRefusal?: true
 }
 
 /**

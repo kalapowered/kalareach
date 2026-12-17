@@ -1,4 +1,5 @@
 use super::*;
+use kr_protocol::error::{ErrorCode, ProtocolError};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Order {
@@ -10,6 +11,10 @@ enum Order {
     DuringBind,
     RefusalFirst,
     InterruptedBind,
+    InterruptedBindLive,
+    InterruptedBindReadLost,
+    LostEdit,
+    LostEditRestart,
     PendingClear,
     Replaced,
     Left,
@@ -141,17 +146,80 @@ async fn check(order: Order) {
         serde_json::from_value(extra["transfer_id"].clone()).unwrap();
     assert_ne!(a, b);
     let lookup = json!({"params":{"session_id":session,"action_id":action},"opening":"clear-review","pairedDraft":true});
+    if matches!(order, Order::LostEdit | Order::LostEditRestart) {
+        // The text edit of "I checked; send anyway" reaches the host and its answer is lost.
+        tap.lose_only_the_answer_after(tap.sent(Method::DraftUpdate), Method::DraftUpdate);
+        let error = set_text(c, session, "changed after the check").unwrap_err();
+        assert_eq!(error["code"], "OUTCOME_UNKNOWN");
+        let lost: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
+        assert!(lost["revision"].is_null());
+        assert_eq!(lost["submission"]["actionId"], action);
+        assert!(lost["submission"]["proof"].is_null());
+        let host = service.draft(&actor, id).unwrap();
+        let (phone, tap, _paired) = if order == Order::LostEditRestart {
+            reopen(phone, &tap, paired, session).await
+        } else {
+            (phone, tap, paired)
+        };
+        let c = &phone.companion;
+        let reply = c.call("action_read", lookup);
+        assert!(
+            reply.is_ok(),
+            "a verified refusal after a lost text answer must end: {reply:?}"
+        );
+        negative(&reply.unwrap(), &action);
+        assert_eq!(tap.sent(Method::ActionRead), 1);
+        assert_eq!(tap.sent(Method::DraftRead), 1);
+        let after: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
+        assert!(after.get("submission").is_none());
+        assert_eq!(after["version"], 1);
+        assert!(!after["revision"].is_null());
+        let now = kept(c, session).await;
+        assert_eq!(now["revision"], after["revision"]);
+        assert_eq!(kept_transfer_order(&now), [a]);
+        assert_eq!(service.draft(&actor, id).unwrap(), host);
+        assert_eq!(std::fs::read(&path).unwrap(), words);
+        // Only the person's own press removes the phone copy, and the host's record stays.
+        let press = remove_shown(session, &now);
+        assert_eq!(
+            c.call("draft_end", press.clone()).unwrap_err()["code"],
+            "DRAFT_CONFLICT"
+        );
+        let review = c.call("draft_read", press.clone()).unwrap();
+        assert_eq!(review["revision"], now["revision"]);
+        assert_eq!(tap.sent(Method::DraftDiscard), 1);
+        let discard = tap.discard_frames.lock().unwrap()[0].action_id;
+        assert_eq!(
+            review["localRelease"],
+            json!(discard),
+            "a refused prompt after a lost text answer left the phone copy blocked"
+        );
+        let mut local = press;
+        local["localRelease"] = json!(discard);
+        c.call("draft_end", local).unwrap();
+        assert_eq!(kept(c, session).await["made"], false);
+        assert_eq!(service.draft(&actor, id).unwrap(), host);
+        assert_eq!(std::fs::read(path).unwrap(), words);
+        assert_eq!(
+            tap.sent(Method::AgentPromptSubmit),
+            usize::from(order == Order::LostEdit)
+        );
+        assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
+        adopted.stop().await;
+        return;
+    }
     // Capture the same checked action on either side of the local revision invalidation.
     let mut binding = None;
-    if matches!(
+    let stopped = matches!(
         order,
-        Order::DuringBind | Order::RefusalFirst | Order::InterruptedBind
-    ) {
+        Order::InterruptedBind | Order::InterruptedBindLive | Order::InterruptedBindReadLost
+    );
+    if matches!(order, Order::DuringBind | Order::RefusalFirst) || stopped {
         let release = Arc::new(tokio::sync::Notify::new());
         *tap.next_bind_reply.lock().unwrap() = Some(Arc::clone(&release));
         let params = page_bind(session, &extra);
         let add = Method::AgentDraftAddAttachment;
-        if order == Order::InterruptedBind {
+        if stopped {
             // Stop only the caller. The host has already bound the second file.
             let drafts = c.app.state::<companion_tauri::AppState>().paired_drafts();
             let context = paired.clone();
@@ -169,22 +237,54 @@ async fn check(order: Order) {
             assert_eq!(record["submission"]["actionId"], action);
             let host = service.draft(&actor, id).unwrap();
             assert_eq!(host.attachments.len(), 2);
-            let (phone, tap, _paired) = reopen(phone, &tap, paired, session).await;
+            let (phone, tap) = if order == Order::InterruptedBindLive {
+                (phone, tap)
+            } else {
+                let (phone, tap, _paired) = reopen(phone, &tap, paired, session).await;
+                (phone, tap)
+            };
+            let mut reads = 1;
+            if order == Order::InterruptedBindReadLost {
+                // The host cannot be read: the verified refusal stays held and says so.
+                tap.refuse_request(Some((
+                    Method::DraftRead,
+                    ProtocolError::new(ErrorCode::OutcomeUnknown, "no final result"),
+                )));
+                let held = phone
+                    .companion
+                    .call("action_read", lookup.clone())
+                    .unwrap_err();
+                tap.refuse_request(None);
+                assert_eq!(held["code"], "OUTCOME_UNKNOWN");
+                assert_eq!(
+                    held["heldRefusal"], true,
+                    "the held refusal was not marked for the screen"
+                );
+                assert!(held["noPairedProof"].is_null());
+                assert_eq!(tap.sent(Method::DraftRead), 1);
+                assert_eq!(draft_file(&phone), saved);
+                reads = 2;
+            }
             let reply = phone.companion.call("action_read", lookup);
-            assert_eq!(tap.sent(Method::ActionRead), 1);
+            assert!(
+                reply.is_ok(),
+                "a verified refusal after a stopped bind must end: {reply:?}"
+            );
+            negative(&reply.unwrap(), &action);
+            // The host cannot say which binding the stopped bind made: the draft
+            // keeps its saved files and its unknown revision, and the record stays.
+            assert_eq!(tap.sent(Method::ActionRead), reads);
+            assert_eq!(tap.sent(Method::DraftRead), reads);
             assert_eq!(draft_file(&phone), saved);
             assert_eq!(service.draft(&actor, id).unwrap(), host);
             assert_eq!(std::fs::read(path).unwrap(), words);
             assert_eq!(tap.sent(Method::DraftDiscard), 0);
+            assert_eq!(
+                tap.sent(Method::AgentPromptSubmit),
+                usize::from(order == Order::InterruptedBindLive)
+            );
             assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
             adopted.stop().await;
-            if let Ok(answer) = &reply {
-                negative(answer, &action);
-            }
-            assert!(reply.is_err(), "unresolved bind stopped receipt recovery");
-            let error = reply.unwrap_err();
-            assert_eq!(error["code"], "OUTCOME_UNKNOWN");
-            assert!(error["noPairedProof"].is_null());
             return;
         }
         let task = c.start_call(
@@ -403,6 +503,26 @@ async fn a_refusal_answered_before_the_bind_reply_preserves_new_files_after_rest
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_stopped_bind_keeps_the_checked_read_recoverable_after_restart() {
+async fn a_stopped_bind_settles_the_refusal_and_keeps_the_draft_unconfirmed_after_restart() {
     check(Order::InterruptedBind).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_bind_settles_the_refusal_and_keeps_the_draft_unconfirmed() {
+    check(Order::InterruptedBindLive).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_stopped_bind_with_an_unreadable_host_holds_the_refusal_and_then_settles_it() {
+    check(Order::InterruptedBindReadLost).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_text_answer_gets_its_revision_from_the_host_and_releases_the_phone_copy() {
+    check(Order::LostEdit).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_lost_text_answer_gets_its_revision_from_the_host_after_restart() {
+    check(Order::LostEditRestart).await;
 }

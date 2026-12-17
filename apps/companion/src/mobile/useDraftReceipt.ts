@@ -1,6 +1,7 @@
 import type { Receipt } from '@kalareach/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApp } from '../app/state'
+import { isHostError } from '../host/port'
 import { readOnCadence } from '../app/cadence'
 import { readFilePrompt, RECEIPT_READ_FIRST_MS, RECEIPT_READ_LONGEST_MS } from '../app/receipts'
 import { PROMPT_METHOD, type Supersession } from '../model/receipt-reads'
@@ -88,11 +89,15 @@ export function useDraftReceipt(
           report('pending', statusOnly, receipt.revision)
           settle.current(receipt, statusOnly)
         }
-      } catch {
+      } catch (failure) {
         if (!here()) return
         if (applied) finish()
         else {
-          if (pending) return
+          // The host's refusal is final while the phone still checks the draft: the host is not working.
+          const held = isHostError(failure) && failure.heldRefusal === true
+          if (pending && !held) return
+          pending = false
+          if (held) receiptReads.stopProcessing(action)
           return { kind: 'unavailable', stamp: report('failed', false) }
         }
       } finally {
