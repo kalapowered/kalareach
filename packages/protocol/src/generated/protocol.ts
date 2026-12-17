@@ -1333,6 +1333,11 @@ export type ChangeSetId = string
  */
 export type ChangeSetVersion = string
 /**
+ * Where the command a wait is bound to stands.
+ */
+export type CommandResultState =
+  'running' | 'ended' | 'none_yet' | 'gone' | 'busy' | 'closed' | 'no_integration'
+/**
  * What the administrator's policy does to a live binding whose release is revoked.
  */
 export type RevocationPolicy = 'warn_only' | 'disable_at_next_admission' | 'disable_at_once'
@@ -3625,6 +3630,7 @@ export interface KalaReachProtocol {
   client_offer?: ClientOffer
   closure_record?: ClosureRecord
   collection_key_record?: CollectionKeyRecord
+  command_result_state?: CommandResultState
   configuration_document?: ConfigurationDocument
   connect_reply?: ConnectReply
   control_frame?: ControlFrame
@@ -4117,6 +4123,8 @@ export interface KalaReachProtocol {
   session_attach_result?: SessionAttachResult
   session_close_params?: SessionCloseParams
   session_close_result?: SessionCloseResult
+  session_command_result_params?: SessionCommandResultParams
+  session_command_result_result?: SessionCommandResultResult
   session_create_params?: SessionCreateParams1
   session_create_result?: SessionCreateResult
   session_describe_params?: SessionDescribeParams
@@ -22232,6 +22240,7 @@ export interface MethodEntry {
     | 'session.list'
     | 'session.create'
     | 'session.read'
+    | 'session.command.result'
     | 'session.processes'
     | 'session.external.start'
     | 'session.open'
@@ -31115,6 +31124,14 @@ export interface RootCommandAcceptedResult {
  * Section 25: the shell adapter reports command blocks with their exit status, duration and
  * working directory, from the same private hooks the fence rests on. All four come from the
  * reader's own boundaries rather than from parsed terminal output.
+ *
+ * One shell reports its commands one at a time and in order. A command is reported at its start,
+ * again at its start with more text when a continuation line goes on, and at most once at its
+ * end. A repeated start and the end carry the `started_at_ms` of the first start, and each new
+ * command has a greater `prompt_generation` than every command before it.
+ *
+ * `started_at_ms` says which command a report is about, together with `prompt_generation`. It
+ * never decides the order of commands.
  */
 export interface RootCommandBlockParams {
   /**
@@ -31972,6 +31989,7 @@ export interface ServiceRequestPayload {
     | 'session.list'
     | 'session.create'
     | 'session.read'
+    | 'session.command.result'
     | 'session.processes'
     | 'session.external.start'
     | 'session.open'
@@ -32374,6 +32392,58 @@ export interface SessionSummary2 {
    * How long the worker's execution context lasts.
    */
   worker_profile: 'desktop_bound' | 'headless_user'
+}
+/**
+ * Parameters of `session.command.result`.
+ */
+export interface SessionCommandResultParams {
+  /**
+   * The command to answer for, as an earlier answer gave it. Null on the question that binds
+   * the wait.
+   */
+  serial: U64 | null
+  /**
+   * One KalaReach terminal session.
+   */
+  session_id: string
+  /**
+   * The wait this question belongs to. The worker keeps what the first question bound.
+   */
+  wait_id: string
+}
+/**
+ * The result of `session.command.result`.
+ *
+ * Every member is always present. A member is null unless the state says it is held: `running` and
+ * `none_yet` hold the serial, `ended` holds every member, and every other state holds none.
+ */
+export interface SessionCommandResultResult {
+  /**
+   * How long the command ran.
+   */
+  duration_ms: DurationMs | null
+  /**
+   * When the command ended: the start plus the duration, added by the worker, which answers
+   * `gone` when the sum does not fit.
+   */
+  ended_at_ms: TimestampMs | null
+  /**
+   * The status the command ended with.
+   */
+  exit_status: U64 | null
+  /**
+   * The command's serial, which is the worker's own count of the commands it has numbered.
+   */
+  serial: U64 | null
+  /**
+   * When the command started, by the shell's clock. It is shown and never used to order
+   * commands.
+   */
+  started_at_ms: TimestampMs | null
+  /**
+   * Where the command stands.
+   */
+  state: 'running' | 'ended' | 'none_yet' | 'gone' | 'busy' | 'closed' | 'no_integration'
 }
 /**
  * Parameters of `session.create`.

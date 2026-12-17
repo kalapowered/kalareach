@@ -2708,6 +2708,35 @@
       "effect": "read",
       "freshness": "current_authority",
       "group": "sessions",
+      "history_filter": "grant_lower_bound",
+      "idempotency": "idempotent_read",
+      "ingress": [
+        "local_ipc"
+      ],
+      "method": "session.command.result",
+      "name": "session.command.result",
+      "required_rights": [
+        {
+          "authority": {
+            "right": {
+              "right": "session.view"
+            }
+          },
+          "when": "always"
+        }
+      ],
+      "resource_selectors": [
+        "session"
+      ],
+      "summary": "Read how one command of a session ended, for a program at this machine that waits for it: the command's serial, and for an ended one its status, duration, start and end. The first question of a wait names no serial and binds the wait to the command that runs, or to the next command to start; every later question names that serial. The answer holds no command line, directory or output. A caller whose rights or history do not reach the whole session, and any caller while privacy mode is on, is answered `gone`. The worker serves this read to every process of this account as its local owner, as it serves `session.read`: the limit of a wait to the environment of its caller is the command's, not the worker's. A process bridge is a second way to ask, and gives no more than `session.read` gives over the same bridge. The serials are the commands kept plus the serials spent for waits bound at rest, so they are no exact count: a caller with the right sees in a later answer that some wait was bound at rest when privacy mode turned on or a command was left out, and a period spends at most one serial. No answer carries a time or a count of the reports processed while privacy mode was on. A report that arrives after the turn-off and is left out by the time boundary can be counted, one at a time, by waits bound at rest between such reports. A question that would bind a wait is refused as a resource unavailable while the worker serves more than half of the connections it admits, the asking one among them. A question that names a serial is answered at any count. A question that waits more than 250 ms for the session or the attention fence is answered `busy`. A privacy turn-on of the session waits up to five seconds after the last answer to a wait.",
+      "version": 1
+    },
+    {
+      "capability": "none",
+      "confirmation": "none",
+      "effect": "read",
+      "freshness": "current_authority",
+      "group": "sessions",
       "history_filter": "not_applicable",
       "idempotency": "idempotent_read",
       "ingress": [

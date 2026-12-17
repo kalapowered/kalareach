@@ -10244,6 +10244,52 @@
         }
       ]
     },
+    "CommandResultState": {
+      "description": "Where the command a wait is bound to stands.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "The command is running. The answer holds its serial.",
+          "type": "string"
+        },
+        {
+          "const": "ended",
+          "description": "The command ended. The answer holds every member.",
+          "type": "string"
+        },
+        {
+          "const": "none_yet",
+          "description": "No command has started since the wait was bound. The answer holds the serial of the one\nthat will.",
+          "type": "string"
+        },
+        {
+          "const": "gone",
+          "description": "The answer is not available: the worker does not hold the command, the command was\nfollowed by another before it ended, a report of its own line was left out by the time\nboundary, privacy mode is on, or the caller's history does not reach the start of the\nsession. A serial holds only for the worker that gave it; a replacement counts from 1 and\nholds no binding. The answer holds nothing else.",
+          "type": "string"
+        },
+        {
+          "const": "busy",
+          "description": "The worker could not take the session in time. Ask again; the answer holds nothing else.",
+          "type": "string"
+        },
+        {
+          "const": "closed",
+          "description": "The session is closing or has closed, so no command of it will end the way a wait wants.\nThe worker says so for as long as it answers. The answer holds nothing else.",
+          "type": "string"
+        },
+        {
+          "const": "no_integration",
+          "description": "The session has no shell integration, or its handshake failed, so no command is reported.\nThe answer holds nothing else.",
+          "type": "string"
+        }
+      ]
+    },
+    "CommandWaitId": {
+      "description": "One wait for the end of a command of a session, named by the client that waits.",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
     "ComponentReport": {
       "additionalProperties": false,
       "description": "What a binding's component is doing, where the package ships one.",
@@ -25195,6 +25241,11 @@
           "type": "string"
         },
         {
+          "const": "session.command.result",
+          "description": "Read how one command of a session ended, for a program at this machine that waits for it: the command's serial, and for an ended one its status, duration, start and end. The first question of a wait names no serial and binds the wait to the command that runs, or to the next command to start; every later question names that serial. The answer holds no command line, directory or output. A caller whose rights or history do not reach the whole session, and any caller while privacy mode is on, is answered `gone`. The worker serves this read to every process of this account as its local owner, as it serves `session.read`: the limit of a wait to the environment of its caller is the command's, not the worker's. A process bridge is a second way to ask, and gives no more than `session.read` gives over the same bridge. The serials are the commands kept plus the serials spent for waits bound at rest, so they are no exact count: a caller with the right sees in a later answer that some wait was bound at rest when privacy mode turned on or a command was left out, and a period spends at most one serial. No answer carries a time or a count of the reports processed while privacy mode was on. A report that arrives after the turn-off and is left out by the time boundary can be counted, one at a time, by waits bound at rest between such reports. A question that would bind a wait is refused as a resource unavailable while the worker serves more than half of the connections it admits, the asking one among them. A question that names a serial is answered at any count. A question that waits more than 250 ms for the session or the attention fence is answered `busy`. A privacy turn-on of the session waits up to five seconds after the last answer to a wait.",
+          "type": "string"
+        },
+        {
           "const": "session.processes",
           "description": "Read the processes one session's worker had recorded, each checked against the operating system now: the process and its start, its role in the session, whether it is running, ended or unknown, and for a running one its parent as an identity and the base name of its executable. The list is labelled recorded: it is what the worker last wrote, not a live enumeration, and a process that started and ended between two of the worker's observations is not in it. The answer is the local owner's and holds no argument, environment, working directory or executable path.",
           "type": "string"
@@ -39288,7 +39339,7 @@
     },
     "RootCommandBlockParams": {
       "additionalProperties": false,
-      "description": "Parameters of `root.command.block`.\n\nSection 25: the shell adapter reports command blocks with their exit status, duration and\nworking directory, from the same private hooks the fence rests on. All four come from the\nreader's own boundaries rather than from parsed terminal output.",
+      "description": "Parameters of `root.command.block`.\n\nSection 25: the shell adapter reports command blocks with their exit status, duration and\nworking directory, from the same private hooks the fence rests on. All four come from the\nreader's own boundaries rather than from parsed terminal output.\n\nOne shell reports its commands one at a time and in order. A command is reported at its start,\nagain at its start with more text when a continuation line goes on, and at most once at its\nend. A repeated start and the end carry the `started_at_ms` of the first start, and each new\ncommand has a greater `prompt_generation` than every command before it.\n\n`started_at_ms` says which command a report is about, together with `prompt_generation`. It\nnever decides the order of commands.",
       "properties": {
         "command": {
           "description": "The command line, exactly as the editor accepted it.",
@@ -40441,6 +40492,111 @@
         "state",
         "durability",
         "closure"
+      ],
+      "type": "object"
+    },
+    "SessionCommandResultParams": {
+      "additionalProperties": false,
+      "description": "Parameters of `session.command.result`.",
+      "properties": {
+        "serial": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command to answer for, as an earlier answer gave it. Null on the question that binds\nthe wait."
+        },
+        "session_id": {
+          "$ref": "#/$defs/SessionId",
+          "description": "The session whose command is waited for."
+        },
+        "wait_id": {
+          "$ref": "#/$defs/CommandWaitId",
+          "description": "The wait this question belongs to. The worker keeps what the first question bound."
+        }
+      },
+      "required": [
+        "session_id",
+        "wait_id",
+        "serial"
+      ],
+      "type": "object"
+    },
+    "SessionCommandResultResult": {
+      "additionalProperties": false,
+      "description": "The result of `session.command.result`.\n\nEvery member is always present. A member is null unless the state says it is held: `running` and\n`none_yet` hold the serial, `ended` holds every member, and every other state holds none.",
+      "properties": {
+        "duration_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationMs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long the command ran."
+        },
+        "ended_at_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimestampMs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the command ended: the start plus the duration, added by the worker, which answers\n`gone` when the sum does not fit."
+        },
+        "exit_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The status the command ended with."
+        },
+        "serial": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/U64"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The command's serial, which is the worker's own count of the commands it has numbered."
+        },
+        "started_at_ms": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimestampMs"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When the command started, by the shell's clock. It is shown and never used to order\ncommands."
+        },
+        "state": {
+          "$ref": "#/$defs/CommandResultState",
+          "description": "Where the command stands."
+        }
+      },
+      "required": [
+        "state",
+        "serial",
+        "exit_status",
+        "duration_ms",
+        "started_at_ms",
+        "ended_at_ms"
       ],
       "type": "object"
     },
@@ -49792,6 +49948,9 @@
     "collection_key_record": {
       "$ref": "#/$defs/CollectionKeyRecord"
     },
+    "command_result_state": {
+      "$ref": "#/$defs/CommandResultState"
+    },
     "configuration_document": {
       "$ref": "#/$defs/ConfigurationDocument"
     },
@@ -51258,6 +51417,12 @@
     },
     "session_close_result": {
       "$ref": "#/$defs/SessionCloseResult"
+    },
+    "session_command_result_params": {
+      "$ref": "#/$defs/SessionCommandResultParams"
+    },
+    "session_command_result_result": {
+      "$ref": "#/$defs/SessionCommandResultResult"
     },
     "session_create_params": {
       "$ref": "#/$defs/SessionCreateParams"

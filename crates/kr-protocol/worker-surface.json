@@ -230,6 +230,11 @@
       "result": "SessionCloseResult"
     },
     {
+      "name": "session.command.result",
+      "params": "SessionCommandResultParams",
+      "result": "SessionCommandResultResult"
+    },
+    {
       "name": "session.detach",
       "params": "SessionDetachParams",
       "result": "SessionDetachResult"
@@ -354,6 +359,8 @@
     "SessionAttachResult",
     "SessionCloseParams",
     "SessionCloseResult",
+    "SessionCommandResultParams",
+    "SessionCommandResultResult",
     "SessionDetachParams",
     "SessionDetachResult",
     "SessionExternalStartParams",
