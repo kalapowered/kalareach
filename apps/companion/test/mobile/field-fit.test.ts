@@ -47,7 +47,7 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     expect(area.style.height).toBe(`${String(2 * LINE + 2 * PADDING)}px`)
   })
 
-  it('holds the frame while the field is measured and takes its final height, and gives the frame that height once', () => {
+  it('holds the frame during measurement and releases it when the draft shrinks', () => {
     const area = fieldWithHint(1)
     const frame = document.createElement('div')
     frame.className = 'ms-field'
@@ -55,36 +55,22 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     frame.append(area)
     area.value = 'one\ntwo\nthree'
     fitField(area, null, null)
-    const full = `${String(3 * LINE + 2 * PADDING)}px`
-    expect(area.style.height).toBe(full)
-    expect(frame.style.height).toBe(full)
-
-    // What the frame and the field hold at each read that makes a layout.
-    const seen: { read: string; frame: string; field: string; align: string }[] = []
-    const real = window.getComputedStyle.bind(window)
-    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
-      if (element === area) seen.push({ read: 'field style', frame: frame.style.height, field: area.style.height, align: area.style.alignSelf })
-      return real(element, pseudo)
-    })
+    const full = area.style.height
+    const rule = document.createElement('style')
+    rule.textContent = `.ms-field { height: ${full}; }`
+    document.body.append(rule)
     area.value = 'one'
     Object.defineProperty(area, 'scrollHeight', {
       get: () => {
-        seen.push({ read: 'scroll height', frame: frame.style.height, field: area.style.height, align: area.style.alignSelf })
+        expect(frame.style.height).toBe(full)
+        expect(area.style.alignSelf).toBe('start')
         return LINE + 2 * PADDING
       }
     })
     expect(fitField(area, null, null)).toEqual({ lines: 1, whole: true })
-
-    const short = `${String(LINE + 2 * PADDING)}px`
-    expect(area.style.height).toBe(short)
+    expect(area.style.height).toBe(`${String(LINE + 2 * PADDING)}px`)
+    expect(frame.style.height).toBe('')
     expect(area.style.alignSelf).toBe('')
-    // The measure runs in the frame at its old height, with the field taking its row height alone.
-    expect(seen.find((each) => each.read === 'scroll height')).toEqual({ read: 'scroll height', frame: full, field: 'auto', align: 'start' })
-    // The field's used height is read with the field at its final height and the frame still at the old one,
-    // and only then does the frame take the new height: it is never left to follow the field.
-    const last = seen[seen.length - 1]
-    expect(last).toEqual({ read: 'field style', frame: full, field: short, align: '' })
-    expect(frame.style.height).toBe(short)
   })
 
   it('counts actual rows, including wrapped text, once per line height without retaining a measuring field', () => {

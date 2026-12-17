@@ -134,11 +134,8 @@ export function fitField(area: HTMLTextAreaElement, most: number | null, lineEnd
   const above = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0)
   const below = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0)
   const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
-  // The frame holds its height through the whole fit and is not given back to the field's own afterwards, so that the
-  // stream's pane changes size once, from the old height to the new. The measure makes the field one row high, and a frame
-  // that followed it would shrink and the pane would grow. A frame given back to the field after the measure was laid out
-  // at the one-row height for a moment: WebKit took the pane's scroll position back to the end of that larger pane, in
-  // every fit of a field of more than one row, also where the field's height did not change.
+  // Keep the frame at its current height during the one-row measurement. Otherwise the pane
+  // briefly grows, the browser clamps its scroll position and the stream stops following.
   const frame = area.closest<HTMLElement>('.ms-field')
   const height = frame?.style.height ?? ''
   const alignment = area.style.alignSelf
@@ -160,12 +157,8 @@ export function fitField(area: HTMLTextAreaElement, most: number | null, lineEnd
   const wanted = most === null ? content : Math.min(content, most * line + above + below)
   area.style.height = `${String(wanted)}px`
   if (frame !== null) {
+    frame.style.height = height
     area.style.alignSelf = alignment
-    // The field takes its height here, in the frame that still holds the old one, and the pane does not change. The frame
-    // is then given the field's used height, which is `wanted` unless the style's own least or most height says otherwise.
-    // A field with no box leaves the frame as it was.
-    const used = parseFloat(getComputedStyle(area).height)
-    frame.style.height = used > 0 ? `${String(used)}px` : height
   }
   const shown = area.clientHeight
   const stride = revealFieldCaret(area, lineEnd, style)
