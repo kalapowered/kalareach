@@ -135,7 +135,8 @@ it.each(['empty', 'refresh failed', 'already listed'])('opens the listed session
   expect(controls.standings.opens).toEqual([])
   expect(screen.queryByText('No sessions yet.')).toBeNull()
   expect(toolbar).toBeEnabled()
-  expect(toolbar).toHaveFocus()
+  // The sheet gives the focus back in an effect that can run after it has left the page.
+  await waitFor(() => expect(toolbar).toHaveFocus(), { timeout: 3000 })
   if (existing) expect(first).toBeInTheDocument()
   else expect(screen.getByText('Reading the sessions…')).toBeInTheDocument()
   act(() => list.release())
