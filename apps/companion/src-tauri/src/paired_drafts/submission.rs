@@ -638,14 +638,18 @@ impl<'a> Delivery<'a> {
         }
         let mut saved = current.clone();
         saved.keep_latest();
+        // The order counts: a bind of a file the draft already holds moves it to the end on the
+        // host, and a later check of the draft compares its list in order.
         let listed = answer.files.len() == saved.attachments.len()
-            && answer.files.iter().all(|file| {
-                saved.attachments.iter().any(|item| {
+            && answer
+                .files
+                .iter()
+                .zip(&saved.attachments)
+                .all(|(file, item)| {
                     item.handle.transfer_id == file.transfer_id
                         && item.handle.original_file_name == file.original_file_name
                         && item.handle.byte_len == file.byte_len
-                })
-            });
+                });
         let mut next = current.clone();
         next.set_submission(None);
         if listed {
