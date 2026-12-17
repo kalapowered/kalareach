@@ -3089,6 +3089,7 @@ fn open_object_as_noting(
 /// name rules would refuse a real file named with a colon, a backslash or a trailing dot: the
 /// path's own text is used as given, except for the forms that no Windows reader reads the same
 /// way (see [`split_host_path`]). A link on the way, or at the last name, is refused; on Unix a
+/// path under `/dev` (and on Linux under `/proc`) is refused before anything is opened, and a
 /// device is refused by its name before it is opened; the last name opens without waiting, so a
 /// pipe with no writer is refused at once; and only a regular file is returned. The handle comes
 /// back with its identity, its size and its modification time, all from one reading of that
@@ -3106,6 +3107,12 @@ pub(crate) fn open_host_path(
     path: &str,
 ) -> Result<OpenedHostFile, OpenRefusal> {
     let (root, names) = split_host_path(path)?;
+    // A path under the device folder names a descriptor or a device, never a file of the path, so
+    // it is refused before anything of it is opened.
+    #[cfg(unix)]
+    if lies_under_a_device_folder(&root, &names) {
+        return Err(OpenRefusal::Device);
+    }
     let Some((leaf, above)) = names.split_last() else {
         return Err(OpenRefusal::Directory);
     };
@@ -3155,6 +3162,34 @@ pub(crate) fn open_host_path(
         },
         facts,
     ))
+}
+
+/// Whether the resolved absolute form of a host path lies under a folder whose entries are the
+/// opener's own descriptors and devices: `/dev` on Unix, and `/proc` on Linux.
+///
+/// `/dev/fd/N` and `/dev/stdin` name a descriptor that the opener holds, so an open of one returns a
+/// copy of that descriptor and not a file of the path. [`split_host_path`] has taken every `..`
+/// part and every repeated separator out by now, so the first name below the root decides. Only an
+/// absolute path reaches here: a project folder named `dev` below another folder is not under
+/// `/dev`, and `/dev` itself is a folder, which the caller answers as one. On macOS a name is
+/// compared without regard to ASCII case, because the system's default volume reads `/DEV` as
+/// `/dev`.
+#[cfg(unix)]
+fn lies_under_a_device_folder(root: &Path, names: &[&str]) -> bool {
+    let [first, _, ..] = names else {
+        return false;
+    };
+    if root != Path::new("/") {
+        return false;
+    }
+    let is = |folder: &str| {
+        if cfg!(target_os = "macos") {
+            first.eq_ignore_ascii_case(folder)
+        } else {
+            *first == folder
+        }
+    };
+    is("dev") || (cfg!(target_os = "linux") && is("proc"))
 }
 
 /// Splits an absolute host path into the root it starts from and the names beneath it.
@@ -3784,6 +3819,31 @@ mod tests {
         assert_eq!(RelativeName::parse("./a"), Err(Escape::CurrentSegment));
         assert_eq!(RelativeName::parse("a//b"), Err(Escape::EmptyComponent));
         assert_eq!(RelativeName::parse(""), Err(Escape::Empty));
+    }
+
+    // The check that keeps `/dev/fd/N`, `/dev/stdin` and, on Linux, a path under `/proc` from being
+    // opened. It reads the names below the root as they stand and compares whole names.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_under_the_device_folder_is_found_by_its_first_name_alone() {
+        let root = Path::new("/");
+        assert!(lies_under_a_device_folder(root, &["dev", "fd", "3"]));
+        assert!(lies_under_a_device_folder(root, &["dev", "stdin"]));
+        // The folder itself is a folder, and the caller answers it as one.
+        assert!(!lies_under_a_device_folder(root, &["dev"]));
+        assert!(!lies_under_a_device_folder(root, &[]));
+        // A folder named `dev` below another folder, and names that only start with `dev`.
+        assert!(!lies_under_a_device_folder(root, &["home", "dev", "fd"]));
+        assert!(!lies_under_a_device_folder(root, &["devices", "x"]));
+        assert!(!lies_under_a_device_folder(root, &["develop", "fd", "3"]));
+        assert_eq!(
+            lies_under_a_device_folder(root, &["proc", "self", "fd", "0"]),
+            cfg!(target_os = "linux")
+        );
+        assert_eq!(
+            lies_under_a_device_folder(root, &["DEV", "fd", "0"]),
+            cfg!(target_os = "macos")
+        );
     }
 
     #[test]

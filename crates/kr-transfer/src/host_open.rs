@@ -155,8 +155,10 @@ impl OpenedHostFile {
 /// The descent starts at the root of the path and takes one name at a time without following a
 /// link, so a link on the way and a link at the last name are each refused. A directory, a pipe, a
 /// device and any other object that is not a regular file are refused too, and a pipe is refused at
-/// once: the open does not wait for a writer. On Unix a device is refused by its name before it is
-/// opened. On Linux and macOS a real name with a colon, a backslash, a space or a trailing dot opens
+/// once: the open does not wait for a writer. On Unix a path under `/dev` (and on Linux under
+/// `/proc`) is refused as a device before anything is opened, because it names a descriptor or a
+/// device and not a file of the path, and a device is refused by its name before it is opened. On
+/// Linux and macOS a real name with a colon, a backslash, a space or a trailing dot opens
 /// as it stands. On Windows a colon, a final dot and a final space are refused as
 /// [`OpenRefusal::NotFullPath`], and a backslash separates names. The returned file carries its
 /// identity, its size and its modification time, and a file with no modification time is refused.
@@ -608,6 +610,71 @@ mod tests {
             Err(OpenRefusal::Device)
         ));
         assert!(!LEAF_OPEN_ATTEMPTED.get(), "attempted to open a device");
+    }
+
+    // `/dev/fd/N` names a descriptor that this process holds, and an open of it returns a copy of
+    // that descriptor, which the check of the handle would take for a file. The path is refused
+    // before anything is opened, and the flag shows that no leaf was.
+    #[cfg(unix)]
+    #[test]
+    fn a_descriptor_under_the_device_folder_is_refused_before_it_is_opened() {
+        use crate::authority::LEAF_OPEN_ATTEMPTED;
+
+        LEAF_OPEN_ATTEMPTED.set(false);
+        for path in ["/dev/fd/0", "/dev/fd/3"] {
+            assert!(
+                matches!(
+                    open_host_path(environment(), path),
+                    Err(OpenRefusal::Device)
+                ),
+                "{path}"
+            );
+        }
+        assert!(!LEAF_OPEN_ATTEMPTED.get(), "attempted to open a descriptor");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_standard_input_under_the_device_folder_is_refused_before_it_is_opened() {
+        use crate::authority::LEAF_OPEN_ATTEMPTED;
+
+        LEAF_OPEN_ATTEMPTED.set(false);
+        assert!(matches!(
+            open_host_path(environment(), "/dev/stdin"),
+            Err(OpenRefusal::Device)
+        ));
+        assert!(!LEAF_OPEN_ATTEMPTED.get(), "attempted to open the input");
+    }
+
+    // On Linux the same descriptors are also reached through the process folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_descriptor_under_the_process_folder_is_refused_before_it_is_opened() {
+        use crate::authority::LEAF_OPEN_ATTEMPTED;
+
+        LEAF_OPEN_ATTEMPTED.set(false);
+        assert!(matches!(
+            open_host_path(environment(), "/proc/self/fd/0"),
+            Err(OpenRefusal::Device)
+        ));
+        assert!(!LEAF_OPEN_ATTEMPTED.get(), "attempted to open a descriptor");
+    }
+
+    // The refusal reads the path from its root. A project folder that is named `dev` is an ordinary
+    // folder below another one, and a file in it opens.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_named_dev_below_another_folder_still_opens() {
+        use crate::authority::LEAF_OPEN_ATTEMPTED;
+
+        let (_held, base) = folder();
+        let project = base.join("dev");
+        std::fs::create_dir(&project).expect("a folder");
+        let file = project.join("fd");
+        std::fs::write(&file, b"x").expect("a file");
+        LEAF_OPEN_ATTEMPTED.set(false);
+        open_host_path(environment(), text(&file)).expect("a file in a folder named dev opens");
+        assert!(LEAF_OPEN_ATTEMPTED.replace(false));
     }
 
     #[cfg(unix)]
