@@ -1075,8 +1075,10 @@ test.describe('reading the active command list', () => {
     const phone = browserName === 'webkit' ? PHONES[0] : PHONES[1]
     await openSession(page, { phone, size: SIZES[2], height: SHORT_WINDOW, answer: 'listed', share: false })
     const brief = 'Shows the shortcuts the agent takes. Shortens the conversation so far.'
-    // The last command stays taller than the pane in the wide and the narrow window at any command type size.
-    const summary = Array.from({ length: 16 }, () => brief).join(' ')
+    // The last command stays taller than the pane in the wide and the narrow window at the largest text. A summary of
+    // more than 1000 characters makes the page drop the whole list, so the sentences stay within that.
+    const summary = Array.from({ length: 12 }, () => brief).join(' ')
+    expect(Array.from(summary).length, 'a summary the page accepts').toBeLessThanOrEqual(1000)
     const commands = Array.from({ length: 6 }, (_, i) => ({
       name: 'compact'.repeat(9) + String(i + 1),
       summary: i === 5 ? summary : brief
