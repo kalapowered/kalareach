@@ -137,7 +137,7 @@ export async function settled(page: Page): Promise<void> {
 export interface Sighting {
   /**
    * Pixels of the control that lie outside the screen above the keyboard, or outside a box that clips it
-   * (the boxes on the control's containing-block chain: a fixed box is placed against the screen).
+   * (the ancestors on the control's containing-block chain: a fixed element is placed against the screen).
    */
   readonly lacking: number
   /** Whether a hit test at the control's centre finds the control or something inside it. */
@@ -179,7 +179,7 @@ export async function bringAboveKeyboard(control: Locator, inset: number): Promi
     let bottom = keyboardTop
     let left = 0
     let right = window.innerWidth
-    // An ancestor clips a box only on its containing-block chain: from a fixed box the chain goes on at the nearest ancestor that makes a block for fixed boxes, or ends at the screen; from an absolute box, at the nearest positioned one.
+    // An ancestor clips an element only on its containing-block chain: from a fixed element the chain goes on at the nearest ancestor that makes a containing block for fixed elements, or ends at the screen; from an absolute one, at the nearest positioned ancestor.
     const makesBlock = (style: CSSStyleDeclaration) =>
       ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdrop-filter', '-webkit-backdrop-filter']
         .some((name) => !['', 'none'].includes(style.getPropertyValue(name))) ||
