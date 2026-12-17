@@ -2994,7 +2994,7 @@ export function fakeHost(
         return (
           describedAs.get(sessionId) ?? {
             session_id: sessionId,
-            title: found.cwd.split('/').filter(Boolean).pop() ?? found.cwd,
+            title: metadataTitle(found),
             source: 'metadata',
             activity_text: null,
             freshness: 'none',
@@ -5136,7 +5136,7 @@ export function fakeHost(
       const found = listed().find((session) => session.session_id === sessionId)
       const current: SessionDescribeResult = describedAs.get(sessionId) ?? {
         session_id: sessionId,
-        title: found?.cwd.split('/').filter(Boolean).pop() ?? sessionId,
+        title: found ? metadataTitle(found) : sessionId,
         source: 'metadata',
         activity_text: null,
         freshness: 'none',
@@ -6061,6 +6061,14 @@ function sessions(): SessionListResult {
 
 /** One session in a listing. */
 type SessionSummaryOf = SessionListResult['sessions'][number]
+
+/**
+ * The title the host gives a session before anything else describes it: the name of its folder, or
+ * for a folder with no name of its own (the root) the session's number, as the host does.
+ */
+function metadataTitle(session: SessionSummaryOf): string {
+  return session.cwd.split('/').filter(Boolean).pop() ?? `Session ${session.display_number}`
+}
 
 /**
  * The session a creation made, as the host reports it: running the shell the mode asked for, in
