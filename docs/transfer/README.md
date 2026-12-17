@@ -1011,18 +1011,26 @@ request the current list of files on the draft. The phone must verify the user a
 session before displaying the list for a new decision to clear the draft files. The list does not
 replace the saved attachments or authorise a prompt.
 
-If the host declines a new discard because it has already recorded the prompt, the device
-can prompt the user to **Remove from phone** once it has verified that it has the same draft
-with the same revision and files in the same order. A revision conflict alone is
-insufficient. The user can only be offered the option for the same account and session
-opening while both connections are still live. The option must not be offered if the draft
-has an annotation to indicate it has been submitted, or when Clear is pending or hasn’t been
-verified yet.
+If the host declines a new discard because it has already recorded the prompt, the phone
+keeps the draft as it is and shows the host's list for another Clear. No answer from the
+host removes the draft from the phone.
 
-If the user chooses to **Remove from phone**, the device reads the ordered file list and
-draft revision from the host again. If the revision and ordered files still match the
-review, it can remove the local draft entry. The device does not remove the note or send
-another discard action. On the host, the record of the prompt and files remains unchanged.
+**Remove from phone** is a separate press that the person can make whenever the phone holds
+the draft, including a draft whose send is unconfirmed, a draft held after a send, a draft
+whose Clear is pending or unconfirmed, and a draft whose Clear the host refused. It needs
+no host answer, no review and no confirmed revision. The phone compares the draft the person
+saw (the draft ID, the revision, which may be unknown, and the transfer IDs in binding order)
+with the saved entry for the same account and session. It removes that entry only if they
+still match, and keeps a draft that changed since. The press sends no discard request, no
+read and no prompt, and it works while the host is out of contact. The device does not remove
+the note. On the host, the record of the prompt and files remains unchanged until the host's
+own Clear or the end of the session.
+
+If a send is refused while the phone has no confirmed revision of the draft (a bind or a text
+edit was stopped or its answer was lost), the refusal ends only the link between the prompt
+and the draft. The phone reads nothing from the host to settle it. The text, the files and
+the draft's state stay as they were, and **Remove from phone** stays offered. A failed or lost
+read of a receipt is not a refusal.
 
 If there is no response to `draft.discard`, the phone retains the exact request with the
 original action window. Reopening the session does not repeat the request. When the owner
