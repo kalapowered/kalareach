@@ -385,6 +385,12 @@ interface Track {
   retargeting: boolean
   /** The writes of this draft, one after another. */
   chain: Promise<void>
+  /**
+   * The stored draft this composer took from a read of the store in this run, with the edit number it
+   * was given then. The edit number moves with every change of the text, away and back too, and with
+   * nothing the application does on its own, so a composer still at it holds no edit of the person's.
+   */
+  loaded: { readonly id: string; readonly edit: number } | null
 }
 
 /** The files on a draft that a store can hold: completed uploads, without their previews. */
@@ -1092,15 +1098,29 @@ export class DraftBook {
           const name = this.#holding(holder)
           if (!each.pairedDraft && name !== null && !names.includes(name)) names.push(name)
         }
-        const owns = (note: StoredRef) => each.storedDraftRevision === undefined ||
+        // A paired note is not held to the store's version of it after a restart: the application saves
+        // it again (its files, its conversation) without any edit of the person's, and the version
+        // cannot tell the two apart. What shows an edit is the edit number of the composer that took the
+        // note from the store in this run: it has moved if the text changed since, away and back too.
+        // A composer that did not take it so is held to the version, as an inline note is. The host's
+        // draft check (`pairedRemoved`, a later bind) and the exact file list decide the rest.
+        const paired = !!each.pairedDraft
+        const ownsAt = (note: StoredRef) => each.storedDraftRevision === undefined ||
           (note.id === each.storedDraftId && note.revision === each.storedDraftRevision) ||
           each.held?.some((holder) => holder.record?.id === note.id && holder.record.revision === note.revision)
+        const owns = (note: StoredRef) => paired || ownsAt(note)
+        const edited = (held: Draft): boolean => {
+          if (!paired) return false
+          const loaded = this.#track(key).loaded
+          return !(loaded !== null && loaded.id === held.stored?.id && loaded.edit === held.revision) &&
+            !(held.stored !== null && ownsAt(held.stored))
+        }
         let record: StoredRef | null = null
         let listedAs: StoredDraft | undefined
         for (const name of names) {
           if (
-            composer?.stored?.id === name && owns(composer.stored) &&
-            (each.storedDraftRevision === undefined || this.#track(key).savedKey === contentKey(composer)) &&
+            composer?.stored?.id === name && owns(composer.stored) && !edited(composer) &&
+            (paired || each.storedDraftRevision === undefined || this.#track(key).savedKey === contentKey(composer)) &&
             composer.text === each.text &&
             sameTarget(composer.target, target)
           ) {
@@ -1126,7 +1146,7 @@ export class DraftBook {
           const holders = [...this.#flights.values(), ...this.#unsettled, ...this.#storing].filter(
             (flight) =>
               flight.order <= each.upTo &&
-              (each.storedDraftRevision === undefined || (flight.record?.id === each.storedDraftId &&
+              (paired || each.storedDraftRevision === undefined || (flight.record?.id === each.storedDraftId &&
                 flight.record.revision === each.storedDraftRevision)) &&
               (flight.record?.id === each.storedDraftId || flight.earlier?.id === each.storedDraftId)
           )
@@ -2293,7 +2313,7 @@ export class DraftBook {
   #track(key: string): Track {
     let track = this.#tracks.get(key)
     if (!track) {
-      track = { savedKey: null, retargeting: false, chain: Promise.resolve() }
+      track = { savedKey: null, retargeting: false, chain: Promise.resolve(), loaded: null }
       this.#tracks.set(key, track)
     }
     return track
@@ -2525,7 +2545,9 @@ export class DraftBook {
       if (index === -1) next.push(draft)
       else next[index] = draft
       chosen.add(pick.id)
-      this.#track(draft.draftId).savedKey = contentKey(draft)
+      const track = this.#track(draft.draftId)
+      track.savedKey = contentKey(draft)
+      track.loaded = { id: pick.id, edit: draft.revision }
     }
     this.#drafts = next
     // A draft an act works on is kept in the list and left out of what the screen shows (`#keptList`)
