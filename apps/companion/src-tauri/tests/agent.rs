@@ -1518,6 +1518,7 @@ fn sources(first_id: u64) -> [ControlFrame; 2] {
         wait_ms: U64::ZERO,
         fingerprint_key: SecretBytes32::from_bytes([19; 32]),
         recorded_generation: Nullable::null(),
+        item_forms: false,
     });
     let facts = ControlFrame::DescriptionFacts(DescriptionFactsRequest {
         request_id: RequestId::new(first_id + 1),
@@ -1722,6 +1723,7 @@ fn unrelated_call(
         workflow_run_id: None,
         lease: None,
         items_readable: false,
+        file_items_readable: false,
     }))
 }
 
