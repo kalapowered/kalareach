@@ -597,6 +597,8 @@ impl<'a> Delivery<'a> {
     // screen that the host is not processing the prompt.
     fn held() -> CommandError {
         let mut error = Self::unverified();
+        error.message =
+            "The host refused the prompt. The check of its draft is still waiting.".to_owned();
         error.held_refusal = Some(true);
         error
     }
