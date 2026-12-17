@@ -1098,28 +1098,26 @@ export class DraftBook {
           const name = this.#holding(holder)
           if (!each.pairedDraft && name !== null && !names.includes(name)) names.push(name)
         }
-        // A paired note is not held to the store's version of it after a restart: the application saves
-        // it again (its files, its conversation) without any edit of the person's, and the version
-        // cannot tell the two apart. What shows an edit is the edit number of the composer that took the
-        // note from the store in this run: it has moved if the text changed since, away and back too.
-        // A composer that did not take it so is held to the version, as an inline note is. The host's
-        // draft check (`pairedRemoved`, a later bind) and the exact file list decide the rest.
-        const paired = !!each.pairedDraft
-        const ownsAt = (note: StoredRef) => each.storedDraftRevision === undefined ||
+        const owns = (note: StoredRef) => each.storedDraftRevision === undefined ||
           (note.id === each.storedDraftId && note.revision === each.storedDraftRevision) ||
           each.held?.some((holder) => holder.record?.id === note.id && holder.record.revision === note.revision)
-        const owns = (note: StoredRef) => paired || ownsAt(note)
-        const edited = (held: Draft): boolean => {
-          if (!paired) return false
-          const loaded = this.#track(key).loaded
-          return !(loaded !== null && loaded.id === held.stored?.id && loaded.edit === held.revision) &&
-            !(held.stored !== null && ownsAt(held.stored))
-        }
+        // A paired note in a composer is not held to the store's version of it: after a restart the
+        // application saves it again (its files, its conversation) without any edit of the person's,
+        // and the version cannot tell the two apart. What shows an edit is the edit number of the
+        // composer that took the note from the store in this run: it moves when the text changes, away
+        // and back too, and with nothing else. A composer that did not take the note so is held to the
+        // version, as an inline note is, and so is a paired note kept apart. The host's draft check
+        // (`pairedRemoved`, a later bind) and the exact file list decide the rest.
+        const paired = !!each.pairedDraft
+        const loaded = this.#track(key).loaded
+        const pairedOwns = (held: Draft): boolean =>
+          (loaded !== null && loaded.id === held.stored?.id && loaded.edit === held.revision) ||
+          (held.stored !== null && owns(held.stored)) === true
         let record: StoredRef | null = null
         let listedAs: StoredDraft | undefined
         for (const name of names) {
           if (
-            composer?.stored?.id === name && owns(composer.stored) && !edited(composer) &&
+            composer?.stored?.id === name && (paired ? pairedOwns(composer) : owns(composer.stored)) &&
             (paired || each.storedDraftRevision === undefined || this.#track(key).savedKey === contentKey(composer)) &&
             composer.text === each.text &&
             sameTarget(composer.target, target)
