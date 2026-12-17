@@ -35,15 +35,19 @@ export function useDraftReceipt(
 
   useEffect(() => {
     if (!active || !key || !token || !action || done) return
-    const mark = account.current
-    const changes = account.changes
     const screen = uploads.promptTurn(session)
     let live = true
     let busy = false
     let wait = RECEIPT_READ_FIRST_MS
-    // A sign-out and back in leaves the same account but not the same read: a straddling answer is dropped.
-    const here = () => live && screen.current() && account.current === mark && account.changes === changes &&
-      openings.isCurrent(session, token)
+    // A sign-out and back in leaves the same account but not the same read: a straddling answer is
+    // dropped. Each read takes the account and its change count as it starts, so the next read
+    // after the change is made under the new count, as the ordinary reader does.
+    const asRead = () => {
+      const mark = account.current
+      const changes = account.changes
+      return () => live && screen.current() && account.current === mark && account.changes === changes &&
+        openings.isCurrent(session, token)
+    }
     const report = (state: State, statusOnly: boolean, revision?: string) => {
       const stamp = JSON.stringify([key, state, statusOnly, revision])
       setAnswer({ key, visit: keyOf(''), state, statusOnly, stamp })
@@ -54,7 +58,9 @@ export function useDraftReceipt(
       reads.stop()
     }
     let pending = false
+    let refusedBefore = false
     const read = async (): Promise<Later | undefined> => {
+      const here = asRead()
       if (busy || !here() || document.visibilityState === 'hidden') return
       busy = true
       try {
@@ -99,10 +105,12 @@ export function useDraftReceipt(
         else {
           // The host's refusal is final while the phone still checks the draft: the host is not working.
           const held = isHostError(failure) && failure.heldRefusal === true
+          // A later read that fails for another reason does not unsay a refusal the phone verified.
+          if (held) refusedBefore = true
           if (pending && !held) return
           pending = false
           if (held) receiptReads.stopProcessing(action)
-          return { kind: 'unavailable', stamp: report(held ? 'held' : 'failed', false) }
+          return { kind: 'unavailable', stamp: report(refusedBefore ? 'held' : 'failed', false) }
         }
       } finally {
         busy = false
