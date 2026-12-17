@@ -225,6 +225,8 @@ export async function readBeforeQuoting({
     try {
       const { receipt } = await port.actionRead({ action_id: each.actionId, session_id: sessionId }, opening)
       if (!current() || receipt.action_id !== each.actionId || !receiptReads.note(receipt)) return { kind: 'unread' }
+      // The host has said what became of it: the same note is not sent again past that.
+      if (saysWhatBecame(receipt)) return { kind: 'settled', localId: each.localId, receipt }
     } catch {
       return { kind: 'unread' }
     }
@@ -246,10 +248,13 @@ export async function readBeforeQuoting({
   if (receipt.state === 'unknown') {
     return { kind: 'quote', quote: { action_id: named.action_id, revision: receipt.revision } }
   }
-  if (receipt.state === 'applied' || receipt.state === 'refused' || receipt.state === 'rejected') {
-    return { kind: 'settled', localId: earlier.localId, receipt }
-  }
+  if (saysWhatBecame(receipt)) return { kind: 'settled', localId: earlier.localId, receipt }
   return { kind: 'quote', quote: null }
+}
+
+/** Whether a record says that the host applied, refused or rejected the action. */
+function saysWhatBecame(receipt: Receipt): boolean {
+  return receipt.state === 'applied' || receipt.state === 'refused' || receipt.state === 'rejected'
 }
 
 /**

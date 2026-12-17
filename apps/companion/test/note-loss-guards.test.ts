@@ -170,6 +170,21 @@ it('keeps what the host says of a restored unknown prompt before a later prompt 
   expect(outcome).toEqual({ kind: 'quote', quote: null })
 })
 
+it.each(['applied', 'refused', 'rejected'])(
+  'sends nothing when the first read of a restored unknown prompt says it was %s',
+  async (state) => {
+    const { port } = fakeHost()
+    const read = vi.spyOn(port, 'actionRead').mockResolvedValue(answer(receipt('agent.prompt.submit', state, '5')))
+    const reads = new ReceiptReads()
+    const outcome = await readBeforeQuoting({
+      port, receiptReads: reads, sessionId, opening: undefined, submissions: [restored], to: first,
+      current: () => true
+    })
+    expect(outcome).toMatchObject({ kind: 'settled', localId, receipt: { action_id: action, state } })
+    expect(read).toHaveBeenCalledTimes(1)
+  }
+)
+
 it('keeps nothing of a read that the account change of its press has overtaken', async () => {
   const { port } = fakeHost()
   const reads = new ReceiptReads()
