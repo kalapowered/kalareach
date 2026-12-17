@@ -3097,8 +3097,9 @@ export function fakeHost(
       const session = params.target.subject.session_id
       checkOpening('composerSteer', session, opening)
       const answer = records.steer(params)
-      // The host answers its own result, unless a test holds sends as received: then it has the steer
-      // and has not done it, as for a prompt, and a read of the action says so.
+      // The host answers its own result, unless a test holds sends as received: then the answer says
+      // only that the host received the steer, as for a prompt, and a read of the action says so. The
+      // stand-in's records have performed it already.
       if (!holdingAsReceived) return Promise.resolve(answer)
       const action = nextActionId()
       receivedActions.set(action, { session, draftId: null, method: 'agent.turn.steer', state: 'received', owner: uploadOwner() })
