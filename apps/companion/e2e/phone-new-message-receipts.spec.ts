@@ -1,7 +1,7 @@
 import { expect, test, type Page } from './page-errors'
 import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
 import { screenshotPath } from './evidence'
-import { androidWindow, bringAboveKeyboard, expectKeyboardDown, keyboard, settled } from './keyboard'
+import { androidWindow, bringAboveKeyboard, expectKeyboardDown, keyboard, settled, type Sighting } from './keyboard'
 import { SUBMISSIONS_KEY } from '../src/mobile/model/store'
 import type { Submission } from '../src/model/receipts'
 
@@ -397,18 +397,24 @@ test.describe('Move new message here at the largest text', () => {
       h.records.bindPlugin(id, 'kalareach/claude-code')
       h.records.appendEntry(id, 'message', 'The second agent is ready.')
     }, session)
-    // An answer to the earlier prompt that came meanwhile is reviewed first, as a person does, and Move follows it.
-    const result = control('Review result')
-    await expect(move.or(result)).toBeVisible({ timeout: 20_000 })
-    if (await result.isVisible()) {
-      await settled(page)
-      await result.tap()
-    }
-    await expect(move).toBeVisible({ timeout: 20_000 })
-    await expect(move).toBeEnabled()
+    // The next scheduled read of the earlier prompt is an answer that came meanwhile, and the sheet asks for
+    // its review again, in the place of Move. Wait for that read first, so that no later one takes Move away.
+    await expect.poll(() => host.evaluate(h => h.readActions.length), { timeout: 15_000 }).toBeGreaterThanOrEqual(3)
     await settled(page)
+    // The answer is reviewed first, as a person does, and Move follows it.
+    const result = control('Review result')
+    let found = undefined as Sighting | undefined
+    await expect(async () => {
+      if (await result.isVisible()) {
+        await settled(page)
+        await result.tap()
+      }
+      await expect(move).toBeEnabled({ timeout: 3_000 })
+      found = await bringAboveKeyboard(move, android ? 0 : 260)
+    }).toPass({ timeout: 40_000 })
+    if (!found) throw new Error('Move was not measured')
+    const seen = found
     expect(await sent(), 'the change of agent moved or sent nothing by itself').toEqual(before)
-    const seen = await bringAboveKeyboard(move, android ? 0 : 260)
     await page.screenshot({ path: screenshotPath(`move-new-message-${browserName}`) })
     expect(seen.found, 'a hit at the middle of Move finds Move').toBe(true)
     expect(seen.lacking, 'pixels of Move outside the room above the keyboard').toBeLessThanOrEqual(0.5)
