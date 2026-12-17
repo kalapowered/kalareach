@@ -230,7 +230,7 @@ test.describe('Discard after an automatic receipt', () => {
     const large = receipt === 'unknown'
     const name = large ? 'shows the whole discard explanation and both actions at double text size'
       : 'keeps the final Discard press on its button with ' + input
-    test(name, async ({ page, browserName }) => {
+    test(name, async ({ page }) => {
       await page.clock.install()
       if (large) await withSystemTextScale(page, 2)
       await page.goto('/harness.html?surface=ios&tab=sessions&restart-phone')
@@ -323,7 +323,6 @@ test.describe('Discard after an automatic receipt', () => {
       await expect(page.locator('.sheet')).toHaveCount(0)
       await settled(page)
       const events = await trace.evaluate(read => read())
-      if (!large) console.log('DISCARD_RELEASE', JSON.stringify({ browserName, input, events }))
       await expect(page.locator('.ms-composer-line')).toBeFocused()
       await expectKeyboardDown(page, 'Discard returns to the composer row')
       await expect(field).toHaveValue(note)

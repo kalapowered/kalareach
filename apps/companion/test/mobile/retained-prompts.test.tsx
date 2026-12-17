@@ -277,7 +277,7 @@ for (const shape of ['text Submit', 'file Queue'] as const) {
       if (!actionId) throw new Error('Missing released action')
       const saved = structuredClone(p.files.kept(session))
       // This case checks the status after file restoration. The opposite order
-      // below requires a deliberate check of the still-bound files.
+      // above requires a deliberate check of the still-bound files.
       const receipt = withFile && outcome === 'applied' ? pause() : null
       const log = observe(p, receipt?.wait)
       log.script.set(actionId, outcome)
