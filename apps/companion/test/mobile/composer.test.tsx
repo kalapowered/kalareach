@@ -668,7 +668,7 @@ describe("the phone's Interrupt, in the cases that hold its rules (KR-REQ-13.12)
     await open((port) => ({
       ...port,
       composerSteer: () =>
-        Promise.resolve({ receipt: refusedReceipt('agent.steer'), value: null, action_id: refusedReceipt('agent.steer').action_id })
+        Promise.resolve({ receipt: refusedReceipt('agent.turn.steer'), value: null, action_id: refusedReceipt('agent.turn.steer').action_id })
     }))
     await person.type(screen.getByLabelText('Message this session'), 'use the other file')
 

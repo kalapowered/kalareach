@@ -3101,8 +3101,8 @@ export function fakeHost(
       // and has not done it, as for a prompt, and a read of the action says so.
       if (!holdingAsReceived) return Promise.resolve(answer)
       const action = nextActionId()
-      receivedActions.set(action, { session, draftId: null, method: 'agent.steer', state: 'received', owner: uploadOwner() })
-      return Promise.resolve({ ...answer, receipt: receipt(action, 'received', 'agent.steer'), action_id: action, value: null })
+      receivedActions.set(action, { session, draftId: null, method: 'agent.turn.steer', state: 'received', owner: uploadOwner() })
+      return Promise.resolve({ ...answer, receipt: receipt(action, 'received', 'agent.turn.steer'), action_id: action, value: null })
     },
     composerInterrupt: (params, opening) => {
       requireConnection()

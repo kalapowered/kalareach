@@ -138,7 +138,7 @@ it('notes the direct answer of a Steer as a processing hold and keeps it across 
   }, timeout)
   await waitFor(() => {
     expect(pending(), 'the steer was noted as a processing record').toMatchObject(
-      { kind: 'read', value: [{ method: 'agent.steer', state: 'received' }] }
+      { kind: 'read', value: [{ method: 'agent.turn.steer', state: 'received' }] }
     )
   }, timeout)
   expect(controls.submissions).toBe(0)
@@ -146,7 +146,7 @@ it('notes the direct answer of a Steer as a processing hold and keeps it across 
   if (saved.kind !== 'read') throw new Error('No processing record')
   const { receiptReads } = restart()
   expect(receiptReads.pendingPrompts(), 'the restarted run holds the steer').toMatchObject(
-    [{ actionId: saved.value[0].actionId, method: 'agent.steer', state: 'received' }]
+    [{ actionId: saved.value[0].actionId, method: 'agent.turn.steer', state: 'received' }]
   )
 })
 

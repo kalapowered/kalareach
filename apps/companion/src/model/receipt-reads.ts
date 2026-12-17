@@ -22,8 +22,8 @@ import type { Submission } from './receipts'
 /** The method whose uncertain outcome a later prompt supersedes. */
 export const PROMPT_METHOD = 'agent.prompt.submit'
 
-/** The method of an action that steers a turn that is running. */
-export const STEER_METHOD = 'agent.steer'
+/** The wire method of an action that steers a turn that is running; its capability is `agent.steer`. */
+export const STEER_METHOD = 'agent.turn.steer'
 
 /** The methods whose processing state a restart keeps: a prompt sent now waits for each. */
 function holdsPrompts(method: string): boolean {

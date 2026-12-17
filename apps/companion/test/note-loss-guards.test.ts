@@ -140,9 +140,9 @@ const restored = { ...queued(localId, text, 0), actionId: action, state: 'unknow
 
 it('keeps a processing steer in the records saved for a restart', () => {
   const reads = new ReceiptReads()
-  expect(reads.note(receipt('agent.steer', 'accepted', '5'))).toBe(true)
+  expect(reads.note(receipt('agent.turn.steer', 'accepted', '5'))).toBe(true)
   const saved = reads.pendingPrompts()
-  expect(saved).toEqual([{ actionId: action, method: 'agent.steer', state: 'accepted', revision: '5' }])
+  expect(saved).toEqual([{ actionId: action, method: 'agent.turn.steer', state: 'accepted', revision: '5' }])
   const next = new ReceiptReads()
   next.restorePending(saved)
   expect(next.processing([action])).toBe(true)
