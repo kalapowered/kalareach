@@ -363,6 +363,14 @@ interface Flight {
   readonly onStored?: (note: StoredRef, previous: StoredRef | null) => void
 }
 
+/**
+ * Whether a prompt was sent from a phone. Only a phone's send is told what its note was saved as, and
+ * only a phone keeps the text in the composer until the host answers.
+ */
+function sentFromPhone(flight: Pick<Flight, 'onStored'>): boolean {
+  return flight.onStored !== undefined
+}
+
 /** How a write of a draft ended. */
 type Written =
   /** The store holds the draft now. */
@@ -1492,7 +1500,7 @@ export class DraftBook {
       const claimed = flight.record
       const stored = await this.#giveBack(flight)
       if (outcome === 'unknown' && flight.record && flight.record !== claimed) flight.onStored?.(flight.record, null)
-      if (outcome === 'refused' && flight.returnedRevision !== undefined && flight.onStored !== undefined) {
+      if (outcome === 'refused' && flight.returnedRevision !== undefined && sentFromPhone(flight)) {
         this.#refused.set(flight.composer, flight)
       }
       if (stored) {
@@ -1763,7 +1771,7 @@ export class DraftBook {
     // the same words: its note is theirs, and the prompt is kept apart from it.
     const savedReturn = flight.endedAs === 'refused' && composer.stored !== null &&
       this.#track(key).savedKey === contentKey(composer) &&
-      (flight.onStored === undefined || composer.revision === sent.revision) &&
+      (!sentFromPhone(flight) || composer.revision === sent.revision) &&
       (same || (sent.attachments.length === 0 && composer.revision === sent.revision && holdsTextSent(composer, sent)))
     const sameRecord = original && record !== null && record.id === composer.stored?.id
     if (flight.pairedNoteId === undefined && (sameRecord || savedReturn)) {
