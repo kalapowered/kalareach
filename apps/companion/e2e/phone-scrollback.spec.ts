@@ -313,7 +313,8 @@ test('the floating Live brings the window back in one step, with reduced motion'
 
 /**
  * The floating control as the page draws it: its box, the line its text stands on, how many lines its text is
- * drawn on, and the style that sizes it.
+ * drawn on, the style that sizes it, and the room the terminal leaves it (what the style calls `--live-room`, read
+ * through a probe that is sized by that variable, set on the control's holder and taken off again).
  */
 function floatingBox(page: Page): Promise<{
   readonly width: number
@@ -323,15 +324,23 @@ function floatingBox(page: Page): Promise<{
   readonly fontSize: number
   readonly paddingBlock: readonly [number, number]
   readonly paddingInline: readonly [number, number]
+  readonly room: number
 } | null> {
   return page.evaluate(() => {
     const button = document.querySelector('.m-terminal-live [data-testid="terminal-live"]')
-    if (button === null) return null
+    const holder = button?.closest('.m-terminal-live') ?? null
+    if (button === null || holder === null) return null
+    const probe = document.createElement('div')
+    probe.style.cssText = 'position:absolute;visibility:hidden;inline-size:0;block-size:var(--live-room)'
+    holder.appendChild(probe)
+    const room = probe.getBoundingClientRect().height
+    probe.remove()
     const box = button.getBoundingClientRect()
     const style = getComputedStyle(button)
     const words = document.createRange()
     words.selectNodeContents(button)
     return {
+      room,
       width: box.width,
       height: box.height,
       line: parseFloat(style.lineHeight),
@@ -346,7 +355,9 @@ function floatingBox(page: Page): Promise<{
 test('the floating control keeps its text on one line, and a press of it returns the window, where the terminal is lower than it', async ({
   page
 }) => {
-  // The narrowest phone at the largest text leaves the terminal its one row: lower than the control is by itself.
+  // The narrowest phone at the largest text leaves the terminal its one row, which is lower than the control is by
+  // itself where the fonts of the platform give the bar its usual height. The room is read from the page, and the cap
+  // is asserted where that room needs it.
   const screen = SCREENS[1]
   const text = TEXTS[1]
   if (screen === undefined || text === undefined) throw new Error('no phone size to try')
@@ -361,8 +372,14 @@ test('the floating control keeps its text on one line, and a press of it returns
   // One line: the control is not as high as two of its lines, and its text is drawn on one.
   expect(drawn.height, JSON.stringify(drawn)).toBeLessThan(2 * drawn.line)
   expect(drawn.lines, JSON.stringify(drawn)).toBe(1)
-  // The cap is what keeps it so: its text is smaller than the button's own 0.75rem here.
-  expect(drawn.fontSize, JSON.stringify(drawn)).toBeLessThan(0.75 * 16 * text.scale)
+  // The cap is what keeps it so where the room is short: the padding gives way first, and the text only once the room
+  // is under one line of it and the border (a border of 1 px, a line that is 1.4 times the button's own 0.75rem).
+  // Where the room is as tall as that, the text is the button's own. Within a tenth of a pixel of that height a read of
+  // the room cannot say which it is, and neither is asserted.
+  const full = 0.75 * 16 * text.scale
+  const oneLine = 2 + 1.4 * full
+  if (drawn.room < oneLine - 0.1) expect(drawn.fontSize, JSON.stringify(drawn)).toBeLessThan(full)
+  else if (drawn.room > oneLine + 0.1) expect(drawn.fontSize, JSON.stringify(drawn)).toBeCloseTo(full, 1)
   // The press returns the window once, and nothing of control.
   const floated = await movesTaken(page)
   await live(page).click()
