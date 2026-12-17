@@ -259,6 +259,13 @@ const KEPT: &[Row] = &[
         removal: NAMES_ONLY_REMOVAL,
     },
     Row {
+        file: "crates/kr-ipc/tests/image_rule.rs",
+        reason: "the string is the worker's crate name in the workspace's metadata, where a control \
+                 looks for the features of the host crates; the one program it starts is \
+                 `cargo metadata`, which starts no worker and no session",
+        removal: "none while the file starts no program of the host; the row goes when it does",
+    },
+    Row {
         file: "tests/conformance/src/plan.rs",
         reason: NAMES_ONLY,
         removal: NAMES_ONLY_REMOVAL,
