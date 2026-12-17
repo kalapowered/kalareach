@@ -13,7 +13,6 @@ import { platform } from 'node:os'
 import { expect, test, type Page } from './page-errors'
 import { screenshotPath } from './evidence'
 import { SETTLE_MS } from '../src/mobile/session/settle'
-import { screenshotPath } from './evidence'
 import { androidWindow, expectKeyboardDown, keyboard } from './keyboard'
 import { overrunning } from './layout'
 import { SCREENS, TARGET, TEXTS, withSystemTextScale } from './phone-sizes'
@@ -553,25 +552,6 @@ for (const [height, ime] of [[300, false], [560, true]] as const) {
   })
 }
 
-async function askToClose(page: Page) {
-  await page.getByRole('button', { name: 'Session actions' }).tap()
-  const list = page.getByRole('dialog', { name: 'Session actions' })
-  await expect(list).toHaveAttribute('data-presentation', 'here')
-  await expect(list.getByRole('button', { name: 'Dismiss the actions' })).toBeFocused()
-  await expect(page.getByTestId('close-session-confirm')).toHaveCount(0)
-  await list.getByRole('button', { name: 'Close session', exact: true }).tap()
-  const question = page.getByRole('dialog', { name: 'Close this session?' })
-  await expect(question).toHaveAttribute('aria-modal', 'true')
-  const cancel = question.getByRole('button', { name: 'Cancel', exact: true })
-  await expect(cancel).toBeFocused()
-  return { question, cancel, confirm: question.getByRole('button', { name: 'Close session', exact: true }) }
-}
-
-async function expectNoClose(page: Page): Promise<void> {
-  const closes = await page.evaluate(() => window.krTestHost!.standings.carried.filter((c) => c.command === 'sessionClose'))
-  expect(closes, 'no close request for any session').toEqual([])
-}
-
 async function sessions(page: Page, surface: Surface, first: string, second: string) {
   await page.goto(`/harness.html?surface=${surface}&tab=sessions`)
   await page.waitForSelector('.m-shell')
@@ -784,7 +764,8 @@ test.describe('cancelling a phone session close', () => {
         host.setInboxHosts([{
           ...peer, read_serial: 7, read_at_ms: Date.now(),
           result: { items: [], more: false, dropped: '0', gaps: [], quiet_hours: null, quiet_hours_provable: true, quiet_now: false },
-          sessions: [{ session_id: id, display_number: '1' }]
+          sessions: [{ session_id: id, display_number: '1' }],
+          session_list_empty: false
         }])
         host.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
         document.dispatchEvent(new Event('visibilitychange'))
@@ -938,7 +919,8 @@ test.describe('cancelling a phone session close', () => {
         const peer = { reference: build.reference, name: build.name, inbox_epoch: 3 }
         host.setInboxHosts([{
           ...peer, read_serial: 7, read_at_ms: Date.now(), result: { ...inbox, items: [item] },
-          sessions: [{ session_id: id, display_number: '1' }]
+          sessions: [{ session_id: id, display_number: '1' }],
+          session_list_empty: false
         }])
         host.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
         document.dispatchEvent(new Event('visibilitychange'))
@@ -1164,7 +1146,8 @@ async function noticePair(page: Page, surface: Surface, otherName: string) {
     const peer = { reference: build.reference, name: build.name, inbox_epoch: 3 }
     host.setInboxHosts([{
       ...peer, read_serial: 7, read_at_ms: Date.now(), result: { ...inbox, items: [item] },
-      sessions: [{ session_id: id, display_number: '1' }]
+      sessions: [{ session_id: id, display_number: '1' }],
+      session_list_empty: false
     }])
     host.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
     document.dispatchEvent(new Event('visibilitychange'))

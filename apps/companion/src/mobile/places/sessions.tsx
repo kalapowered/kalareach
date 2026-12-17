@@ -26,7 +26,6 @@ import { ShownTitle } from '../../components/ShownTitle'
 import { TechnicalWord } from '../../components/TechnicalWord'
 import { Banner, Button } from '../../components/ui'
 import {
-  type Described,
   activityLine,
   applicationName,
   directoryName,

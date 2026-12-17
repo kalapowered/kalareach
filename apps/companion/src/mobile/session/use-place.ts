@@ -235,7 +235,6 @@ export function useReaderPlace({
     // while the finger stays down, so the touches themselves are counted too.
     const down = new Set<number>()
     const touches = new Map<number, AbortController>()
-    let touching = 0
     const fingerDown = () => down.size > 0 || touches.size > 0
     const forgetCommandEnd = () => {
       if (put.current?.commands) put.current = { top: put.current.top }
@@ -353,7 +352,8 @@ export function useReaderPlace({
       // while the pane still shows the rows the reader left.
       if (fingerDown()) {
         down.clear()
-        touching = 0
+        for (const contact of touches.values()) contact.abort()
+        touches.clear()
         release()
       }
       releaseAfterToggle.current = null

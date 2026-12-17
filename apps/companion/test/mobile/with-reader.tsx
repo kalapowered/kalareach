@@ -37,7 +37,7 @@ export function MobileSessions(props: Omit<ComponentProps<typeof SessionsPlace>,
  * not with a `connected` prop that the stand-in's state would contradict.
  */
 export function MobileSessionsOnPort(
-  props: Omit<ComponentProps<typeof SessionsPlace>, 'connected' | 'environmentId' | 'currentList'>
+  props: Omit<ComponentProps<typeof MobileSessions>, 'connected' | 'environmentId'>
 ): ReactNode {
   const { port } = useApp()
   const [held, setHeld] = useState<{ readonly connected: boolean; readonly environmentId: string | null } | null>(null)

@@ -35,7 +35,8 @@ async function checkSwitch(reply: string, route: 'Sessions' | 'notice' | 'termin
   controls.setInboxHosts([{
     ...peer, read_serial: 7, read_at_ms: Date.now(),
     result: { items: notices, more: false, dropped: '0', gaps: [], quiet_hours: null, quiet_hours_provable: true, quiet_now: false },
-    sessions: [{ session_id: session, display_number: '1' }]
+    sessions: [{ session_id: session, display_number: '1' }],
+    session_list_empty: false
   }])
   controls.setOtherHosts([{ ...peer, contact: { state: 'in_contact' } }])
   const close = vi.spyOn(port, 'sessionClose')
