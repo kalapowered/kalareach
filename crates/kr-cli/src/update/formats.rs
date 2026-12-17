@@ -1740,8 +1740,13 @@ mod tests {
         }
     }
 
+    /// A journal the release before this one cannot read is at the current version, and no step
+    /// brings it back. The journal at the version of the paste settlements is the one a rollback
+    /// lowers, and only its version moves.
     #[test]
     fn a_reader_through_six_needs_only_seven_lowered_and_a_failed_write_is_retryable() {
+        use kr_transfer::store::{BEFORE_OFFERS_VERSION, BEFORE_PASTES_VERSION, SCHEMA_VERSION};
+
         let temp = kr_ipc::testing::TempHost::create();
         let environment = environment_of(&temp);
         let target = manifest_of(vec![serde_json::json!({
@@ -1774,15 +1779,14 @@ mod tests {
                 .expect("version")
         };
         let execute = |sql: &str| rusqlite_open(&journal).execute_batch(sql).expect("fixture");
+        assert_eq!(version(), SCHEMA_VERSION);
         execute(
             "INSERT INTO paste_settlements
                  (actor_id, action_id, session_id, draft_id, transfer_id, attempt,
                   payload_digest, product, foreground_group, outcome, draft_revision,
                   recorded_at_ms, shown_revision, binding_occurrence, open_request)
              VALUES ('a', zeroblob(16), zeroblob(16), zeroblob(16), zeroblob(16), 1,
-                     zeroblob(32), 'test', 1, 'pasted', 8, 1000, 7, 4, 1);
-             CREATE TRIGGER refuse_lower BEFORE UPDATE ON schema_version
-             BEGIN SELECT RAISE(ABORT, 'refuse version write'); END;",
+                     zeroblob(32), 'test', 1, 'pasted', 8, 1000, 7, 4, 1);",
         );
         let retained = || {
             let count: i64 = rusqlite_open(&journal)
@@ -1796,26 +1800,50 @@ mod tests {
                 .expect("settlement");
             assert_eq!(count, 1);
         };
+        // At the current version no step goes back: the release refuses the journal, and lowering
+        // it moves nothing.
+        assert!(matches!(
+            look(listed, &journal, false),
+            Some(Why::Version { .. })
+        ));
+        lower(&mut done).expect("no step back from the current version");
+        assert!(done.is_empty());
+        assert_eq!(version(), SCHEMA_VERSION);
+        assert!(matches!(
+            look(listed, &journal, false),
+            Some(Why::Version { .. })
+        ));
+        retained();
+        // At the version of the paste settlements the journal is lowered, and a failed write
+        // leaves it where it was.
+        execute(&format!(
+            "UPDATE schema_version SET version = {BEFORE_OFFERS_VERSION};
+             CREATE TRIGGER refuse_lower BEFORE UPDATE ON schema_version
+             BEGIN SELECT RAISE(ABORT, 'refuse version write'); END;"
+        ));
         assert!(matches!(
             look(listed, &journal, false),
             Some(Why::Version { .. })
         ));
         assert!(lower(&mut done).is_err());
         assert!(done.is_empty());
-        assert_eq!(version(), 7);
+        assert_eq!(version(), BEFORE_OFFERS_VERSION);
         retained();
         execute("DROP TRIGGER refuse_lower;");
         lower(&mut done).expect("retry");
         assert_eq!(done.len(), 1);
         assert_eq!(done[0].environment, environment.environment_id);
-        assert_eq!((done[0].from, done[0].to), (7, 5));
-        assert_eq!(version(), 5);
+        assert_eq!(
+            (done[0].from, done[0].to),
+            (BEFORE_OFFERS_VERSION, BEFORE_PASTES_VERSION)
+        );
+        assert_eq!(version(), BEFORE_PASTES_VERSION);
         assert!(look(listed, &journal, false).is_none());
         retained();
         lower(&mut done).expect("already lowered");
         assert_eq!(done.len(), 1);
         drop(open());
-        assert_eq!(version(), 7);
+        assert_eq!(version(), SCHEMA_VERSION);
         retained();
         execute("UPDATE schema_version SET version = 6;");
         lower(&mut done).expect("reads through six");
