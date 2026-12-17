@@ -248,8 +248,8 @@ taken from marked text reports the paste as its source, so it is never the end-o
 
 ## What fish changes
 
-There are six patches, against `fish-4.9.3`: one the fish project published, applied first with
-`patch -p1` as GitHub serves it, and five of the package's own. This shell's reader is Rust, so the reader's own half
+There are seven patches, against `fish-4.9.3`: one the fish project published, applied first with
+`patch -p1` as GitHub serves it, and six of the package's own. This shell's reader is Rust, so the reader's own half
 of the bridge is Rust beside it and the shell-independent core is the same C the other packages
 compile, built into the shell by the build script that already compiles C for the shell's own
 probes.
@@ -262,6 +262,7 @@ probes.
 | `0003-fish-bridge-activation` | `build.rs`, `src/bin/fish.rs`, `src/builtins/mod.rs`, `src/builtins/shared/misc.rs` | The core compiled in, the `kr-bridge` builtin, and the bridge loading before the startup files |
 | `0004-fish-command-resolve` | `src/exec.rs`, `src/reader/reader.rs` | The line the root shell runs as a command block with its capability, and the question in front of each command of that line, with the launcher its answer can name |
 | `0005-fish-host-answers` | `src/input/decode.rs` | A device control string the reader does not use, read to its terminator, and a report of the window no longer taken for a mouse report |
+| `0006-fish-pcre2-fork` | `Cargo.toml`, `Cargo.lock` | The `pcre2` dependency and its two lock entries name the project's fork of `rust-pcre2` at the tag `0.2.9-utf32-pcre2-10.50`, which carries PCRE2 10.50 in place of 10.43. It is dropped when the pinned release takes a `rust-pcre2` that carries 10.50 |
 
 The first patch does five things:
 

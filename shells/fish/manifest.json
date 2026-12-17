@@ -41,9 +41,9 @@
       },
       {
         "name": "rust-pcre2",
-        "url": "https://github.com/fish-shell/rust-pcre2",
-        "revision": "85b7afba1a9d9bd445779800e5bcafeb732e4421",
-        "sha256": "a725e14783767a5147d5c17e894813a630bddb368bfa07ead47ad8dfeacfa31c"
+        "url": "https://github.com/kalapowered/rust-pcre2",
+        "revision": "e6df216440944fdeb3ac4f53ef5dbd0b25e130ec",
+        "sha256": "c76df8bc561ff8347ec5bc81c43b5f0962e856a85b487ea3c18f91b00f7cf772"
       }
     ]
   },
@@ -90,6 +90,12 @@
       "file": "patches/0005-fish-host-answers.patch",
       "revision": "1",
       "purpose": "A terminal's tertiary device attributes and its report of a setting, device control strings the reader does not use, are read to their terminator (outside a bracketed paste) once their header says which they are, so none of them is left in the input to be typed into the line (the byte read to tell a header from text is read again from the start, as a key or the start of a sequence), and a control sequence with parameters that ends in `t`, such as a report of the window, is no longer taken for a mouse report that takes the next two bytes with it."
+    },
+    {
+      "name": "fish-pcre2-fork",
+      "file": "patches/0006-fish-pcre2-fork.patch",
+      "revision": "1",
+      "purpose": "The `pcre2` dependency of fish's `Cargo.toml`, and the two entries of its `Cargo.lock` that come from it, name the project's fork of `rust-pcre2` at the tag `0.2.9-utf32-pcre2-10.50`: one commit on the fish project's tag `0.2.9-utf32` that replaces the bundled PCRE2 10.43 with the 10.50 release. The shell links PCRE2 10.50 in place of 10.43, and the pin of that repository above names the same revision. Drop this patch when the pinned release takes a `rust-pcre2` that carries PCRE2 10.50."
     }
   ],
   "sources": [

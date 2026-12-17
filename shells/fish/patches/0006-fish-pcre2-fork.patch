@@ -1,0 +1,44 @@
+Subject: [PATCH 6/6] fish: take the PCRE2 bindings from the project's fork, which carries PCRE2 10.50
+
+fish 4.9.3 takes its `pcre2` crate, and the PCRE2 that crate compiles, from the fish project's
+`rust-pcre2` at the tag `0.2.9-utf32`, which carries PCRE2 10.43. The project's fork of that
+repository holds one commit on that tag that replaces the bundled sources with the 10.50 release and
+brings the bindings' constants to its header, at the tag `0.2.9-utf32-pcre2-10.50`. The dependency
+line and the two lock entries of the crates named `pcre2` and `pcre2-sys` name that repository, tag
+and commit, and nothing else of the manifest or the lock changes. The patch is dropped when a release
+of fish takes a `rust-pcre2` that carries PCRE2 10.50.
+
+This patch is a derivative work of fish and carries the GNU General Public Licence, version 2; see
+shells/fish/LICENSE.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -63,7 +63,7 @@
+ ] }
+ num-traits = "0.2.19"
+ once_cell = "1.19.0"
+-pcre2 = { git = "https://github.com/fish-shell/rust-pcre2", tag = "0.2.9-utf32", default-features = false, features = [
++pcre2 = { git = "https://github.com/kalapowered/rust-pcre2", tag = "0.2.9-utf32-pcre2-10.50", default-features = false, features = [
+   "utf32",
+ ] }
+ phf = { version = "0.13", default-features = false }
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -957,7 +957,7 @@
+ [[package]]
+ name = "pcre2"
+ version = "0.2.9"
+-source = "git+https://github.com/fish-shell/rust-pcre2?tag=0.2.9-utf32#85b7afba1a9d9bd445779800e5bcafeb732e4421"
++source = "git+https://github.com/kalapowered/rust-pcre2?tag=0.2.9-utf32-pcre2-10.50#e6df216440944fdeb3ac4f53ef5dbd0b25e130ec"
+ dependencies = [
+  "libc",
+  "log",
+@@ -967,7 +967,7 @@
+ [[package]]
+ name = "pcre2-sys"
+ version = "0.2.9"
+-source = "git+https://github.com/fish-shell/rust-pcre2?tag=0.2.9-utf32#85b7afba1a9d9bd445779800e5bcafeb732e4421"
++source = "git+https://github.com/kalapowered/rust-pcre2?tag=0.2.9-utf32-pcre2-10.50#e6df216440944fdeb3ac4f53ef5dbd0b25e130ec"
+ dependencies = [
+  "cc",
+  "libc",
