@@ -25,7 +25,9 @@ notice file of the package (a name that starts `COPYRIGHT`, `NOTICE`, `NOTICES` 
 `THIRD-PARTY`). askalono reads each file, offline, over the SPDX licence list at one
 pinned revision, without regard to case, punctuation and line breaks, and names every licence the file
 holds; the file is carried under the licence it is, or under a heading that says it names a licence and
-holds none of its text. A crate under several licences that all apply has the text of each. Where a
+holds none of its text. A file whose two readings call one region two licences stops the run, unless
+`HAND_ANSWERS` holds the licence of that exact text, by its digest. A crate under several licences that
+all apply has the text of each. Where a
 package holds no text of a licence it is recorded under (a file that only names the licence is not a
 text of it), or a file holds a template's placeholder, the upstream text that `scripts/notice-texts.json`
 keeps in `docs/releases/notice-texts/`, with its source and digest, is carried beside the package's own
@@ -122,6 +124,18 @@ NOTICE_FILE = re.compile(r"^(copyright|notices?|patents)|third[-_ ]?party", re.I
 # A text that is another licence's text where a package records that licence: MITNFA is the MIT licence
 # and a rule on modified copies, and Unicode-3.0 is the text that Unicode-DFS-2016 became.
 VARIANTS = {"MITNFA": "MIT", "Unicode-3.0": "Unicode-DFS-2016"}
+# The licence of a text that askalono's two readings cannot settle, fixed by hand for that one text. The key
+# is the SHA-256 of the text as the notice carries it; the value is the SPDX expression the text states for
+# itself. askalono is not asked about a text that is here; any other text, and this one if it changes, is
+# read as every text is.
+HAND_ANSWERS = {
+    # PCRE2 10.50's LICENCE.md, a Markdown file whose own table says BSD-3-Clause WITH PCRE2-exception. Its
+    # terms (the lines from "Redistribution and use" to "POSSIBILITY OF SUCH DAMAGE.") are the three BSD
+    # clauses, with the University of Cambridge as the name that may not endorse, and the exemption for
+    # binary library-like packages follows them. askalono reads those lines as BSD-3-Clause in one reading
+    # and as BSD-3-Clause-No-Nuclear-License-2014 in the other, and the notice refuses a text read two ways.
+    "197d8a73ffee0d6b09adba2f9c677b5f5aede24edf89258a68e48248d010d811": "BSD-3-Clause WITH PCRE2-exception",
+}
 # What fish's licence file COPYING names for the licences of the rest of fish's code, whose terms the
 # notice carries from the pinned archive and requires.
 FISH_LICENCES = os.path.join("doc_src", "license.rst")
@@ -626,6 +640,7 @@ class Reader:
         os.makedirs(self.directory, exist_ok=True)
         self.cache = self.spdx_cache()
         self.known = {}
+        self.answers = HAND_ANSWERS
         with open(os.path.join(self.directory, "spdx-list", "json", "licenses.json"), encoding="utf-8") as source:
             self.names = {item["licenseId"]: item["name"] for item in json.load(source)["licenses"]}
 
@@ -634,10 +649,16 @@ class Reader:
         return self.known[text]
 
     def prepare(self, texts):
-        """Reads the texts not read yet, all in one run."""
-        new = sorted({text for text in texts if text not in self.known})
-        if new:
-            for text, found in zip(new, self.read(new)):
+        """Reads the texts not read yet, all in one run. A text with a hand answer is not read."""
+        asked = []
+        for text in sorted({text for text in texts if text not in self.known}):
+            answer = hand_answer(text, self.answers)
+            if answer is None:
+                asked.append(text)
+            else:
+                self.known[text] = answer
+        if asked:
+            for text, found in zip(asked, self.read(asked)):
                 self.known[text] = refine(found, text)
 
     def spdx_cache(self):
@@ -743,6 +764,13 @@ def is_text(match):
     """Whether askalono's match is the text of a licence (its kind is `original`) and not a header of it,
     which names the licence and holds none of its terms."""
     return match["license"]["kind"] == "original"
+
+
+def hand_answer(text, answers):
+    """The licence a text is by its hand answer, as a set of SPDX names, or None where askalono reads it.
+    The exception an expression names is no licence of its own, as for a package's required licences."""
+    expression = answers.get(hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return None if expression is None else frozenset({expression.split(" WITH ")[0]})
 
 
 def refine(found, text):
@@ -1504,6 +1532,18 @@ for path in paths:
 ''')
     refuses("a region that the two readings call two licences is refused", lambda: clashing.read(["a\nb\nc\nd\ne\nf\ng\nh\n"]),
             "askalono reads lines 3 to 5 of a text as MIT in one reading and as ISC in the other")
+    # A hand answer is for one text: askalono is not asked about it, a text beside it is still refused, and
+    # the answer for the PCRE2 licence kept in the repository is the digest of that file.
+    answered = "a\nb\nc\nd\ne\nf\ng\nh\n"
+    clashing.known = {}
+    clashing.answers = {hashlib.sha256(answered.encode("utf-8")).hexdigest(): "MIT WITH Example-exception"}
+    clashing.prepare([answered])
+    expect("a text with a hand answer is not read, and the exception its expression names is no licence",
+           clashing.of(answered) == {"MIT"})
+    refuses("a text that is not the one answered is still refused", lambda: clashing.prepare([answered + "i\n"]),
+            "askalono reads lines 3 to 5 of a text as MIT in one reading and as ISC in the other")
+    expect("the hand answer of the PCRE2 10.50 licence is the one for the file the repository keeps",
+           hand_answer(read_text(os.path.join(TEXTS_DIRECTORY, "pcre2-10.50-LICENCE.md")), HAND_ANSWERS) == {"BSD-3-Clause"})
 
     def licences(text, own=True):
         return [("MIT", "MIT License", text, own)]
