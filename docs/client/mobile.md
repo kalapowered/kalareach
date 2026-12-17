@@ -401,7 +401,8 @@ not block messages or file actions.
 
 After a restart, a late receipt that says the host applied a text-only prompt can clear the
 note only if its ID, saved revision, text and conversation match. If you edit the note and
-change it back to the same words, the phone keeps the newer saved revision.
+change it back to the same words, the phone keeps it, because the edit it sent is not the
+edit it holds now.
 
 ## A running voice call on Android's lock screen
 
