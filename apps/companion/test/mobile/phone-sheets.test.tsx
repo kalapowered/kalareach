@@ -452,6 +452,21 @@ function sheetsIn(text: string): (string | null)[] {
   return found
 }
 
+/**
+ * The layers at which a file that draws a sheet registers an item for a page of its own. The shared
+ * sheet registers every sheet, so no sheet may register itself. The settings sheet's item is for the
+ * page inside it, which stands above the sheet; the session's is for Output, which stands below them.
+ */
+const OWN_PAGE_ITEMS = new Map<string, readonly string[]>([
+  ['views/Settings.tsx', ['BACK_LAYER.settingsPage']],
+  ['views/MobileSession.tsx', ['BACK_LAYER.page']]
+])
+
+/** The layer that each call of the stack's hook names in a source, in source order. */
+function itemLayersIn(text: string): string[] {
+  return Array.from(text.matchAll(/\buseBackItem\(\s*([^,\s)]+)/g), (match) => match[1])
+}
+
 /** What a sheet at `layer` writes for it: nothing at the sheets' own layer, else the name of the layer. */
 function layerWritten(layer: number): string | null {
   if (layer === BACK_LAYER.sheet) return null
@@ -478,10 +493,10 @@ describe('the sheets that the phone draws', () => {
       drawn.splice(index, 1)
     }
     // The shared sheet registers every sheet; a sheet that called the hook too would be in the stack twice.
-    // The settings sheet's own item is for the page inside it, which stands above the sheet.
+    // A file that draws a sheet registers only the page item named above, if it has one.
     for (const { file, text } of phoneSources()) {
-      if (SHEETS.some((sheet) => sheet.file === file) && file !== 'views/Settings.tsx') {
-        expect(text.includes('useBackItem'), `${file} does not register an item of its own`).toBe(false)
+      if (SHEETS.some((sheet) => sheet.file === file)) {
+        expect(itemLayersIn(text), `${file} registers no item for a sheet`).toEqual(OWN_PAGE_ITEMS.get(file) ?? [])
       }
     }
   })
