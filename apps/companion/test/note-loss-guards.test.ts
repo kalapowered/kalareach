@@ -113,7 +113,7 @@ it('keeps a paired note edited away and back after its prompt returned unknown',
   await book.hydrate()
   await write(book, text, [shared])
   const transferIds = [shared]
-  const token = book.beginSend(sessionId, { paired: true })
+  const token = book.beginSend(sessionId, { paired: true, onStored: () => undefined })
   const noteId = await token.claimed
   if (!noteId) throw new Error('expected a stored note')
   const earlier = { sessionId, text, sentTo: first, storedDraftId: noteId, pairedDraft: { noteId, transferIds }, pairedRemoved: false }
