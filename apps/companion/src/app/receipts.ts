@@ -121,11 +121,11 @@ export function useReceiptReads({
           // A hidden page reads nothing, and neither does a view that has been left.
           if (!live || document.visibilityState === 'hidden') return
           if (each.actionId === null) continue
+          const owner = account.current
+          const changes = account.changes
+          const current = () => live && owner === account.current && changes === account.changes
           try {
             const params = { action_id: each.actionId, session_id: sessionId }
-            const owner = account.current
-            const changes = account.changes
-            const current = () => live && owner === account.current && changes === account.changes
             const files = paired && mayHaveFiles(each, uploads.ready(sessionId) ? holdsDraft : null)
             if (files === null) continue
             const record = files
@@ -140,8 +140,9 @@ export function useReceiptReads({
             // same answer again changes nothing.
             if (applyReceipt(each, record.receipt) !== each) settle.current(each.localId, record.receipt, record.statusOnly)
           } catch (failure) {
-            // A verified refusal that waits for the draft check is not the host still working.
-            if (isHostError(failure) && failure.heldRefusal === true) receiptReads.stopProcessing(each.actionId)
+            // A verified refusal that waits for the draft check is not the host still working. An
+            // answer to a read that the account or the screen has left since is kept out, as any other.
+            if (current() && isHostError(failure) && failure.heldRefusal === true) receiptReads.stopProcessing(each.actionId)
             // The host is not asked twice as fast for failing: the next read is a wait away.
           }
         }
