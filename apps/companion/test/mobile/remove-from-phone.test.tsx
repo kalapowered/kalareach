@@ -19,7 +19,7 @@ const file = {
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const remove = () => button(/^Remove report[.]pdf/)
 const review = () => screen.getByRole('dialog', { name: 'Review draft files' })
-const local = () => within(review()).getByRole('button', { name: 'Remove from phone' })
+const local = () => button('Remove from phone')
 const click = (target: HTMLElement) => fireEvent.click(target, { detail: 0 })
 
 afterEach(() => {
@@ -41,6 +41,7 @@ async function composer() {
   if (!draftId) throw new Error('Missing fixture draft')
   const end = vi.spyOn(port, 'draftEnd')
   const read = vi.spyOn(port, 'draftRead')
+  const removeLocal = vi.spyOn(port, 'draftRemoveLocal')
   render(<AppProvider port={port}><MobileApp surface="android" storage={null} /></AppProvider>)
   await advance()
   click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
@@ -70,60 +71,55 @@ async function composer() {
     expect(field).toHaveValue(note)
     expect(remove()).toBeEnabled()
   }
-  return { controls, files, draftId, field, end, read, submit }
+  return { controls, files, draftId, field, end, read, removeLocal, submit }
 }
 
+// The host's Clear is refused here because a prompt recorded the draft. The phone never settles that
+// by its own reads: Clear is its own request, and Remove from phone is a separate press that asks the
+// host for nothing.
 for (const action of ['Send', 'Queue'] as const) {
   it('removes only the phone copy after a recorded refusal of ' + action, async () => {
-    const { files, controls, draftId, field, end, read, submit } = await composer()
+    const { files, controls, draftId, field, end, read, removeLocal, submit } = await composer()
     files.refuseNextPrompt()
     await submit(action)
     expect(files.recorded(draftId)).toBe(true)
     const before = structuredClone(files.kept(session))
     expect(before.submittedActionId).toBeNull()
-    const press = { opening: controls.standings.tokenOf(session),
-      expected: { draftId, revision: before.revision, transferIds: [transfer] } }
+    const expected = { draftId, revision: before.revision, transferIds: [transfer] }
+    const press = { opening: controls.standings.tokenOf(session), expected }
     click(remove())
     await advance()
+    await advance(SETTLE_MS + 1)
     expect(end.mock.calls[0][2]).toStrictEqual(press)
     expect(read.mock.calls[0][2]).toStrictEqual(press)
     expect(review()).toHaveTextContent('report.pdf')
-    expect(local()).toBeDisabled()
-    expect(review()).toHaveTextContent('The computer keeps its record of these files.')
-    expect(within(review()).queryByRole('button', { name: 'Clear draft files' })).toBeNull()
-    click(local())
-    await advance(SETTLE_MS + 1)
-    expect(local()).toBeEnabled()
-    expect(end).toHaveBeenCalledTimes(1)
+    // The review is for the host's Clear alone.
+    expect(within(review()).getByRole('button', { name: 'Clear draft files' })).toBeEnabled()
+    expect(within(review()).queryByRole('button', { name: 'Remove from phone' })).toBeNull()
     click(button('Back to draft'))
     await advance(SETTLE_MS + 1)
     expect(files.kept(session)).toEqual(before)
     expect(files.ended).toEqual([])
-    expect(controls.submissions).toBe(1)
+    expect(removeLocal).not.toHaveBeenCalled()
 
     const edited = action === 'Send' ? note : 'My later edit.'
     fireEvent.change(field, { target: { value: edited } })
     await advance(SETTLE_MS + 1)
-    click(remove())
-    await advance()
-    await advance(SETTLE_MS + 1)
-    const answer = read.mock.settledResults[1]
-    if (answer?.type !== 'fulfilled' || !answer.value?.localRelease) throw new Error('Missing native offer')
     const choice = local()
     expect(choice).toBeEnabled()
     fireEvent.keyDown(choice, { key: ' ' })
     fireEvent.keyUp(choice, { key: ' ' })
     await advance()
     await advance(SETTLE_MS + 1)
-    expect(end).toHaveBeenCalledTimes(3)
-    expect(end.mock.calls[1][2]).toStrictEqual(press)
-    expect(end.mock.calls[2]).toEqual([
-      end.mock.calls[1][0], session, { ...press, localRelease: answer.value.localRelease }, end.mock.calls[1][3]
-    ])
+    expect(removeLocal).toHaveBeenCalledTimes(1)
+    expect(removeLocal.mock.calls[0]).toEqual([session, expected, end.mock.calls[0][3]])
+    expect(end).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledTimes(1)
     expect(files.kept(session).made).toBe(false)
     expect(files.recorded(draftId)).toBe(true)
     expect(files.ended).toEqual([])
     expect(screen.queryByTestId('m-upload')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Remove from phone' })).toBeNull()
     expect(field).not.toHaveFocus()
     expect(field).toHaveValue(edited)
     expect(controls.submissions).toBe(1)
@@ -138,7 +134,7 @@ for (const action of ['Send', 'Queue'] as const) {
 }
 
 it('keeps an ordinary unchanged conflict on the Clear path', async () => {
-  const { controls, files, field, end } = await composer()
+  const { controls, files, field, end, removeLocal } = await composer()
   const before = structuredClone(files.kept(session))
   const conflict = { code: 'DRAFT_CONFLICT', message: CHANGED_BEFORE_REMOVE }
   files.refuseNextEnd(conflict)
@@ -150,18 +146,20 @@ it('keeps an ordinary unchanged conflict on the Clear path', async () => {
   click(button('Clear draft files'))
   await advance()
   expect(end).toHaveBeenCalledTimes(2)
-  expect(end.mock.calls[1][2]).not.toHaveProperty('localRelease')
+  expect(removeLocal).not.toHaveBeenCalled()
   expect(files.kept(session)).toEqual(before)
   expect(field).toHaveValue(note)
   expect(controls.submissions).toBe(0)
 })
 
-it('keeps later files when the local decision goes stale before release', async () => {
-  const { files, submit, end, read, controls, field, draftId } = await composer()
+it('keeps later files when the press goes stale before the phone copy is removed', async () => {
+  const { files, submit, end, read, removeLocal, controls, field, draftId } = await composer()
   files.refuseNextPrompt()
   await submit('Send')
   click(remove())
   await advance()
+  await advance(SETTLE_MS + 1)
+  click(button('Back to draft'))
   await advance(SETTLE_MS + 1)
   const choice = local()
   fireEvent.keyDown(choice, { key: 'Enter' })
@@ -169,29 +167,31 @@ it('keeps later files when the local decision goes stale before release', async 
   const changed = structuredClone(files.kept(session))
   fireEvent.keyUp(choice, { key: 'Enter' })
   await advance()
-  expect(end).toHaveBeenCalledTimes(2)
-  expect(end.mock.calls[1][2]).toHaveProperty('localRelease')
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(end).toHaveBeenCalledTimes(1)
   expect(read).toHaveBeenCalledTimes(1)
   expect(files.kept(session)).toEqual(changed)
   expect(files.ended).toEqual([])
   expect(files.recorded(draftId)).toBe(true)
   expect(controls.submissions).toBe(1)
   expect(field).toHaveValue(note)
-  expect(screen.queryByRole('button', { name: 'Remove from phone' })).toBeNull()
 })
 
-it('never offers removal from the phone while a submitted prompt is pending', async () => {
-  const { files, submit, controls, end, field } = await composer()
+it('offers Remove from phone while a submitted prompt is unconfirmed, and asks the host nothing', async () => {
+  const { files, submit, controls, end, read, removeLocal, field } = await composer()
   controls.holdSendsAsReceived()
   await submit('Send')
   const before = structuredClone(files.kept(session))
   expect(before.submittedActionId).toBeTruthy()
-  click(remove())
+  expect(local()).toBeEnabled()
+  click(local())
   await advance()
   await advance(SETTLE_MS + 1)
-  expect(within(review()).queryByRole('button', { name: 'Remove from phone' })).toBeNull()
-  expect(files.kept(session)).toEqual(before)
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(files.kept(session).made).toBe(false)
   expect(files.ended).toEqual([])
-  expect(end).toHaveBeenCalledTimes(1)
+  expect(controls.submissions).toBe(1)
   expect(field).toHaveValue(note)
 })

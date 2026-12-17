@@ -324,12 +324,9 @@ async function observeDecision(page: Page, decision: Decision) {
     const same = (actual: readonly string[]) => actual.length === ids.length && actual.every((id, i) => id === ids[i])
     // Unsent files are staged before the session opens. Capture its actual first review.
     let original: ReturnType<typeof review> | undefined
-    let visit: number | undefined
-    saved.review = (id, expected, opening) => {
+    saved.review = (id, expected) => {
       observed.reads++
-      visit ??= opening
-      if (!opening || visit !== opening) throw new Error('The review changed openings')
-      original ??= review(session, { draftId: local.draftId!, revision: local.revision, transferIds: ids }, opening)
+      original ??= review(session, { draftId: local.draftId!, revision: local.revision, transferIds: ids })
       if (id !== session || expected.draftId !== original.draftId || !same(expected.transferIds) ||
         expected.revision !== (observed.requests ? original.revision : local.revision)) throw new Error('Unexpected review')
       if (decision === 'unavailable' && observed.reads === 2) throw new Error('The draft cannot be read')
@@ -338,9 +335,9 @@ async function observeDecision(page: Page, decision: Decision) {
       }
       return original
     }
-    saved.end = (id, expected, opening, nextAction, localRelease) => {
+    saved.end = (id, expected) => {
       observed.requests++
-      if (!original || opening !== visit || localRelease !== undefined || id !== session || observed.reads !== 2 || expected.draftId !== original.draftId ||
+      if (!original || id !== session || observed.reads !== 2 || expected.draftId !== original.draftId ||
         expected.revision !== original.revision || !same(expected.transferIds)) throw new Error('Unreviewed Clear')
       // The transfer store refuses both sent prompts and changed lists. Native code asks for a new review.
       if (applied || decision === 'changed') {
@@ -349,7 +346,7 @@ async function observeDecision(page: Page, decision: Decision) {
       const device = saved.kept.bind(saved)
       saved.kept = kept
       try {
-        end(id, expected, opening, nextAction, localRelease)
+        end(id, expected)
       } catch (error) {
         if (error && typeof error === 'object' && 'code' in error && error.code === 'DRAFT_CONFLICT') observed.conflicts++
         throw error

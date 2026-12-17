@@ -129,6 +129,8 @@ interface Saved {
   readonly original: Kept['original']
   readonly heldAfterDelivery: boolean
   readonly newerReview: boolean
+  /** The host refused a Clear of this draft: the person still leaves it by Remove from phone. */
+  readonly clearRefused: boolean
 }
 
 function needsClearCheck(saved: Saved) {
@@ -225,7 +227,7 @@ export function usePairedFiles({
         return needsCheck(prior) ? prior : { ...prior, revision, submittedActionId: null, original: null }
       }
       return { sessionId, cycle, draftId, revision, discardPending: false, discardUnknown: false,
-        submittedActionId: null, original: null, heldAfterDelivery: false, newerReview: false }
+        submittedActionId: null, original: null, heldAfterDelivery: false, newerReview: false, clearRefused: false }
     })
   }, [sessionId, cycle])
 
@@ -291,6 +293,8 @@ export function usePairedFiles({
         const applied = latest.current.alreadyApplied(saved)
         setShown((prior) => draftId === null ? null : {
           sessionId, cycle, draftId, revision, discardPending, discardUnknown, submittedActionId, original: saved.original,
+          clearRefused: prior?.clearRefused === true && prior.sessionId === sessionId &&
+            prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision,
           newerReview: (applied && submittedActionId === null) ||
             (prior?.newerReview === true && prior.sessionId === sessionId &&
               prior.cycle === cycle && prior.draftId === draftId && prior.revision === revision),
@@ -700,6 +704,7 @@ export function usePairedFiles({
     setChecking(true)
     if (key !== null) removed.current.add(key)
     let reading = action === 'read'
+    const refusedClear = action !== 'read'
     let next: Decision | null = null
     let unconfirmed = false
     void uploads.end(sessionId, key, async () => {
@@ -776,6 +781,11 @@ export function usePairedFiles({
         }
       }
       if (recovery) setShown(local)
+      if (refusedClear) {
+        // The host kept its draft and refused this Clear: Remove from phone stays the way off the phone.
+        local = { ...local, clearRefused: true }
+        setShown(local)
+      }
       // A refused Clear can return exactly the list the person just reviewed.
       if (typeof action === 'object' && expected.revision === list.expected.revision &&
         expected.transferIds.length === list.files.length &&
@@ -884,7 +894,7 @@ export function usePairedFiles({
     },
     // Only the draft's own state decides this: no receipt, review or host answer is needed.
     canRemove: visible && (checkRequired || interrupted || shown.submittedActionId !== null ||
-      shown.heldAfterDelivery || shown.discardPending || shown.discardUnknown),
+      shown.heldAfterDelivery || shown.discardPending || shown.discardUnknown || shown.clearRefused),
     removeFromPhone: () => {
       const first = [...files.map((file) => rows.get(file.localId)), ...found]
         .find((row) => row?.phase.kind === 'bound' && row.sessionId === sessionId)

@@ -20,7 +20,8 @@ const file = {
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const remove = () => button(/^Remove report[.]pdf/)
 const review = () => screen.getByRole('dialog', { name: 'Review draft files' })
-const local = () => within(review()).getByRole('button', { name: 'Remove from phone' })
+const local = () => button('Remove from phone')
+const back = () => within(review()).getByRole('button', { name: 'Back to draft' })
 const click = (target: HTMLElement) => fireEvent.click(target, { detail: 0 })
 
 afterEach(() => {
@@ -52,6 +53,7 @@ async function composer(withFile: boolean, queueOnly: boolean) {
   }
   const end = vi.spyOn(port, 'draftEnd')
   const read = vi.spyOn(port, 'draftRead')
+  const removeLocal = vi.spyOn(port, 'draftRemoveLocal')
   render(<AppProvider port={port}><MobileApp surface="android" storage={null} /></AppProvider>)
   await advance()
   click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
@@ -81,12 +83,12 @@ async function composer(withFile: boolean, queueOnly: boolean) {
     expect(field).toHaveValue(note)
     expect(remove()).toBeEnabled()
   }
-  return { controls, files, draftId, field, end, read, submit, calls }
+  return { controls, files, draftId, field, end, read, removeLocal, submit, calls }
 }
 
 for (const action of ['Send', 'Queue'] as const) {
   it('offers file recovery after a rejected ' + action + ' after the host records the file draft', async () => {
-    const { controls, files, draftId, field, end, read, submit, calls } = await composer(true, false)
+    const { controls, files, draftId, field, end, read, removeLocal, submit, calls } = await composer(true, false)
     if (!draftId) throw new Error('Missing file draft')
     const [noteBefore] = controls.drafts.all()
     files.rejectNextFilePrompt()
@@ -135,21 +137,27 @@ for (const action of ['Send', 'Queue'] as const) {
     expect(read).toHaveBeenCalledTimes(1)
     expect(read.mock.calls[0][2]).toStrictEqual(press)
     const offer = read.mock.settledResults[0]
-    if (offer.type !== 'fulfilled' || !offer.value?.localRelease) throw new Error('Missing local offer')
+    if (offer.type !== 'fulfilled' || !offer.value) throw new Error('Missing review')
+    expect(offer.value).not.toHaveProperty('localRelease')
     expect(files.rejectionSteps).toEqual(['record', 'discard', 'review'])
     expect(files.kept(session)).toEqual(before)
     expect(review()).toHaveTextContent('report.pdf')
-    expect(within(review()).queryByRole('button', { name: 'Clear draft files' })).toBeNull()
-    expect(local()).toBeEnabled()
+    // The review is for the host's Clear alone: the way off the phone is a separate press.
+    expect(within(review()).getByRole('button', { name: 'Clear draft files' })).toBeEnabled()
+    expect(within(review()).queryByRole('button', { name: 'Remove from phone' })).toBeNull()
     unchanged()
 
+    click(back())
+    await advance()
+    await advance(SETTLE_MS + 1)
+    expect(local()).toBeEnabled()
     click(local())
     await advance()
     await advance(SETTLE_MS + 1)
-    expect(end).toHaveBeenCalledTimes(2)
-    expect(end.mock.calls[1]).toEqual([
-      end.mock.calls[0][0], session, { ...press, localRelease: offer.value.localRelease }, end.mock.calls[0][3]
-    ])
+    expect(removeLocal).toHaveBeenCalledTimes(1)
+    expect(removeLocal.mock.calls[0]).toEqual([session, expected, end.mock.calls[0][3]])
+    // Remove from phone sends no Clear and no read.
+    expect(end).toHaveBeenCalledTimes(1)
     expect(read).toHaveBeenCalledTimes(1)
     expect(files.kept(session)).toMatchObject({
       draftId: null, made: false, attachments: [], submittedActionId: null, submittedLocalId: null
@@ -174,7 +182,7 @@ for (const action of ['Send', 'Queue'] as const) {
     expect(inline?.[0]).not.toHaveProperty('localId')
     expect(inline?.[2]).toBeUndefined()
     expect(files.rejectionSteps).toEqual(['record', 'discard', 'review', 'remove'])
-    expect(end).toHaveBeenCalledTimes(2)
+    expect(end).toHaveBeenCalledTimes(1)
     expect(read).toHaveBeenCalledTimes(1)
     unchanged()
   })
@@ -230,7 +238,7 @@ async function queue() {
 }
 
 it('keeps a rejected channel file on the computer and queues the note separately', async () => {
-  const { files, controls, calls, field, draftId, submit, end, read } = await composer(true, true)
+  const { files, controls, calls, field, draftId, submit, end, read, removeLocal } = await composer(true, true)
   files.rejectNextChannelDraft()
   await submit('Queue')
   const failure = calls.Queue.mock.results[0]
@@ -251,15 +259,17 @@ it('keeps a rejected channel file on the computer and queues the note separately
   await advance()
   await advance(SETTLE_MS + 1)
   expect(review()).toHaveTextContent('report.pdf')
-  expect(local()).toBeEnabled()
-  expect(end.mock.calls[0][2]).not.toHaveProperty('localRelease')
+  expect(within(review()).queryByRole('button', { name: 'Remove from phone' })).toBeNull()
   expect(read).toHaveBeenCalledTimes(1)
-  const offered = read.mock.settledResults[0]
-  if (offered.type !== 'fulfilled' || !offered.value?.localRelease) throw new Error('Missing reviewed removal')
+  click(back())
+  await advance()
+  await advance(SETTLE_MS + 1)
   click(local())
   await advance()
   await advance(SETTLE_MS + 1)
-  expect(end.mock.calls[1][2]).toEqual({ ...end.mock.calls[0][2], localRelease: offered.value.localRelease })
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(end).toHaveBeenCalledTimes(1)
+  expect(read).toHaveBeenCalledTimes(1)
   expect(files.kept(session).made).toBe(false)
   expect(files.rejectedDraft()).toEqual(recorded)
   expect(field).toHaveValue(note)

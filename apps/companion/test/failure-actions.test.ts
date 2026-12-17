@@ -196,13 +196,6 @@ describe('the words for a failure, through the boundary', () => {
     expect(failureWords(failure)).toBe('slow down')
   })
 
-  it('mark a verified refusal that waits for the draft check, and only for an unknown outcome', () => {
-    const unknown = { ...native('OUTCOME_UNKNOWN', 'm', 'wait'), retry: 'outcome_unknown' as const }
-    expect(receivedFailure({ ...unknown, heldRefusal: true })).toMatchObject({ heldRefusal: true })
-    expect('heldRefusal' in receivedFailure(unknown)).toBe(false)
-    expect('heldRefusal' in receivedFailure({ ...native('RATE_LIMITED', 'm', 'wait'), heldRefusal: true })).toBe(false)
-  })
-
   it('give the page a failure with no member for the action, by its type and by its keys', () => {
     const held: HostError = { code: 'X', message: 'm', retry: 'transient' }
     // @ts-expect-error the page's failure has no member for the action: this fails to compile if it gains one
