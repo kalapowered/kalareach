@@ -560,6 +560,12 @@ export class DraftBook {
   /** Prompts that ended as of unknown outcome, until the host says what became of them. */
   readonly #unknowns = new Map<string, Flight>()
   /**
+   * The newest refused prompt of each composer whose text went back as the composer's own note, until
+   * the save that follows tells the phone the revision of that note: a row of an earlier prompt that
+   * names the note has to follow it, as the row of a prompt of unknown outcome does.
+   */
+  readonly #refused = new Map<string, Flight>()
+  /**
    * Prompts being handed over to the channel store, by the submission's local identity, with the
    * first final state said meanwhile and the number of sends made when it was said: a failed keep
    * applies that receipt to the sends of that moment, never to one made after it.
@@ -1164,8 +1170,7 @@ export class DraftBook {
     // the same text without another send gives the composer no claim on the receipt.
     const ownsNote = (sent: Flight): boolean => {
       if (!composer || !sameTarget(composer.target, sent.sent.target)) return false
-      if (sent.pairedNoteId === undefined && sent.returnedRevision !== undefined &&
-        sent.returnedRevision !== composer.revision) return false
+      if (sent.returnedRevision !== undefined && sent.returnedRevision !== composer.revision) return false
       if (composer.stored) return composer.stored.id === (sent.record?.id ?? sent.returnedTo)
       if (sent.keyed || sent.pairedNoteId !== undefined) return false
       return sent.returnedRevision === composer.revision ||
@@ -1276,7 +1281,7 @@ export class DraftBook {
       // Another window may have put it in its composer and changed it, and the person may have moved
       // it to another session: either way it is not the prompt that was sent from this composer.
       const sameText =
-        (flight.pairedNoteId !== undefined || listed.revision === record.revision) &&
+        listed.revision === record.revision &&
         listed.sessionId === flight.sent.target.sessionId &&
         listed.applicationInstanceId === flight.sent.target.applicationInstanceId &&
         listed.agentBindingRevision === flight.sent.target.agentBindingRevision &&
@@ -1437,6 +1442,9 @@ export class DraftBook {
       const claimed = flight.record
       const stored = await this.#giveBack(flight)
       if (outcome === 'unknown' && flight.record && flight.record !== claimed) flight.onStored?.(flight.record, null)
+      if (outcome === 'refused' && flight.returnedRevision !== undefined && flight.onStored !== undefined) {
+        this.#refused.set(flight.composer, flight)
+      }
       if (stored) {
         // The text is stored under a record that stands for it, so the older version it grew from
         // says less and goes. Until then it stays: it is all the store holds of this draft.
@@ -1700,9 +1708,12 @@ export class DraftBook {
       return true
     }
     // A refusal is final. The screen may already have saved the returned text under
-    // its own ID, or a file read may have added cards to the original edit.
+    // its own ID, or a file read may have added cards to the original edit. A phone keeps the text in
+    // the composer until the answer, so on a phone another edit number is the person's own edit of
+    // the same words: its note is theirs, and the prompt is kept apart from it.
     const savedReturn = flight.endedAs === 'refused' && composer.stored !== null &&
       this.#track(key).savedKey === contentKey(composer) &&
+      (flight.onStored === undefined || composer.revision === sent.revision) &&
       (same || (sent.attachments.length === 0 && composer.revision === sent.revision && holdsTextSent(composer, sent)))
     const sameRecord = original && record !== null && record.id === composer.stored?.id
     if (flight.pairedNoteId === undefined && (sameRecord || savedReturn)) {
@@ -2356,13 +2367,15 @@ export class DraftBook {
     }
     // Adoption saves the returned edit again. Only that edit may advance the receipt's proof.
     if (!claim) {
-      for (const flight of this.#unknowns.values()) {
-        if (flight.composer !== key || flight.consumed || flight.pairedNoteId !== undefined ||
+      const refused = this.#refused.get(key)
+      for (const flight of refused === undefined ? this.#unknowns.values() : [...this.#unknowns.values(), refused]) {
+        if (flight.composer !== key || flight.consumed ||
           flight.returnedRevision !== draft.revision || !sameTarget(flight.sent.target, draft.target)) continue
         const previous = flight.record
         if (previous && (previous.id !== stored?.id || previous.revision !== stored.revision)) continue
         flight.record = { id: saved.draft.id, revision: saved.draft.revision }
         flight.onStored?.(flight.record, previous)
+        if (flight === refused) this.#refused.delete(key)
       }
     }
     track.savedKey = wanted
