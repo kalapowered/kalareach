@@ -145,9 +145,13 @@ it.each(['empty', 'refresh failed', 'already listed'])('opens the listed session
     expect(toolbar).toBeEnabled()
     wake()
   }
-  const number = await screen.findByText('Session 4', { selector: '[data-testid="session-number"]' })
+  await screen.findByText('Session 4', { selector: '[data-testid="session-number"]' })
   expect(controls.standings.opens).toEqual([])
-  await userEvent.click(number)
+  // The number moves from the title to the second line when the host's description arrives. Tap the row, which stays.
+  const [started] = created
+  const row = screen.getAllByRole('button').find((button) => button.getAttribute('data-session') === started)
+  if (!row) throw new Error('Missing session row')
+  await userEvent.click(row)
   expect(await screen.findByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
   await waitFor(() => expect(controls.standings.opens.map((open) => open.sessionId)).toEqual([...created]))
   expect(controls.sessionCreates).toHaveLength(1)
