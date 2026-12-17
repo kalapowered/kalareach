@@ -413,7 +413,7 @@ test.describe('Move new message here at the largest text', () => {
     expect(seen.found, 'a hit at the middle of Move finds Move').toBe(true)
     expect(seen.lacking, 'pixels of Move outside the room above the keyboard').toBeLessThanOrEqual(0.5)
     expect(seen.height, 'Move is a touch target').toBeGreaterThanOrEqual(TARGET[android ? 'android' : 'ios'])
-    expect(seen.room, 'the box that scrolls is taller than Move').toBeGreaterThanOrEqual(seen.height)
+    expect(seen.room, 'the scrolling area is taller than Move').toBeGreaterThanOrEqual(seen.height)
     // Move keeps the type of the other control of the sheet, which the page sets from the system's text size.
     const type = (name: string) => control(name).evaluate(node => parseFloat(getComputedStyle(node).fontSize))
     expect(await type('Move new message here')).toBe(await type('Send new message'))
