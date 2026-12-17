@@ -119,6 +119,17 @@ async function expectNoClose(page: Page): Promise<void> {
   expect(closes, 'no close request for any session').toEqual([])
 }
 
+// The address lists studio as paired and in use, but the connection names a computer only when the host
+// says so, and the close question names the computer the connection holds. This puts studio there.
+async function connectToStudio(page: Page): Promise<void> {
+  await page.waitForSelector('.m-shell')
+  await page.evaluate(() => {
+    const host = window.krTestHost
+    if (!host) throw new Error('Missing test host')
+    host.setHostInUse({ kind: 'paired', reference: 'studio-reference', name: 'studio' })
+  })
+}
+
 test.describe('cancelling a phone session close', () => {
   test.use({ hasTouch: true })
 
@@ -127,6 +138,7 @@ test.describe('cancelling a phone session close', () => {
       await withSystemTextScale(page, SIZES[1].text.scale)
       await page.setViewportSize({ width: 320, height: 568 })
       await page.goto(`/harness.html?surface=${surface}&tab=sessions&paired=studio`)
+      await connectToStudio(page)
       const row = page.locator(`.pl-row[data-session="${SESSION}"]`)
       await expect(row.getByTestId('description-title')).toHaveText('kalareach')
       await row.tap()
@@ -176,6 +188,7 @@ test.describe('cancelling a phone session close', () => {
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.setViewportSize({ width: 390, height: 844 })
       await page.goto(`/harness.html?surface=${surface}&tab=sessions&paired=studio`)
+      await connectToStudio(page)
       await page.getByRole('button', { name: /Session 1\b/ }).tap()
       const actions = page.getByTestId('session-actions')
       await expect(actions).toBeVisible()
