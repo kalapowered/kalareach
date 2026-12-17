@@ -284,6 +284,35 @@ describe('a scroll event before the pane reports its new height', () => {
   }
 })
 
+describe('an engine that takes the page’s last write back', () => {
+  /** The pane stands where it did before the page's write, and a scroll event says that it moved. */
+  const takenBack = (stage: ReturnType<typeof mounted>) => {
+    stage.moveTo(0)
+    act(() => {
+      stage.pane.dispatchEvent(new Event('scroll'))
+    })
+  }
+
+  it('is answered with the write again, and the stream goes on following', () => {
+    const stage = mounted({ ids: ['first'], rowsKey: 'first', scope: 'opening-a' })
+    expect(stage.top()).toBe(SCROLL)
+    takenBack(stage)
+    expect(stage.top()).toBe(SCROLL)
+    expect(stage.hook.result.current.keeper.view.pinned).toBeNull()
+  })
+
+  it('is answered twice for one write, and then the move is the reader’s', () => {
+    const stage = mounted({ ids: ['first'], rowsKey: 'first', scope: 'opening-a' })
+    for (let again = 0; again < 2; again += 1) {
+      takenBack(stage)
+      expect(stage.top()).toBe(SCROLL)
+    }
+    takenBack(stage)
+    expect(stage.top()).toBe(0)
+    expect(stage.hook.result.current.keeper.view.pinned).toBe('first')
+  })
+})
+
 describe('the place of a reader who has left the end of an empty log', () => {
   const empty = { ids: [], rowsKey: 'none', scope: 'opening-a' }
   const ready = { ...empty, keepTop: true }

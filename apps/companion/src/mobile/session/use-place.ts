@@ -77,13 +77,13 @@ export function useReaderPlace({
 } {
   const { view, setView, setKnown, setAnchor, known } = keeper
   const following = view.pinned === null
-  const latest = useRef({ ids, view, following, keepTop })
+  const latest = useRef({ ids, view, following, keepTop, keeper })
   // Whether the reader has left the end of a log that holds no row. A window with no row to pin stays following, since
   // `pin` has no first row to keep, and with no row there is none for the place to be held by either: the reader is kept
   // where they scrolled to until a row arrives, and no change of size takes them back to the end.
   const awayFromEmpty = useRef(false)
   useLayoutEffect(() => {
-    latest.current = { ids, view, following, keepTop }
+    latest.current = { ids, view, following, keepTop, keeper }
     if (ids.length > 0) awayFromEmpty.current = false
   })
   // The mark belongs to one log: it goes with a change of scope (the first row and a scroll clear it too).
@@ -95,6 +95,11 @@ export function useReaderPlace({
   // that is found cut only after the first layout) and the place would then be taken from a layout that has moved it.
   const put = useRef<number | null>(null)
   const settledHeight = useRef(0)
+  // The last position the page wrote to the pane and where the pane stood before it. WebKit can take back a write that is made
+  // while it delivers a resize: the pane then stands where it did before the write, and the scroll event that follows is not
+  // the reader's. The page writes again (twice at most for one write) and does not take the reader to have left the end.
+  const written = useRef<Written | null>(null)
+  const check = useRef(0)
 
   // Offers can arrive after the loading view has already scrolled to its end. Place the
   // choices once on arrival. Leave later scrolls and keyboard focus to the reader.
@@ -104,6 +109,7 @@ export function useReaderPlace({
     if (pane === null || root.current?.contains(document.activeElement)) return
     pane.scrollTop = 0
     put.current = pane.scrollTop
+    written.current = null
   }, [keepTop, root, scope])
 
   /** Takes the place down, and has the window stop at the row that is first now. */
@@ -121,7 +127,16 @@ export function useReaderPlace({
     setView((current) => unpin(current))
     const pane = paneOf(root.current)
     if (pane !== null) pane.scrollTop = pane.scrollHeight
+    written.current = null
   }
+
+  useLayoutEffect(
+    () => () => {
+      if (check.current !== 0) cancelAnimationFrame(check.current)
+      check.current = 0
+    },
+    []
+  )
 
   // After a change of the rows or of the window: the end for a reader who follows it, the held row where it was for one
   // who does not. This is also the first placing, as the stream opens.
@@ -130,7 +145,9 @@ export function useReaderPlace({
     const pane = paneOf(element)
     if (element === null || pane === null) return
     settledHeight.current = pane.clientHeight
-    settle(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put)
+    const follows = () => takesToEnd(latest.current, awayFromEmpty.current)
+    settle(element, pane, follows(), keeper, put, written)
+    retakeLater(check, () => retake(element, pane, follows(), keeper, put, written))
   }, [root, rowsKey, following, keeper])
 
   // A change of size anywhere in the stream (a row above that grew, the pane that a keyboard shrank) puts the place back.
@@ -141,7 +158,9 @@ export function useReaderPlace({
     if (typeof ResizeObserver === 'undefined') return
     const watch = new ResizeObserver(() => {
       settledHeight.current = pane.clientHeight
-      settle(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put)
+      const follows = takesToEnd(latest.current, awayFromEmpty.current)
+      settle(element, pane, follows, keeper, put, written)
+      retakeLater(check, () => retake(element, pane, takesToEnd(latest.current, awayFromEmpty.current), keeper, put, written))
     })
     watch.observe(pane)
     watch.observe(element)
@@ -173,7 +192,14 @@ export function useReaderPlace({
     const onScroll = () => {
       const ours = put.current !== null && Math.abs(pane.scrollTop - put.current) < 1
       put.current = null
-      if (ours) return
+      if (ours) {
+        written.current = null
+        return
+      }
+      // The engine took the page's last write back: the pane stands where it did before it, and the reader has not moved it.
+      const now = latest.current
+      if (!fingerDown() && retake(element, pane, takesToEnd(now, awayFromEmpty.current), now.keeper, put, written)) return
+      written.current = null
       const end = atTheEnd(pane, latest.current.ids, latest.current.view)
       // A multiline paste can replace Stop with Send and then grow the field in one turn.
       // The browser reports the scroll before the resize. If the reader was still at the
@@ -275,6 +301,7 @@ export function useReaderPlace({
       setView((current) => unpin(current))
       const pane = paneOf(root.current)
       if (pane !== null) pane.scrollTop = pane.scrollHeight
+      written.current = null
     }
     sent.current = sendCount
   }, [sendCount, root, setView])
@@ -283,10 +310,56 @@ export function useReaderPlace({
 }
 
 /**
- * Puts the reader where they were: at the end, or with the row they held at the offset they held it. Where it moves the
- * pane it notes in `put` where the pane stands, for the scroll event that follows.
+ * Puts the place again where the engine has taken the page's last write back (the pane stands where it did before the write),
+ * at most twice for one write. Says whether it did.
  */
-function settle(root: HTMLElement, pane: HTMLElement, following: boolean, keeper: Keeper, put: { current: number | null }): void {
+function retake(
+  root: HTMLElement,
+  pane: HTMLElement,
+  following: boolean,
+  keeper: Keeper,
+  put: { current: number | null },
+  written: { current: Written | null }
+): boolean {
+  const last = written.current
+  if (last === null || last.tries >= 2) return false
+  if (Math.abs(pane.scrollTop - last.before) >= 1 || Math.abs(last.after - last.before) < 1) return false
+  settle(root, pane, following, keeper, put, written)
+  if (written.current !== null) written.current.tries = last.tries + 1
+  return true
+}
+
+/**
+ * Looks at the pane once, in the next frame after a write: a write that the engine took back is made again before the scroll
+ * event that follows it, which can come several frames later.
+ */
+function retakeLater(frame: { current: number }, again: () => void): void {
+  if (frame.current !== 0) return
+  frame.current = requestAnimationFrame(() => {
+    frame.current = 0
+    again()
+  })
+}
+
+/** A position the page wrote to the pane, where the pane stood before it, and how many times it was written again. */
+interface Written {
+  readonly before: number
+  readonly after: number
+  tries: number
+}
+
+/**
+ * Puts the reader where they were: at the end, or with the row they held at the offset they held it. Where it moves the
+ * pane it notes in `put` where the pane stands, for the scroll event that follows, and in `written` what it wrote.
+ */
+function settle(
+  root: HTMLElement,
+  pane: HTMLElement,
+  following: boolean,
+  keeper: Keeper,
+  put: { current: number | null },
+  written: { current: Written | null }
+): void {
   const before = pane.scrollTop
   if (following) {
     pane.scrollTop = pane.scrollHeight
@@ -298,6 +371,7 @@ function settle(root: HTMLElement, pane: HTMLElement, following: boolean, keeper
     pane.scrollTop += delta
   }
   put.current = pane.scrollTop
+  written.current = put.current === before ? null : { before, after: put.current, tries: 0 }
   // A resize can restore the reader after the shell has measured its controls.
   // The browser may deliver the scroll event only after the next paint.
   if (put.current !== before) pane.dispatchEvent(new Event('readerplacechange', { bubbles: true }))
