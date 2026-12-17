@@ -135,7 +135,10 @@ export async function settled(page: Page): Promise<void> {
 
 /** What a person sees of one control once the page is scrolled to it above a keyboard. */
 export interface Sighting {
-  /** Pixels of the control that lie outside the screen above the keyboard, or outside a box that clips it. */
+  /**
+   * Pixels of the control that lie outside the screen above the keyboard, or outside a box that clips it
+   * (the boxes on the control's containing-block chain: a fixed box is placed against the screen).
+   */
   readonly lacking: number
   /** Whether a hit test at the control's centre finds the control or something inside it. */
   readonly found: boolean
@@ -176,7 +179,24 @@ export async function bringAboveKeyboard(control: Locator, inset: number): Promi
     let bottom = keyboardTop
     let left = 0
     let right = window.innerWidth
-    for (let around = node.parentElement; around !== null; around = around.parentElement) {
+    // An ancestor clips a box only on its containing-block chain: from a fixed box the chain goes on at the nearest ancestor that makes a block for fixed boxes, or ends at the screen; from an absolute box, at the nearest positioned one.
+    const makesBlock = (style: CSSStyleDeclaration) =>
+      ['transform', 'translate', 'rotate', 'scale', 'perspective', 'filter', 'backdrop-filter', '-webkit-backdrop-filter']
+        .some((name) => !['', 'none'].includes(style.getPropertyValue(name))) ||
+      /layout|paint|strict|content/.test(style.getPropertyValue('contain')) ||
+      /transform|translate|rotate|scale|perspective|filter/.test(style.getPropertyValue('will-change')) ||
+      style.getPropertyValue('content-visibility') === 'auto'
+    const containing = (inner: Element): Element | null => {
+      const kind = getComputedStyle(inner).position
+      let up = inner.parentElement
+      while (up !== null && (kind === 'fixed' || kind === 'absolute')) {
+        const style = getComputedStyle(up)
+        if (makesBlock(style) || (kind === 'absolute' && style.position !== 'static')) break
+        up = up.parentElement
+      }
+      return up
+    }
+    for (let around = containing(node); around !== null; around = containing(around)) {
       const style = getComputedStyle(around)
       if (style.overflowY === 'visible' && style.overflowX === 'visible') continue
       const clip = around.getBoundingClientRect()
