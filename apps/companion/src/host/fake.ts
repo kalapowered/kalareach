@@ -3094,8 +3094,15 @@ export function fakeHost(
     },
     composerSteer: (params, opening) => {
       requireConnection()
-      checkOpening('composerSteer', params.target.subject.session_id, opening)
-      return Promise.resolve(records.steer(params))
+      const session = params.target.subject.session_id
+      checkOpening('composerSteer', session, opening)
+      const answer = records.steer(params)
+      // The host answers its own result, unless a test holds sends as received: then it has the steer
+      // and has not done it, as for a prompt, and a read of the action says so.
+      if (!holdingAsReceived) return Promise.resolve(answer)
+      const action = nextActionId()
+      receivedActions.set(action, { session, draftId: null, method: 'agent.steer', state: 'received', owner: uploadOwner() })
+      return Promise.resolve({ ...answer, receipt: receipt(action, 'received', 'agent.steer'), action_id: action, value: null })
     },
     composerInterrupt: (params, opening) => {
       requireConnection()

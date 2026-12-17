@@ -57,13 +57,24 @@ function phone(storage: Storage = localStorage) {
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
   controls.holdSendsAsReceived()
-  async function mount() {
+  function start() {
     const stores = createRef<Stores>()
-    const person = userEvent.setup()
     render(<AppProvider port={port} uploadPollMs={10}>
       <Probe stores={stores} />
       <MobileApp surface="android" storage={storage} />
     </AppProvider>)
+    return stores
+  }
+  /** The application taken away and started again on the same device storage and host: nothing else is kept. */
+  function restart() {
+    cleanup()
+    const { current } = start()
+    if (!current) throw new Error('Missing app stores')
+    return current
+  }
+  async function mount() {
+    const stores = start()
+    const person = userEvent.setup()
     await person.click(await screen.findByRole('button', { name: /^Sessions/ }))
     await openRow(person)
     if (!stores.current) throw new Error('Missing app stores')
@@ -73,7 +84,7 @@ function phone(storage: Storage = localStorage) {
     await act(() => drafts.settled())
     return { person, drafts, openings, receiptReads }
   }
-  return { controls, port, mount }
+  return { controls, port, mount, restart }
 }
 
 it('keeps the processing hold of a pending direct answer that comes after its opening ended', async () => {
@@ -114,6 +125,29 @@ it('writes the row with its action before the processing record that names the a
   expect(saved.value).toHaveLength(1)
   expect(rows()).toMatchObject({ kind: 'read', value: [{ actionId: saved.value[0].actionId }] })
   expect(controls.submissions).toBe(1)
+})
+
+it('notes the direct answer of a Steer as a processing hold and keeps it across a restart', async () => {
+  const { controls, mount, restart } = phone()
+  const { person } = await mount()
+  await person.click(await screen.findByRole('button', { name: 'More ways to send' }))
+  await waitFor(() => { expect(screen.getByRole('button', { name: 'Steer' })).toBeEnabled() }, timeout)
+  await person.click(screen.getByRole('button', { name: 'Steer' }))
+  await waitFor(() => {
+    expect(controls.standings.carried.filter((call) => call.command === 'composerSteer'), 'the steer reached the host').toHaveLength(1)
+  }, timeout)
+  await waitFor(() => {
+    expect(pending(), 'the steer was noted as a processing record').toMatchObject(
+      { kind: 'read', value: [{ method: 'agent.steer', state: 'received' }] }
+    )
+  }, timeout)
+  expect(controls.submissions).toBe(0)
+  const saved = pending()
+  if (saved.kind !== 'read') throw new Error('No processing record')
+  const { receiptReads } = restart()
+  expect(receiptReads.pendingPrompts(), 'the restarted run holds the steer').toMatchObject(
+    [{ actionId: saved.value[0].actionId, method: 'agent.steer', state: 'received' }]
+  )
 })
 
 it('forgets the processing record of a prompt whose row is gone and keeps a record that never had one', async () => {
