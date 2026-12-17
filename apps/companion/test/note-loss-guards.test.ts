@@ -41,8 +41,10 @@ async function write(book: DraftBook, value: string, files: string[] = []) {
 /**
  * A note the earlier run sent, as a restored row names it, and a deliberate retry of it in this
  * window: the retry claims the same note at a newer revision and tells the row, as the phone does.
+ * With `saidFirst` the host's word that the earlier prompt was applied comes while the retry still
+ * waits for its claim, so that the book takes the row as it stands before the claim moves it.
  */
-async function retried() {
+async function retried(saidFirst = false) {
   const { port, controls } = fakeHost()
   const book = new DraftBook(port)
   await book.hydrate()
@@ -58,6 +60,7 @@ async function retried() {
       }
     }
   })
+  if (saidFirst) book.sendSettled(localId, 'applied', earlier)
   expect(await retry.claimed).toBe(note.id)
   expect(earlier.storedDraftRevision).not.toBe(row.storedDraftRevision)
   return { book, store: controls.drafts, note, earlier, retry }
@@ -91,6 +94,16 @@ it('clears the composer when the earlier prompt is applied after the retry was r
   book.sendSettled(localId, 'applied', earlier)
   await book.settled()
   expect(book.draft(sessionId).text).toBe('')
+  expect(store.all()).toEqual([])
+})
+
+it('clears the composer when the earlier prompt was said applied before the retry claimed and the retry was refused', async () => {
+  const { book, store, retry } = await retried(true)
+  book.endSend(retry, 'refused', retryId)
+  await book.settled()
+  book.writeAll()
+  await book.settled()
+  expect(book.draft(sessionId).text, 'the composer is cleared once the earlier prompt is applied').toBe('')
   expect(store.all()).toEqual([])
 })
 

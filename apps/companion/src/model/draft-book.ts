@@ -290,6 +290,22 @@ export interface EarlierPrompt {
   readonly sentTo?: { readonly applicationInstanceId: string | null; readonly agentBindingRevision: string | null }
 }
 
+/** A prompt of an earlier run that the host said was applied, until its late end is made in its composer's turn. */
+interface LateEnd extends Omit<EarlierPrompt, 'storedDraftRevision'> {
+  readonly localId: string
+  readonly storedDraftId: string
+  /**
+   * The edit of the note that the prompt sent. It follows the saves that this window makes of that
+   * note (a retry's claim, the save of a refused retry's text), as the phone's row does, so that
+   * waiting for its turn does not leave it naming an edit that the note has since left.
+   */
+  storedDraftRevision?: string
+  /** The sends of this window made when the host's word came: the ones it reaches. */
+  readonly upTo: number
+  /** The prompts of this window that held the draft while the report waited, which can move its text. */
+  held?: Flight[]
+}
+
 /** A prompt sent from a draft, from the press to the host's answer. */
 interface Flight {
   /** Its name among the prompts that have not ended. */
@@ -608,14 +624,9 @@ export class DraftBook {
   /** The prompts a recovery is storing the text of right now: their records are set apart until it has decided. */
   readonly #storing = new Set<Flight>()
   /** Prompts of earlier runs that were said to have been applied before the store was read. */
-  #earlier: (EarlierPrompt & {
-    localId: string
-    storedDraftId: string
-    /** The sends of this window made when the host's word came: the ones it reaches. */
-    upTo: number
-    /** The prompts of this window that held the draft while the report waited, which can move its text. */
-    held?: Flight[]
-  })[] = []
+  #earlier: LateEnd[] = []
+  /** Those of them whose turn in a composer's queue is taken and has not come: a save made before it still moves them. */
+  readonly #queuedEarlier = new Set<LateEnd>()
 
   constructor(port: HostPort) {
     this.#port = port
@@ -934,7 +945,7 @@ export class DraftBook {
         } else {
           const id = flight.record?.id ?? null
           if (options?.paired) flight.pairedNoteId = id
-          if (flight.record) flight.onStored?.(flight.record, previous)
+          if (flight.record) this.#noteSaved(flight, flight.record, previous)
           claim.resolve(id)
         }
       } else {
@@ -1063,7 +1074,11 @@ export class DraftBook {
     this.#earlier = []
     for (const each of waiting) {
       const key = composerKey(each.sessionId)
-      this.#enqueue(key, async () => {
+      const release = (): void => {
+        this.#queuedEarlier.delete(each)
+      }
+      this.#queuedEarlier.add(each)
+      void this.#enqueueAwait(key, async () => {
         const composer = this.#find(key)
         const target: DraftTarget = {
           sessionId: each.sessionId,
@@ -1137,7 +1152,24 @@ export class DraftBook {
           },
           each.upTo
         )
-      })
+      }).then(release, release)
+    }
+  }
+
+  /**
+   * Tells a send's caller the version a note was saved at, and moves the prompts of earlier runs that
+   * wait for their late end with it: each took the edit it names from the phone's row, which the
+   * caller moves as well, and a save made before their turn comes would otherwise leave them naming
+   * an edit that the note has left, so that the note they were applied for would stay.
+   */
+  #noteSaved(flight: Flight, note: StoredRef, previous: StoredRef | null): void {
+    if (flight.onStored === undefined) return
+    flight.onStored(note, previous)
+    if (previous === null) return
+    for (const each of [...this.#earlier, ...this.#queuedEarlier]) {
+      if (each.storedDraftId === previous.id && each.storedDraftRevision === previous.revision) {
+        each.storedDraftRevision = note.revision
+      }
     }
   }
 
@@ -2374,7 +2406,7 @@ export class DraftBook {
         const previous = flight.record
         if (previous && (previous.id !== stored?.id || previous.revision !== stored.revision)) continue
         flight.record = { id: saved.draft.id, revision: saved.draft.revision }
-        flight.onStored?.(flight.record, previous)
+        this.#noteSaved(flight, flight.record, previous)
         if (flight === refused) this.#refused.delete(key)
       }
     }
