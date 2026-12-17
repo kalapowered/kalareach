@@ -5435,7 +5435,7 @@ mod tests {
         let path = directory.path().join("transfers.sqlite");
 
         let mut store = Store::open(&path, environment()).expect("creates and opens");
-        assert_eq!(SCHEMA_VERSION, 7);
+        assert_eq!(SCHEMA_VERSION, 8);
         assert_eq!(recorded_version(&path), SCHEMA_VERSION);
         assert!(has_the_table_of_ended_sessions(&path));
         assert!(has_the_table_of_paste_settlements(&path));
