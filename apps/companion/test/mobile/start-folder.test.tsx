@@ -86,7 +86,8 @@ async function studio(empty: boolean, home?: string) {
     expect(row).toBeVisible()
     const line = within(row).getByTestId('session-second-line')
     expect(line).toBeVisible()
-    expect(line.textContent).toBe('Session ' + String(4 + count) + ' · ' + expected)
+    // A folder with no name of its own (the root) leaves the session number as the row's title, which shows it once.
+    expect(line.textContent).toBe(expected === '/' ? expected : 'Session ' + String(4 + count) + ' · ' + expected)
     expect(controls.terminalViews).toHaveLength(0)
     expect(controls.launches).toHaveLength(0)
   }
