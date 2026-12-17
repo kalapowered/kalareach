@@ -523,9 +523,15 @@ async fn the_next_list_offers_setup_when_a_reported_directory_appears_after_seed
             std::fs::write(path, b"#!/bin/sh\n: > \"$0.ran\"\n").expect("stand-in");
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).expect("mode");
         };
+        // A folder made under the process's creation mask can be writable by its group, which the
+        // walk refuses. Name the mode, as the walk's own cases do.
+        let folder = |path: &Path| {
+            std::fs::create_dir(path).expect("folder");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        };
         let bin = root.join("bin");
         let later = root.join("new-bin");
-        std::fs::create_dir(&bin).expect("first directory");
+        folder(&bin);
         place(&bin.join("claude"));
         let report = kept(&door.send(&[bin.clone(), later.clone()]).await);
         assert_eq!((report.kept, report.dropped), (U64::new(2), U64::new(0)));
@@ -560,7 +566,7 @@ async fn the_next_list_offers_setup_when_a_reported_directory_appears_after_seed
 
         assert!(read(1, ProgramLookup::NotFound).await.is_empty());
         // The client returns after the install. No new path report or catalogue change.
-        std::fs::create_dir(&later).expect("new directory");
+        folder(&later);
         let codex = later.join("codex");
         place(&codex);
         let offers = read(2, ProgramLookup::Found).await;
