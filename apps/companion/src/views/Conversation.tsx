@@ -583,9 +583,15 @@ export function Conversation({
       sessionId,
       opening: undefined,
       submissions: state.submissions,
-      to: presented.target
+      to: presented.target,
+      // This view tests its own presence after the read, and says so.
+      current: () => true
     })
       .then((outcome) => {
+        if (outcome.kind === 'unread') {
+          say('The earlier prompt could not be read. Nothing was sent.', 'danger')
+          return
+        }
         if (outcome.kind === 'settled') {
           settleFromRecord(outcome.localId, outcome.receipt)
           say('The host has since said what became of the earlier prompt. Nothing was sent.', 'danger')

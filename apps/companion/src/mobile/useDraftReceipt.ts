@@ -36,11 +36,14 @@ export function useDraftReceipt(
   useEffect(() => {
     if (!active || !key || !token || !action || done) return
     const mark = account.current
+    const changes = account.changes
     const screen = uploads.promptTurn(session)
     let live = true
     let busy = false
     let wait = RECEIPT_READ_FIRST_MS
-    const here = () => live && screen.current() && account.current === mark && openings.isCurrent(session, token)
+    // A sign-out and back in leaves the same account but not the same read: a straddling answer is dropped.
+    const here = () => live && screen.current() && account.current === mark && account.changes === changes &&
+      openings.isCurrent(session, token)
     const report = (state: State, statusOnly: boolean, revision?: string) => {
       const stamp = JSON.stringify([key, state, statusOnly, revision])
       setAnswer({ key, visit: keyOf(''), state, statusOnly, stamp })
@@ -66,7 +69,8 @@ export function useDraftReceipt(
           (previous.method !== receipt.method || BigInt(previous.revision) > BigInt(receipt.revision)))) {
           throw new Error('Stale receipt')
         }
-        receiptReads.note(receipt)
+        // A record that the reads refuse (a revision no host writes, or an older one) is not acted on.
+        if (!receiptReads.note(receipt)) throw new Error('Stale receipt')
         pending = receipt.state === 'received' || receipt.state === 'accepted' || receipt.state === 'dispatching'
         if (receipt.state === 'applied') {
           report('applied', statusOnly, receipt.revision)

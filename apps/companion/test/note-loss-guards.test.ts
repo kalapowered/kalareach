@@ -139,7 +139,8 @@ it('sends nothing when a restored unknown prompt has no read in this run and the
   const { port } = fakeHost()
   vi.spyOn(port, 'actionRead').mockRejectedValue(new Error('The host cannot be reached.'))
   const outcome = await readBeforeQuoting({
-    port, receiptReads: new ReceiptReads(), sessionId, opening: undefined, submissions: [restored], to: first
+    port, receiptReads: new ReceiptReads(), sessionId, opening: undefined, submissions: [restored], to: first,
+    current: () => true
   })
   expect(outcome).toEqual({ kind: 'unread' })
 })
@@ -149,10 +150,24 @@ it('keeps what the host says of a restored unknown prompt before a later prompt 
   vi.spyOn(port, 'actionRead').mockResolvedValue(answer(receipt('agent.prompt.submit', 'accepted', '5')))
   const reads = new ReceiptReads()
   const outcome = await readBeforeQuoting({
-    port, receiptReads: reads, sessionId, opening: undefined, submissions: [restored], to: first
+    port, receiptReads: reads, sessionId, opening: undefined, submissions: [restored], to: first,
+    current: () => true
   })
   expect(reads.processing([action])).toBe(true)
   expect(outcome).toEqual({ kind: 'quote', quote: null })
+})
+
+it('keeps nothing of a read that the account change of its press has overtaken', async () => {
+  const { port } = fakeHost()
+  const reads = new ReceiptReads()
+  expect(reads.note(receipt('agent.prompt.submit', 'unknown', '5'))).toBe(true)
+  vi.spyOn(port, 'actionRead').mockResolvedValue(answer(receipt('agent.prompt.submit', 'unknown', '7')))
+  const outcome = await readBeforeQuoting({
+    port, receiptReads: reads, sessionId, opening: undefined, submissions: [restored], to: first,
+    current: () => false
+  })
+  expect(reads.read(action)?.revision).toBe('5')
+  expect(outcome).toEqual({ kind: 'unread' })
 })
 
 it('quotes the newest revision read when the read made for the quote is older', async () => {
@@ -161,7 +176,8 @@ it('quotes the newest revision read when the read made for the quote is older', 
   expect(reads.note(receipt('agent.prompt.submit', 'unknown', '9'))).toBe(true)
   vi.spyOn(port, 'actionRead').mockResolvedValue(answer(receipt('agent.prompt.submit', 'unknown', '7')))
   const outcome = await readBeforeQuoting({
-    port, receiptReads: reads, sessionId, opening: undefined, submissions: [restored], to: first
+    port, receiptReads: reads, sessionId, opening: undefined, submissions: [restored], to: first,
+    current: () => true
   })
   expect(outcome).toEqual({ kind: 'quote', quote: { action_id: action, revision: '9' } })
 })

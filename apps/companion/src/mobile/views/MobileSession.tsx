@@ -37,6 +37,7 @@ import {
   useSyncExternalStore,
   type ReactNode
 } from 'react'
+import { flushSync } from 'react-dom'
 
 import { promptTextProblem } from '@kalareach/protocol'
 
@@ -117,7 +118,7 @@ import {
   leavesOutcomeUnknown,
   type Submission
 } from '../../model/receipts'
-import type { Supersession } from '../../model/receipt-reads'
+import { PROMPT_METHOD, STEER_METHOD, type Supersession } from '../../model/receipt-reads'
 import { draftMark, mayHaveFiles, readBeforeQuoting, useReceiptReads } from '../../app/receipts'
 import { useLinkFit } from '../../markdown/link-fit'
 import { useLinkPress } from '../../markdown/link-press'
@@ -202,11 +203,12 @@ const KEYBOARD_SETTLE_MS = 150
 const DROPPED_WORDS = 'That press did nothing: the button had just changed.'
 const EDITED_WORDS = 'The draft changed, so this press sent nothing.'
 
+/** What a prompt row says while nobody knows whether the host took it. */
+const UNCONFIRMED_SUMMARY = 'Unconfirmed. Sending again could run it twice.'
 /**
  * What a send says where no agent is bound to the session: nothing from the phone reaches it. The screen
  * draws no field for it, and no hint beside one, so the words are only a send's refusal.
  */
-const UNCONFIRMED_SUMMARY = 'Unconfirmed. Sending again could run it twice.'
 const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
@@ -902,8 +904,8 @@ export function MobileSession({
       for (const entry of due) {
         if (saved.draftId !== null && !laterBind(entry, saved)) continue
         book.sendSettled(entry.localId, 'applied', {
-          sessionId, text: entry.text, storedDraftId: entry.storedDraftId, sentTo: entry.sentTo,
-          pairedDraft: submittedDraft(entry) ?? null, pairedRemoved: saved.draftId === null
+          sessionId, text: entry.text, storedDraftId: entry.storedDraftId, storedDraftRevision: entry.storedDraftRevision,
+          sentTo: entry.sentTo, pairedDraft: submittedDraft(entry) ?? null, pairedRemoved: saved.draftId === null
         })
       }
       // A retained or changed copy now requires review. A later manual Clear
@@ -974,7 +976,8 @@ export function MobileSession({
         settleApplied(receipt.action_id, tracked, (pairedRemoved) => {
           if (tracked?.state === 'applied' && tracked.actionId === receipt.action_id) {
             book.sendSettled(tracked.localId, 'applied', {
-              sessionId, text: tracked.text, storedDraftId: tracked.storedDraftId, sentTo: tracked.sentTo,
+              sessionId, text: tracked.text, storedDraftId: tracked.storedDraftId,
+              storedDraftRevision: tracked.storedDraftRevision, sentTo: tracked.sentTo,
               pairedDraft: submittedDraft(tracked) ?? null, pairedRemoved
             })
           }
@@ -1710,7 +1713,8 @@ export function MobileSession({
             : each
         }))
       }
-      const sending = prompts ? book.beginSend(sessionId, pairedDraft ? { paired: true } : { onStored }) : null
+      // A paired note is told its store revision as an inline one is: a restart finds the edit it sent by it.
+      const sending = prompts ? book.beginSend(sessionId, pairedDraft ? { paired: true, onStored } : { onStored }) : null
       const ended = { done: false }
       // The draft the text is kept in is named again whenever it changes, however the prompt ends and
       // after it has: it is what a restart finds the text by.
@@ -1905,24 +1909,31 @@ export function MobileSession({
         .then((answer) => {
           if (answer === null) return
           const state = answeredState(answer)
-          // A restart can precede the first read. Keep the host's pending answer for this press.
+          // A restart can precede the first read. Keep the host's pending answer for this press, whether
+          // or not its opening is still the screen's: the account and the cycle of the press decide.
           const receipt = answer.receipt
-          if (state === 'sent' && receipt && !answer.answer_lost && receipt.action_id === answer.action_id &&
-            (action === 'submit' || action === 'queue') && receipt.method_version === 1 &&
-            receipt.method === (action === 'queue' ? 'agent.prompt.queue' : 'agent.prompt.submit') &&
-            opening !== undefined && stillHere() && mark === account.current &&
-            account.changes === submittedUnder.changes && uploads.cycle === submittedUnder.cycle) {
-            receiptReads.note(receipt)
-          }
-          lifecycle.setSubmissions((current) =>
-            current.map((each) =>
-              // A receipt says what became of it; the host's own result says it was performed; an
-              // answer with neither is an outcome nobody knows, and says so.
-              each.localId === submission.localId
-                ? { ...answered(each, answer), noteCheck: noteUnread ? submittedUnder : undefined }
-                : each
+          const method = action === 'queue' ? 'agent.prompt.queue' : action === 'steer' ? STEER_METHOD : PROMPT_METHOD
+          const pendingAnswer = state === 'sent' && receipt && !answer.answer_lost &&
+            receipt.action_id === answer.action_id &&
+            (action === 'submit' || action === 'queue' || action === 'steer') && receipt.method_version === 1 &&
+            receipt.method === method && mark === account.current &&
+            account.changes === submittedUnder.changes && uploads.cycle === submittedUnder.cycle
+            ? receipt
+            : undefined
+          // The row with its action is written before the processing record that names the action: a
+          // phone taken away between the two leaves a row that the first read after the restart resolves.
+          flushSync(() => {
+            lifecycle.setSubmissions((current) =>
+              current.map((each) =>
+                // A receipt says what became of it; the host's own result says it was performed; an
+                // answer with neither is an outcome nobody knows, and says so.
+                each.localId === submission.localId
+                  ? { ...answered(each, answer), noteCheck: noteUnread ? submittedUnder : undefined }
+                  : each
+              )
             )
-          )
+          })
+          if (pendingAnswer) receiptReads.note(pendingAnswer)
           if (wasRefused(state)) {
             // The submission did not happen. The text stays exactly where it was. The toast is the
             // current opening's to show: an answer to a replaced one settles its record only.
@@ -1960,18 +1971,24 @@ export function MobileSession({
           }
           if (performed) void uploads.completeSent(sessionId, wentWith)
           // Keep later edits. The files that went with an applied prompt still leave the composer.
+          const left = { moved: false }
           book.setDrafts((drafts) =>
             drafts.map((each) => {
               if (each.draftId !== draft.draftId) return each
               // Moving a note changes its destination without advancing its edit number.
-              const next = each.revision === submittedRevision && sameTarget(each.target, draft.target)
+              const moved = each.revision === submittedRevision && !sameTarget(each.target, draft.target)
+              const next = each.revision === submittedRevision && !moved
                 ? edit(each, '', Date.now())
                 : each
               if (!performed) return next
               const attachments = each.attachments.filter((file) => !wentWith.has(file.localId))
-              return attachments.length === each.attachments.length ? next : { ...next, attachments }
+              if (attachments.length === each.attachments.length) return next
+              left.moved = left.moved || moved
+              return { ...next, attachments }
             })
           )
+          // The host took the files, so they leave a note that was moved meanwhile too: say so.
+          if (left.moved && stillHere()) say('The files that went with the prompt left the note you moved.')
           // A prompt the host has only accepted is not yet taken: it ends when a receipt says how.
           const final = sendOutcomeOf(state)
           if (final !== null) end(final)
@@ -2181,6 +2198,11 @@ export function MobileSession({
         checkedHere(receipt.action_id)
         return
       }
+      // An older row names its note but cannot prove which edit it sent: the note stays, and the person is told.
+      if (after.state === 'applied' && before.storedDraftId && before.text !== '' && !before.pairedDraft &&
+        !/^[1-9][0-9]{0,19}$/.test(before.storedDraftRevision ?? '')) {
+        say('The host applied the earlier prompt. Check the saved text before sending it again.')
+      }
       book.sendSettled(localId, after.state, {
         sessionId,
         text: before.text,
@@ -2209,6 +2231,7 @@ export function MobileSession({
     if (reading.current || receiptReads.processing(receiptIds)) return
     reading.current = true
     const mark = account.current
+    const changes = account.changes
     const cycle = uploads.cycle
     const text = draft.text
     // The window's draft, which the press is compared with after the read.
@@ -2222,12 +2245,17 @@ export function MobileSession({
       sessionId,
       opening,
       submissions: mine,
-      to: draft.target
+      to: draft.target,
+      current: () => account.current === mark && account.changes === changes && uploads.cycle === cycle
     }))
       .then((outcome) => {
         if (!outcome || outcome.kind === 'unavailable') return
         if (account.current !== mark || uploads.cycle !== cycle) {
           say(SIGN_IN_AGAIN, 'danger')
+          return
+        }
+        if (outcome.kind === 'unread') {
+          say('The earlier prompt could not be read. Nothing was sent.', 'danger')
           return
         }
         if (outcome.kind === 'settled') {

@@ -22,6 +22,14 @@ import type { Submission } from './receipts'
 /** The method whose uncertain outcome a later prompt supersedes. */
 export const PROMPT_METHOD = 'agent.prompt.submit'
 
+/** The method of an action that steers a turn that is running. */
+export const STEER_METHOD = 'agent.steer'
+
+/** The methods whose processing state a restart keeps: a prompt sent now waits for each. */
+function holdsPrompts(method: string): boolean {
+  return method === PROMPT_METHOD || method === 'agent.prompt.queue' || method === STEER_METHOD
+}
+
 /** What one read of an action's record said. */
 export interface ReceiptRead {
   /** The method the action was made with. */
@@ -97,8 +105,7 @@ export class ReceiptReads {
   note = (receipt: Receipt): boolean => {
     const held = this.#reads.get(receipt.action_id)
     if (held && (later(held.revision, receipt.revision) || held.method !== receipt.method)) return false
-    if ((processing(held?.state) || processing(receipt.state)) &&
-      (receipt.method === PROMPT_METHOD || receipt.method === 'agent.prompt.queue') &&
+    if ((processing(held?.state) || processing(receipt.state)) && holdsPrompts(receipt.method) &&
       (receipt.method_version !== 1 || !receiptRevision(receipt.revision))) return false
     const same = held && held.method === receipt.method && held.revision === receipt.revision &&
       held.state === receipt.state
@@ -138,8 +145,16 @@ export class ReceiptReads {
 
   // A native marker can identify a prompt even when its WebView row has no action ID.
   pendingPrompts = () => Array.from(this.#reads, ([actionId, { method, state, revision }]) =>
-    ({ actionId, method, state, revision })).filter(read =>
-      processing(read.state) && (read.method === PROMPT_METHOD || read.method === 'agent.prompt.queue'))
+    ({ actionId, method, state, revision })).filter(read => processing(read.state) && holdsPrompts(read.method))
+
+  /**
+   * Lets go of what a read said of an action whose submission is gone, so that a restart does not
+   * restore a hold for it. A record that never had a submission here is a native marker, and stays.
+   */
+  forget = (actionId: string): void => {
+    if (!this.#reads.delete(actionId)) return
+    for (const listener of this.#listeners) listener()
+  }
 
   restorePending = (records: unknown): void => {
     if (!Array.isArray(records)) return
@@ -147,7 +162,7 @@ export class ReceiptReads {
       if (!raw || typeof raw !== 'object') continue
       const { actionId, method, state, revision } = raw as Partial<ReceiptRead> & { actionId?: string }
       if (typeof actionId !== 'string' || ACTION_ID.exec(actionId)?.[0] !== actionId ||
-        (method !== PROMPT_METHOD && method !== 'agent.prompt.queue') ||
+        typeof method !== 'string' || !holdsPrompts(method) ||
         !state || !processing(state) || !receiptRevision(revision)) continue
       const previous = this.#reads.get(actionId)
       if (previous && !later(revision, previous.revision)) continue

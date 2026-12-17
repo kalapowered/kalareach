@@ -178,12 +178,16 @@ export type QuoteAfterReading =
   | { readonly kind: 'quote'; readonly quote: Supersession | null }
   /** The host has since said what became of the earlier prompt: show it, and send nothing. */
   | { readonly kind: 'settled'; readonly localId: string; readonly receipt: Receipt }
+  /** An earlier prompt that this run has no read of could not be read, or the account changed meanwhile: send nothing. */
+  | { readonly kind: 'unread' }
 
 /**
  * Reads the record of the earlier prompt a later one would name, so that the later request quotes
  * the revision the host holds now.
  *
- * The page quotes what it read last, and that read can be seconds old, or lost to a restart of the
+ * A prompt restored from an earlier run, whose outcome nobody knows, has no read in this run, and so
+ * neither a quote nor a hold: each is read first, and nothing is sent when one cannot be. The page
+ * quotes what it read last, and that read can be seconds old, or lost to a restart of the
  * worker that noted what this device was shown. The earlier prompt `supersessionFor` picks stays
  * the one asked about. A record that still says unknown is quoted at the revision just read. One
  * that has become applied or refused is not quoted and sends nothing: the person has not seen what
@@ -191,6 +195,9 @@ export type QuoteAfterReading =
  * only that the host has the action stands in no prompt's way, so nothing is named, and the host
  * decides. A host that cannot be asked now leaves the last read as the quote, which the host admits
  * only while its record is still that one.
+ *
+ * `current` says whether the account and the screen are still those of the press: nothing a read
+ * answers is kept after it says no.
  */
 export async function readBeforeQuoting({
   port,
@@ -198,7 +205,8 @@ export async function readBeforeQuoting({
   sessionId,
   opening,
   submissions,
-  to
+  to,
+  current
 }: {
   readonly port: HostPort
   readonly receiptReads: ReceiptReads
@@ -206,7 +214,18 @@ export async function readBeforeQuoting({
   readonly opening: string | undefined
   readonly submissions: readonly Submission[]
   readonly to: Conversation
+  readonly current: () => boolean
 }): Promise<QuoteAfterReading> {
+  for (const each of submissions) {
+    if (each.state !== 'unknown' || each.actionId === null || isInterruptSubmission(each) ||
+      receiptReads.read(each.actionId) !== undefined) continue
+    try {
+      const { receipt } = await port.actionRead({ action_id: each.actionId, session_id: sessionId }, opening)
+      if (!current() || receipt.action_id !== each.actionId || !receiptReads.note(receipt)) return { kind: 'unread' }
+    } catch {
+      return { kind: 'unread' }
+    }
+  }
   const named = supersessionFor(submissions, receiptReads, to)
   if (named === null) return { kind: 'quote', quote: null }
   const earlier = submissions.find((each) => each.actionId === named.action_id)
@@ -218,7 +237,9 @@ export async function readBeforeQuoting({
   } catch {
     return { kind: 'quote', quote: named }
   }
-  receiptReads.note(receipt)
+  if (!current()) return { kind: 'unread' }
+  // A read older than the newest one is kept out, and the newest is what the quote names.
+  if (!receiptReads.note(receipt)) return { kind: 'quote', quote: named }
   if (receipt.state === 'unknown') {
     return { kind: 'quote', quote: { action_id: named.action_id, revision: receipt.revision } }
   }

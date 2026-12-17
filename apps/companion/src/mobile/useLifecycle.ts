@@ -120,6 +120,21 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
     })
   }, [receiptReads, store])
 
+  // A processing record is kept for a prompt that has a row here. When its row goes (settled,
+  // dismissed or cleared with the account) the record goes with it; a record that no row here ever
+  // named is a native marker and stays.
+  const named = useRef(new Set<string>())
+  useEffect(() => {
+    const now = new Set<string>()
+    for (const each of state.submissions) if (each.actionId !== null) now.add(each.actionId)
+    for (const id of named.current) {
+      if (now.has(id)) continue
+      named.current.delete(id)
+      receiptReads.forget(id)
+    }
+    for (const id of now) named.current.add(id)
+  }, [receiptReads, state.submissions])
+
   // The marker says a run has started here. A later run finding it knows there was one before,
   // which is all it can know: nothing on a phone is told that it is about to be terminated.
   useEffect(() => {

@@ -132,7 +132,7 @@ async function replace(p: Phone, direct: boolean) {
   try {
     await person.click(send())
     await waitFor(() => expect(hold.count).toBe(1), timeout)
-    expect(begin.mock.calls).toEqual([[session, { paired: true, onStored: expect.any(Function) }]])
+    expect(begin.mock.calls).toEqual([[session, { paired: true, onStored: expect.any(Function) as unknown }]])
     await person.type(field(), '!')
     await drafts.settled()
     await person.keyboard('{Backspace}')
@@ -210,7 +210,7 @@ for (const order of ['older', 'newer', 'status only'] as const) {
     await act(async () => { await new Promise<void>(done => setTimeout(done, SETTLE_MS + 50)) })
     expect(two.begin).not.toHaveBeenCalled()
     await two.person.click(send())
-    expect(two.begin.mock.calls).toEqual([[session, { paired: true, onStored: expect.any(Function) }]])
+    expect(two.begin.mock.calls).toEqual([[session, { paired: true, onStored: expect.any(Function) as unknown }]])
     await waitFor(() => p.noRepeat(2), timeout)
     await waitFor(() => expect(saved(sessionStorage)[0]?.actionId).toBeTruthy(), timeout)
     await two.drafts.settled()
