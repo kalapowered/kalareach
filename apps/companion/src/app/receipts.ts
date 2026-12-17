@@ -217,7 +217,10 @@ export async function readBeforeQuoting({
   readonly current: () => boolean
 }): Promise<QuoteAfterReading> {
   for (const each of submissions) {
-    if (each.state !== 'unknown' || each.actionId === null || isInterruptSubmission(each) ||
+    // Only a row kept from an earlier run (stamped zero when restored; a prompt of this run is always
+    // stamped above zero) has no read to stand on: a prompt of this run whose record cannot be read is
+    // left to the host, as before.
+    if (each.createdAtMs !== 0 || each.state !== 'unknown' || each.actionId === null || isInterruptSubmission(each) ||
       receiptReads.read(each.actionId) !== undefined) continue
     try {
       const { receipt } = await port.actionRead({ action_id: each.actionId, session_id: sessionId }, opening)
