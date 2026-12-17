@@ -1336,6 +1336,7 @@ impl<C: Codec> Client<C> {
                 authority_deadline_boot_ms,
                 history: history.cloned(),
                 items_readable: false,
+                file_items_readable: false,
             },
         )))
         .await?;
