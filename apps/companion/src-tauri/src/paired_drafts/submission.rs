@@ -650,17 +650,17 @@ impl<'a> Delivery<'a> {
         next.revision = Some(answer.revision);
         next.set_submission(None);
         if !next.consistent() {
-            return Ok(());
+            return Err(Self::held());
         }
         // The store compares the whole record under its lock. An edit that came between
-        // the read and this write leaves the record as it is.
-        let _ = self
-            .state
+        // the read and this write, or a link that is no longer current, leaves the record as
+        // it is. The refusal then stays held, so that the next read settles it.
+        self.state
             .paired_drafts()
             .replace_exact(current, &next, || {
                 self.permitted() && self.current_link(link)
-            });
-        Ok(())
+            })
+            .map_err(|_| Self::held())
     }
 
     // A read that gave no draft ends the refusal when its answer is final, because another read

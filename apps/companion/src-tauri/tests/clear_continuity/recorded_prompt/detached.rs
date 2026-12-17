@@ -18,6 +18,7 @@ enum Order {
     InterruptedBindReadNotServed,
     LostEdit,
     LostEditRestart,
+    LostEditWriteRefused,
     PendingClear,
     Replaced,
     Left,
@@ -149,7 +150,10 @@ async fn check(order: Order) {
         serde_json::from_value(extra["transfer_id"].clone()).unwrap();
     assert_ne!(a, b);
     let lookup = json!({"params":{"session_id":session,"action_id":action},"opening":"clear-review","pairedDraft":true});
-    if matches!(order, Order::LostEdit | Order::LostEditRestart) {
+    if matches!(
+        order,
+        Order::LostEdit | Order::LostEditRestart | Order::LostEditWriteRefused
+    ) {
         // The text edit of "I checked; send anyway" reaches the host and its answer is lost.
         tap.lose_only_the_answer_after(tap.sent(Method::DraftUpdate), Method::DraftUpdate);
         let error = set_text(c, session, "changed after the check").unwrap_err();
@@ -172,14 +176,43 @@ async fn check(order: Order) {
             (phone, tap, paired)
         };
         let c = &phone.companion;
+        let mut reads = 1;
+        if order == Order::LostEditWriteRefused {
+            // The write that settles the refusal needs this opening's link. It is lost while
+            // the host's answer to the draft read is on its way: the refusal stays held.
+            let saved = draft_file(&phone);
+            let gate = Arc::new(tokio::sync::Notify::new());
+            *tap.next_review_reply.lock().unwrap() = Some(Arc::clone(&gate));
+            let reading = c.start_call("action_read", lookup.clone());
+            tap.until_the_host_answers(1, Method::DraftRead).await;
+            assert!(!reading.is_finished());
+            c.app
+                .state::<companion_tauri::AppState>()
+                .paired_links()
+                .lose_connection(session);
+            gate.notify_one();
+            let held = tokio::time::timeout(WATCHDOG, reading)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(held["code"], "OUTCOME_UNKNOWN");
+            assert_eq!(
+                held["heldRefusal"], true,
+                "a settle whose write was not made ended the refusal"
+            );
+            assert_eq!(draft_file(&phone), saved);
+            clear_screen(c, session);
+            reads = 2;
+        }
         let reply = c.call("action_read", lookup);
         assert!(
             reply.is_ok(),
             "a verified refusal after a lost text answer must end: {reply:?}"
         );
         negative(&reply.unwrap(), &action);
-        assert_eq!(tap.sent(Method::ActionRead), 1);
-        assert_eq!(tap.sent(Method::DraftRead), 1);
+        assert_eq!(tap.sent(Method::ActionRead), reads);
+        assert_eq!(tap.sent(Method::DraftRead), reads);
         let after: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
         assert!(after.get("submission").is_none());
         assert_eq!(after["version"], 1);
@@ -212,7 +245,7 @@ async fn check(order: Order) {
         assert_eq!(std::fs::read(path).unwrap(), words);
         assert_eq!(
             tap.sent(Method::AgentPromptSubmit),
-            usize::from(order == Order::LostEdit)
+            usize::from(order != Order::LostEditRestart)
         );
         assert_eq!(upstream.0.load(Ordering::SeqCst), 1);
         adopted.stop().await;
@@ -601,4 +634,9 @@ async fn a_lost_text_answer_gets_its_revision_from_the_host_and_releases_the_pho
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_lost_text_answer_gets_its_revision_from_the_host_after_restart() {
     check(Order::LostEditRestart).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_settle_whose_write_is_not_made_holds_the_refusal_and_then_settles_it() {
+    check(Order::LostEditWriteRefused).await;
 }
