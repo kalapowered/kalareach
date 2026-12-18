@@ -12,7 +12,8 @@
 //!
 //! Neither layer waits for a mount. On Linux the numbers come from one `statx` of the process's
 //! `cwd` link that asks for no synchronisation with a server, and the path is the link's own text,
-//! which the kernel keeps in memory. On macOS one `pidinfo` call gives both and reads no mount.
+//! which the kernel keeps in memory. A kernel with no `statx` gives no numbers: the older read waits
+//! for a mount, so the reader answers nothing there. On macOS one `pidinfo` call gives both and reads no mount.
 //!
 //! The path is what the kernel names the folder by now. It can name another folder than the one
 //! the numbers name (a folder removed under the process on Linux ends in ` (deleted)`; a path on
@@ -82,7 +83,6 @@ pub fn of_process(identity: &ProcessStartIdentity) -> Option<WorkingDirectory> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod platform {
-    use std::os::unix::fs::MetadataExt as _;
     use std::path::Path;
 
     use super::WorkingDirectory;
@@ -109,19 +109,65 @@ mod platform {
     /// a server, so a folder on a share that has stopped answering still gives its numbers from
     /// what the kernel holds.
     fn numbers(link: &Path) -> Option<(u64, u64)> {
-        let wanted = rustix::fs::StatxFlags::TYPE | rustix::fs::StatxFlags::INO;
-        match rustix::fs::statx(rustix::fs::CWD, link, STATX_DONT_SYNC, wanted) {
+        numbers_by(link, |link| {
+            let wanted = rustix::fs::StatxFlags::TYPE | rustix::fs::StatxFlags::INO;
+            rustix::fs::statx(rustix::fs::CWD, link, STATX_DONT_SYNC, wanted)
+        })
+    }
+
+    /// The numbers that `ask` finds for the link. A kernel with no `statx` gives nothing: the older
+    /// call, a plain read of the link's metadata, asks the server and waits for as long as a share
+    /// that has stopped answering stays silent, and the callers of this read may not wait.
+    fn numbers_by(
+        link: &Path,
+        ask: impl FnOnce(&Path) -> rustix::io::Result<rustix::fs::Statx>,
+    ) -> Option<(u64, u64)> {
+        match ask(link) {
             Ok(found) if found.stx_mask & rustix::fs::StatxFlags::INO.bits() != 0 => Some((
                 rustix::fs::makedev(found.stx_dev_major, found.stx_dev_minor),
                 found.stx_ino,
             )),
-            Ok(_) => None,
-            // A kernel with no `statx` is asked the older way.
-            Err(rustix::io::Errno::NOSYS) => {
-                let metadata = std::fs::metadata(link).ok()?;
-                Some((metadata.dev(), metadata.ino()))
-            }
-            Err(_) => None,
+            Ok(_) | Err(_) => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::os::unix::fs::MetadataExt as _;
+        use std::path::Path;
+
+        use super::{numbers, numbers_by};
+
+        #[test]
+        fn a_kernel_with_no_statx_gives_nothing_and_the_link_is_not_read() {
+            // The folder is there and a plain read of it would give its numbers: only an answer of
+            // nothing shows that it was not read.
+            let here = Path::new("/proc/self/cwd");
+            assert!(
+                std::fs::metadata(here).is_ok(),
+                "control: a plain read of the link finds its numbers"
+            );
+            assert_eq!(
+                numbers_by(here, |_| Err(rustix::io::Errno::NOSYS)),
+                None,
+                "no statx: no numbers, and no metadata read"
+            );
+            assert_eq!(
+                numbers_by(here, |_| Err(rustix::io::Errno::ACCESS)),
+                None,
+                "another refusal gives nothing either"
+            );
+        }
+
+        #[test]
+        fn a_kernel_with_statx_gives_the_numbers_of_the_folder() {
+            let here = Path::new("/proc/self/cwd");
+            let metadata = std::fs::metadata(here).expect("the folder's metadata");
+            assert_eq!(
+                numbers(here),
+                Some((metadata.dev(), metadata.ino())),
+                "control: statx gives the numbers that a plain read gives"
+            );
         }
     }
 }
