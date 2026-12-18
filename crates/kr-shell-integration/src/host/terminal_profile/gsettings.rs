@@ -385,8 +385,9 @@ pub(super) fn is_listed(
 
 /// What the earlier default profile `uuid` makes a new window start: a command, a container or a
 /// login shell. `None` where it starts the account's own shell. A key the application's schema
-/// does not list is read as unset. A container key reads the schema's own default when it is not
-/// set (Ptyxis's is the host's session, `'session'`), and only another name is a container.
+/// does not list is read as unset. A container key reads, when it is not set, what a profile at no
+/// place reads: the schema's default, or the machine's own where its settings change that (the
+/// schema's, for Ptyxis, is the host's session, `'session'`). Only another name is a container.
 ///
 /// # Errors
 ///
