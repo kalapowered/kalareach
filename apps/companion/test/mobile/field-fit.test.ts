@@ -9,7 +9,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { fitField, tappedLineEnd } from '../../src/mobile/session/field-fit'
+import { fitField, movesToLineEnd, readCaretAfterKey, tappedLineEnd } from '../../src/mobile/session/field-fit'
 
 const LINE = 20
 const PADDING = 8
@@ -416,5 +416,62 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     area.setSelectionRange(7, 7)
     fitField(area, 1, end)
     expect(area.scrollTop).toBe(LINE)
+  })
+})
+
+describe("the composer's keys that move to the end of a line (KR-REQ-13.19)", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    document.body.replaceChildren()
+  })
+
+  const press = (key: string, held: { metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean } = {}) =>
+    movesToLineEnd({ key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...held })
+
+  it('takes End, and on a Mac Command with Right Arrow, and no other press', () => {
+    expect(press('End')).toBe(true)
+    expect(press('ArrowRight', { metaKey: true })).toBe(true)
+    expect(press('ArrowRight')).toBe(false)
+    expect(press('ArrowRight', { metaKey: true, shiftKey: true })).toBe(false)
+    expect(press('ArrowRight', { metaKey: true, altKey: true })).toBe(false)
+    expect(press('ArrowRight', { metaKey: true, ctrlKey: true })).toBe(false)
+    expect(press('ArrowLeft', { metaKey: true })).toBe(false)
+    expect(press('a', { metaKey: true })).toBe(false)
+  })
+
+  it('says the caret the key moved to, in the next task and with no keyup', () => {
+    vi.useFakeTimers()
+    const area = fieldWithHint(1)
+    area.value = 'Check the timeout.'
+    area.focus()
+    area.setSelectionRange(2, 2)
+    const said: number[] = []
+    // The page's key handler runs first; the engine then moves the caret as the key's default action.
+    readCaretAfterKey(area, (offset) => said.push(offset))
+    expect(said).toEqual([])
+    area.setSelectionRange(6, 6)
+    vi.runAllTimers()
+    expect(said).toEqual([6])
+  })
+
+  it('leaves the caret unsaid where the text changed, the focus left or the selection is a range', () => {
+    vi.useFakeTimers()
+    const area = fieldWithHint(1)
+    area.value = 'Check the timeout.'
+    area.focus()
+    area.setSelectionRange(2, 2)
+    const said: number[] = []
+    readCaretAfterKey(area, (offset) => said.push(offset))
+    area.value = 'Check the timeouts.'
+    area.setSelectionRange(6, 6)
+    vi.runAllTimers()
+    readCaretAfterKey(area, (offset) => said.push(offset))
+    area.blur()
+    vi.runAllTimers()
+    area.focus()
+    readCaretAfterKey(area, (offset) => said.push(offset))
+    area.setSelectionRange(2, 6)
+    vi.runAllTimers()
+    expect(said).toEqual([])
   })
 })

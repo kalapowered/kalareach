@@ -148,7 +148,7 @@ import { BannerStack } from '../session/BannerStack'
 import { useCompositionGuard } from '../session/composition-guard'
 import { useAfterRelease } from '../session/use-after-release'
 import { useDraftPlace } from '../session/use-draft-place'
-import { fitField, revealFieldCaret, tappedLineEnd } from '../session/field-fit'
+import { fitField, movesToLineEnd, readCaretAfterKey, revealFieldCaret, tappedLineEnd } from '../session/field-fit'
 import { LaunchChips } from '../session/LaunchChips'
 import { AgentSetup, setupPrompt } from '../session/AgentSetup'
 import { Palette } from '../session/Palette'
@@ -2791,9 +2791,6 @@ export function MobileSession({
         if (event.detail > 0) lineEnd.current = tappedLineEnd(event.currentTarget, event.clientY)
       }}
       onBlur={forgetLineEnd}
-      onKeyUp={(event) => {
-        if (event.key === 'End' && !event.nativeEvent.isComposing) lineEnd.current = event.currentTarget.selectionStart
-      }}
       id={`composer-${sessionId}`}
       value={draft.text}
       // The hint is short and stands on one line; the field's name is its label's, not the hint's. The field
@@ -2822,7 +2819,13 @@ export function MobileSession({
         typeInto(event.target.value)
       }}
       onKeyDown={(event) => {
-        if (!event.nativeEvent.isComposing) forgetLineEnd()
+        if (!event.nativeEvent.isComposing) {
+          forgetLineEnd()
+          // A key that moves to the line's end is read once it has moved the caret, and not at its release.
+          if (movesToLineEnd(event.nativeEvent)) {
+            readCaretAfterKey(event.currentTarget, (offset) => { lineEnd.current = offset })
+          }
+        }
         // Control-Tab and Control-Shift-Tab move on from the field as they do from the program's
         // keyboard; Tab and Shift-Tab are left to the platform.
         const escape = focusEscape(readingOf(event.nativeEvent))

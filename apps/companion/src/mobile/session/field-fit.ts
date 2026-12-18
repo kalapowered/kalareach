@@ -72,7 +72,7 @@ function rowHeight(area: HTMLTextAreaElement, style: CSSStyleDeclaration, line: 
 }
 
 // The end of a soft line and the start of the next line share an offset.
-// Only a tap above the next glyph or an explicit End selects the earlier line.
+// Only a tap above the next glyph or a key that moves to the line's end selects the earlier line.
 export function tappedLineEnd(area: HTMLTextAreaElement, y: number): number | null {
   const at = area.selectionStart
   if (at === 0 || at !== area.selectionEnd || at === area.value.length) return null
@@ -83,6 +83,33 @@ export function tappedLineEnd(area: HTMLTextAreaElement, y: number): number | nu
   const point = y - area.getBoundingClientRect().top - area.clientTop - parseFloat(style.paddingTop) + area.scrollTop
   const next = caretTop(area, style, at, stride)
   return point >= next - stride && point < next ? at : null
+}
+
+/**
+ * Whether a key press moves the caret to the end of its line: End, and on a Mac Command with Right Arrow,
+ * where End moves no caret. The arrow with Shift, Option or Control makes another move.
+ */
+export function movesToLineEnd(
+  event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
+): boolean {
+  return (
+    event.key === 'End' ||
+    (event.key === 'ArrowRight' && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey)
+  )
+}
+
+/**
+ * Says where the caret of `area` stands once the engine has moved it for a key press. The move is the key's
+ * default action and runs after the page's key handlers, so the caret is read in the next task. The key's release
+ * cannot be the moment: a Mac sends no keyup for a key released while Command is down. The caret is left unsaid
+ * where the text has changed, the field has lost the focus or the selection is a range.
+ */
+export function readCaretAfterKey(area: HTMLTextAreaElement, say: (offset: number) => void): void {
+  const value = area.value
+  setTimeout(() => {
+    if (area.ownerDocument.activeElement !== area || area.value !== value) return
+    if (area.selectionStart === area.selectionEnd) say(area.selectionStart)
+  }, 0)
 }
 
 // Keep the text after the caret: it can move the whole word to the next line.
