@@ -9,6 +9,7 @@ import { ConfirmationDetails, confirmLabel } from '../../pairing/Confirmations'
 import { secondsLeft } from '../../pairing/words'
 import { deviceStore } from '../model/store'
 import { useEntryPress } from './useEntryPress'
+import { LOOK_BOUND_MS } from './useSetupLook'
 
 type Port = Pick<HostPort, 'setupList' | 'setupAsk' | 'ownerConfirmationReview' | 'setupFinish' | 'setupCancel'>
 type Outcome = Exclude<SetupFinish, 'available'>
@@ -122,12 +123,21 @@ function enter(
       stop(status)
     }
     timer = setTimeout(() => unanswered(error), 30_000)
+    // The visit's look has a bound of its own, shorter than the sheet's: past it the look counts as failed for the
+    // palette, and its answer, if it comes, is not told.
+    let late = false
+    const bound = setTimeout(() => {
+      late = true
+      if (visible()) notFound(null)
+    }, LOOK_BOUND_MS)
     let list: SetupList
     try {
       list = await port.setupList(session, opening)
     } catch {
+      clearTimeout(bound)
       return unanswered(error)
     }
+    clearTimeout(bound)
     if (!visible()) {
       cancel(list.visit)
       return
@@ -136,7 +146,7 @@ function enter(
     visit = list.visit
     if (!accepts(list)) return unanswered('Computer or environment changed')
     // What this look found of the programs is told to the palette whatever else the visit comes to.
-    notFound(list.not_found)
+    if (!late) notFound(list.not_found)
     const remaining = deadline - Date.now()
     if (remaining <= 0) return stop('Setup offer expired')
     // A new offer needs a separate visit. Its previous result still belongs on this screen.
