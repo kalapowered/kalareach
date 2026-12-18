@@ -104,7 +104,7 @@ impl<F: FnMut()> Drop for PutBack<F> {
 /// The signals that end the wait: a hangup, a terminate, and an interrupt or quit sent from outside
 /// (the terminal's own keys for those are keys while the wait lasts).
 #[cfg(unix)]
-struct Ending {
+pub struct Ending {
     hangup: Option<tokio::signal::unix::Signal>,
     terminate: Option<tokio::signal::unix::Signal>,
     interrupt: Option<tokio::signal::unix::Signal>,
@@ -113,8 +113,9 @@ struct Ending {
 
 #[cfg(unix)]
 impl Ending {
-    /// Starts catching both. One that cannot be caught keeps its default action.
-    fn register() -> Self {
+    /// Starts catching all four. One that cannot be caught keeps its default action.
+    #[must_use]
+    pub fn register() -> Self {
         use tokio::signal::unix::{SignalKind, signal};
 
         Self {
@@ -126,7 +127,7 @@ impl Ending {
     }
 
     /// Waits for one of them and says which came.
-    async fn arrived(&mut self) -> std::os::raw::c_int {
+    pub async fn arrived(&mut self) -> std::os::raw::c_int {
         async fn next(signal: &mut Option<tokio::signal::unix::Signal>) {
             match signal {
                 Some(signal) => {

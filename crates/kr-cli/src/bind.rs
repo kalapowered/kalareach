@@ -294,6 +294,49 @@ pub async fn membership_together(build_id: &BuildId) -> Membership {
     .await
 }
 
+/// How long a window gives the worker of the session `KR_SESSION` names to say whether this process
+/// is its own.
+pub const WINDOW_PROBE_DEADLINE: Duration = Duration::from_secs(1);
+
+/// Whether this process is inside the one session that `KR_SESSION` names, for a window that has to
+/// tell a variable it inherited from a session that has gone from one that is true.
+///
+/// The descriptors are walked as [`membership`] walks them: a worker whose process has ended is no
+/// candidate, so a session that has gone is [`Membership::Outside`] at once, with no wait and no
+/// question. A worker that is live is asked once, within [`WINDOW_PROBE_DEADLINE`]. Another
+/// session's worker is never asked. Where the variable names no session, or the named one has no
+/// live worker, the answer is `Outside`; a walk that could not read what it needed and found the
+/// named worker nowhere is `Unreadable`.
+pub async fn membership_of_the_named_session(build_id: &BuildId) -> Membership {
+    let Some(named) = crate::resolve::current_session() else {
+        return Membership::Outside;
+    };
+    let mut unreadable = None;
+    for item in walk() {
+        match item {
+            Walked::Unreadable(why) => {
+                unreadable.get_or_insert(Membership::Unreadable(why));
+            }
+            Walked::Worker(descriptor) if descriptor.session_id == named => {
+                let bound = Bound { descriptor };
+                let answer =
+                    tokio::time::timeout(WINDOW_PROBE_DEADLINE, probe(&bound, build_id.clone()))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Probe::Silent(Shown::said("it did not answer in time"))
+                        });
+                return match answer {
+                    Probe::Inside => Membership::Inside(named),
+                    Probe::Outside => Membership::Outside,
+                    Probe::Silent(why) => Membership::Unknown(silent(named, &why)),
+                };
+            }
+            Walked::Worker(_) => {}
+        }
+    }
+    unreadable.unwrap_or(Membership::Outside)
+}
+
 /// Starts the question to every worker in `walked` before it waits for any answer, and reads the
 /// answers as [`membership`] does. `ask` is how one worker is asked.
 async fn ask_together<F, Fut>(walked: Vec<Walked>, ask: F) -> Membership

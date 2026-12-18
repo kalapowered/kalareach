@@ -10,6 +10,7 @@ use kr_cli::cli::{
     AccountCommand, Cli, Command, HostCommand, ShellArguments, ShellCommand, words_of_this_run,
 };
 use kr_cli::error::{CliError, Result};
+use kr_cli::or_shell::Fallback;
 use kr_cli::output::{self, Asked, Document, Request};
 use kr_cli::report::Completion;
 use kr_cli::resolve::{SessionSelector, find, open_controller, open_worker};
@@ -92,10 +93,42 @@ fn command(line_refused: &mut bool) -> ExitCode {
     if json || protocol_asked_for() {
         output::claim_for_a_document_or_protocol();
     }
+    // A window's command is read from the raw line, before anything can fail, as `--json` is: every
+    // ending before its session exists is then the person's own shell.
+    let or_shell = kr_cli::or_shell::asked_for(std::env::args_os());
+    if or_shell && (json || !cfg!(unix)) {
+        let failure = CliError::Usage(Shown::said(if json {
+            "--or-shell ends in a shell, which a script reading --json cannot be given"
+        } else {
+            "--or-shell is for macOS and Linux"
+        }));
+        if json {
+            output::document(&report::failure(&failure));
+        } else {
+            report::failed(&failure);
+        }
+        return ExitCode::from(failure.exit_code());
+    }
+    #[cfg(unix)]
+    if or_shell {
+        kr_cli::or_shell::arm_panic_hook();
+    }
     // Before anything a release could matter to: a command of an installed release holds that
-    // release for as long as it runs, and does not run at all once the release is being removed.
-    if let Err(error) = kr_ipc::install::this_process() {
-        let failure = CliError::Other(kr_cli::update::said(error));
+    // release for as long as it runs, and does not run at all once the release is being removed. A
+    // window does not wait for a release that is being replaced: it takes the shell at once.
+    if let Err(said) = if or_shell {
+        kr_ipc::install::this_process_without_waiting()
+            .map(drop)
+            .map_err(|error| kr_cli::update::said(&error))
+    } else {
+        kr_ipc::install::this_process()
+            .map(drop)
+            .map_err(kr_cli::update::said)
+    } {
+        let failure = CliError::Other(said);
+        if or_shell {
+            return ended_in_the_shell(&Fallback::Refused(kr_client::shown::Said::said(&failure)));
+        }
         if json {
             output::document(&report::failure(&failure));
         } else {
@@ -108,6 +141,9 @@ fn command(line_refused: &mut bool) -> ExitCode {
     let words = match words_of_this_run() {
         Ok(words) => words,
         Err(sentence) => {
+            if or_shell {
+                return ended_in_the_shell(&Fallback::Refused(Shown::said(sentence)));
+            }
             *line_refused = true;
             let failure = CliError::Usage(Shown::said(sentence));
             report::failed(&failure);
@@ -116,6 +152,12 @@ fn command(line_refused: &mut bool) -> ExitCode {
     };
     let cli = match Cli::try_parse_from(words) {
         Ok(cli) => cli,
+        Err(error) if or_shell => {
+            return ended_in_the_shell(&Fallback::Refused(shown!(
+                "{}",
+                kr_cli::shown::usage(&error)
+            )));
+        }
         Err(error) => return usage(&error, json, line_refused),
     };
     let json = cli.json;
@@ -124,14 +166,23 @@ fn command(line_refused: &mut bool) -> ExitCode {
         .build()
     {
         Ok(runtime) => runtime,
+        Err(error) if or_shell => {
+            return ended_in_the_shell(&Fallback::Refused(shown!(
+                "kr could not start: {}",
+                Shown::io(&error)
+            )));
+        }
         Err(error) => {
             report::say(&shown!("kr: could not start: {}", Shown::io(&error)));
             return ExitCode::FAILURE;
         }
     };
     // Read before the arguments are moved into the command: whether a failure holds the window.
-    let hold =
-        !json && matches!(&cli.command, Command::New(arguments) if arguments.hold_on_failure);
+    let hold = !json
+        && matches!(
+            &cli.command,
+            Command::New(arguments) if arguments.hold_on_failure || arguments.or_shell
+        );
     match runtime.block_on(run(cli)) {
         Ok(Completion::Done) => ExitCode::SUCCESS,
         // A session that ended because its shell exited is how the person ended it; its status is
@@ -145,6 +196,11 @@ fn command(line_refused: &mut bool) -> ExitCode {
             }
             ExitCode::from(error.exit_code())
         }
+        // A window whose host has not answered its create ends in the shell, whatever failed first:
+        // the release check, the library, a usage mistake or a terminal that could not be read.
+        Err(error) if or_shell && !kr_cli::or_shell::is_spent() => ended_in_the_shell(
+            &Fallback::of_refusal(error.code(), &kr_client::shown::Said::said(&error)),
+        ),
         Err(error) => {
             if json {
                 output::document(&report::failure(&error));
@@ -284,6 +340,10 @@ async fn run(cli: Cli) -> Result<Completion> {
     let paths = HostPaths::discover()?;
     match cli.command {
         Command::New(arguments) => {
+            #[cfg(unix)]
+            if arguments.or_shell {
+                return new_or_shell(&paths, arguments).await;
+            }
             // The daemon looks for agent programs on the search path of a terminal where a person
             // typed `kr` alone, which only this command knows. A terminal profile's own command is a
             // `kr new` with options, started with no shell, and its search path is poorer than the
@@ -1861,6 +1921,222 @@ fn describe_terminals(
             .map(|application| kr_cli::shown::terminal_application(&application.id)),
         ", ",
     )
+}
+
+/// Ends a window's command in the shell, after the line that says why; where no shell can be run it
+/// ends as the failure that it is.
+fn ended_in_the_shell(fallback: &Fallback) -> ExitCode {
+    let failure = kr_cli::or_shell::into_the_shell(Some(fallback));
+    report::failed(&failure);
+    ExitCode::from(failure.exit_code())
+}
+
+/// What a window says of a failure that comes before the host answers its create.
+fn fallback_of(error: &CliError) -> Fallback {
+    Fallback::of_refusal(error.code(), &kr_client::shown::Said::said(error))
+}
+
+/// Closes by identifier the session that a window made and could not attach, under a bound. The
+/// session is left to `kr close --idle` where the host does not answer in time.
+#[cfg(unix)]
+async fn close_unattached(environment: &kr_cli::resolve::KnownEnvironment, session_id: SessionId) {
+    let close = async {
+        let mut client = open_controller(&environment.paths, build_id()).await.ok()?;
+        client
+            .mutate(
+                Method::SessionClose,
+                ActionId::new(kr_ipc::new_uuid()),
+                session_target(environment.environment_id, session_id),
+                &SessionCloseParams { session_id },
+            )
+            .await
+            .ok()
+    };
+    let _ = tokio::time::timeout(kr_cli::or_shell::CLOSE_BOUND, close).await;
+}
+
+/// `kr new --attach --or-shell`: the command of a terminal profile's window.
+///
+/// Every ending before the host answers the create is the person's shell, after one line. The wait
+/// for the answer ends at Ctrl-C and at the window's end, caught as signals from the moment the
+/// create goes out, and leaves the terminal and what was typed as they are. Once the create is
+/// answered the command is `kr new --attach --hold-on-failure`, except that an attach that fails
+/// before its first frame closes the session it made and falls back to the shell. A window that
+/// works prints nothing before the first prompt.
+#[cfg(unix)]
+async fn new_or_shell(
+    paths: &HostPaths,
+    arguments: kr_cli::cli::NewArguments,
+) -> Result<Completion> {
+    use kr_cli::or_shell::{self, Step};
+
+    let mut step = or_shell::first_step(kr_cli::cli::window_surroundings());
+    if step == Step::ProbeTheVariable {
+        step = or_shell::after_the_probe(
+            &kr_cli::bind::membership_of_the_named_session(&build_id()).await,
+        );
+    }
+    match step {
+        Step::NoTerminal => {
+            or_shell::spend();
+            return Err(CliError::NotATerminal);
+        }
+        Step::PlainShell => return Err(or_shell::into_the_shell(None)),
+        Step::MakeASession | Step::ProbeTheVariable => {}
+    }
+    let presentation = arguments.presentation.resolve(stdio_is_terminal())?;
+    if !matches!(presentation, Presentation::Attach) {
+        return Err(CliError::Usage(Shown::said(
+            "--or-shell goes with --attach",
+        )));
+    }
+    let shell_mode = arguments
+        .shell_mode
+        .as_deref()
+        .map(|named| {
+            ShellMode::from_wire(named).ok_or_else(|| {
+                CliError::Usage(Shown::said("the shell mode is managed or native_compat"))
+            })
+        })
+        .transpose()?;
+    let environment =
+        match kr_cli::bridge::environments::selected(paths, arguments.environment.as_deref())
+            .await?
+        {
+            Selected::Local(environment) => environment,
+            Selected::Enrolled(_) => {
+                return Err(CliError::Usage(Shown::said(
+                    "--or-shell makes a session on this host's own environments",
+                )));
+            }
+        };
+    let (palette, typed_while_asking) = choose_palette(arguments.palette.as_deref(), presentation)?;
+    let mut undelivered = kr_cli::session::UndeliveredTyping::new(typed_while_asking.len());
+    let size = ControllingTerminal::open()?.size()?;
+    let dimensions = Some(Dimensions::new(
+        u64::from(size.columns),
+        u64::from(size.rows),
+    ));
+    // One deadline covers the connection, the hello and what the host creates by default. No daemon
+    // is started from a window.
+    let reached = tokio::time::timeout(or_shell::LOOK_DEADLINE, async {
+        let mut client = kr_cli::startup::look_for_a_window(&environment).await?;
+        let info: HostInfoResult =
+            host_read(&mut client, &environment.paths, Method::HostInfo, &())
+                .await
+                .map_err(|error| fallback_of(&error))?;
+        Ok::<_, Fallback>((client, info))
+    })
+    .await;
+    let (mut client, info) = match reached {
+        Ok(Ok(found)) => found,
+        Ok(Err(fallback)) => return Err(or_shell::into_the_shell(Some(&fallback))),
+        Err(_) => {
+            return Err(or_shell::into_the_shell(Some(&Fallback::Refused(
+                Shown::said("the host did not answer in time"),
+            ))));
+        }
+    };
+    let profile = arguments
+        .execution
+        .chosen()
+        .unwrap_or(info.default_worker_profile);
+    let shell_mode = shell_mode.unwrap_or_else(|| {
+        info.default_shell_mode.map_or(
+            kr_protocol::hostinfo::configuration::DEFAULT_SHELL_MODE,
+            |chosen| chosen.mode,
+        )
+    });
+    let launch_profile = match arguments.launch_profile() {
+        Ok(launch_profile) => launch_profile,
+        Err(error) => return Err(or_shell::into_the_shell(Some(&fallback_of(&error)))),
+    };
+    let params = SessionCreateParams {
+        environment_id: environment.environment_id,
+        presentation,
+        shell: Nullable(arguments.shell),
+        shell_mode,
+        cwd: Nullable(arguments.cwd.or_else(kr_cli::create::process_directory)),
+        dimensions: Nullable(dimensions),
+        worker_profile: profile,
+        environment_snapshot: kr_cli::create::environment_snapshot(
+            presentation,
+            kr_cli::create::process_variables,
+        ),
+        palette: Nullable(palette),
+        launch_profile,
+        terminal: Nullable(arguments.terminal_app.clone()),
+    };
+    // Registered before the create goes out, so an interrupt or a hangup in the wait is never missed.
+    let mut ending = kr_cli::hold::Ending::register();
+    let outcome = {
+        let create = client.mutate(
+            Method::SessionCreate,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(environment.environment_id),
+            &params,
+        );
+        tokio::pin!(create);
+        let line_after = tokio::time::sleep(or_shell::WAIT_BEFORE_THE_LINE);
+        tokio::pin!(line_after);
+        let mut line_said = false;
+        loop {
+            tokio::select! {
+                outcome = &mut create => break outcome,
+                () = &mut line_after, if !line_said => {
+                    line_said = true;
+                    report::say(&Shown::said(or_shell::WAIT_LINE));
+                }
+                _ = ending.arrived() => {
+                    // The window leaves the wait: the connection goes with the process, and a
+                    // session the host makes meanwhile is left to `kr close --idle`.
+                    return Err(or_shell::into_the_shell(None));
+                }
+            }
+        }
+    };
+    let created = match outcome
+        .map_err(CliError::from)
+        .and_then(typed::<SessionCreateResult>)
+    {
+        Ok(created) => created,
+        Err(error) => return Err(or_shell::into_the_shell(Some(&fallback_of(&error)))),
+    };
+    drop(client);
+    // The host has answered: what follows is the command's own, and holds the window for a key.
+    or_shell::spend();
+    or_shell::disarm_panic_hook();
+    undelivered.delivered();
+    let presented = present(
+        paths,
+        &created,
+        presentation,
+        kr_cli::session::UndeliveredTyping::new(typed_while_asking.len()),
+        typed_while_asking,
+    )
+    .await;
+    if let Err(error) = &presented {
+        // The attach failed before its first frame: the session it made is closed, by identifier,
+        // or each failed attach would leave one live session and a broken path would fill the limit.
+        close_unattached(&environment, created.session.session_id).await;
+        return Err(or_shell::into_the_shell(Some(&fallback_of(error))));
+    }
+    Ok(match presented {
+        Ok(Some(outcome)) => {
+            let holds = outcome.holds_the_window();
+            if holds || outcome.is_failure() {
+                output::say(&outcome.detail());
+            }
+            outcome.into_error().map_or(Completion::Done, |error| {
+                if holds {
+                    Completion::Reported(error)
+                } else {
+                    Completion::Ended(error)
+                }
+            })
+        }
+        Ok(None) | Err(_) => Completion::Done,
+    })
 }
 
 /// Presents a session that has just been created.

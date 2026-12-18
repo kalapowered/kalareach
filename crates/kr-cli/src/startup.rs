@@ -745,6 +745,47 @@ async fn open_or_start_within(
     .await
 }
 
+/// How long a window waits for the daemon to be reached and to say hello.
+pub const WINDOW_ANSWER_BOUND: Duration = Duration::from_secs(3);
+
+/// Reaches the environment's control daemon for a window's `kr new --or-shell`, and starts nothing.
+///
+/// A window never starts a daemon: its search path is poorer than the person's and a start would
+/// leave a daemon the window does not own, so where nothing listens the answer says which of the
+/// three lines the window shows (a start is chosen and a typed `kr` starts it; nothing is chosen;
+/// the configuration document cannot be used). A daemon that is there and answers badly or not at
+/// all is the refusal that says so.
+///
+/// # Errors
+///
+/// Returns the reason the window falls back, where no daemon answered.
+pub async fn look_for_a_window(
+    environment: &KnownEnvironment,
+) -> std::result::Result<LocalClient, crate::or_shell::Fallback> {
+    use crate::or_shell::Fallback;
+
+    let said = |error: &CliError| Fallback::Refused(kr_client::shown::Said::said(error));
+    let endpoint = environment
+        .paths
+        .controller_endpoint()
+        .map_err(|error| said(&CliError::from(error)))?;
+    let bounds = Bounds {
+        answer: WINDOW_ANSWER_BOUND,
+        start: WINDOW_ANSWER_BOUND,
+    };
+    match find(environment, &endpoint, bounds, &[]).await {
+        Ok(Found::Answering(client)) => ours(*client).map_err(|error| said(&error)),
+        Ok(Found::Vacant(_)) => {
+            let chosen = Chosen::read(&environment.paths);
+            Err(Fallback::when_nothing_answers(
+                chosen.controller.is_some(),
+                chosen.state.is_a_problem(),
+            ))
+        }
+        Err(error) => Err(said(&error)),
+    }
+}
+
 /// The part of a start that follows the look, for `kr new` and `kr host restart` alike: nothing
 /// listens at the endpoint, so the start this environment chooses is made.
 async fn start_vacant(
