@@ -2719,6 +2719,13 @@ pub struct CloseArguments {
     /// revision shown. Without this, the close is sent once, and is never sent again.
     #[arg(long, value_name = "ACTION")]
     pub after_unknown: Option<String>,
+    /// Close every session of the environment that has no attachment and whose shell is at a prompt
+    /// with nothing running under it, and has stood for a minute.
+    ///
+    /// A closed window and a Ctrl-D at an empty prompt each leave such a session. One line says how
+    /// many were closed.
+    #[arg(long, conflicts_with_all = ["session", "after_unknown"])]
+    pub idle: bool,
 }
 
 /// `kr list`.

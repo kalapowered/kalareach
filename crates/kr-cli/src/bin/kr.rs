@@ -627,6 +627,9 @@ async fn run(cli: Cli) -> Result<Completion> {
             }
             Ok(Completion::Done)
         }
+        Command::Close(arguments) if arguments.idle => {
+            close_idle_sessions(&paths, arguments.environment.as_deref(), cli.json).await
+        }
         Command::Close(arguments) => {
             // A close asked from inside the session it closes is one of the processes that session
             // stops, and the graceful stop begins as soon as the close is accepted: a termination
@@ -1934,6 +1937,119 @@ fn ended_in_the_shell(fallback: &Fallback) -> ExitCode {
 /// What a window says of a failure that comes before the host answers its create.
 fn fallback_of(error: &CliError) -> Fallback {
     Fallback::of_refusal(error.code(), &kr_client::shown::Said::said(error))
+}
+
+/// `kr close --idle`: closes every session of one environment that nobody is attached to and whose
+/// shell is at a prompt with nothing running under it, and says how many it closed.
+///
+/// The list is the host's reading at one moment, so each session is read again just before its close
+/// and judged on that reading; `session.close` takes no condition, so what changes between that
+/// reading and the close is the one gap left. The closes are asked together, under one bound for the
+/// whole command, on a connection each.
+async fn close_idle_sessions(
+    paths: &HostPaths,
+    environment: Option<&str>,
+    json: bool,
+) -> Result<Completion> {
+    use kr_cli::close_idle::{self, Verdict};
+
+    let environment = kr_cli::resolve::select(paths, environment)?;
+    let mut client = open_controller(&environment.paths, build_id()).await?;
+    let outcome = client
+        .request(
+            Method::SessionList,
+            &SessionListParams {
+                environment_id: Nullable::some(environment.environment_id),
+                include_closed: false,
+            },
+        )
+        .await?;
+    let listed: SessionListResult = typed(outcome)?;
+    drop(client);
+    let now = close_idle::now_ms();
+    let candidates: Vec<SessionId> = listed
+        .sessions
+        .iter()
+        .filter(|summary| {
+            close_idle::judge(summary, now, close_idle::shell_is_alone(summary)) == Verdict::Close
+        })
+        .map(|summary| summary.session_id)
+        .collect();
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let closing = async {
+        let mut asking = tokio::task::JoinSet::new();
+        for session_id in candidates {
+            let paths = environment.paths.clone();
+            let environment_id = environment.environment_id;
+            let closed = std::sync::Arc::clone(&closed);
+            asking.spawn(async move {
+                if close_if_still_idle(&paths, environment_id, session_id).await {
+                    closed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+        while asking.join_next().await.is_some() {}
+    };
+    // The bound ends the wait. A close that was asked and not yet answered is not taken back, and is
+    // not counted.
+    let _ = tokio::time::timeout(close_idle::BOUND, closing).await;
+    let closed = closed.load(std::sync::atomic::Ordering::SeqCst);
+    if json {
+        output::document(
+            &Document::new()
+                .with("ok", true)
+                .with("closed", closed)
+                .with("environment_id", output::said(&environment.environment_id)),
+        );
+    } else {
+        output::say(&shown!(
+            "closed {} idle {} in environment {}",
+            closed,
+            if closed == 1 { "session" } else { "sessions" },
+            environment.environment_id
+        ));
+    }
+    Ok(Completion::Done)
+}
+
+/// Reads one session again and closes it where it is still idle. Whether it was closed.
+async fn close_if_still_idle(
+    paths: &kr_ipc::paths::EnvironmentPaths,
+    environment_id: EnvironmentId,
+    session_id: SessionId,
+) -> bool {
+    use kr_cli::close_idle::{self, Verdict};
+
+    let Ok(mut client) = open_controller(paths, build_id()).await else {
+        return false;
+    };
+    let Ok(outcome) = client
+        .request(Method::SessionRead, &SessionReadParams { session_id })
+        .await
+    else {
+        return false;
+    };
+    let Ok(read) = typed::<SessionReadResult>(outcome) else {
+        return false;
+    };
+    let summary = read.session;
+    let judged = close_idle::judge(
+        &summary,
+        close_idle::now_ms(),
+        close_idle::shell_is_alone(&summary),
+    );
+    if judged != Verdict::Close {
+        return false;
+    }
+    client
+        .mutate(
+            Method::SessionClose,
+            ActionId::new(kr_ipc::new_uuid()),
+            session_target(environment_id, session_id),
+            &SessionCloseParams { session_id },
+        )
+        .await
+        .is_ok()
 }
 
 /// Closes by identifier the session that a window made and could not attach, under a bound. The

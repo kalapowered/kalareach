@@ -5535,6 +5535,119 @@ fn a_window_that_works_prints_nothing_and_a_failure_after_the_create_holds_it() 
     ended(&exited.root, "the shell that exited");
 }
 
+/// KR-REQ-01.21, KR-REQ-07.42: `kr close --idle` closes the sessions of the environment that no one
+/// is attached to and whose shell is at a prompt with nothing running under it, and only those, and
+/// only once they are a minute old; it says how many in one line; and at the limit it frees the room
+/// that the limit line of a window promises: the next window is a session.
+///
+/// Three sessions at a limit of three: one with no attachment and nothing running, one with an
+/// attachment, one whose shell has a job in the background and no attachment. A window at the limit
+/// gets the line that names the command. The command, run at once, closes none (they are young);
+/// run after a minute, it closes the first and leaves the other two.
+///
+/// Fails today: the command takes no `--idle`.
+#[test]
+fn kr_close_idle_closes_only_the_old_unattached_sessions_at_a_prompt_with_nothing_running() {
+    let host = Host::start();
+    host.configure(&kr_protocol::hostinfo::configuration::Change::SessionLimit(
+        Some(3),
+    ));
+    let shell = format!("SHELL={}", quoted(&host.stand_in_shell()));
+    let options = host.session_options();
+
+    let live_ids = || -> Vec<String> {
+        host.kr_json(&["list"])["sessions"]
+            .as_array()
+            .expect("a list of sessions")
+            .iter()
+            .filter_map(|session| session["session_id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    // A window that makes a session and stays attached to it, and the session's identifier.
+    let session_window = |what: &str| -> (Window, String) {
+        let known = live_ids();
+        let command = host.or_shell_command(&format!("'PS1={PROMPT}' {shell}"), &options);
+        let (window, queries) = Window::open_answering(
+            &host,
+            &format!("{command}; printf '\\nnew-%s-%s\\n' finished \"$?\"; IFS= read -r _"),
+        );
+        window.answered(0, queries);
+        window.wait_for(0, PROMPT.as_bytes(), what);
+        let made = live_ids()
+            .into_iter()
+            .find(|id| !known.contains(id))
+            .expect("the window made a session");
+        (window, made)
+    };
+
+    let idle = host.create_invisible().session_id.to_string();
+    let (_attached_window, attached) = session_window("the attached session");
+    let (mut busy_window, busy) = session_window("the session that will run a job");
+    let started = busy_window.mark();
+    busy_window.type_text(b"sleep 600 & printf 'job-%s\\n' started\r");
+    busy_window.wait_for(started, b"job-started", "the shell started its job");
+    busy_window.end_the_shell();
+    until("the session with a job has no attachment", || {
+        (host.kr_json(&["status", &busy])["attachments"].as_u64() == Some(0)).then_some(())
+    });
+
+    // At the limit a window says which command frees room.
+    let full = host.window_ending(&host.or_shell_command(&shell, &options));
+    ends_in_the_stand_in(&full, "a window at the limit");
+    says_one_line_before_the_shell(
+        &full,
+        "plain shell: KalaReach has no room for another session; kr close --idle frees room",
+        "a window at the limit",
+    );
+
+    // Young sessions are left, and the line says how many were closed.
+    let young = host.kr(&["close", "--idle"]);
+    assert!(
+        young.status.success(),
+        "kr close --idle: {}",
+        String::from_utf8_lossy(&young.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&young.stdout).contains("closed 0 idle sessions in environment"),
+        "one line with the count: {}",
+        String::from_utf8_lossy(&young.stdout)
+    );
+    assert_eq!(
+        host.live_sessions(),
+        3,
+        "sessions younger than a minute stay"
+    );
+
+    std::thread::sleep(kr_cli::close_idle::MINIMUM_AGE + Duration::from_secs(2));
+    let closed = host.kr_json(&["close", "--idle"]);
+    assert_eq!(closed["closed"], 1, "one session was idle: {closed}");
+    let listed = host.kr_json(&["list"]);
+    let left: Vec<&str> = listed["sessions"]
+        .as_array()
+        .expect("a list of sessions")
+        .iter()
+        .filter_map(|session| session["session_id"].as_str())
+        .collect();
+    assert_eq!(left.len(), 2, "two sessions are left: {listed}");
+    assert!(
+        left.contains(&attached.as_str())
+            && left.contains(&busy.as_str())
+            && !left.contains(&idle.as_str()),
+        "the attached session and the one with a job stay, the idle one is closed: {listed}"
+    );
+
+    // The room is there: the next window is a session.
+    let command = host.or_shell_command(&format!("'PS1={PROMPT}' {shell}"), &options);
+    let (window, queries) = Window::open_answering(
+        &host,
+        &format!("{command}; printf '\\nnew-%s-%s\\n' finished \"$?\"; IFS= read -r _"),
+    );
+    window.answered(0, queries);
+    window.wait_for(0, PROMPT.as_bytes(), "the next window is a session");
+    says_nothing(&window, "the window that finds room");
+    assert_eq!(host.live_sessions(), 3);
+}
+
 /// The 16 hexadecimal digits that follow `prefix` in `shown`, as a number.
 #[cfg(target_os = "linux")]
 fn hexadecimal_after(shown: &str, prefix: &str) -> Option<u64> {
