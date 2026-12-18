@@ -310,22 +310,25 @@ class PlatformPlugin(activity: Activity) : Plugin(activity) {
      * [LinkHandOff]. It answers no address and no error text. The arguments are read here, on the
      * command's own thread, where a fault rejects the call; every fault after that is a kind of
      * [LinkHandOff], so none ends the application's own thread. The address goes out from the
-     * current activity, which the framework keeps, and not from the one this plugin was made for:
-     * Android makes the activity again after a rotation or any other configuration change, and the
-     * one the plugin was made for is then gone. With no screen to start from, the answer is
-     * [LinkHandOff.REFUSED].
+     * activity that the framework keeps as current, when that one is in the foreground, and not
+     * from the one this plugin was made for. The manifest has the main activity handle a rotation
+     * and the other listed configuration changes itself, but Android makes it again for a change
+     * the list leaves out (the text size or the display size, for example) and after the system
+     * ends it while the process stays; the one the plugin was made for is then gone. A paused or
+     * stopped activity does not start another application's screen, as with the settings page and
+     * the sign-in. With no such activity, the answer is [LinkHandOff.REFUSED].
      */
     @Command
     fun openLink(invoke: Invoke) {
         val href = invoke.parseArgs(LinkArguments::class.java).href
-        val host = current()
+        val host = foreground()
         if (host == null) {
             invoke.resolve(handOffAnswer(LinkHandOff.REFUSED))
             return
         }
         host.runOnUiThread {
             val outcome =
-                if (host === current()) LinkHandOff.toBrowser(host, href) else LinkHandOff.REFUSED
+                if (host === foreground()) LinkHandOff.toBrowser(host, href) else LinkHandOff.REFUSED
             invoke.resolve(handOffAnswer(outcome))
         }
     }
