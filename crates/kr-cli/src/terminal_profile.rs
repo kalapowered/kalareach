@@ -967,15 +967,17 @@ fn undo_words(undo: &[String]) -> Vec<Asked> {
         .collect()
 }
 
+/// The line above the commands that put the earlier default back with no `kr`. The program that
+/// holds the default writes its settings again when it quits, so it is quit first.
+const UNDO_LEAD_IN: &str = "  with no kr, from an SSH login or a text console, with the program quit first, this puts the earlier default back:";
+
 /// Says the commands that put the earlier default back with no `kr`, for a person whose profile is
 /// broken and who has no `kr` to run `remove` with: from an SSH login or a text console.
 fn say_undo(undo: &[String]) {
     if undo.is_empty() {
         return;
     }
-    output::say(&Shown::said(
-        "  with no kr, from an SSH login or a text console, this puts the earlier default back:",
-    ));
+    output::say(&Shown::said(UNDO_LEAD_IN));
     for line in undo {
         output::line(&stdout_line!(
             "    {}",
@@ -1643,9 +1645,20 @@ mod tests {
 
     use super::{
         ARGUMENTS, Document, HELD_ARGUMENTS, Made, ProfileTerminal, RemovalReport, Removed,
-        command_shown, command_words, options_of, pending_words, plain_window_for,
+        UNDO_LEAD_IN, command_shown, command_words, options_of, pending_words, plain_window_for,
         refusal_without_host, where_to_open, written_arguments,
     };
+
+    /// The line above the undo commands says to quit the program first: a program that runs writes
+    /// its settings again when it quits, and puts the profile back as the default.
+    #[test]
+    fn the_line_above_the_undo_commands_says_to_quit_the_program_first() {
+        assert!(
+            UNDO_LEAD_IN.contains("with the program quit first"),
+            "{UNDO_LEAD_IN}"
+        );
+        assert!(UNDO_LEAD_IN.contains("with no kr"), "{UNDO_LEAD_IN}");
+    }
 
     /// An entry of the record for `terminal`: what a window of it runs and what it wrote do not
     /// matter to the words that name a way out.

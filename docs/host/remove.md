@@ -147,7 +147,9 @@ the profile is out.
 A person whose profile is broken and who has no `kr` left has another way back. `kr host
 terminal-profile install` and `kr host terminal-profile status` print, for each program whose
 default the profile is, the command that puts the earlier default back with no `kr` (`undo` in the
-JSON documents). Run it in an SSH login or on a text console. The key each one sets:
+JSON documents). Quit the program first, because a program that runs writes its settings again when
+it quits and would make the profile its default again. Then run the command in an SSH login or on a
+text console. The key each one sets:
 
 | Program | Command | Domain or schema | Key |
 | --- | --- | --- | --- |
