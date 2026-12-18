@@ -4,8 +4,8 @@
 //!
 //! Terminal keeps its profiles in memory while it runs and rewrites its preferences when it ends,
 //! so an outside write while it runs is not one anything is known to survive: install and remove
-//! are refused while the person's own Terminal is running (the caller asks [`is_running`]), and the
-//! person is told to run the command from another application.
+//! wait while the person's own Terminal is running (the caller asks [`super::must_wait`]), and the
+//! change is made from the record once Terminal has quit.
 //!
 //! Everything goes through `defaults` and `plutil`, which read and write the preferences as the
 //! system does. A domain is the preferences' name, or the path of a file standing in for them.
@@ -150,14 +150,6 @@ fn others(exported: &[u8]) -> Result<Vec<u8>, ProfileError> {
 #[must_use]
 pub(super) fn present(home: &ProfileHome) -> bool {
     home.has_application("Terminal.app")
-}
-
-/// Whether the person's own Terminal is running. A `pgrep` that does not answer in time says
-/// nothing of the sort, and Terminal is then taken to be running: a write over a running Terminal is
-/// lost when it ends, and a refusal is the safe mistake.
-#[must_use]
-pub fn is_running() -> bool {
-    tool::is_running("Terminal")
 }
 
 /// Whether Terminal's profile list holds an entry of this name.

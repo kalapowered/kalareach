@@ -19,8 +19,10 @@ use kr_shell_integration::host::terminal_profile::{self as profile, ProfileTermi
 /// How often the record is looked at.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 
-/// How long one `apply` may take: it waits for the writers' lock and bounds each call it makes.
-const APPLY_LIMIT: Duration = Duration::from_secs(120);
+/// How long one `apply` may take: it waits for the writers' lock (up to 30 seconds), makes the trial
+/// session of a default that waited (a create of up to 90 seconds and a close of up to 20), and
+/// bounds each call it makes to the program's settings.
+const APPLY_LIMIT: Duration = Duration::from_secs(300);
 
 /// Which programs have been tried since they were last seen running.
 #[derive(Debug, Default)]

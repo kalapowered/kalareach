@@ -883,8 +883,9 @@ fn a_profile_that_is_gone_is_forgotten_and_can_be_written_again() {
     }
 }
 
-/// KR-REQ-01.21: a profile that is the application's default is left on removal and the record
-/// keeps it, and is taken out once another profile is the default.
+/// KR-REQ-01.21: a profile that the person made the application's default (the install made none
+/// here, so the record holds no earlier default to put back) is left on removal and the record keeps
+/// it, and is taken out once another profile is the default.
 #[test]
 fn a_profile_that_is_the_default_is_left_and_kept_in_the_record() {
     for application in applications() {
@@ -1596,7 +1597,18 @@ mod command {
         assert!(output.status.success(), "{said}");
         let installed = document(&output);
         assert_eq!(installed["terminal"], id);
+        // No default is made here: the host of this environment does not start at sign-in, which is
+        // the first gate (Windows Terminal gets no default at all), and no trial session is made.
         assert_eq!(installed["default"], false);
+        assert_eq!(installed["pending"], false);
+        assert_eq!(
+            installed["no_default"],
+            if application.terminal == ProfileTerminal::WindowsTerminal {
+                "not_written"
+            } else {
+                "sign_in_start"
+            }
+        );
         assert_eq!(installed["command"][1], "new");
         assert_eq!(installed["command"][2], "--attach");
         assert_eq!(
@@ -1647,11 +1659,19 @@ mod command {
 
         let (output, said) = run(&person, &["status", "--json"]);
         assert!(output.status.success(), "{said}");
-        assert_eq!(listed(&document(&output), id)["profile"], "matches");
+        let status = document(&output);
+        assert_eq!(listed(&status, id)["profile"], "matches");
+        // The two members setup reads: nothing waits and no default was made.
+        assert_eq!(listed(&status, id)["pending"], serde_json::Value::Null);
+        assert_eq!(listed(&status, id)["default_made"], false);
 
         let (output, said) = run(&person, &["remove", "--json"]);
         assert!(output.status.success(), "{said}");
         assert_eq!(document(&output)["profiles"][0]["result"], "removed");
+        assert!(
+            document(&output)["profiles"][0].get("defaults").is_none(),
+            "no key was put back, so no `defaults` member"
+        );
         assert!(!file.exists());
         assert!(person.record().profiles().expect("reads").is_empty());
         let mut seeded_again = BTreeMap::new();
@@ -2308,10 +2328,12 @@ mod terminal_app {
         );
     }
 
-    /// A process called `Terminal` is the person's own Terminal running, and the command refuses a
-    /// removal while it is, keeping the record's entry; it removes once it is not.
+    /// A process called `Terminal` is the person's own Terminal running. A removal then waits for
+    /// it: Terminal's preferences are not written, and the record holds the removal as pending, which
+    /// `status` shows. With no host to make it when Terminal quits, the command refuses and names
+    /// `apply`; once Terminal has quit, `apply` makes the removal.
     #[test]
-    fn the_command_refuses_while_terminal_is_running() {
+    fn the_command_waits_for_a_running_terminal_and_apply_finishes_the_removal() {
         let (person, domain) = person();
         person
             .install(
@@ -2328,31 +2350,65 @@ mod terminal_app {
             .arg("600")
             .spawn()
             .expect("starts");
-        let ready = profile::is_running(ProfileTerminal::AppleTerminal);
-        let output = std::process::Command::new(support::kr())
-            .args(["host", "terminal-profile", "remove", "apple-terminal"])
-            .env_clear()
-            .env("HOME", &person.home)
-            .env("PATH", &person.programs)
-            .env("KR_RUNTIME_DIR", person.tree.paths().runtime_root())
-            .env("KR_STATE_DIR", person.tree.paths().state_root())
-            .output()
-            .expect("kr runs");
+        let ready = profile::must_wait(ProfileTerminal::AppleTerminal);
+        let kr = |arguments: &[&str]| {
+            let output = std::process::Command::new(support::kr())
+                .args(["host", "terminal-profile"])
+                .args(arguments)
+                .env_clear()
+                .env("HOME", &person.home)
+                .env("PATH", &person.programs)
+                .env("KR_RUNTIME_DIR", person.tree.paths().runtime_root())
+                .env("KR_STATE_DIR", person.tree.paths().state_root())
+                .output()
+                .expect("kr runs");
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            (output, said)
+        };
+        let (waited, waited_said) = kr(&["remove", "apple-terminal"]);
+        let (status, status_said) = kr(&["status", "--json"]);
         running.kill().expect("ends the stand-in by its own handle");
         running.wait().expect("collects it");
         assert!(ready, "a process called Terminal is a running Terminal");
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
+
+        assert!(!waited.status.success(), "{waited_said}");
+        assert!(waited_said.contains("is running"), "{waited_said}");
+        assert!(
+            waited_said.contains("kr host terminal-profile apply"),
+            "{waited_said}"
         );
-        assert!(!output.status.success(), "{said}");
-        assert!(said.contains("is running"), "{said}");
-        assert!(xml(&domain, "Window Settings.KalaReach").is_some());
+        assert!(
+            xml(&domain, "Window Settings.KalaReach").is_some(),
+            "Terminal's preferences were not written"
+        );
+        let recorded = person.record().profiles().expect("reads");
+        assert_eq!(recorded.len(), 1, "the entry stays");
         assert_eq!(
-            person.record().profiles().expect("reads").len(),
-            1,
-            "the entry stays"
+            recorded[0].pending,
+            Some(kr_shell_integration::host::terminal_profile::record::Pending::Remove)
         );
+
+        assert!(status.status.success(), "{status_said}");
+        let status: serde_json::Value = serde_json::from_slice(&status.stdout).expect("a document");
+        let terminal = status["terminals"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .find(|terminal| terminal["terminal"] == "apple-terminal")
+            .expect("Terminal is listed");
+        assert_eq!(terminal["pending"], "remove");
+        assert_eq!(terminal["default_made"], false);
+
+        let (applied, applied_said) = kr(&["apply"]);
+        assert!(applied.status.success(), "{applied_said}");
+        assert!(
+            xml(&domain, "Window Settings.KalaReach").is_none(),
+            "the entry is taken out once Terminal has quit"
+        );
+        assert!(person.record().profiles().expect("reads").is_empty());
     }
 }

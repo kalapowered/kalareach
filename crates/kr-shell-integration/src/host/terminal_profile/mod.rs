@@ -453,10 +453,6 @@ pub enum ProfileError {
     /// The record names a profile for the emulator that is not of the kind this install writes.
     #[error("the record names {}'s profile as another kind of write than this platform makes", .0.name())]
     RecordedOtherwise(ProfileTerminal),
-    /// The person's own Terminal is running, and an outside write to its preferences while it does
-    /// is not one anything is known to survive.
-    #[error("{} is running", .0.name())]
-    Running(ProfileTerminal),
     /// There is no profile to copy: the preferences hold no dictionary of profiles, or none that
     /// kr can copy.
     #[error("{} has no profile in its preferences to copy", .0.name())]
@@ -534,13 +530,6 @@ pub fn is_present(terminal: ProfileTerminal, home: &ProfileHome) -> bool {
         ProfileTerminal::Ptyxis => home.has_program("ptyxis"),
         ProfileTerminal::AppleTerminal => apple::present(home),
     }
-}
-
-/// Whether the person's own application is running, which it must not be for a write to its
-/// preferences.
-#[must_use]
-pub fn is_running(terminal: ProfileTerminal) -> bool {
-    terminal == ProfileTerminal::AppleTerminal && apple::is_running()
 }
 
 /// Whether a write to `terminal`'s settings must wait: the program rewrites its settings when it
