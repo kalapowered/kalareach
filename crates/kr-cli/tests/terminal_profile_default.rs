@@ -598,6 +598,12 @@ fn a_pending_removal_puts_the_default_back_and_forgets_the_entry() {
 
 /// A program that runs under the name `konsole`, in a folder of the case's own: a copy of `sleep`,
 /// so that no real terminal program starts. It is ended when it is dropped.
+///
+/// The process table is the machine's, and the library looks at it for every case: a case that
+/// expects its change to be made would find one waiting while another case's copy runs. A case that
+/// starts one therefore runs alone: `.config/nextest.toml` says so for nextest (`threads-required`),
+/// and the steps that run these test programs under `cargo test` run such cases in a step of their
+/// own, with one test thread, and skip them in the step that runs the others.
 struct Running(Child);
 
 impl Running {
