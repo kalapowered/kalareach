@@ -2094,6 +2094,91 @@ mod terminal_app {
         assert!(person.record().profiles().expect("reads").is_empty());
     }
 
+    /// KR-REQ-01.21: an install that waits for Terminal, over the entry an earlier release wrote
+    /// (the same profile with another command), leaves that entry as it stands while it waits and the
+    /// record still names it; the apply that follows writes the new text over it, the entry then
+    /// matches the record's text alone, and a removal takes it out. Without that the entry would
+    /// read as changed for ever: the apply would write nothing, an install again would refuse it as a
+    /// profile kr did not write, and a removal would leave it and forget it.
+    ///
+    /// Fails when the apply leaves the earlier entry in place, or the record stops matching it.
+    #[test]
+    fn an_install_that_waits_over_an_entry_that_stands_is_written_over_it_by_the_apply() {
+        use kr_shell_integration::host::terminal_profile::defaults::{Outside, ShellEntry, Trial};
+        use kr_shell_integration::host::terminal_profile::record::Pending;
+        use kr_shell_integration::host::terminal_profile::{Applied, Standing};
+
+        let (person, domain) = person();
+        let terminal = ProfileTerminal::AppleTerminal;
+        let mut earlier = command_in(person.tree.root());
+        earlier.pop();
+        earlier.push("--hold-on-failure".to_owned());
+        person.install(terminal, &earlier).expect("installs");
+        let command_before = raw(&domain, "Window Settings.KalaReach.CommandString");
+        assert!(
+            command_before.ends_with("--hold-on-failure"),
+            "{command_before}"
+        );
+
+        let places = person.places();
+        let standing_of = |recorded| profile::status(terminal, &places, Some(recorded)).standing;
+        {
+            let writers = kr_cli::barrier::hold(person.tree.paths()).expect("the writers' lock");
+            let permit = kr_cli::barrier::permit(&writers, &PROFILE_WRITTEN).expect("a permit");
+            let record = person.record();
+            let held = record.hold(&permit).expect("holds the record");
+            let recorded = held.profile(terminal).expect("reads");
+            let plan = profile::plan(
+                terminal,
+                &places,
+                &command_in(person.tree.root()),
+                recorded.as_ref(),
+            )
+            .expect("plans");
+            profile::install_waiting(&held, &plan).expect("records the install that waits");
+
+            assert_eq!(
+                raw(&domain, "Window Settings.KalaReach.CommandString"),
+                command_before,
+                "nothing is written while the install waits"
+            );
+            let waiting = held.profile(terminal).expect("reads").expect("a profile");
+            assert_eq!(waiting.pending, Some(Pending::Install));
+            assert_eq!(
+                standing_of(waiting),
+                Some(Standing::Matches),
+                "the record still names the entry that stands"
+            );
+
+            let outside = Outside {
+                starts_at_sign_in: false,
+                shell_entry: ShellEntry::NotInPlace,
+                roots_from_environment: false,
+                trial: Trial::NotRun,
+            };
+            let applied = profile::apply(&held, terminal, &places, &outside).expect("applies");
+            assert!(matches!(applied, Applied::Installed(_)), "{applied:?}");
+            let command_now = raw(&domain, "Window Settings.KalaReach.CommandString");
+            assert!(
+                command_now.ends_with("--or-shell") && !command_now.contains("--hold-on-failure"),
+                "the new text was written over the earlier entry: {command_now}"
+            );
+            let applied_to = held.profile(terminal).expect("reads").expect("a profile");
+            assert_eq!(applied_to.pending, None);
+            assert_eq!(
+                standing_of(applied_to),
+                Some(Standing::Matches),
+                "the record matches the entry that was written"
+            );
+        }
+        assert_eq!(
+            person.remove(terminal).expect("removes"),
+            Removed::Removed,
+            "the entry is the record's, so a removal takes it out"
+        );
+        assert!(xml(&domain, "Window Settings.KalaReach").is_none());
+    }
+
     /// KR-REQ-01.21: what Terminal starts for the entry's command is the program's own path whole
     /// and the arguments, whatever the store's path holds (a space, as the macOS store's does, a
     /// quote, a `$`, a backslash, a `!`), and the program replaces the shell. Terminal's rule for
