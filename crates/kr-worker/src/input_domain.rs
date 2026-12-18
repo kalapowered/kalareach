@@ -1775,7 +1775,7 @@ impl InputDomain {
     ///
     /// # Errors
     ///
-    /// Returns [`WorkerError::Paste`] with the reason, and what [`Self::accept_entering`] returns
+    /// Returns [`WorkerError::Paste`] with the reason, and what `Self::accept_entering` returns
     /// for a session that is closed or whose terminal has gone.
     pub fn paste_path(
         &mut self,
