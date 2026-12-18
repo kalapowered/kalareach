@@ -1752,9 +1752,9 @@ pub enum HostCommand {
     /// left. No session is stopped: its workers keep running, a local attach keeps working, and the
     /// next daemon finds the sessions again; paired devices' connections close until a daemon runs.
     /// The command refuses where `KR_SESSION` or `KR_ATTACHMENT` is set or a session's worker
-    /// says the command runs inside its session; run it in a terminal window that was not opened
-    /// through the KalaReach profile, or an SSH login. An interrupt after the request has left does
-    /// not cancel the stop.
+    /// says the command runs inside its session; run it in a terminal that is not a KalaReach
+    /// session, such as a window of another profile of your terminal program, or an SSH login. An
+    /// interrupt after the request has left does not cancel the stop.
     Stop,
     /// Stop this installation's control daemon as `kr host stop` does, and start one the way `kr
     /// new` starts one, under the start that `kr host startup` shows. Where no daemon runs, it
@@ -1765,11 +1765,11 @@ pub enum HostCommand {
     /// cannot be used, or where the daemon was started with arguments, or with other values of the
     /// variables that name where it looks for files, than this command's start gives; the refusal
     /// says what differs, and `kr host stop` still works. The command refuses where `KR_SESSION` or `KR_ATTACHMENT` is set or a session's
-    /// worker says the command runs inside its session; run it in a terminal window that was not
-    /// opened through the KalaReach profile, or an SSH login. The refusal guards against an
-    /// accident and is no boundary: code that runs as your account can end the daemon with the
-    /// platform's own tools, so the command is for the host's local owner. An interrupt after the
-    /// request has left does not cancel the stop.
+    /// worker says the command runs inside its session; run it in a terminal that is not a
+    /// KalaReach session, such as a window of another profile of your terminal program, or an SSH
+    /// login. The refusal guards against an accident and is no boundary: code that runs as your
+    /// account can end the daemon with the platform's own tools, so the command is for the host's
+    /// local owner. An interrupt after the request has left does not cancel the stop.
     ///
     /// The standalone start gives the new daemon this shell's whole environment, and later
     /// sessions take their search path, home, user name, language, time zone, temporary folder
@@ -2183,7 +2183,9 @@ pub struct TerminalArguments {
 /// `kr host terminal-profile`.
 ///
 /// A profile named `KalaReach` in one terminal application's own profile mechanism, whose command
-/// is `kr new --attach --hold-on-failure`. It is offered apart from the startup entry `kr shell
+/// is `kr new --attach --or-shell` (Windows Terminal's is `kr new --attach --hold-on-failure`). A
+/// window that opens it is a session, and a window where no session can be made is the person's
+/// own shell, after one line that says why. It is offered apart from the startup entry `kr shell
 /// install` writes, the headless host `kr host startup` chooses and the desktop host's login item:
 /// installing one never installs another. A terminal application's own profiles stay as they are
 /// and the profile is not made its default.

@@ -1,10 +1,11 @@
 //! `kr host terminal-profile`: show, add and take out the optional terminal profile.
 //!
 //! The profile is one named `KalaReach` in one terminal application's own profile mechanism, whose
-//! command is `kr new --attach --hold-on-failure`, so each window or tab opened through it is a
-//! session of its own. It is available and never made the application's default. This command
-//! reaches no daemon and never writes a shell startup file, a service definition or a login item:
-//! installing one offer never installs another.
+//! command is `kr new --attach --or-shell`, so each window or tab opened through it is a session of
+//! its own, and a window where none can be made is the person's own shell. (Windows Terminal's
+//! command keeps `--hold-on-failure`.) It is available and never made the application's default.
+//! This command reaches no daemon and never writes a shell startup file, a service definition or a
+//! login item: installing one offer never installs another.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +16,7 @@ use kr_shell_integration::contract::qualification::ShellKind;
 use kr_shell_integration::host::startup::{EntryInPlace, EntryRecord};
 use kr_shell_integration::host::terminal_profile;
 use kr_shell_integration::host::terminal_profile::record::{
-    PROFILE_WRITTEN, ProfileRecord, RecordError, Wrote,
+    PROFILE_WRITTEN, ProfileRecord, RecordError, RecordedProfile, Wrote,
 };
 use kr_shell_integration::host::terminal_profile::{
     Place, ProfileError, ProfileHome, ProfileTerminal, Removed, Standing,
@@ -30,8 +31,28 @@ use crate::report::Completion;
 use crate::stdout_line;
 
 /// What a profile's command runs after the program: the options that make each window a session of
-/// its own and keep it open on a failure.
-const ARGUMENTS: [&str; 3] = ["new", "--attach", "--hold-on-failure"];
+/// its own and end it in the person's own shell where no session can be made.
+const ARGUMENTS: [&str; 3] = ["new", "--attach", "--or-shell"];
+
+/// The options that keep a window open on a failure instead. Windows Terminal's profile keeps them,
+/// since a window there has no shell to end in, and a profile written by an earlier release has
+/// them for every application until the next install writes it again.
+const HELD_ARGUMENTS: [&str; 3] = ["new", "--attach", "--hold-on-failure"];
+
+/// The options the command of `terminal`'s profile has.
+const fn options_of(terminal: ProfileTerminal) -> [&'static str; 3] {
+    match terminal {
+        ProfileTerminal::WindowsTerminal => HELD_ARGUMENTS,
+        _ => ARGUMENTS,
+    }
+}
+
+/// The options of a command that this or an earlier release writes, where `rest` is them.
+fn written_arguments(rest: &[String]) -> Option<[&'static str; 3]> {
+    [ARGUMENTS, HELD_ARGUMENTS]
+        .into_iter()
+        .find(|written| rest == written)
+}
 
 /// The terminal applications this command refuses by name, each with its reason.
 const REFUSED: [(&str, &str); 7] = [
@@ -88,7 +109,7 @@ fn this_user() -> Result<ProfileHome> {
 /// `current` where it is a release of one, so an update keeps what the profile names. The release
 /// this process is would be gone once an update replaced it, which a window opened later must
 /// not meet, so the program named is the one an update replaces (`stable`), not this release's own.
-fn command() -> Result<Vec<String>> {
+fn command(terminal: ProfileTerminal) -> Result<Vec<String>> {
     let running = kr_ipc::install::this_process()
         .map_err(|error| CliError::Other(crate::update::said(error)))?;
     let program = running.stable(kr_ipc::install::Program::Kr);
@@ -99,32 +120,35 @@ fn command() -> Result<Vec<String>> {
         ))
     })?;
     Ok(std::iter::once(program.to_owned())
-        .chain(ARGUMENTS.map(str::to_owned))
+        .chain(options_of(terminal).map(str::to_owned))
         .collect())
 }
 
 /// A profile's command as a person is shown it: the program, then the options. Only a command that
-/// is the one this build writes is shown whole; any other is shown as another command.
+/// this or an earlier release writes is shown whole; any other is shown as another command.
 fn command_shown(command: &[String]) -> Shown {
     match command.split_first() {
-        Some((program, rest)) if rest == ARGUMENTS => shown!(
-            "{} {}",
-            Shown::root(Path::new(program)),
-            Shown::joined(ARGUMENTS.map(Shown::said), " ")
-        ),
-        _ => Shown::said("a command of another kind"),
+        Some((program, rest)) => match written_arguments(rest) {
+            Some(written) => shown!(
+                "{} {}",
+                Shown::root(Path::new(program)),
+                Shown::joined(written.map(Shown::said), " ")
+            ),
+            None => Shown::said("a command of another kind"),
+        },
+        None => Shown::said("a command of another kind"),
     }
 }
 
 /// The same, for a script: the program and each option as a word.
 fn command_words(command: &[String]) -> Vec<Shown> {
     match command.split_first() {
-        Some((program, rest)) if rest == ARGUMENTS => {
+        Some((program, rest)) => written_arguments(rest).map_or_else(Vec::new, |written| {
             std::iter::once(Shown::root(Path::new(program)))
-                .chain(ARGUMENTS.map(Shown::said))
+                .chain(written.map(Shown::said))
                 .collect()
-        }
-        _ => Vec::new(),
+        }),
+        None => Vec::new(),
     }
 }
 
@@ -164,6 +188,61 @@ const fn how_to_make_default(terminal: ProfileTerminal) -> &'static str {
         ProfileTerminal::Ptyxis => "Ptyxis, Preferences, Profiles, Set as default",
         ProfileTerminal::WindowsTerminal => "Windows Terminal, Settings, Startup, Default profile",
     }
+}
+
+/// Where each terminal application's own menus open a window with a profile of the person's choice.
+const fn where_to_open(terminal: ProfileTerminal) -> &'static str {
+    match terminal {
+        ProfileTerminal::Konsole => "Konsole, File menu, New Window",
+        ProfileTerminal::Iterm2 => "iTerm2, Profiles menu",
+        ProfileTerminal::AppleTerminal => "Terminal, Shell menu, New Window",
+        ProfileTerminal::GnomeTerminal => "GNOME Terminal, File menu",
+        ProfileTerminal::Ptyxis => "Ptyxis, new-tab menu",
+        ProfileTerminal::WindowsTerminal => "Windows Terminal, new-tab menu",
+    }
+}
+
+/// The one way to a plain terminal, as the end of the sentence `Run it in ...`: a window of a profile
+/// other than KalaReach in each terminal application that has an entry in `recorded`, then, each
+/// time, the general words. Another profile runs no `kr`, so it works where KalaReach does not.
+///
+/// The general words stand alone where no entry is recorded, and for a person whose terminal
+/// application has no profile to open another with.
+fn plain_window_for(recorded: &[RecordedProfile]) -> Shown {
+    let ways: Vec<Shown> = ProfileTerminal::ALL
+        .iter()
+        .filter(|terminal| {
+            recorded
+                .iter()
+                .any(|profile| profile.terminal == **terminal)
+        })
+        .map(|terminal| Shown::said(where_to_open(*terminal)))
+        .collect();
+    if ways.is_empty() {
+        return Shown::said(
+            "a terminal of this account that is not a KalaReach session, such as an SSH login",
+        );
+    }
+    shown!(
+        "a window of a profile other than KalaReach ({}), or any other terminal of this account \
+         that is not a KalaReach session, such as an SSH login",
+        Shown::joined(ways, "; ")
+    )
+}
+
+/// [`plain_window_for`] the entries this installation's record holds now. A record that cannot be
+/// read, or a host whose directories cannot be found, gives the general words alone: a refusal
+/// must not fail for that.
+pub(crate) fn plain_window() -> Shown {
+    let recorded = HostPaths::discover()
+        .ok()
+        .and_then(|paths| {
+            ProfileRecord::in_state_directory(paths.state_root())
+                .profiles()
+                .ok()
+        })
+        .unwrap_or_default();
+    plain_window_for(&recorded)
 }
 
 /// Says what the profile writes, for a person.
@@ -389,6 +468,10 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
             ", "
         )
     ));
+    output::say(&shown!(
+        "a plain terminal, with no session: {}",
+        plain_window_for(&recorded)
+    ));
     readiness.say();
     Ok(())
 }
@@ -500,7 +583,7 @@ fn install_profile(
 ) -> Result<()> {
     let terminal = named(&arguments.terminal)?;
     let home = &this_user()?;
-    let command = command()?;
+    let command = command(terminal)?;
     // An application that is not there is refused before anything is held or written.
     if !terminal_profile::is_present(terminal, home) {
         return Err(failure(&ProfileError::NotInstalled(terminal), home));
@@ -574,6 +657,12 @@ fn install_profile(
         "  make it the default there: {}",
         Shown::said(how_to_make_default(terminal))
     ));
+    if terminal != ProfileTerminal::WindowsTerminal {
+        output::say(&Shown::said(
+            "  where a window opened through it cannot make a session, it is your own shell, after \
+             one line that says why",
+        ));
+    }
     output::say(&Shown::said(
         "  a window closes when its session ends, and the session goes on running when the window \
          is closed first: a profile that is the default starts a session for each window",
@@ -974,7 +1063,122 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
 
 #[cfg(test)]
 mod tests {
-    use super::{Document, ProfileTerminal, RemovalReport, Removed};
+    use std::path::Path;
+
+    use kr_shell_integration::host::terminal_profile::record::{FileWrote, RecordedProfile, Wrote};
+
+    use super::{
+        ARGUMENTS, Document, HELD_ARGUMENTS, ProfileTerminal, RemovalReport, Removed,
+        command_shown, command_words, options_of, plain_window_for, where_to_open,
+        written_arguments,
+    };
+
+    /// An entry of the record for `terminal`: what a window of it runs and what it wrote do not
+    /// matter to the words that name a way out.
+    fn entry(terminal: ProfileTerminal) -> RecordedProfile {
+        RecordedProfile {
+            terminal,
+            command: Vec::new(),
+            wrote: Wrote::File(FileWrote::intending(Path::new("/profile"), "", &[])),
+            defaults: Vec::new(),
+            pending: None,
+        }
+    }
+
+    /// The general words that end the way out every time, with or without an entry.
+    const GENERAL: &str = "that is not a KalaReach session, such as an SSH login";
+
+    /// With no entry the way out is the general words alone, and names no program.
+    #[test]
+    fn a_way_out_with_no_entry_is_the_general_words_alone() {
+        let said = plain_window_for(&[]);
+        assert_eq!(
+            said.as_str(),
+            "a terminal of this account that is not a KalaReach session, such as an SSH login"
+        );
+        for terminal in ProfileTerminal::ALL {
+            assert!(!said.as_str().contains(terminal.name()), "{said}");
+        }
+    }
+
+    /// An entry names where its program opens a window of another profile, and the general words
+    /// still end the line.
+    #[test]
+    fn a_way_out_names_each_program_with_an_entry_and_ends_in_the_general_words() {
+        for terminal in ProfileTerminal::ALL {
+            let said = plain_window_for(&[entry(terminal)]);
+            assert!(
+                said.as_str()
+                    .starts_with("a window of a profile other than KalaReach ("),
+                "{said}"
+            );
+            assert!(said.as_str().contains(where_to_open(terminal)), "{said}");
+            assert!(said.as_str().ends_with(GENERAL), "{said}");
+            for other in ProfileTerminal::ALL
+                .into_iter()
+                .filter(|other| *other != terminal)
+            {
+                assert!(
+                    !said.as_str().contains(where_to_open(other)),
+                    "{terminal:?} names {other:?}: {said}"
+                );
+            }
+        }
+        let two = plain_window_for(&[
+            entry(ProfileTerminal::Konsole),
+            entry(ProfileTerminal::Iterm2),
+        ]);
+        assert_eq!(
+            two.as_str(),
+            format!(
+                "a window of a profile other than KalaReach ({}; {}), or any other terminal of \
+                 this account {GENERAL}",
+                where_to_open(ProfileTerminal::Iterm2),
+                where_to_open(ProfileTerminal::Konsole),
+            ),
+            "the programs are named in the order they are listed in"
+        );
+    }
+
+    /// The command of Windows Terminal's profile keeps the hold; every other application's ends in
+    /// the person's shell.
+    #[test]
+    fn only_windows_terminal_keeps_the_hold_on_failure() {
+        for terminal in ProfileTerminal::ALL {
+            let wanted = if terminal == ProfileTerminal::WindowsTerminal {
+                HELD_ARGUMENTS
+            } else {
+                ARGUMENTS
+            };
+            assert_eq!(options_of(terminal), wanted, "{terminal:?}");
+        }
+        assert_eq!(ARGUMENTS, ["new", "--attach", "--or-shell"]);
+        assert_eq!(HELD_ARGUMENTS, ["new", "--attach", "--hold-on-failure"]);
+    }
+
+    /// A profile that an earlier release wrote for every application keeps its command shown whole
+    /// until it is written again, and a command of another kind is shown as one.
+    #[test]
+    fn a_command_this_or_an_earlier_release_wrote_is_shown_whole() {
+        for written in [ARGUMENTS, HELD_ARGUMENTS] {
+            let command: Vec<String> = std::iter::once("/opt/kr/kr")
+                .chain(written)
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(
+                command_shown(&command).as_str(),
+                format!("/opt/kr/kr {}", written.join(" "))
+            );
+            assert_eq!(command_words(&command).len(), 4);
+            assert_eq!(written_arguments(&command[1..]), Some(written));
+        }
+        let other: Vec<String> = ["/opt/kr/kr", "new", "--attach"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(command_shown(&other).as_str(), "a command of another kind");
+        assert!(command_words(&other).is_empty());
+        assert_eq!(command_shown(&[]).as_str(), "a command of another kind");
+    }
 
     // An edited default stays in place even after the user chooses another default.
     #[test]

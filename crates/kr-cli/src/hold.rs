@@ -1,9 +1,10 @@
 //! Holding a window open after a command failed.
 //!
-//! A terminal profile starts `kr new --attach --hold-on-failure`, and a window that closes the
-//! moment its only command fails shows nobody the error. When the command fails, the failure is
+//! Windows Terminal's profile starts `kr new --attach --hold-on-failure`, and a window that closes
+//! the moment its only command fails shows nobody the error. When the command fails, the failure is
 //! printed as it always is and then this waits for one key, so the window stays until it has been
-//! read.
+//! read. The profiles of the other terminal applications start `kr new --attach --or-shell`, which
+//! ends in the person's own shell before a session exists and holds the window here after one.
 
 use std::io::{IsTerminal as _, Read as _, Write as _};
 

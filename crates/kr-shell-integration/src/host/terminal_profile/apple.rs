@@ -774,7 +774,7 @@ mod tests {
         std::fs::write(format!("{domain}.plist"), preferences(false)).expect("preferences");
         let mut home = ProfileHome::under(&directory, Vec::new());
         home.terminal_preferences = domain.clone();
-        let plan = plan(&home, "kr new --attach --hold-on-failure", None).expect("a plan");
+        let plan = plan(&home, "kr new --attach --or-shell", None).expect("a plan");
         assert!(
             plan.entry.contains("spaced") && !plan.entry.contains("dotted"),
             "the profile named as the default, spaces and all, is the one copied: {}",

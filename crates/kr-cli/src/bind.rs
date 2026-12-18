@@ -408,7 +408,9 @@ enum Slot {
 /// every live session's worker is asked ([`membership`]), so a process whose environment was
 /// cleaned is still found inside. Whatever cannot be established refuses too.
 ///
-/// `because` ends each refusal and says why this command stays outside a session. The guard is not
+/// `because` says why this command stays outside a session. A refusal that finds this process
+/// inside one ends with where to run the command instead ([`where_to_run`]); one that cannot
+/// establish it does not, since another terminal is no remedy for that. The guard is not
 /// isolation from other code running as the same user, which section 10 also says; it stops a
 /// command started by accident inside a session.
 ///
@@ -423,18 +425,20 @@ pub async fn require_outside(build_id: &BuildId, because: &'static str) -> Resul
     ] {
         if std::env::var_os(variable).is_some() {
             return Err(inside(shown!(
-                "{} is set, so this is inside a KalaReach session; {}",
+                "{} is set, so this is inside a KalaReach session; {}. {}",
                 variable,
-                because
+                because,
+                where_to_run()
             )));
         }
     }
     match membership(build_id).await {
         Membership::Outside => Ok(()),
         Membership::Inside(session_id) => Err(inside(shown!(
-            "this process is inside session {}; {}",
+            "this process is inside session {}; {}. {}",
             session_id,
-            because
+            because,
+            where_to_run()
         ))),
         Membership::Unknown(why) | Membership::Unreadable(why) => Err(inside(shown!(
             "whether this process is inside a KalaReach session cannot be established ({}); {}",
@@ -444,9 +448,13 @@ pub async fn require_outside(build_id: &BuildId, because: &'static str) -> Resul
     }
 }
 
-/// Where a command that ends or restarts the control daemon is run, said to a person it refuses.
-const WHERE_TO_RUN: &str = "Run it in a terminal of this account that is not a KalaReach session, \
-    such as a terminal window that was not opened through the KalaReach profile, or an SSH login.";
+/// Where a command that is refused inside a session is run instead, said to the person it refuses:
+/// the one way to a plain terminal ([`crate::terminal_profile::plain_window`]), the same words in
+/// every refusal that has another terminal as its remedy. A refusal that says it is not known
+/// whether this is inside a session has no such remedy and does not say it.
+fn where_to_run() -> Shown {
+    shown!("Run it in {}.", crate::terminal_profile::plain_window())
+}
 
 /// Refuses a command that ends or restarts the control daemon where it is run from inside a
 /// session, which is an accident and not an attack: code that runs as this account can end the
@@ -474,7 +482,7 @@ pub async fn require_outside_to_end_a_daemon(
             "{} runs outside a KalaReach session, and {}. {} Nothing was stopped. {}",
             command,
             found,
-            WHERE_TO_RUN,
+            where_to_run(),
             what_goes_on
         ))),
         None => Ok(()),
@@ -537,7 +545,7 @@ fn refused_to_run_the_checks(found: &Shown) -> CliError {
     inside(shown!(
         "kr host desktop-checks runs outside a KalaReach session, and {}. {} No checks were run.",
         *found,
-        WHERE_TO_RUN
+        where_to_run()
     ))
 }
 
@@ -916,7 +924,8 @@ mod tests {
     #[test]
     fn the_checks_are_refused_unless_every_worker_said_this_process_is_outside() {
         assert!(outside_to_run_the_checks(Membership::Outside).is_ok());
-        let other_terminal = "Run it in a terminal of this account that is not a KalaReach session";
+        // The general words that end the way out, whether or not a profile is recorded.
+        let other_terminal = "that is not a KalaReach session, such as an SSH login.";
         for (membership, said, not_said, sends_to_another_terminal) in [
             (
                 Membership::Inside(SessionId::new(Uuid::from_bytes([2; 16]))),

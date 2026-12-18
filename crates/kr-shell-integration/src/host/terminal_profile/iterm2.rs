@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn the_profile_file_is_a_dynamic_profile_with_the_command_quoted() {
         let command = |kr: &str| {
-            [kr, "new", "--attach", "--hold-on-failure"]
+            [kr, "new", "--attach", "--or-shell"]
                 .map(str::to_owned)
                 .to_vec()
         };
@@ -117,12 +117,12 @@ mod tests {
         assert_eq!(document["Profiles"][0]["Custom Command"], "Yes");
         assert_eq!(
             document["Profiles"][0]["Command"],
-            "'/Users/a b/Library/Application Support/kr/current/bin/kr' new --attach --hold-on-failure"
+            "'/opt/a b/Library/Application Support/kr/current/bin/kr' new --attach --or-shell"
         );
         let hard = profile_text(&command(r#"/a"b\c/kr"#), "G");
         let hard: serde_json::Value = serde_json::from_str(&hard).expect("JSON");
         assert_eq!(
-            hard["Profiles"][0]["Command"], r#"'/a"b\c/kr' new --attach --hold-on-failure"#,
+            hard["Profiles"][0]["Command"], r#"'/a"b\c/kr' new --attach --or-shell"#,
             "both layers: the file's JSON escapes decode to the shell's single quotes"
         );
     }
