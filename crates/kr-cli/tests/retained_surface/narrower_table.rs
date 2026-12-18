@@ -809,9 +809,16 @@ pub const NARROWER: &[Narrower] = &[
             },
             Account {
                 krate: "kr_cli",
+                name: "new_or_shell",
+                kinds: &[SightKind::Target],
+                now: "0000000000000000000000000000000000000000000000000000000000000000",
+                why: "Builds the target of the one session create that `kr new --attach --or-shell` sends from a terminal profile's window, by `ActionTarget::environment`: it names the environment alone, with `application_instance_id` and `agent_binding_revision` null, and its method is `session.create`; no text of `kr_cli` named `new_or_shell` names one of the six, and none sets an application instance.",
+            },
+            Account {
+                krate: "kr_cli",
                 name: "run",
                 kinds: &[SightKind::Target],
-                now: "f33af09d865dfebdcc8b9f31875090aa9b30fb973dd8ec7a19235105da9b5eb4",
+                now: "db189f1d6d06fef7bf221c55599d2cc1b4e2a1290bd84a1cdc8990c5ba9eca70",
                 why: "The CLI sends none of the six methods and sets no application instance. Bare `kr`, `kr doctor` and `kr setup` call the search path reporter covered by `send`. The `kr host power --json` report combines HostInfo with the local configuration.",
             },
             Account {
