@@ -141,10 +141,12 @@ confirms the start while “New session” is still open.
 
 Type `kr` in a terminal. It makes a session and attaches the terminal to it. (`kr new` does the same thing and takes the options.) The session will appear under the computer running it in Sessions on your phone. `kr list` lists your sessions. You can leave the session in that terminal with `kr detach` and come back with `kr attach`. To end a session and all its processes, run `kr close`.
 
-If you added a terminal profile with `kr host terminal-profile install`, a window that you open
-through the profile makes a session in the same way. Where no session can be made, the window is
-your own shell, after one line that says why. For a window with no session, open one of another
-profile of the same application, or log in over SSH.
+If you added a terminal profile with `kr host terminal-profile install`, or `kr setup` did, a window
+that you open through the profile makes a session in the same way, and where the profile is the
+application's default every new window does. `kr host terminal-profile remove` puts the earlier
+default back. Where no session can be made, the window is your own shell, after one line that says
+why. For a window with no session, open one of another profile of the same application, or log in
+over SSH.
 
 ## Agents
 

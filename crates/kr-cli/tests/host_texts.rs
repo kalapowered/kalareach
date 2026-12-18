@@ -310,9 +310,10 @@ fn the_remove_guide_quotes_the_search_path_block_as_setup_writes_it() {
 
 /// The steps stand numbered 1 to 12 in order, and each required command is on its own line in the
 /// step that needs it, in the order the guide needs: the agents' entries and the sign-out before
-/// the stop, the start, login item, lingering, shell and profile steps after it, and the check that
-/// nothing runs after the restart. A step that is taken out, or moved past the one that needs it,
-/// fails here.
+/// the terminal profile's removal and the wait for no pending change, which come before the stop
+/// because the host makes a change that waits for a program to quit; then the start, login item,
+/// lingering and shell steps after the stop, and the check that nothing runs after the restart. A
+/// step that is taken out, or moved past the one that needs it, fails here.
 #[test]
 fn the_remove_guide_keeps_its_required_steps_in_order() {
     let guide = remove_guide();
@@ -332,12 +333,13 @@ fn the_remove_guide_keeps_its_required_steps_in_order() {
         ("kr skill remove --agent claude-code --scope user", 4),
         ("kr skill remove --agent codex --scope user", 4),
         ("kr account sign-out", 5),
+        ("kr host terminal-profile remove", 6),
+        ("kr host terminal-profile status", 6),
         ("kr host stop", 6),
         ("kr host startup --clear", 7),
         ("kr host login-item remove", 7),
         ("kr host linger --disable", 7),
         ("kr shell remove", 8),
-        ("kr host terminal-profile remove", 8),
     ];
     let mut before: Option<usize> = None;
     for (step, number) in required {
