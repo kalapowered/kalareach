@@ -650,14 +650,23 @@ fn work_out(
         return Err(ProfileError::Outside(terminal));
     }
     match terminal {
-        ProfileTerminal::Konsole => plan_file(
-            terminal,
-            &konsole::profile_path(home),
-            &konsole::watched(home),
-            konsole::profile_text(command)?,
-            command,
-            recorded,
-        ),
+        ProfileTerminal::Konsole => {
+            let destination = konsole::profile_path(home);
+            let text = keeping_the_look(
+                terminal,
+                &destination,
+                konsole::profile_text(command)?,
+                recorded,
+            );
+            plan_file(
+                terminal,
+                &destination,
+                &konsole::watched(home),
+                text,
+                command,
+                recorded,
+            )
+        }
         ProfileTerminal::Iterm2 => {
             let destination = iterm2::profile_path(home);
             // A profile written again is the same profile to iTerm2: the identifier the file holds
@@ -674,11 +683,17 @@ fn work_out(
                 _ => None,
             }
             .unwrap_or_else(iterm2::new_guid);
+            let text = keeping_the_look(
+                terminal,
+                &destination,
+                iterm2::profile_text(command, &guid),
+                recorded,
+            );
             plan_file(
                 terminal,
                 &destination,
                 &iterm2::watched(home),
-                iterm2::profile_text(command, &guid),
+                text,
                 command,
                 recorded,
             )
@@ -742,6 +757,36 @@ fn work_out(
             })
         }
     }
+}
+
+/// The text of a profile file that an install writes again: the look the default gave the profile
+/// (the parent profile it names) stays, where the file that stands is the one the record names. A
+/// file that is not that one, or that names no parent, gives the text as it is, and the plan then
+/// refuses or writes it as it does for any file.
+fn keeping_the_look(
+    terminal: ProfileTerminal,
+    destination: &Path,
+    text: String,
+    recorded: Option<&RecordedProfile>,
+) -> String {
+    let standing = match recorded.map(|profile| &profile.wrote) {
+        Some(Wrote::File(wrote))
+            if files::presence(destination) == files::Presence::File(wrote.sha256.clone()) =>
+        {
+            std::fs::read_to_string(destination).ok()
+        }
+        _ => None,
+    };
+    let kept = standing.and_then(|standing| match terminal {
+        ProfileTerminal::Konsole => {
+            konsole::parent_in(&standing).and_then(|parent| konsole::with_parent(&text, &parent))
+        }
+        ProfileTerminal::Iterm2 => {
+            iterm2::parent_in(&standing).and_then(|parent| iterm2::with_parent(&text, &parent))
+        }
+        _ => None,
+    });
+    kept.unwrap_or(text)
 }
 
 /// The settings layout of an application that keeps its profiles there.
