@@ -172,6 +172,42 @@ async fn until_no_choice_is_under_way(companion: &Companion) {
     .expect("the gate is taken once the choices are over");
 }
 
+/// A decision that waits before the choice gate. The one task that decides is held in it, so no
+/// decision runs, the retry of a failed one included, until [`HeldDecision::let_go`].
+struct HeldDecision {
+    hold: Hold,
+    asked: tokio::task::JoinHandle<()>,
+}
+
+/// Holds the next decision before the choice gate, for a case whose decisions fail and are tried
+/// again by themselves at the pace of the keeper's ladder. Such a retry comes at no moment that the
+/// case can tell from a quiet second, and its settle step moves the choice, the keeper and the
+/// session links under a baseline that is being read. The decision is asked for as a return asks,
+/// which cuts the wait of a retry once, and it is the next one: every decision before it has ended
+/// when this answers, and none runs until it is let go. The wait for it to reach the gate has its own
+/// bound.
+async fn decision_held(companion: &Companion) -> HeldDecision {
+    let state = companion.app.state::<companion_tauri::AppState>();
+    let mut hold = state.hold_the_choice_at(ChoicePoint::BeforeGate);
+    let handle = companion.app.handle().clone();
+    let asked = tokio::spawn(async move { companion_tauri::hosts::take_up_now(&handle).await });
+    tokio::time::timeout(TAKEN_WITHIN, hold.reached())
+        .await
+        .expect("the decision that is asked for reaches the gate");
+    HeldDecision { hold, asked }
+}
+
+impl HeldDecision {
+    /// Lets the held decision go, and waits for it to end for at most [`TAKEN_WITHIN`].
+    async fn let_go(self) {
+        self.hold.release();
+        tokio::time::timeout(TAKEN_WITHIN, self.asked)
+            .await
+            .expect("the held decision ends within its bound")
+            .expect("the ask for the decision ran");
+    }
+}
+
 /// The number of the choice in force, read inside the choice gate, so that no choice, forget or
 /// settle step is half done in what it reads. The wait for the gate has its own bound.
 async fn choice_under_the_gate(companion: &Companion) -> u64 {
@@ -4677,6 +4713,9 @@ async fn a_choice_by_hand_that_fails_at_the_flush_takes_the_damaged_sentence_awa
     until_told(companion, "saved choice of computer is damaged", QUIET)
         .await
         .expect("the connection's state says that the file is damaged");
+    // The damaged file keeps every decision failing, and a failed decision is tried again by
+    // itself: the next one is held before the gate until the act has been read.
+    let held = decision_held(companion).await;
 
     let before = views_of(companion);
     let reference = reference_for(companion, &host);
@@ -4694,6 +4733,7 @@ async fn a_choice_by_hand_that_fails_at_the_flush_takes_the_damaged_sentence_awa
         after.words
     );
     decision.release();
+    held.let_go().await;
     host.stop().await;
 }
 
@@ -4712,6 +4752,9 @@ async fn a_forget_that_fails_over_a_damaged_file_takes_the_damaged_sentence_away
     until_told(companion, "saved choice of computer is damaged", QUIET)
         .await
         .expect("the connection's state says that the file is damaged");
+    // The damaged file keeps every decision failing, and a failed decision is tried again by
+    // itself: the next one is held before the gate until the act has been read.
+    let held = decision_held(companion).await;
 
     let before = views_of(companion);
     let reference = reference_for(companion, &host);
@@ -4730,6 +4773,7 @@ async fn a_forget_that_fails_over_a_damaged_file_takes_the_damaged_sentence_away
         after.words
     );
     waiting.release();
+    held.let_go().await;
     host.stop().await;
 }
 
@@ -5958,7 +6002,10 @@ async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decis
     let attempt = phone.data.path().join(HOSTS_DIRECTORY).join("attempt.json");
     std::fs::write(&attempt, "not an attempt").expect("the attempt file is damaged");
     taken_up(companion).await;
-    until_no_choice_is_under_way(companion).await;
+    // The damaged attempt keeps every decision failing, and a failed decision is tried again by
+    // itself: the next one is held before the gate until the act has been read, so that no retry
+    // runs its settle step inside the baseline or the views after the act.
+    let held = decision_held(companion).await;
     assert!(
         state
             .contact_owner()
@@ -5973,7 +6020,8 @@ async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decis
     );
 
     // The earlier file that names none is back, and a refused choice runs the step that ends the
-    // keeper; the decision that the end wakes waits at the gate while the views are read.
+    // keeper; the decision that is held waits at the gate while the views are read, and the
+    // decision that the end wakes comes after it.
     let none = UseState {
         in_use: None,
         seen: marks_of(std::slice::from_ref(&record)),
@@ -6002,6 +6050,7 @@ async fn the_step_that_ends_a_choice_takes_the_hidden_sentence_of_a_failed_decis
         "the stored sentence of the ended choice is taken away, not only hidden"
     );
     decision.release();
+    held.let_go().await;
     until_no_choice_is_under_way(companion).await;
     live.stop().await;
 }
