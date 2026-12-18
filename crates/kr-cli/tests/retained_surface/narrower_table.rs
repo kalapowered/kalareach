@@ -811,7 +811,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "kr_cli",
                 name: "new_or_shell",
                 kinds: &[SightKind::Target],
-                now: "0000000000000000000000000000000000000000000000000000000000000000",
+                now: "0ffb064faa737a79aecaff74c2cc496ad958dab81ade00c39ad7e68a9b5106c4",
                 why: "Builds the target of the one session create that `kr new --attach --or-shell` sends from a terminal profile's window, by `ActionTarget::environment`: it names the environment alone, with `application_instance_id` and `agent_binding_revision` null, and its method is `session.create`; no text of `kr_cli` named `new_or_shell` names one of the six, and none sets an application instance.",
             },
             Account {
