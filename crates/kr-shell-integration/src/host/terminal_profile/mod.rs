@@ -894,13 +894,28 @@ pub fn install(held: &HeldProfiles<'_>, plan: &Plan) -> Result<(), ProfileError>
 /// Returns the failure of the record.
 pub fn install_waiting(held: &HeldProfiles<'_>, plan: &Plan) -> Result<(), ProfileError> {
     let before = held.profile(plan.terminal)?;
-    let (defaults, _) = before.map_or((Vec::new(), None), |profile| {
-        (profile.defaults, profile.pending)
-    });
+    // An entry that stands over one kr wrote before is still what Terminal holds until it is
+    // written, so the record names both texts, as an install does while it writes: the entry that
+    // stands is read now, not taken from the record, and [`apply`] finds it again and writes over it.
+    let wrote = match (&before, &plan.wrote) {
+        (
+            Some(RecordedProfile {
+                wrote: Wrote::Preferences(standing),
+                ..
+            }),
+            Wrote::Preferences(planned),
+        ) => {
+            let mut planned = planned.clone();
+            planned.earlier = apple::current_entry(standing)?;
+            Wrote::Preferences(planned)
+        }
+        (_, wrote) => wrote.clone(),
+    };
+    let defaults = before.map_or_else(Vec::new, |profile| profile.defaults);
     held.put(RecordedProfile {
         terminal: plan.terminal,
         command: plan.command.clone(),
-        wrote: plan.wrote.clone(),
+        wrote,
         defaults,
         pending: Some(Pending::Install),
     })?;
@@ -948,18 +963,27 @@ pub fn apply(
     match pending {
         Pending::Remove => remove(held, terminal, home).map(Applied::Removed),
         Pending::Install => {
-            // Terminal's entry waited too: it is written from the text the record holds.
-            if let (Wrote::Preferences(wrote), Standing::Missing) =
-                (&profile.wrote, standing(&profile, home))
-            {
-                let plan = apple::PreferencesPlan {
-                    domain: wrote.domain.clone(),
-                    wrote: wrote.clone(),
-                    previous: Some(wrote.clone()),
-                    entry: wrote.canonical.clone(),
-                };
-                apple::write(&plan).map_err(|(error, _)| error)?;
-            }
+            // Terminal's entry waited too: it is written from the text the record holds, where
+            // there is none and over the entry the record names where one stands (an install that
+            // waited over an earlier release's entry). The record then holds the new text alone.
+            let profile = match (&profile.wrote, standing(&profile, home)) {
+                (Wrote::Preferences(wrote), Standing::Missing | Standing::Matches) => {
+                    let plan = apple::PreferencesPlan {
+                        domain: wrote.domain.clone(),
+                        wrote: wrote.clone(),
+                        previous: Some(wrote.clone()),
+                        entry: wrote.canonical.clone(),
+                    };
+                    apple::write(&plan).map_err(|(error, _)| error)?;
+                    let mut written = wrote.clone();
+                    written.earlier = None;
+                    RecordedProfile {
+                        wrote: Wrote::Preferences(written),
+                        ..profile
+                    }
+                }
+                _ => profile,
+            };
             held.put(RecordedProfile {
                 pending: None,
                 ..profile
