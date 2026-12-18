@@ -79,6 +79,7 @@ pub mod service;
 pub mod sharing;
 pub mod singleton;
 pub mod supervision;
+mod terminal_profile_watch;
 pub mod test_reports;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
