@@ -12,6 +12,7 @@
 //! | [`account`] | `kr account`: signing this host in to the managed account service, and where that stands |
 //! | [`action`] | `kr action`: the receipt the host keeps for one action |
 //! | [`bind`] | Which session, if any, this process is inside, as the sessions' workers answer |
+//! | [`close_idle`] | `kr close --idle`: which sessions of one environment it closes |
 //! | [`or_shell`] | What a window does where `kr new --or-shell` can make no session: the line it says and the shell it ends in |
 //! | [`pair`] | `kr pair`: invitations, approving the device that answers one, and the first owner |
 //! | [`daemon`] | Reaching an environment's control daemon for the commands below |
@@ -66,6 +67,7 @@ pub mod bridge;
 pub mod changeset;
 pub mod child_output;
 pub mod cli;
+pub mod close_idle;
 pub mod contact;
 pub mod create;
 pub mod daemon;
