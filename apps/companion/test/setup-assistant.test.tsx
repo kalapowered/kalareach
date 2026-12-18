@@ -990,6 +990,14 @@ describe('what a restart is asked for, and what a record is about', () => {
     expect(screen.getByTestId('setup-install-terminal_profile').textContent).not.toMatch(
       /kr shell install/
     )
+    // A window of the profile that can make no session is the person's own shell, after one line;
+    // it no longer waits for a key.
+    expect(screen.getByTestId('setup-install-terminal_profile').textContent).toMatch(
+      /the window will be your own shell/
+    )
+    expect(screen.getByTestId('setup-install-terminal_profile').textContent).not.toMatch(
+      /press a key/
+    )
     expect(screen.getByTestId('setup-install-gui_host').textContent).not.toMatch(/kr host install/)
     await userEvent.click(within(screen.getByTestId('setup-install-gui_host')).getByRole('switch'))
     await goTo('ready')

@@ -181,6 +181,38 @@ does not report both colours has shared no palette, and the command says so rath
 provenance nothing measured. `--invisible --palette probe` is refused for the same reason: there is
 no terminal to ask.
 
+### Ending in the shell where no session can be made
+
+`--or-shell` is for a window that exists only to run this command, such as the one a
+[terminal profile](#kr-host-terminal-profile) opens, and it takes the place of `--hold-on-failure`
+there. It works with `--attach` at a terminal on macOS and Linux, and `--json` refuses it. Where the
+command cannot make or attach a session, the window is still a terminal: `kr` puts the account's own
+shell in its place (`$SHELL`, else the account's login shell, else `/bin/sh`; a login shell on macOS
+and an interactive one elsewhere), after one line that says why:
+
+- `plain shell: KalaReach is not running; type kr to start it`, where a start is chosen and no
+  daemon answers. `--or-shell` never starts one: a typed `kr` does.
+- `plain shell: KalaReach is not set up; run kr setup`, where no start is chosen.
+- `plain shell: KalaReach cannot read its settings; run kr doctor`, where the configuration
+  document cannot be used.
+- `plain shell: KalaReach has no room for another session; kr close --idle frees room`, at the
+  limit of the environment.
+- `plain shell: KalaReach has no startup entry for your shell; run kr shell install`, where the
+  host refuses because the shell has no startup entry or no qualified package.
+- `plain shell: KalaReach made no session (<the reason>)`, for any other refusal or an older host,
+  the reason cut to one line of at most 80 characters.
+
+Every ending before the host answers the create is the shell: a release being replaced, the usage
+of the command, a runtime or a security library that cannot start, and a panic. So is a window that
+is already inside a session (`KR_SESSION` or `KR_ATTACHMENT` set and its worker says so), a command
+in the background, and one run by root, with no line. The look at the host is bounded to 3 seconds.
+The wait for the answer is as long as the person's own start files take; after 2 seconds one line
+says so, and Ctrl-C or closing the window ends the wait without a session and leaves what was typed
+for the shell. After the host answers, an attach that fails before its first frame closes the
+session it made and falls back to the shell with the line above, and every later failure holds the
+window for a key as `--hold-on-failure` does. A window that works prints nothing before the first
+prompt.
+
 ### Holding the window open on a failure
 
 `--hold-on-failure` is for a window that exists only to run this command, such as the one a
@@ -854,21 +886,22 @@ kr host terminal-profile remove [<terminal>] [--dry-run]
 ```
 
 A terminal profile is a profile named `KalaReach` in one terminal application's own list of
-profiles. Its command is `<kr> new --attach --hold-on-failure` (Terminal's entry holds it in the form
-described below), so each window or tab opened through it creates a session and attaches to it, and
-each has a session of its own. `<kr>` is the `kr` that ran `install`, named through the store's
-`current` link when it belongs to a release of one, so an update leaves the profile pointing at the
-release that is current. A release from before the profile ignores the record and refuses
-`--hold-on-failure` as a usage error, so every window opened through a profile closes at once with
-that message: run `remove` before going back to one.
+profiles. Its command is `<kr> new --attach --or-shell` (Terminal's entry holds it in the form
+described below; Windows Terminal's profile keeps `--hold-on-failure`), so each window or tab opened
+through it creates a session and attaches to it, and each has a session of its own. Where no session
+can be made, the window is still a terminal: `--or-shell` ends in the person's own shell, after one
+line that says why. `<kr>` is the `kr` that ran `install`, named through the store's `current` link
+when it belongs to a release of one, so an update leaves the profile pointing at the release that is
+current. A release from before `--or-shell` refuses it as a usage error, so every window opened
+through a profile closes at once with that message: run `remove` before going back to one.
 
 Terminal's entry is the one that has a shell read the command. Terminal splits a command that it
 runs in place of the shell at white space and reads no quote, so a store path with a space, as the
 macOS store's has, would be cut in two. The entry therefore has "Run inside shell" on and holds
-`exec '<kr>' new --attach --hold-on-failure`. Terminal opens the shell it opens for a plain window,
-which is the login shell or the program set under "Shells open with", and that shell reads its
-startup files and then the command. `exec` puts `kr` in the shell's place, so the window still ends
-with its session and `--hold-on-failure` acts as before.
+`exec '<kr>' new --attach --or-shell`. Terminal opens the shell it opens for a plain window, which
+is the login shell or the program set under "Shells open with", and that shell reads its startup
+files and then the command. `exec` puts `kr` in the shell's place, so the window still ends with its
+session, and `--or-shell` ends in the person's own shell where no session can be made.
 
 Because that shell starts first, the person's startup files run twice in each window: in that shell,
 and again in the session's own shell. What they export and the directory they set reach the session,
@@ -879,15 +912,24 @@ sh, bash, zsh, ksh, dash, fish, csh and tcsh do and PowerShell does not, so a Te
 PowerShell cannot use this profile. The path is quoted so that no backslash stands inside single
 quotes, where fish, and tcsh with `backslash_quote` set, read one as an escape, and a `!` is written
 outside them, since csh applies history substitution inside. A Terminal entry that an earlier
-release wrote holds the old command, and `status` still reports it as written and unchanged: quit
-Terminal and run `kr host terminal-profile install apple-terminal` again to write the new one.
+release wrote holds the old command, `kr new --attach --hold-on-failure`, and `status` still
+reports it as written and unchanged: quit Terminal and run `kr host terminal-profile install
+apple-terminal` again to write the new one. The same holds for every other application's profile
+that an earlier release wrote.
 
 The profile is an offer. The application's other profiles and its default stay as they were, and the
 profile is not made the default: the person chooses it in the application's menus, and the install
 output says where. A profile that is the default starts a session for every window and tab,
 including the ones the person meant as plain shells, and closing such a window leaves its session
 running. The application also decides what its window does when the command ends; `kr` changes
-none of that, and `--hold-on-failure` is what keeps an error readable whichever way it goes.
+none of that. A window that cannot make a session is the person's shell, and a failure after the
+session exists holds the window for a key, so an error stays readable whichever way the window ends.
+
+The way to a plain terminal needs no `kr`: a window of another profile of the same application, or
+an SSH login. A refusal that sends the person to another terminal says it in one form: for each
+application that has the KalaReach profile, where its own menus open a window of another profile,
+then any other terminal of the account that is not a KalaReach session, such as an SSH login. Where
+no profile is written it is the second part alone. `status` prints the same words.
 
 The profile is separate from the other offers. `install` writes no shell startup file, no service
 definition and no login item, and `kr shell install`, `kr host startup` and the desktop installer's
@@ -901,7 +943,7 @@ files may set either. `install` says so when either is set in its own environmen
 | Identifier | Application | On | What `install` writes |
 | --- | --- | --- | --- |
 | `iterm2` | iTerm2 | macOS | `KalaReach.json` in iTerm2's `DynamicProfiles` folder, which iTerm2 reloads while it runs |
-| `apple-terminal` | Terminal | macOS | a `KalaReach` entry in the `Window Settings` of Terminal's preferences, copied, fonts and colours included, from the profile the person has chosen as Terminal's default, with "Run inside shell" on and the command `exec '<kr>' new --attach --hold-on-failure` |
+| `apple-terminal` | Terminal | macOS | a `KalaReach` entry in the `Window Settings` of Terminal's preferences, copied, fonts and colours included, from the profile the person has chosen as Terminal's default, with "Run inside shell" on and the command `exec '<kr>' new --attach --or-shell` |
 | `gnome-terminal` | GNOME Terminal | Linux | the keys of one profile under `/org/gnome/terminal/legacy/profiles:/`, and its identifier in the shared `list` |
 | `ptyxis` | Ptyxis | Linux | the keys of one profile under `/org/gnome/Ptyxis/Profiles/`, and its identifier in the shared `profile-uuids` |
 | `konsole` | Konsole | Linux | `KalaReach.profile` in the `konsole` folder of the user's data directory |
@@ -2863,7 +2905,7 @@ The daemon closes its gate to new sessions, waits up to ten seconds for the sess
 
 The count of creates that were still under way after those ten seconds is known only where the answer arrived. Where the daemon is then seen to end, the command gives the count when it is above zero. Each of those creates finished or ended with the daemon, and the next daemon resolves one that ended as after a crash.
 
-The command refuses where `KR_SESSION` or `KR_ATTACHMENT` is set, and where a live session's worker says the process is inside its session; it asks every worker at once. This stops an accident and is no boundary: code that runs as your account can end the daemon with the platform's own tools. A worker that does not answer lets the command go on, because a host whose daemon has to be stopped may hold a worker that does not answer. Run the command in a terminal window that was not opened through the KalaReach profile, or in an SSH login. The refusal exits 8 and says that nothing was stopped.
+The command refuses where `KR_SESSION` or `KR_ATTACHMENT` is set, and where a live session's worker says the process is inside its session; it asks every worker at once. This stops an accident and is no boundary: code that runs as your account can end the daemon with the platform's own tools. A worker that does not answer lets the command go on, because a host whose daemon has to be stopped may hold a worker that does not answer. Run the command in a terminal that is not a KalaReach session, such as a window of another profile of your terminal program, or an SSH login; the refusal names the way to a window of another profile for each terminal program that has the KalaReach profile. The refusal exits 8 and says that nothing was stopped.
 
 Once the request has left, the command writes a line on standard error, not under `--json`, that says what the daemon waits for. An interrupt after that does not cancel the stop: the command says what may be so and exits 1, and a hangup is ignored. The interrupt's result is `maybe_asked` while no answer has come, `told` after the daemon's answer and `refused` after a refusal. Where the daemon was told, the words end with the advice to run `kr host stop` again to see. Before the request is written, an interrupt ends the command with nothing asked and no record of its own.
 
@@ -2991,7 +3033,8 @@ The command runs outside every session: where `KR_SESSION` or `KR_ATTACHMENT` is
 session's worker says the command runs inside its session, and where a worker cannot say whether it
 does, it refuses with `PERMISSION_DENIED` and runs no checks. This stops an accident and is no
 boundary: code that runs as your account is not stopped by it. Where the command is inside a
-session, run it in a terminal that was not opened through the KalaReach profile, or an SSH login.
+session, run it in a terminal that is not a KalaReach session, such as a window of another profile
+of your terminal program, or an SSH login.
 Where a worker cannot say, another terminal gets the same refusal: the command says that it is not
 known whether the terminal is inside a session, and to run the checks again when that session
 answers or has ended. Where the host's own records cannot be read (its directories, this boot or
