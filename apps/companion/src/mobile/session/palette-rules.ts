@@ -32,19 +32,11 @@ import type { Served } from './served'
 /** The line where the host offers no agent. */
 export const NO_OFFER_WORDS = 'No terminal shortcuts for this session.'
 
-/** How many names of agents without a program the line that tells of them gives before it counts the rest. */
-const NAMED_MISSING = 3
-
 /**
- * The line under the starts where the host looked for the program of an agent it offers and did not find it:
- * the agents' names as the host gives them, and the one thing to do after an install. Null where none is missing.
+ * The line under `NO_OFFER_WORDS` where the host made offers and looked for the program of each and found none: the
+ * one thing to do after an install. Where any offer is left, the offers left out are not told of.
  */
-export function missingWords(names: readonly string[]): string | null {
-  if (names.length === 0) return null
-  const named = names.slice(0, NAMED_MISSING).join(', ')
-  const rest = names.length - NAMED_MISSING
-  return `Not found: ${rest > 0 ? `${named} and ${rest} more` : named}. Just installed? Run kr in a terminal.`
-}
+export const NOT_FOUND_WORDS = 'No agent found. Installed one? Run kr in a terminal.'
 
 /** The line where an agent is bound and its conversation is not served: the way to it is the terminal. */
 export const IN_TERMINAL_WORDS = 'This agent shows in Terminal.'
@@ -121,8 +113,8 @@ export type PaletteState =
   | { readonly kind: 'waiting' }
   /** An agent is bound and its conversation is not served. */
   | { readonly kind: 'in-terminal' }
-  /** The host offers no agent that can be started: `missing` names the offers left out for want of a program. */
-  | { readonly kind: 'no-offer'; readonly missing: readonly string[] }
+  /** The host offers no agent that can be started: `notFound` is whether it made offers and left out every one for want of a program. */
+  | { readonly kind: 'no-offer'; readonly notFound: boolean }
   /**
    * An agent is bound and its package lists its terminal commands for the
    * installed version. `act` is whether each entry shows the terminal: it is not where the share does not
@@ -145,8 +137,6 @@ export type PaletteState =
   | {
       readonly kind: 'starts'
       readonly offers: LaunchOffers
-      /** The names of the offers left out for want of a program. */
-      readonly missing: readonly string[]
       readonly lit: boolean
       readonly words: string | null
       readonly act: boolean
@@ -272,29 +262,25 @@ export function paletteOf(input: PaletteInput): PaletteState {
       : { kind: 'reason', words: SURFACE_WORDS.unread(unread), act: false }
   }
   if (reading.state === 'not_served') return { kind: 'reason', words: SURFACE_WORDS.notServed, act: false }
-  // An offer whose program the host looked for and did not find is not drawn, and is named in a line beside the starts.
+  // An offer whose program the host looked for and did not find is not drawn. Only where none is left is that told.
   const offers = reading.surface.offers.filter((offer) => !input.notFound.includes(offer.plugin_id))
-  const missing = reading.surface.offers
-    .filter((offer) => input.notFound.includes(offer.plugin_id))
-    .map((offer) => offer.label)
-  if (offers.length === 0) return { kind: 'no-offer', missing }
+  if (offers.length === 0) return { kind: 'no-offer', notFound: reading.surface.offers.length > 0 }
   const prompt = promptOf(reading)
   // Where the contact is not known yet (before the shell's first answer) nothing is told of it and nothing is lit: the
   // palette waits, as it does with no reading.
   if (connected === null) return { kind: 'waiting' }
   // Contact is told before the holder and the editor's state: out of contact an old reading names a holder
   // that may be gone, and the Terminal act it would offer cannot reach the terminal.
-  if (!connected || (holdsRight && !reading.contact)) return { kind: 'starts', offers, missing, lit: false, words: input.unreadHost ?? SURFACE_WORDS.notInContact, act: false, prompt }
+  if (!connected || (holdsRight && !reading.contact)) return { kind: 'starts', offers, lit: false, words: input.unreadHost ?? SURFACE_WORDS.notInContact, act: false, prompt }
   // The holder is told before the editor's state, and the Terminal act is offered with it.
   const holder = holderReason(reading, holdsRight)
-  if (holder !== null) return { kind: 'starts', offers, missing, lit: false, words: holder.words, act: holder.act, prompt }
+  if (holder !== null) return { kind: 'starts', offers, lit: false, words: holder.words, act: holder.act, prompt }
   const drawn = drawing(reading, holdsRight)
-  if (startable(drawn)) return { kind: 'starts', offers, missing, lit: true, words: null, act: false, prompt }
+  if (startable(drawn)) return { kind: 'starts', offers, lit: true, words: null, act: false, prompt }
   const why = reasonOf(drawn)
   return {
     kind: 'starts',
     offers,
-    missing,
     lit: false,
     words: why?.words ?? null,
     act: why?.act ?? false,
