@@ -924,12 +924,12 @@
           "member": "version",
           "absent": 0
         },
-        "version": 1,
-        "migrates_from": 0
+        "version": 2,
+        "migrates_from": 1
       },
       "digest": "4511d1bf241b6ec751033f1f8cf7b108394db06a54b3ee04de083e7933fcbb64",
       "kept": [
-        "Recorded, RecordedProfile, Wrote, FileWrote, SettingsWrote, RecordedKey, RecordedList, PreferencesWrote (crates/kr-shell-integration/src/host/terminal_profile/record.rs)",
+        "Recorded, RecordedProfile, Pending, EarlierDefault, DefaultPlace, DefaultWrite, Wrote, FileWrote, SettingsWrote, RecordedKey, RecordedList, PreferencesWrote (crates/kr-shell-integration/src/host/terminal_profile/record.rs)",
         "ProfileTerminal (crates/kr-shell-integration/src/host/terminal_profile/mod.rs)"
       ]
     },
