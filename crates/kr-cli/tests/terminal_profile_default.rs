@@ -241,6 +241,39 @@ fn a_default_the_person_moved_is_left_theirs() {
     assert_eq!(konsolerc(&person), moved, "their choice stands");
 }
 
+/// A profile that the person made the default by hand stays when a removal that waited is made:
+/// the removal is over, the profile stays recorded and nothing waits for the program any more, or
+/// the host would try the same removal at each exit of the program with the same result.
+#[test]
+fn a_removal_that_waited_is_over_where_the_profile_is_still_the_default() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    let by_hand = RC.replace("Mine.profile", "KalaReach.profile");
+    std::fs::write(person.home.join(".config/konsolerc"), &by_hand).expect("konsolerc");
+    person.held(|held| {
+        let recorded = held.profile(KONSOLE).expect("reads").expect("recorded");
+        held.put(RecordedProfile {
+            pending: Some(Pending::Remove),
+            ..recorded
+        })
+        .expect("records");
+    });
+    let places = person.places();
+    let applied = person.held(|held| profile::apply(held, KONSOLE, &places, &gates_hold()));
+    assert_eq!(
+        applied.expect("applies"),
+        Applied::Removed(Removed::Default)
+    );
+    let recorded = person
+        .recorded(KONSOLE)
+        .expect("the profile stays recorded");
+    assert_eq!(recorded.pending, None, "nothing waits for the program now");
+    assert_eq!(konsolerc(&person), by_hand, "their default stands");
+    // Their choice moved, the removal asked for again takes the profile out.
+    std::fs::write(person.home.join(".config/konsolerc"), RC).expect("konsolerc");
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+}
+
 /// A key that was not set is deleted by the removal, and the rest of the file is kept.
 #[test]
 fn a_key_that_was_not_set_is_deleted_by_the_removal() {
