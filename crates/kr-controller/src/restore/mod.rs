@@ -43,7 +43,8 @@
 //! session's create and, after a restart in the same boot, from the worker's kept description; the
 //! identity is kept in memory only, and a session with none is not read). The read is made by the
 //! daemon's sweep every thirty seconds and by no other call; nothing is read at the host's stop. See
-//! the sweep's own module.
+//! the sweep's own module. A restore tries the last folder first, then the start folder, then the
+//! home folder, and says one sentence where it starts elsewhere (see the order's own module).
 //!
 //! A host that runs as the superuser writes no list. The file is read with the owner-checked
 //! reader, with every field named, and written by a durable replacement. A file that fails the
@@ -81,6 +82,7 @@
 //! See the hook's own module.
 
 mod folder;
+mod order;
 mod outbox;
 mod privacy;
 mod record;
@@ -101,6 +103,7 @@ use kr_protocol::session::ClosureReason;
 use crate::privacy::PrivacyState;
 
 pub use folder::{Answer, Asked, Look, Probe, SystemProbe, Threads};
+pub use order::{Candidate, NAME_LIMIT, candidates, sentence, start_at};
 pub use outbox::{Store, SystemStore};
 pub use privacy::RestorePrivacy;
 pub use record::{

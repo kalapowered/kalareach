@@ -10,8 +10,9 @@ The host keeps one small file, `restore`, in the environment's state directory. 
 sessions that a shell started, in the order they were made. A session on a workflow's node is not
 listed, and neither is a session of a host that runs as the superuser: that host writes no list.
 
-Each entry holds the session's identifier, its place in the order, its folder, when it closed (once
-it has), when it was offered (once it has), and where the entry stands: listed, offered, restored
+Each entry holds the session's identifier, its place in the order, its folder, its last folder
+(once the shell has been read somewhere else), when it closed (once it has), when it was offered
+(once it has), and where the entry stands: listed, offered, restored
 or dismissed. The folder is the folder's real path with the identity of its volume and its number
 on that volume, or the path that the create asked for where the host could not check it (see
 below). The list holds the boot's stamp beside the entries. It holds nothing else. It holds no command line, no environment, no shell, no terminal output and no
@@ -134,6 +135,67 @@ system can hold the call for as long as its server stays silent. The host asks a
 where the table of mounts filled every place it was given, and says that the table was read in part
 where it never stopped filling.
 
+## The last folder
+
+Beside an entry's folder, and never in its place, the list keeps the last folder that the session's
+root shell was read in. It has the same form as the folder (real path, volume identity, number) and
+is absent from the file where the entry has none. The source is one for every shell, integrated or
+not: the system's own record of the root process's working folder, which the host reads through the
+process's identity (its identifier with its start value, so a reused identifier gives nothing). The
+identity comes from the worker's report at the create and, after a host restart in the same boot,
+from the description that an adopted worker gave when the host reached it. The host keeps it in
+memory only, and a session with none is not read.
+
+The read is made by the host's sweep, every thirty seconds, and nowhere else: nothing is read at the
+host's stop. Each sweep takes the entries that are listed and have no close time. A read asks the
+system for the folder, and takes a look at it only where the path, the device or the folder's number
+differs from what the sweep last looked at for that session; the first reading of a session is
+always looked at. A look that could not be made is made again at the next sweep. The reads run on
+the same bounded threads as the other looks, under one time limit for the sweep; a session has one
+read at a time, and the sweep takes a place only while fewer than half of the places are held, so a
+share that has stopped answering holds one place and cannot starve the look at a new session's
+folder. The results of a sweep are applied under the list's lock and make one write, and none where
+nothing moved.
+
+The list keeps a folder only where the look found the folder that the system names: the same real
+path, the same device and the same number, and a path that the list keeps. A path that the system
+gives can name another folder than the one it holds (a folder removed under the shell, a path cut
+short, a detached mount), so a folder that disagrees is not read. A look that agrees sets the last
+folder, and sets none where the folder is the one the session started in. A missing or unreadable
+folder and a disagreement leave the earlier last folder, and no sweep changes the folder itself. A
+mark clears the last folder.
+
+The file's size limit is the one it always had. Where a list would not fit, the host leaves last
+folders out of the bytes it writes, longest path first, and keeps them in memory.
+
+These limits stay:
+
+- A shell inside a program (tmux, ssh, a second shell) restores the root shell's folder.
+- A link is restored by its real path, and the prompt may show another name.
+- A folder that the list cannot keep (not UTF-8, relative, a control character, over 4096 bytes)
+  leaves the earlier folder, with no sentence.
+- A volume with no identity (a share, an overlay) answers "cannot check", so a restore gains nothing
+  there.
+- Windows keeps no folder, since a kept path needs a leading `/`.
+- A move in the last thirty seconds before a crash is lost, and the loss can be longer, because the
+  wait before a sweep begins after the one before it ends, and the writer may lag.
+- After a host restart in the same boot, a session whose worker gave no description is not read, and
+  neither is a worker that the host describes only after its start.
+
+## What a restore tries, and what it says
+
+A restore tries the entry's last folder first, then the folder it started in, then the home folder.
+Each saved folder goes through the five-answer check above, and only "the same" starts there; every
+other answer goes on to the next. The home folder is not saved and has nothing to check: one rule
+names it (the worker's own: the shell's environment first, then the account database, then the root
+folder), and where that gives none there are two candidates at most. An entry written before last
+folders existed restores from its folder. A restore that starts somewhere else says one sentence, for
+any reason: "Started in `proj`, not `src`." It names the two folders by their last component and
+says no path, volume or number. The home folder is "the home folder" and the root "the root folder",
+so the account's name is never said. Where the two last components are equal, each is given with
+the components above it until they differ ("Started in `a/src`, not `b/src`."). A component over 40
+characters is cut there and ends in an ellipsis.
+
 ## The start
 
 A folder can be replaced between the host's check and the start of the shell, so the worker can
@@ -213,7 +275,24 @@ ran moves the end of that entry's ten minutes by what it was set. A host that di
 between a close and a reboot offers the entry, because it cannot say how long the machine ran after
 the close.
 
-Privacy mode does not remove the folders. The host lists them among what it keeps, with the rest of
-what an entry holds (each session's identifier, its place in the order, where its entry stands, the
-times it closed and was offered, the real path, the volume's identity and the folder's number),
-because a session's summary keeps the same folder.
+The list's version is 2. A file of version 1 is read as it is (it has no last folders) and written
+again as version 2 at the start. A higher version, or a member that this release does not know at
+its own version, may come from a newer release: the file is left as it is. A version lower than
+this release reads, and a damaged file of version 1, are replaced. An older host that is given a
+version 2 file keeps it and offers nothing, so a downgrade loses the offer for a time. The updater
+refuses a switch of a store outside the versions it migrates and a file that is no object, so a
+return from a later version is refused before the host's own rule applies.
+
+Privacy mode stops the reads and clears every last folder. The start folders stay, as a session's
+summary keeps the same folder, and the host lists them among what it keeps with the rest of what an
+entry holds (each session's identifier, its place in the order, where its entry stands, the times it
+closed and was offered, the real path, the volume's identity and the folder's number). The list is
+driven by privacy mode as the descriptions are. The clear is owed until the writer has written the
+cleared list and the disk took it: a refused write keeps it owed with the store's reason and the
+host asks again, and a retry that finds nothing left to clear asks for no new write. A shell that
+did not move through privacy mode is looked at again at the first sweep after it goes off, because
+the clear forgets what the sweep remembered. A result that began under another generation of
+privacy mode is dropped. A host that writes no list (the superuser's, or one that stands on a newer
+release's file) has nothing to write, so the clear answers done there and the file keeps its last
+folders; an older host in privacy mode does the same. A file that a crash left with last folders is
+cleared at the next start while privacy mode is on.
