@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { RECEIPT_READ_FIRST_MS } from '../../src/app/receipts'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
+import { receivedFailure } from '../../src/host/tauri'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { removedWords } from '../../src/mobile/usePairedFiles'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
@@ -253,6 +254,30 @@ it('stays offered and says nothing is refused when the receipt of an unconfirmed
   expect(files.ended).toEqual([])
   expect(controls.submissions).toBe(1)
   expect(field).toHaveValue(note)
+})
+
+// A Clear whose answer was lost may have worked, and the removal sends nothing: through the page, the words of a
+// removal that follows such a Clear say so and keep the waiting prompt's words.
+it('says the earlier Clear may have worked when a removal follows a Clear whose answer was lost', async () => {
+  const { files, submit, controls, end, removeLocal } = await composer(localStorage)
+  controls.holdSendsAsReceived()
+  await submit('Send')
+  end.mockRejectedValueOnce(receivedFailure({
+    code: 'OUTCOME_UNKNOWN', retry: 'outcome_unknown', user_action: 'none', message: 'private failure'
+  }))
+  click(remove())
+  await advance()
+  await advance(SETTLE_MS + 1)
+  expect(end).toHaveBeenCalledTimes(1)
+  expect(local()).toBeEnabled()
+  click(local())
+  await advance()
+  await advance(SETTLE_MS + 1)
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(files.kept(session).made).toBe(false)
+  expect(screen.getAllByText(CLEAR_OPEN_WAITING_WORDS).length).toBeGreaterThan(0)
+  expect(screen.queryByText(WAITING_WORDS)).toBeNull()
+  expect(screen.queryByText(REMOVED_WORDS)).toBeNull()
 })
 
 // The offer comes from the row that names the draft: the host keeps such a draft and refuses to clear it, so no
