@@ -69,8 +69,9 @@ export interface Submission {
   /** The revision of the newest receipt this has taken, so that an older one never replaces it. */
   readonly revision?: string
   /**
-   * Set when this row took its action from the draft's marker, before Remove from phone deleted the marker, and
-   * not from the host's answer: a receipt settles it only if it names the method that this row's press sent.
+   * Set when this row took its action from the draft's marker when Remove from phone pressed, whether or not the
+   * marker then went, and not from the host's answer: a receipt settles it only if it names the method that this
+   * row's press sent.
    */
   readonly fromMarker?: true
   /**
