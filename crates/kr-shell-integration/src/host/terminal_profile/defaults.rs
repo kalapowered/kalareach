@@ -378,12 +378,27 @@ fn read_key(
             let path = decoded(&place.holder).ok_or_else(|| unread(terminal, place))?;
             match std::fs::read_to_string(&path) {
                 Ok(text) => Ok(konsole::default_value(&text)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                // A link to nothing is not an unset key: nothing can be written there, and what the
+                // key held is not known.
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound
+                        && !is_a_link_to_nothing(&path) =>
+                {
+                    Ok(None)
+                }
                 Err(_) => Err(unread(terminal, place)),
             }
         }
         ProfileTerminal::WindowsTerminal => Err(ProfileError::NotOnThisPlatform(terminal)),
     }
+}
+
+/// Whether `path` is a link to nothing: a name that stands, which a read does not reach and a new
+/// file cannot be written at. It is not followed, as a link to a file is, because there is no file
+/// behind it to write; so the key it would hold is one that cannot be read.
+fn is_a_link_to_nothing(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|data| data.file_type().is_symlink())
 }
 
 /// Edits `konsolerc` through `edit`, replacing the file only while it is as it was read.
@@ -406,6 +421,12 @@ fn edit_konsolerc(
                 ProfileError::io(&path, error)
             }
         }),
+        // A link to nothing is neither a file to write through nor a place for a new file.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound && is_a_link_to_nothing(&path) =>
+        {
+            Err(unread(terminal, place))
+        }
         // Not there: written new, with the directories it needs.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let directory = path

@@ -339,6 +339,46 @@ fn konsolerc_is_written_through_a_link_and_keeps_its_mode() {
     );
 }
 
+/// KR-REQ-01.21: a `konsolerc` that is a link to nothing is not followed, as a link to a file is, for
+/// there is no file behind it to write, and it is not an unset key either: the key cannot be read,
+/// so no default is made, the link and the folder it points into are as they were, and the record
+/// holds no default that no key holds.
+#[test]
+fn a_konsolerc_that_is_a_link_to_nothing_gets_no_default_and_is_left_as_it_is() {
+    let person = konsole_person(None);
+    let link = person.home.join(".config/konsolerc");
+    let target = person.home.join("dotfiles/konsolerc");
+    std::os::unix::fs::symlink(&target, &link).expect("a link");
+
+    person.install(KONSOLE);
+    assert_eq!(
+        person.make(KONSOLE, &gates_hold()),
+        Defaulting::Not(NoDefault::KeyUnreadable)
+    );
+    assert_eq!(
+        std::fs::read_link(&link).expect("it is still a link"),
+        target,
+        "the link is as it was"
+    );
+    assert!(
+        !person.home.join("dotfiles").exists(),
+        "nothing was written behind the link"
+    );
+    let recorded = person.recorded(KONSOLE).expect("the profile is recorded");
+    assert!(
+        recorded.defaults.is_empty() && !recorded.made_the_default(),
+        "the record holds no default that no key holds"
+    );
+
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+    assert_eq!(
+        std::fs::read_link(&link).expect("it is still a link"),
+        target,
+        "a removal leaves the link as it was"
+    );
+    assert!(!person.home.join("dotfiles").exists());
+}
+
 /// A default the person set since the install is the earlier default that a make records and a
 /// removal puts back.
 #[test]
