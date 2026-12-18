@@ -948,8 +948,8 @@ impl Made {
     }
 
     /// The line a person is shown, where there is one. A change that waits for the program says what
-    /// the host of this account, `watcher`, does about it.
-    fn line(self, terminal: ProfileTerminal, watcher: Watcher) -> Option<Shown> {
+    /// the host of this account, which `watcher` reads, does about it; it is read only then.
+    fn line(self, terminal: ProfileTerminal, watcher: impl FnOnce() -> Watcher) -> Option<Shown> {
         let name = Shown::said(terminal.name());
         if self.default {
             Some(shown!(
@@ -958,7 +958,7 @@ impl Made {
                 name
             ))
         } else if self.pending {
-            Some(match watcher {
+            Some(match watcher() {
                 Watcher::Makes => shown!(
                     "  default: {} is running, so the change is made when it quits; kr host \
                      terminal-profile status shows it, or run kr host terminal-profile apply once \
@@ -994,7 +994,7 @@ impl Made {
     }
 
     /// Says [`Self::line`].
-    fn say(self, terminal: ProfileTerminal, watcher: Watcher) {
+    fn say(self, terminal: ProfileTerminal, watcher: impl FnOnce() -> Watcher) {
         if let Some(line) = self.line(terminal, watcher) {
             output::say(&line);
         }
@@ -1161,7 +1161,7 @@ fn install_profile(
         "  choose it: {}",
         Shown::said(how_to_choose(terminal))
     ));
-    made.say(terminal, watcher(paths));
+    made.say(terminal, || watcher(paths));
     say_undo(&undo);
     if terminal != ProfileTerminal::WindowsTerminal {
         output::say(&Shown::said(
@@ -2261,7 +2261,7 @@ mod tests {
             let name = terminal.name();
             for watcher in STATES {
                 let line = waits
-                    .line(terminal, watcher)
+                    .line(terminal, || watcher)
                     .expect("a line where the default waits");
                 let said = line.as_str();
                 assert!(
@@ -2275,7 +2275,7 @@ mod tests {
                 STATES
                     .iter()
                     .map(|watcher| {
-                        made.line(terminal, *watcher)
+                        made.line(terminal, || *watcher)
                             .map(|line| line.as_str().to_owned())
                     })
                     .collect()
@@ -2302,6 +2302,19 @@ mod tests {
                 );
             }
             assert_eq!(alike(Made::default()), vec![None; STATES.len()]);
+
+            // The host is read only where a default waits.
+            let unread = || -> Watcher { panic!("the host is read where no default waits") };
+            assert!(Made::of(Defaulting::Made).line(terminal, unread).is_some());
+            assert!(Made::default().line(terminal, unread).is_none());
+            for gate in NoDefault::ALL {
+                assert!(
+                    Made::of(Defaulting::Not(gate))
+                        .line(terminal, unread)
+                        .is_some(),
+                    "{gate:?}"
+                );
+            }
         }
     }
 
