@@ -620,7 +620,8 @@ pub struct ItemAddresses {
 }
 
 impl ItemAddresses {
-    /// Builds the hook over one session's questions, the instant its steps are taken at.
+    /// Builds the hook over one session's questions, with the instant its removal ends the open
+    /// items at. A caller that waits before the steps reads the instant after the wait.
     #[must_use]
     pub const fn over(
         questions: std::sync::Arc<crate::questions::Questions>,

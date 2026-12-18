@@ -1231,9 +1231,10 @@ impl SessionRuntime {
                 // guard of its write goes after the debt, with the batch.
                 let mut debt = carried.debt.take();
                 // Who waits to be told what became of this batch, if anyone. Every place below that
-                // is done with the batch before its first byte, or after some of it, tells them; a
-                // batch that is dropped with no word says nothing, and the one who waits reads
-                // that as not known.
+                // is done with the batch before its first byte, or after some of it, tells them,
+                // except the exit of the writer when it cannot write the end of a paste. A batch
+                // that is dropped with no word says nothing, and the one who waits reads that as
+                // not known.
                 let mut settled = carried.settled.take();
                 let batch = &carried.batch;
                 #[cfg(feature = "testing")]

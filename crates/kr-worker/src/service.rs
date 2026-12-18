@@ -6028,10 +6028,12 @@ impl WorkerService {
     /// scope of a forwarded read, holds a question read and what it retains to that scope, reads
     /// which grant a `session.attach` was decided under, reads which grants and devices an
     /// authority revision withdrew, holds a local caller to the local owner's statement and serves
-    /// `agent.instances` and `shell.launch.surface`, and whether a forwarded frame says that its
-    /// caller may be shown quiet items. A control daemon of level 0.74 or earlier read these
-    /// before it sent the frames, and the daemon of the release before this one reads the last,
-    /// so a worker states them all.
+    /// `agent.instances` and `shell.launch.surface`. A control daemon of level 0.74 or earlier
+    /// read these before it sent the frames, and the daemon of the release before this one reads
+    /// the last, so a worker states them all. It states more that only this release reads before
+    /// it sends what a worker of an earlier release refuses: whether a forwarded frame says that
+    /// its caller may be shown a link item, `session.command.result`, the input lane, and, for a
+    /// client that asks for it, the paste of a path.
     fn stated_capabilities(
         &self,
         hello: &LocalHello,
@@ -7930,6 +7932,12 @@ impl WorkerService {
             })
         } else {
             let transition = self.raise_privacy_transition().await;
+            // The transition can wait, and an item raised while it did is ended at the instant its
+            // steps run, which no earlier reading is.
+            item_addresses = crate::privacy::subsystems::ItemAddresses::over(
+                Arc::clone(&self.questions),
+                self.question_clock(),
+            );
             let enabled = off_the_executor(|| {
                 let mut session = self.runtime.session();
                 let enabled = session.enable_privacy(
