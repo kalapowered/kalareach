@@ -60,6 +60,9 @@ enum Why {
     /// The store of applied organisation policies states an adapter list for each of these
     /// organisations, and the target names no store that would apply it.
     AppliedLists(Vec<OrganisationId>),
+    /// The record of terminal profiles names these programs, and the target lists no store of that
+    /// name: a window of one of them would open a command the target cannot run.
+    ProfilesRecorded(Vec<&'static str>),
     /// The target does not read a member of the configuration document, and one of the places it
     /// would read the document from sets it.
     MemberSet(DocumentMember, Held),
@@ -164,7 +167,7 @@ impl Refusal {
                     }
                     _ => shown!(""),
                 };
-                shown!(
+                let said = shown!(
                     "{} at {} records {} {}{}, and {} reads versions {} to {}",
                     self.called(),
                     Shown::root(&self.place),
@@ -174,8 +177,22 @@ impl Refusal {
                     release,
                     *lowest,
                     *highest
-                )
+                );
+                if self.store == PROFILE_STORE {
+                    shown!("{}; {}", said, PROFILE_REMEDY)
+                } else {
+                    said
+                }
             }
+            Why::ProfilesRecorded(programs) => shown!(
+                "{} at {} records profiles for {}, and {} lists no store of that name, so a new \
+                 window would open a command that release cannot run; {}",
+                self.called(),
+                Shown::root(&self.place),
+                Shown::joined(programs.iter().copied().map(Shown::said), ", "),
+                release,
+                PROFILE_REMEDY
+            ),
             Why::Unreadable(reason) => shown!(
                 "{} at {} cannot be read: {}",
                 self.called(),
@@ -237,6 +254,17 @@ impl Refusal {
 
 /// The name a release lists the registry under.
 const REGISTRY_STORE: &str = "registry";
+
+/// The name a release lists the record of terminal profiles under.
+const PROFILE_STORE: &str =
+    kr_shell_integration::host::terminal_profile::record::PROFILE_WRITTEN.store;
+
+/// What a person does to have a switch made while profiles are recorded: the profile is taken out
+/// from a place that is not one of the programs it is in, since a program that has the profile as
+/// its default rewrites its settings when it quits. The record is gone once nothing is recorded.
+const PROFILE_REMEDY: &str = "run `kr host terminal-profile remove` from an ssh login or a terminal \
+     that has no KalaReach profile, and when `kr host terminal-profile status` shows no profile \
+     left, the switch can be made again";
 
 /// The name a release lists the store of the binding revisions of drafts under. A release that does
 /// not list it keeps no binding revision for a draft.
@@ -482,6 +510,16 @@ pub fn check(
         .map(|environment| (environment.environment_id, environment.paths.state_dir()))
         .collect();
     refusals.extend(lifted_lists(target, &state_dirs));
+    // The record of terminal profiles is command-written, so a root only a command registered holds
+    // one too.
+    let mut state_roots: Vec<&Path> = environments
+        .iter()
+        .map(|environment| environment.host.state_root())
+        .chain(registered.iter().map(|root| root.host.state_root()))
+        .collect();
+    state_roots.sort();
+    state_roots.dedup();
+    refusals.extend(unread_profiles(target, &state_roots));
     Checked {
         refusals,
         unreached,
@@ -636,6 +674,53 @@ fn lifted_lists(target: &ReleaseManifest, state_dirs: &[(EnvironmentId, &Path)])
                 store: applied::STORE_NAME.to_owned(),
                 environment: Some(*environment),
                 place: applied::file_in(state_dir),
+                why,
+            })
+        })
+        .collect()
+}
+
+/// The refusals for the terminal profiles a switch to `target` would leave behind, one for each
+/// state root whose record names a profile.
+///
+/// A release reads the record only when its manifest lists it. For one that lists none, a profile
+/// that is a program's default would open a command that release cannot run in every new window,
+/// so the switch is refused while the record names a profile, and goes on once the last removal
+/// has taken the record away. A record that cannot be read is refused too, since what it names is
+/// not known. A release that lists the record is decided by its version, as every store is.
+fn unread_profiles(target: &ReleaseManifest, state_roots: &[&Path]) -> Vec<Refusal> {
+    use kr_shell_integration::host::terminal_profile::record::ProfileRecord;
+
+    if target
+        .stores
+        .iter()
+        .any(|listed| listed.store == PROFILE_STORE)
+    {
+        return Vec::new();
+    }
+    state_roots
+        .iter()
+        .filter_map(|root| {
+            let record = ProfileRecord::in_state_directory(root);
+            let why = match record.profiles() {
+                Ok(profiles) if profiles.is_empty() => return None,
+                Ok(profiles) => Why::ProfilesRecorded(
+                    profiles
+                        .iter()
+                        .map(|profile| profile.terminal.name())
+                        .collect(),
+                ),
+                Err(_) => Why::Unreadable(Shown::said(
+                    "it is not a record of terminal profiles that this release reads (it is \
+                     damaged or of a later format, is larger than a record may be, belongs to \
+                     another account, is wider than owner-only, is a link or not a regular \
+                     file, or could not be read), so the profiles it names are not known",
+                )),
+            };
+            Some(Refusal {
+                store: PROFILE_STORE.to_owned(),
+                environment: None,
+                place: record.path().to_path_buf(),
                 why,
             })
         })
