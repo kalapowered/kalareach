@@ -264,8 +264,9 @@ performed. After the app restarts, a refused prompt no longer offers it; it retu
 refuses a Clear. It needs the phone to be in contact with the computer: out of contact it asks you
 to reconnect and changes nothing, and it may not be offered at all until contact returns. After it
 removes the files, the phone says that the computer keeps its copy and, while a prompt waits, that
-the prompt can still run. While a Clear is pending or unconfirmed, it says only that the press sent
-nothing and that the earlier Clear may have worked. If the computer has not yet answered an earlier
+the prompt can still run. While a Clear is pending or unconfirmed, it does not say that the computer
+keeps its copy: it says that the press sent nothing and that the earlier Clear may have worked, and,
+while a prompt waits, that the prompt can still run. If the computer has not yet answered an earlier
 prompt that the phone cannot track, or the phone could not save that prompt, it does not remove
 the draft: it says that the draft stays on the phone. The press goes on once the computer says that it
 performed, refused or rejected the prompt. If the computer leaves the prompt unknown or holds no
