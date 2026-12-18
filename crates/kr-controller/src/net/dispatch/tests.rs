@@ -878,10 +878,16 @@ async fn a_paired_device_cannot_read_how_a_command_ended_and_no_worker_is_asked(
         .lock()
         .expect("the worker's record")
         .iter()
-        .any(|frame| match frame {
-            ControlFrame::Request(request) => request.method.method() == Some(method),
-            ControlFrame::Mutation(mutation) => mutation.method.method() == Some(method),
-            _ => false,
+        .any(|frame| {
+            // The daemon forwards a device's calls as `Forwarded` and `ForwardedRead`.
+            let named = match frame {
+                ControlFrame::Forwarded(forwarded) => forwarded.mutation.method.method(),
+                ControlFrame::ForwardedRead(forwarded) => forwarded.request.method.method(),
+                ControlFrame::Mutation(mutation) => mutation.method.method(),
+                ControlFrame::Request(request) => request.method.method(),
+                _ => None,
+            };
+            named == Some(method)
         });
     assert!(!asked, "a worker was asked how a command ended");
     world.serving.abort();

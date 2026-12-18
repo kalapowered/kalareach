@@ -752,7 +752,8 @@ fn a_cancel_during_the_copy_leaves_the_payload_and_the_charge_to_the_task_until_
 /// and nothing else, and no block and no later stage of the staging follows it: the last point the
 /// task reached is the one the end came at, so a later test cannot hide an end that was ignored.
 #[test]
-fn a_cancel_after_the_copy_in_each_digest_pass_and_in_the_chunk_digests_stops_the_task() {
+fn a_cancel_at_the_reservation_after_the_copy_in_each_digest_pass_and_in_the_chunk_digests_stops_the_task()
+ {
     for by_flag in [false, true] {
         for stop_at in [
             OfferPoint::Reserved,

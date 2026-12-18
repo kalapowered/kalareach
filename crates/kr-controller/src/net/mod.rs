@@ -2135,8 +2135,9 @@ pub async fn register(controller: &Arc<Controller>, setup: NetworkSetup) -> Resu
     // refused at the hello, before it is admitted.
     identity.control_floor =
         usize::try_from(crate::config::ceilings::CONTROL_FRAME_FLOOR_BYTES).unwrap_or(usize::MAX);
-    // The host selects the capability of the quiet item kind from what a device offers. No build
-    // of a device offers it yet, so no connection holds it until one does.
+    // The host selects the capability of the quiet item kind from what a device offers, so a
+    // connection from a phone build of this release holds it. The host offers no capability for a
+    // file item, so no connection holds that one.
     if let Ok(capability) =
         kr_protocol::ids::CapabilityId::new(kr_protocol::question::QUESTION_ITEMS_CAPABILITY)
     {
@@ -2227,7 +2228,8 @@ pub async fn register(controller: &Arc<Controller>, setup: NetworkSetup) -> Resu
     );
     config.send_limits = setup.settings.send_limits;
     config.preauth_limits = setup.settings.preauth_limits;
-    // The streams this host reads from a device, which `transfer.streams` tells a device too.
+    // The streams this host reads from a device. `transfer.streams` tells a device these, less the
+    // kind that carries a download's chunks unless its connection selected the file capability.
     config.accepted_kinds = chunks::ACCEPTED_STREAMS.to_vec();
     config.max_input_streams = host.input.max_per_connection();
     if let Some(validity) = setup.settings.action_window_validity {
