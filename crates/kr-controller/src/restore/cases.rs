@@ -251,6 +251,7 @@ fn seams(probe: &Arc<FakeProbe>, clock: &Arc<TestClock>) -> Seams {
         most_threads: 4,
         read_bound_ms: READ_BOUND_MS,
         sweep_bound_ms: SWEEP_BOUND_MS,
+        sweep_period_ms: SWEEP_PERIOD_MS,
         privacy: PrivacyState::default(),
         write_retry_ms: 5,
     }

@@ -124,7 +124,7 @@ pub const GRACE_MS: u64 = 10 * 60 * 1000;
 pub const OFFER_LIFE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
 /// How long the daemon waits between looks at what has become due to leave the list.
-const SWEEP_PERIOD: Duration = Duration::from_secs(30);
+const SWEEP_PERIOD_MS: u64 = 30_000;
 
 /// How long the read of a session's start folder is taken to answer, counted on the boot's
 /// continuous clock. A later answer is dropped and the entry keeps no folder, so a mount that wakes
@@ -198,6 +198,8 @@ pub struct Seams {
     /// How long one sweep's reads of the shells' folders are taken to answer, as a whole, in
     /// milliseconds.
     pub sweep_bound_ms: u64,
+    /// How long the daemon waits between its sweeps, in milliseconds.
+    pub sweep_period_ms: u64,
     /// Where privacy mode stands, as the delivery module publishes it. The sweep reads no folder
     /// while it is on, and drops a result that began under another generation of it.
     pub privacy: PrivacyState,
@@ -219,6 +221,7 @@ impl Seams {
             most_threads: MOST_THREADS,
             read_bound_ms: READ_BOUND_MS,
             sweep_bound_ms: SWEEP_BOUND_MS,
+            sweep_period_ms: SWEEP_PERIOD_MS,
             privacy,
             #[cfg(any(test, feature = "testing"))]
             write_retry_ms: 1_000,
@@ -271,6 +274,7 @@ struct Shared {
     threads: Threads,
     read_bound_ms: u64,
     sweep_bound: Duration,
+    sweep_period: Duration,
     privacy: PrivacyState,
     inner: Mutex<Inner>,
     outbox: Arc<Outbox>,
@@ -395,6 +399,7 @@ impl Restore {
                 threads: Threads::new(seams.most_threads),
                 read_bound_ms: seams.read_bound_ms,
                 sweep_bound: Duration::from_millis(seams.sweep_bound_ms),
+                sweep_period: Duration::from_millis(seams.sweep_period_ms),
                 privacy: seams.privacy,
                 inner: Mutex::new(Inner {
                     list,
@@ -655,10 +660,11 @@ impl Restore {
     pub fn begin(&self, boot: &BootIdentity, alive: &BTreeSet<SessionId>) {
         self.begin_boot(boot, alive);
         let weak = Arc::downgrade(&self.shared);
+        let period = self.shared.sweep_period;
         // Owned by the list: it ends when the list is dropped, or with the daemon's runtime.
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(SWEEP_PERIOD).await;
+                tokio::time::sleep(period).await;
                 let Some(shared) = weak.upgrade() else {
                     return;
                 };

@@ -784,3 +784,91 @@ fn nothing_is_read_while_a_change_of_privacy_mode_is_under_way() {
         "twin: once the change is given up the shell is read"
     );
 }
+
+#[test]
+fn a_mount_detached_under_the_shell_is_not_read_and_the_earlier_last_folder_stays() {
+    let world = a_list(|_| {});
+    let process = world.shell_in(1, "/work", 7);
+    world.moves_to(&process, "/work/src", 8);
+    world.sweep();
+    assert_eq!(
+        world.last(1),
+        Some(saved("/work/src", VOLUME_A, 8)),
+        "control: a shell on a mount that answers is read"
+    );
+    let made = world.made();
+
+    // The shell stays in a folder of a mount that was detached. The system names it by a path
+    // that now leads to another folder: on another device, with another number.
+    world.probe.stand_in(&process, "/src", DEVICE + 1, 8);
+    world
+        .probe
+        .put("/src", present("/src", DEVICE, VOLUME_A, 3));
+    let looks = world.probe.looks_begun();
+    world.sweep();
+    assert_eq!(
+        world.probe.looks_begun(),
+        looks + 1,
+        "the path the system gave is looked at"
+    );
+    assert_eq!(
+        world.last(1),
+        Some(saved("/work/src", VOLUME_A, 8)),
+        "the folder the look found is not the shell's, so the earlier last folder stays"
+    );
+    assert_eq!(
+        world.made(),
+        made,
+        "and nothing moved, so nothing is written"
+    );
+}
+
+#[tokio::test]
+async fn the_sweep_task_reads_the_shells_folders_on_its_own_each_period_and_ends_with_the_list() {
+    let world = a_list(|seams| seams.sweep_period_ms = 20);
+    let process = world.shell_in(1, "/work", 7);
+    // A session whose root process was never reported has nothing to read.
+    world.restore.created(session(2), Some("/work"));
+    settled(&world.restore);
+    world.moves_to(&process, "/work/src", 8);
+
+    world.restore.begin(&boot(1), &BTreeSet::new());
+    let folder_becomes = |expected: Folder| {
+        let world = &world;
+        async move {
+            let began = std::time::Instant::now();
+            while world.last(1).as_ref() != Some(&expected) {
+                assert!(
+                    began.elapsed() < Duration::from_secs(10),
+                    "the task did not read the shell's folder: {expected:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+    };
+    folder_becomes(saved("/work/src", VOLUME_A, 8)).await;
+    assert_eq!(
+        world.last(2),
+        None,
+        "control: a session with no root process is not read"
+    );
+
+    // A later move is read by the same task, with no call but its own.
+    world.moves_to(&process, "/work/lib", 9);
+    folder_becomes(saved("/work/lib", VOLUME_A, 9)).await;
+
+    // The list's drop ends the task: the shell moves again and nothing reads it.
+    let World { restore, probe, .. } = world;
+    drop(restore);
+    // A read that was under way when the list went has ended by now.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let looks = probe.looks_begun();
+    probe.put("/work/doc", present("/work/doc", DEVICE, VOLUME_A, 10));
+    probe.stand_in(&process, "/work/doc", DEVICE, 10);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        probe.looks_begun(),
+        looks,
+        "no look is made after the list is dropped"
+    );
+}
