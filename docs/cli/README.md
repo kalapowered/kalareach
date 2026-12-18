@@ -15,6 +15,7 @@ worker directly for what a session owns.
 | `kr backup setup [--replace]` | — | Set this host's backups up: show a recovery kit once and turn on a backup of closed sessions and the host's configuration, made at most once a day |
 | `kr backup restore --into <folder>` | — | Open a backup of this host's data with the recovery kit and write it as readable files into a folder you made; it records the generation it verified in the recovery bundle and, only when asked, applies the backup's device configuration to this host |
 | `kr close [id] [--after-unknown <action>]` | `kr c` | Close a session and terminate the processes it owns |
+| `kr close --idle` | `kr c` | Close every session of this environment that nobody is attached to, whose shell is at a prompt with nothing running under it, and that is at least a minute old |
 | `kr list` | `kr l` | List sessions with their display numbers, states, foreground applications and shells |
 | `kr status [id]` | `kr s` | Show one session's state |
 | `kr wait <session> [--timeout <time>] [--json]` | — | Wait for the end of one command that runs in another session and print how it ended |
@@ -1158,6 +1159,17 @@ earlier close that stays unknown keeps holding later plain closes back while the
 worker names the newest one in its refusal, and that is the action the flag takes. A failure of the
 control daemon's own connection to the worker reaches `kr` as the daemon's refusal, and is reported
 as that refusal, without the action named.
+
+`kr close --idle` closes the sessions that nobody can miss. Closing a terminal window leaves its
+session running, so a host whose every new window is a session collects them. The command lists the
+live sessions of the environment and closes each one that has no attachment, whose root is a shell
+and not a command, whose foreground is that shell at its prompt, that has nothing running under the
+shell, and that is at least a minute old. A session whose foreground is not read, and one whose
+shell's children cannot be read, is left. Each session is read again just before its close, and the
+closes are asked together under one bound of 60 seconds for the whole command; a close not answered
+by then is not counted and is not taken back. The command names no session and takes no
+`--after-unknown`. It prints one line, `closed <n> idle sessions in environment <id>`, and with
+`--json` gives `ok`, `closed` and `environment_id`.
 
 ## `kr wait`
 
