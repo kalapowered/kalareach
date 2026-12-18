@@ -156,6 +156,7 @@ import { Palette } from '../session/Palette'
 import { NO_LIVE_SCREEN_WORDS, emptyWordsOf, paletteOf } from '../session/palette-rules'
 import { useAgentStart } from '../session/useAgentStart'
 import { newShortcut, useLaunchChips } from '../session/useLaunchChips'
+import { useSetupLook } from '../session/useSetupLook'
 import { SETTLE_MS } from '../session/settle'
 import { SendControl, createPressRecord, useTurnPress, type DroppedPress, type SendAction } from '../session/SendControl'
 import { Stream } from '../session/Stream'
@@ -213,8 +214,6 @@ const UNCONFIRMED_SUMMARY = 'Unconfirmed. Sending again could run it twice.'
  * draws no field for it, and no hint beside one, so the words are only a send's refusal.
  */
 const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
-/** The plugins whose program no look has found missing: none. One value, so that a drawing that holds it stays equal. */
-const NONE: readonly string[] = []
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
@@ -1492,12 +1491,25 @@ export function MobileSession({
   const currentSetup = useRef(0)
   const [setupGeneration, setSetupGeneration] = useState(0)
   // Each visit of the setup has its own key. What its look found of the agents' programs belongs to that visit: the
-  // answer of an earlier one is ignored, so that no start stays hidden after the visit that hid it. The look is made
-  // in the conversation, and what it found stands for the terminal view's row until the next visit of the setup.
+  // answer of an earlier one is ignored, so that no start stays hidden after the visit that hid it.
   const setupKey = JSON.stringify([sessionId, token, visit.number, setupGeneration])
-  const [absent, setAbsent] = useState<{ readonly key: string; readonly ids: readonly string[] }>({ key: '', ids: NONE })
-  const notFound = absent.key === setupKey ? absent.ids : NONE
-  const reportNotFound = useCallback((ids: readonly string[]) => setAbsent({ key: setupKey, ids }), [setupKey])
+  const setupOpenings = useMemo(() => ({
+    tokenOf: (id: string) => currentSetup.current === setupGeneration ? openings.tokenOf(id) : undefined
+  }), [openings, setupGeneration])
+  // Where the setup may be read: the sheet's rule, and the terminal view's own look is made under it too.
+  const mayLook = inContact && !setupOffline && paired && standingOpen && standing.via === 'pairing' &&
+    grantId === null && showsLiveScreen && rights?.includes('host.manage') === true
+  // One look for each visit, shared by both views: the conversation's sheet makes it as part of its read, and where the
+  // terminal view stands with no answer for the visit, the view makes it, so its row hides the agents whose program
+  // was not found without the conversation having been shown.
+  const { notFound, report: reportNotFound } = useSetupLook({
+    port,
+    session: sessionId,
+    opening: token,
+    openings: setupOpenings,
+    key: setupKey,
+    makes: mayLook && pane === 'terminal' && !viewEnded && !over
+  })
 
   // The row of agent starts in the terminal's foot, read on the terminal view's own link. It draws the offers that the
   // palette draws: the ones whose program the setup's look did not find missing are left out of both.
@@ -1564,9 +1576,6 @@ export function MobileSession({
     say
   })
   const { interrupt } = start
-  const setupOpenings = useMemo(() => ({
-    tokenOf: (id: string) => currentSetup.current === setupGeneration ? openings.tokenOf(id) : undefined
-  }), [openings, setupGeneration])
   useLayoutEffect(() => {
     let setupAllowed = false
     let inputAllowed = false
@@ -1658,14 +1667,7 @@ export function MobileSession({
 
   const setup =
     paletteWanted &&
-    inContact &&
-    !setupOffline &&
-    paired &&
-    standingOpen &&
-    standing.via === 'pairing' &&
-    grantId === null &&
-    showsLiveScreen &&
-    rights?.includes('host.manage') &&
+    mayLook &&
     start.armed === null &&
     !chips.flying
       // A credential prompt can pause Android without taking it out of the foreground.
