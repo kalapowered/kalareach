@@ -898,6 +898,31 @@ test('a host whose look reads one agent not found draws no start for it in the p
   expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
 })
 
+test('a session that opens on the terminal draws no start for an agent the host did not find, with no conversation shown first', async ({ page, browserName }) => {
+  const surface = browserName === 'webkit' ? 'ios' : 'android'
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+  await page.evaluate(() => {
+    const host = window.krTestHost
+    if (!host) throw new Error('Missing host')
+    host.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    host.offerAgents(2)
+    host.setSetup({ visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [], not_found: ['kalareach/codex'] },
+      { hosts_known: false, ceremony: 'none', requests: [] }, 'refused')
+    host.records.raiseAgentWaiting(host.addShellSession(), 'look', 'Claude Code needs you')
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  // The route into the session names the terminal: the conversation is never shown.
+  await page.getByRole('button', { name: /^Open terminal/ }).first().click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  const starts = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button')
+  await expect(starts).toHaveText(['Try Claude Code'])
+  await expect(page.getByRole('button', { name: 'Try Codex CLI' })).toHaveCount(0)
+  // The terminal view made the visit's one look and let the visit go.
+  expect(await page.evaluate(() => window.krTestHost?.setupCalls.filter((call) => call.startsWith('list:')).length)).toBe(1)
+  expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+})
+
 test.describe('focus after a Chat shortcut tap', () => {
   test.use({ hasTouch: true })
 
