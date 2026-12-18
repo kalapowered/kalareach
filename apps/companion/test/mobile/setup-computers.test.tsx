@@ -41,7 +41,7 @@ it('offers newly installed Codex on the first return to Studio and keeps it hidd
     expect(port.connectionLatest()?.host).toMatchObject({ reference: computer.reference })
     // The scripted host shares one shell and one setup list across computers.
     controls.setSetup({
-      visit, host_device_id: device, environment_id: 'local',
+      visit, host_device_id: device, environment_id: 'local', not_found: [],
       rows: installed.has(device) ? [{
         plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
         reference: `offer-${visit}`, attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
@@ -106,7 +106,7 @@ for (const [agent, previous] of [[codex, claude], [claude, codex]] as const) {
     }
     const answer = (visit: string, row?: typeof codex) => {
       controls.setSetup({
-        visit, host_device_id: 'studio', environment_id: 'local',
+        visit, host_device_id: 'studio', environment_id: 'local', not_found: [],
         rows: row ? [{
           ...row, status: 'available',
           reference: `offer-${visit}`, attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
@@ -192,7 +192,7 @@ function studioShell() {
 
   function setCodexOffer(visit: SetupVisit) {
     controls.setSetup({
-      visit, host_device_id: 'studio', environment_id: 'local',
+      visit, host_device_id: 'studio', environment_id: 'local', not_found: [],
       rows: visit === 'installed' ? [{
         plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
         reference: 'offer-codex', attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null
@@ -410,7 +410,7 @@ it('discards a late Studio setup offer after opening the same shell ID on Laptop
     expect(row).toHaveAttribute('data-session', shell)
     expect(port.connectionLatest()?.host).toMatchObject({ reference: computer.reference })
     controls.setSetup({
-      visit, host_device_id: device, environment_id: 'local',
+      visit, host_device_id: device, environment_id: 'local', not_found: [],
       rows: device === 'studio' ? [{
         plugin_id: 'kalareach/codex', label: 'Codex CLI', status: 'available',
         reference: `offer-${visit}`, attempt: visit, previous_attempt: null, earlier_unknown: false, previous: null

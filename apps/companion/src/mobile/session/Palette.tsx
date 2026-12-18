@@ -23,6 +23,7 @@ import { commandText } from '../../model/terminal-commands'
 import { CHIPS_NAME, chipName, type ChipsDrawing } from './launch-chips'
 import {
   IN_TERMINAL_WORDS,
+  missingWords,
   NO_OFFER_WORDS,
   SHOWS_TERMINAL_WORDS,
   UNLISTED_WORDS,
@@ -123,6 +124,8 @@ export function Palette({
   // The starts' words: while a launch of this screen is pending, the surface's own sentence for a launch in
   // progress; otherwise the reason that none is lit.
   const words = state.kind !== 'starts' ? null : flying ? UNVERIFIED_WORDS.launch_in_progress : state.words
+  // The offers the host made and the page does not draw, because the host found no program for them.
+  const missing = state.kind === 'starts' || state.kind === 'no-offer' ? missingWords(state.missing) : null
   switch (state.kind) {
     case 'none':
     case 'waiting':
@@ -140,6 +143,11 @@ export function Palette({
       return (
         <div className="m-palette" data-testid="palette" data-state="no-offer">
           <p className="m-caption">{NO_OFFER_WORDS}</p>
+          {missing === null ? null : (
+            <p className="m-caption" data-testid="palette-missing">
+              {missing}
+            </p>
+          )}
         </div>
       )
     case 'unlisted':
@@ -247,6 +255,11 @@ export function Palette({
           {words === null ? null : (
             <p className="m-caption" data-testid="palette-reason" id={reasonId}>
               {words}
+            </p>
+          )}
+          {missing === null ? null : (
+            <p className="m-caption" data-testid="palette-missing">
+              {missing}
             </p>
           )}
           {state.act ? (
