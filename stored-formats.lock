@@ -842,6 +842,25 @@
     },
     {
       "entry": {
+        "store": "restore",
+        "scope": "environment",
+        "path": "restore",
+        "recording": {
+          "kind": "json_member",
+          "member": "version",
+          "absent": 0
+        },
+        "version": 2,
+        "migrates_from": 1
+      },
+      "digest": "d00bea274820afa83a71da0539f5fa8993a2cf38be4c7e78759012925d150cb1",
+      "kept": [
+        "List, Entry, Folder, State (crates/kr-controller/src/restore/record.rs)",
+        "BootIdentity"
+      ]
+    },
+    {
+      "entry": {
         "store": "restored-policy",
         "scope": "environment",
         "path": "restored-policy.cbor",
@@ -1201,14 +1220,6 @@
       "scope": "environment",
       "path": "release-matrix.json",
       "reason": "the last accepted copy of the published release matrix; a file that cannot be read or verified is read as none and written again",
-      "children": [],
-      "opaque": false,
-      "databases": false
-    },
-    {
-      "scope": "environment",
-      "path": "restore",
-      "reason": "the list of sessions a restore can start again, with the folder each started in; only a file whose version or member this release does not know, which a newer release may have written, is left as it is (nothing is written while it stands, and a restore is offered nothing); any other file that cannot be used (a read that fails, a size over the limit, a list of this version that fails a limit, bytes that are no list) is read as an empty list and replaced by the first write of the start, so the sessions of the boot before are not offered, once",
       "children": [],
       "opaque": false,
       "databases": false
