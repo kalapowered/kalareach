@@ -936,12 +936,15 @@ pub enum Applied {
 }
 
 /// Makes the change that waits for `terminal` to quit, working from the record alone: what the
-/// entry's keys and the profile hold is read from the record's own places, and the gates are read
-/// again now. A program that runs again leaves the change pending, and so does a failure.
+/// entry's keys and the profile hold is read from the record's own places (for Konsole the key's
+/// place, the earlier profile and the Snap look are read from the environment of this run), and
+/// the gates are read again now. A program that runs again leaves the change pending, and so does
+/// a failure, a trial that did not qualify and a key that could not be read. The change is over
+/// once its default is made or is refused for a reason that lasts.
 ///
 /// # Errors
 ///
-/// Returns the failure of the record or of a write; the entry stays pending then.
+/// Returns the failure of the record or of a write; the change stays pending then.
 pub fn apply(
     held: &HeldProfiles<'_>,
     terminal: ProfileTerminal,
@@ -966,29 +969,42 @@ pub fn apply(
             // Terminal's entry waited too: it is written from the text the record holds, where
             // there is none and over the entry the record names where one stands (an install that
             // waited over an earlier release's entry). The record then holds the new text alone.
-            let profile = match (&profile.wrote, standing(&profile, home)) {
-                (Wrote::Preferences(wrote), Standing::Missing | Standing::Matches) => {
-                    let plan = apple::PreferencesPlan {
-                        domain: wrote.domain.clone(),
-                        wrote: wrote.clone(),
-                        previous: Some(wrote.clone()),
-                        entry: wrote.canonical.clone(),
-                    };
-                    apple::write(&plan).map_err(|(error, _)| error)?;
-                    let mut written = wrote.clone();
-                    written.earlier = None;
-                    RecordedProfile {
-                        wrote: Wrote::Preferences(written),
-                        ..profile
-                    }
-                }
-                _ => profile,
+            if let (Wrote::Preferences(wrote), Standing::Missing | Standing::Matches) =
+                (&profile.wrote, standing(&profile, home))
+            {
+                let plan = apple::PreferencesPlan {
+                    domain: wrote.domain.clone(),
+                    wrote: wrote.clone(),
+                    previous: Some(wrote.clone()),
+                    entry: wrote.canonical.clone(),
+                };
+                apple::write(&plan).map_err(|(error, _)| error)?;
+                let mut written = wrote.clone();
+                written.earlier = None;
+                held.put(RecordedProfile {
+                    wrote: Wrote::Preferences(written),
+                    ..profile
+                })?;
+            }
+            // The change waits on until its default is made or is refused for a reason that lasts:
+            // a failure, a trial that did not qualify and a key that could not be read leave it
+            // pending for the next exit of the program.
+            let made = defaults::make_default(held, terminal, home, outside)?;
+            let over = match &made {
+                defaults::Defaulting::Made | defaults::Defaulting::Already => true,
+                defaults::Defaulting::Waits => false,
+                defaults::Defaulting::Not(reason) => !reason.may_pass(),
             };
-            held.put(RecordedProfile {
-                pending: None,
-                ..profile
-            })?;
-            defaults::make_default(held, terminal, home, outside).map(Applied::Installed)
+            if over
+                && let Some(profile) = held.profile(terminal)?
+                && profile.pending.is_some()
+            {
+                held.put(RecordedProfile {
+                    pending: None,
+                    ..profile
+                })?;
+            }
+            Ok(Applied::Installed(made))
         }
     }
 }
