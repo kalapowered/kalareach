@@ -180,11 +180,12 @@ allow crates/kr-worker/src/persistence/fault.rs observe describe new
 allow crates/kr-worker/src/questions/binding.rs key get
 allow crates/kr-worker/src/questions/binding.rs source clone
 # The link item's checks and its record read and write nothing that the pass counts: `get`, `len`,
-# `is_empty`, `trim`, `clone`, `iter`, `push`, `new` and `lock` are methods of the standard library,
-# of the database library or of a protocol type, `expect` is the standard library's on a
-# poisoned-lock check, and `own` is another crate's method that names the worker's own program.
+# `is_empty`, `trim`, `clone`, `iter`, `filter`, `find`, `push`, `new` and `lock` are methods of the
+# standard library, of the database library or of a protocol type, `expect` is the standard
+# library's on a poisoned-lock check, and `own` is another crate's method that names the worker's
+# own program.
 allow crates/kr-worker/src/questions/items.rs item_program_beside_worker own
-allow crates/kr-worker/src/questions/items.rs raised_lately iter
+allow crates/kr-worker/src/questions/items.rs raised_lately iter filter find
 allow crates/kr-worker/src/questions/mod.rs check_create check_text
 allow crates/kr-worker/src/questions/mod.rs check_item_program get
 allow crates/kr-worker/src/questions/mod.rs check_resolvable_reaching get
