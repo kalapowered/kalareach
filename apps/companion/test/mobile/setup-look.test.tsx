@@ -488,6 +488,62 @@ describe('the conversation’s starts', () => {
     expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Claude Code'])
   })
 
+  it('returns the start that the first look hid when the look of a new visit finds its program, after a round trip through the Terminal tab', async () => {
+    const { port: stand, controls } = fakeHost()
+    controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    controls.offerAgents(2)
+    controls.setSetup(list([CODEX]), REVIEW, 'refused')
+    const session = controls.addWorkingSession()
+    // The first look answers at once; the second is held until `release`.
+    let reads = 0
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const port: HostPort = {
+      ...stand,
+      setupList: async (id, opening) => {
+        reads += 1
+        const read = await stand.setupList(id, opening)
+        if (reads === 2) await gate
+        return read
+      }
+    }
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={session} />
+      </AppProvider>
+    )
+    const shortcuts = () =>
+      within(screen.getByRole('group', { name: 'Terminal shortcuts' }))
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+    await waitFor(() => {
+      expect(shortcuts()).toEqual(['Try Claude Code'])
+    }, WAIT)
+    // The program is found from now on, but only the look of the next visit says so.
+    controls.setSetup(list([]), REVIEW, 'refused')
+    fireEvent.click(screen.getByRole('tab', { name: 'Terminal' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('terminal')
+    }, WAIT)
+    fireEvent.click(screen.getByRole('tab', { name: 'Chat' }))
+    await waitFor(() => {
+      expect(paneShown()).toBe('semantic')
+      expect(reads).toBe(2)
+    }, WAIT)
+    await quiet()
+    // Until the new visit's look answers, the opening's last answer stands: the start that stands does not move.
+    expect(shortcuts()).toEqual(['Try Claude Code'])
+    await act(async () => {
+      release()
+      await Promise.resolve()
+    })
+    await waitFor(() => {
+      expect(shortcuts()).toEqual(['Try Claude Code', 'Try Codex CLI'])
+    }, WAIT)
+  })
+
   it('draws every start where the visit’s look never answers, once the look has passed its bound', async () => {
     // The look is never released: a host that does not answer must not leave the visit with no start at all.
     const { port, controls } = host([CODEX], true)
