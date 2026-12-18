@@ -267,7 +267,9 @@ removes the files, the phone says that the computer keeps its copy and, while a 
 the prompt can still run. While a Clear is pending or unconfirmed, it says only that the press sent
 nothing and that the earlier Clear may have worked. If the computer has not yet answered an earlier
 prompt that the phone cannot track, or the phone could not save that prompt, it does not remove
-the draft: it says that the draft stays on the phone. Try again after the computer answers. If an older version of the app leaves the files in
+the draft: it says that the draft stays on the phone. The press goes on once the computer says that it
+performed, refused or rejected the prompt. If the computer leaves the prompt unknown or holds no
+record of it, the draft stays on the phone and no press removes it: start a different session. If an older version of the app leaves the files in
 place and offers no way to remove them, you can update it or start a different session without
 files.
 

@@ -1031,7 +1031,8 @@ it('keeps a row that took its action from the marker when a receipt names anothe
 }, 20000)
 
 // No row holds the marker's action: removing the marker would delete the only copy of it. The press stops, the
-// marker stays and says why.
+// marker stays and says why. The host answers that it holds no record of the action, and that is not its word that
+// the action is settled: a request still in flight could arrive later. The draft stays on the phone.
 it('keeps the marker when no row of the phone can hold its action', async () => {
   const { controls, port, mount, id } = await interrupt('before write', false)
   const files = controls.pairedUploads
@@ -1039,6 +1040,7 @@ it('keeps the marker when no row of the phone can hold its action', async () => 
   writeRecord(deviceStore(localStorage), SUBMISSIONS_KEY, [])
   const removeLocal = vi.spyOn(port, 'draftRemoveLocal')
   const person = await mount()
+  await waitFor(() => expect(controls.readActions).toContain(id))
   await person.click(await screen.findByRole('button', { name: 'Remove from phone' }))
   await waitFor(() => expect(screen.getAllByText(UNCONFIRMED_WORDS).length).toBeGreaterThan(0))
   expect(removeLocal).not.toHaveBeenCalled()
