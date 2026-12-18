@@ -2146,8 +2146,8 @@ impl Device {
         Arc::new(identity)
     }
 
-    /// The identity of a device whose build offers the capability of the quiet item kind, which no
-    /// build of a phone offers yet: a case plays one that does.
+    /// The identity of a device whose build offers the capability of the quiet item kind, as a
+    /// phone build of this release does: the identity of the other cases offers none.
     pub fn paired_identity_offering_items(&self, device_id: DeviceId) -> Arc<LocalIdentity> {
         let mut identity = LocalIdentity::new(
             device_id,

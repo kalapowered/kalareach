@@ -3044,8 +3044,9 @@ async fn a_quote_of_an_uncertain_request_of_another_identity_shows_nothing() {
 /// KR-REQ-11.63: of several uncertain requests, the one a request has to quote is the newest of its
 /// own identity, whether or not a request of another identity is newer still.
 ///
-/// KR-REQ-23.24, for `question.cancel_own`, `question.create` and `alert.create`, which earlier
-/// result a later request has to show: the newest uncertain request of its own identity, refused
+/// KR-REQ-23.24, for `question.cancel_own`, `question.create`, `alert.create` and `item.create`,
+/// which earlier result a later request has to show: the newest uncertain request of its own
+/// identity, refused
 /// naming it until it is quoted at the revision its sender read. Not shown here: the retained
 /// receipt of a duplicate, or the check of current authority.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3094,10 +3095,10 @@ async fn a_request_has_to_quote_the_newest_uncertain_request_of_its_own_identity
 /// the envelope a settled receipt kept, an envelope may not decode, and one may decode and not be a
 /// request of the kind.
 ///
-/// KR-REQ-23.24, for `question.cancel_own`, `question.create` and `alert.create`: where the identity
-/// an earlier uncertain request had cannot be read, a later request of the kind under a fresh
-/// identifier is refused naming it. Not shown here: a quote that is admitted, the retained receipt
-/// of a duplicate, or the check of current authority.
+/// KR-REQ-23.24, for `question.cancel_own`, `question.create`, `alert.create` and `item.create`:
+/// where the identity an earlier uncertain request had cannot be read, a later request of the kind
+/// under a fresh identifier is refused naming it. Not shown here: a quote that is admitted, the
+/// retained receipt of a duplicate, or the check of current authority.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_uncertain_request_whose_identity_cannot_be_read_holds_back_every_request_of_its_kind() {
     for kind in Sourced::ALL {

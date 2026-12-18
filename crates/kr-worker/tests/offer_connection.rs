@@ -1,8 +1,8 @@
 //! The daemon's three calls about an offered file, and the connection of their own that carries
 //! them.
 //!
-//! What is proved here is the worker's side of the wire: a call is answered by name on every
-//! connection that is not the offer connection, the offer connection carries the three calls and
+//! What is proved here is the worker's side of the wire: a call is refused on every connection
+//! that is not the offer connection, the offer connection carries the three calls and
 //! nothing else, and a worker that does not offer files answers each call as one it does not
 //! serve. The daemon's side is the daemon's own suite.
 
@@ -224,11 +224,12 @@ async fn refusal(link: &mut BoundLink, frame: ControlFrame) -> (RequestId, Error
     .await
 }
 
-/// A call is served on the offer connection alone: on the authority connection, the proxy, the
-/// attention, descriptions and checks connections it is refused by name, with the identifier of the
-/// request it answers.
+/// A call is served on the offer connection alone: on every other connection it is refused with
+/// the identifier of the request it answers. The authority connection and the proxy refuse it by
+/// name; the attention, descriptions and checks connections refuse it with the sentence of their
+/// own role, which says what the connection carries.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn each_offer_call_is_refused_by_name_on_every_connection_that_is_not_the_offer_connection() {
+async fn each_offer_call_is_refused_on_every_connection_that_is_not_the_offer_connection() {
     let host = host().await;
     for role in [
         ControllerConnectionRole::Authority,

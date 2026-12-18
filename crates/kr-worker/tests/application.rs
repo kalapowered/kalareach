@@ -507,10 +507,8 @@ async fn a_running_turn_is_busy_and_gives_way_to_what_waits_for_a_person() {
     world.shows(Some(ApplicationState::ShellReady)).await;
 }
 
-/// A session that has closed describes nothing, and nothing the worker learns
-/// afterwards describes it again.
-/// What holds the terminal is read back as it was published: the program's name with the process
-/// group that held the foreground, and nothing of a group once the shell holds it again.
+/// What holds the terminal is read back as it was set: the program's name with the process group
+/// that held the foreground, and nothing of a group once the shell holds it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_producer_holds_the_group_of_the_program_beside_its_name() {
     use kr_worker::application::Holder;
@@ -537,6 +535,8 @@ async fn the_producer_holds_the_group_of_the_program_beside_its_name() {
     assert_eq!(application.held_holder(), Holder::Shell);
 }
 
+/// A session that has closed describes nothing, and nothing the worker learns
+/// afterwards describes it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_session_describes_nothing() {
     let world = World::new().await;

@@ -372,6 +372,25 @@ async fn forward_as<T: serde::Serialize>(
     params: &T,
     items_readable: bool,
 ) -> Result<ParamsValue, ProtocolError> {
+    let reach = kr_protocol::question::ItemReach {
+        link: items_readable,
+        file: false,
+    };
+    forward_reaching(daemon, host, actor, grant, action_id, method, params, reach).await
+}
+
+/// The same, for a frame that says which forms of quiet item its caller may be shown.
+#[allow(clippy::too_many_arguments)]
+async fn forward_reaching<T: serde::Serialize>(
+    daemon: &mut Client<impl Codec>,
+    host: &Host,
+    actor: &ActorEnvelope,
+    grant: &Grant,
+    action_id: ActionId,
+    method: Method,
+    params: &T,
+    reach: kr_protocol::question::ItemReach,
+) -> Result<ParamsValue, ProtocolError> {
     let mutation = mutation_of(host, action_id, method, params);
     let request_id = mutation.request_id;
     // A device's dispatch travels with the lease the daemon took for it, after the worker has
@@ -391,8 +410,8 @@ async fn forward_as<T: serde::Serialize>(
         screen_basis: None,
         workflow_run_id: None,
         lease,
-        items_readable,
-        file_items_readable: false,
+        items_readable: reach.link,
+        file_items_readable: reach.file,
     }));
     exchange(daemon, frame, request_id).await
 }
@@ -417,6 +436,22 @@ async fn forward_read_as<T: serde::Serialize>(
     params: &T,
     items_readable: bool,
 ) -> Result<ParamsValue, ProtocolError> {
+    let reach = kr_protocol::question::ItemReach {
+        link: items_readable,
+        file: false,
+    };
+    forward_read_reaching(daemon, actor, grant, method, params, reach).await
+}
+
+/// The same, for a frame that says which forms of quiet item its caller may be shown.
+async fn forward_read_reaching<T: serde::Serialize>(
+    daemon: &mut Client<impl Codec>,
+    actor: &ActorEnvelope,
+    grant: &Grant,
+    method: Method,
+    params: &T,
+    reach: kr_protocol::question::ItemReach,
+) -> Result<ParamsValue, ProtocolError> {
     let request_id = next_request();
     let frame = ControlFrame::ForwardedRead(Box::new(ForwardedRequest {
         request: Request {
@@ -428,8 +463,8 @@ async fn forward_read_as<T: serde::Serialize>(
         actor: actor.clone(),
         authority_deadline_boot_ms: Nullable::null(),
         history: grant.history.clone(),
-        items_readable,
-        file_items_readable: false,
+        items_readable: reach.link,
+        file_items_readable: reach.file,
     }));
     exchange(daemon, frame, request_id).await
 }
@@ -2214,6 +2249,145 @@ async fn an_item_is_seen_by_a_reader_that_may_see_items_and_answers_as_an_unknow
         0,
         "the address went with the item"
     );
+}
+
+/// A reader whose frame says it may be shown files and no link is told of no link item: the list
+/// holds none, and a named read, an answer and a cancellation meet what a question the session
+/// does not hold meets. The item stays as it was, and a reader whose frame says it may be shown
+/// links reads it, so the two members of the frame are not read for each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_item_is_unknown_to_a_reader_that_may_see_files_only() {
+    let host = host().await;
+    let mut daemon = daemon(&host).await;
+    let phone = device("phone");
+    let wide = reaching(0);
+    let item = raise_item(&host, "files-only");
+    let unnamed = QuestionId::new(Uuid::from_bytes([78; 16]));
+    let files = kr_protocol::question::ItemReach {
+        link: false,
+        file: true,
+    };
+    let links = kr_protocol::question::ItemReach {
+        link: true,
+        file: false,
+    };
+
+    let list: QuestionReadResult = forward_read_reaching(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &every_question_of(&host),
+        files,
+    )
+    .await
+    .expect("the list reads")
+    .to_typed()
+    .expect("decodes");
+    assert!(list.questions.is_empty(), "{list:?}");
+    let refused = forward_read_reaching(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &named_question_of(&host, item.question_id),
+        files,
+    )
+    .await
+    .expect_err("a named link is not read by a reader of files");
+    let nothing = forward_read_reaching(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &named_question_of(&host, unnamed),
+        files,
+    )
+    .await
+    .expect_err("no such question");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+
+    let answer = yes(&host, &item);
+    let cancel = QuestionCancelParams {
+        session_id: host.session_id,
+        question_id: item.question_id,
+        expected_revision: item.revision,
+    };
+    let refused = forward_reaching(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionAnswer,
+        &answer,
+        files,
+    )
+    .await
+    .expect_err("a link is not answered by a reader of files");
+    let nothing = forward_reaching(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionAnswer,
+        &QuestionAnswerParams {
+            question_id: unnamed,
+            ..answer.clone()
+        },
+        files,
+    )
+    .await
+    .expect_err("no such question");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+    let refused = forward_reaching(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionCancel,
+        &cancel,
+        files,
+    )
+    .await
+    .expect_err("a link is not cancelled by a reader of files");
+    let nothing = forward_reaching(
+        &mut daemon,
+        &host,
+        &phone,
+        &wide,
+        action(),
+        Method::QuestionCancel,
+        &QuestionCancelParams {
+            question_id: unnamed,
+            ..cancel.clone()
+        },
+        files,
+    )
+    .await
+    .expect_err("no such question");
+    answers_as_an_unknown_question_does(&refused, item.question_id, &nothing, unnamed);
+    assert_eq!(held(&host, item.question_id).state, QuestionState::Pending);
+
+    let read: QuestionReadResult = forward_read_reaching(
+        &mut daemon,
+        &phone,
+        &wide,
+        Method::QuestionRead,
+        &named_question_of(&host, item.question_id),
+        links,
+    )
+    .await
+    .expect("a reader of links reads")
+    .to_typed()
+    .expect("decodes");
+    assert_eq!(read.questions.len(), 1);
+    let Some(QuietItem::Link { address }) = read.questions[0].item.0.clone() else {
+        panic!("the read shows a link item");
+    };
+    assert_eq!(address.0.as_deref(), Some(ITEM_ADDRESS));
 }
 
 /// A result kept while its reader could see an item is not served after the reader lost that: the

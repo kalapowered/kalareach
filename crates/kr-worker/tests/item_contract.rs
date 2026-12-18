@@ -106,20 +106,30 @@ fn naming(question_id: QuestionId) -> QuestionReadParams {
     }
 }
 
-/// Every question the ledger lists to a reader that may be shown items.
-fn listed(questions: &Questions, at: u64) -> Vec<Question> {
+/// The reach of a reader that may be shown link items and nothing else.
+const LINKS: ItemReach = ItemReach {
+    link: true,
+    file: false,
+};
+
+/// The reach of a reader that may be shown file items and nothing else.
+const FILES: ItemReach = ItemReach {
+    link: false,
+    file: true,
+};
+
+/// Every question the ledger lists to a reader with `reach`.
+fn listed_to(questions: &Questions, at: u64, reach: ItemReach) -> Vec<Question> {
     questions
-        .read(
-            &everything(),
-            now(at),
-            ItemReach {
-                link: true,
-                file: false,
-            },
-        )
+        .read(&everything(), now(at), reach)
         .expect("the ledger reads")
         .0
         .questions
+}
+
+/// Every question the ledger lists to a reader that may be shown link items.
+fn listed(questions: &Questions, at: u64) -> Vec<Question> {
+    listed_to(questions, at, LINKS)
 }
 
 fn address_of(question: &Question) -> Option<String> {
@@ -269,6 +279,19 @@ fn a_link_items_address_is_in_memory_alone() {
     assert_eq!(
         refused.to_string().replace(&item_id.to_string(), "<id>"),
         nothing.to_string().replace(&unnamed.to_string(), "<id>"),
+    );
+    // A reader that may be shown files and no link is told no more than one that may be shown
+    // nothing: the form of the item decides, not whether the reader may see an item at all.
+    assert!(listed_to(&questions, 1_100, FILES).is_empty());
+    let refused_to_files = questions
+        .read(&naming(item_id), now(1_100), FILES)
+        .expect_err("a named link is not read by a reader of files");
+    assert_eq!(refused_to_files.code(), nothing.code());
+    assert_eq!(
+        refused_to_files
+            .to_string()
+            .replace(&item_id.to_string(), "<id>"),
+        refused.to_string().replace(&item_id.to_string(), "<id>"),
     );
 
     // A worker that starts again on the same journal holds no address, and its first read ends the
@@ -622,7 +645,17 @@ fn an_item_made_with_a_file_is_refused_in_the_words_of_a_host_that_cannot_offer_
         "{refused}"
     );
     assert!(!refused.to_string().contains("3c9e"), "{refused}");
-    assert!(listed(&questions, 1_100).is_empty());
+    // Nothing is kept in either form, so no reader is shown an item, whichever form it may see.
+    for reach in [
+        LINKS,
+        FILES,
+        ItemReach {
+            link: true,
+            file: true,
+        },
+    ] {
+        assert!(listed_to(&questions, 1_100, reach).is_empty(), "{reach:?}");
+    }
     assert_eq!(held(&questions), 0);
 }
 
