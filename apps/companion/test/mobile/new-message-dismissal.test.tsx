@@ -14,6 +14,11 @@ const NOTE = 'Check this report.'
 const NEW = 'Read the log.\nCheck the dates.'
 const touch = { pointerId: 7, button: 0, pointerType: 'touch', isPrimary: true, clientX: 0, clientY: 0 }
 
+// The sheet hands the focus back in a clean-up that React runs after the sheet has left the page,
+// so a check made the moment the sheet is gone can come first on a loaded machine.
+const composerLineHasFocus = () =>
+  waitFor(() => expect(document.querySelector('.ms-composer-line')).toHaveFocus(), { timeout: 3000 })
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -157,7 +162,7 @@ it('requires a fresh Discard press and leaves the original file prompt intact', 
   asked()
   await person.click(discard)
   await waitFor(() => expect(sheet).not.toBeInTheDocument(), { timeout: 3000 })
-  expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+  await composerLineHasFocus()
   expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue(NOTE)
   expect(screen.getByTestId('m-upload')).toHaveTextContent('report.pdf')
   preserved()
@@ -259,7 +264,7 @@ for (const surface of ['ios', 'android'] as const) {
     expect(click).toHaveBeenCalledTimes(1)
     expect(click.mock.calls[0][0].target).toBe(discard)
     await waitFor(() => expect(sheet).not.toBeInTheDocument(), { timeout: 3000 })
-    expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+    await composerLineHasFocus()
     expect(screen.getByRole('textbox', { name: 'Message this session' })).toHaveValue(NOTE)
     expect(read).toHaveBeenCalledTimes(3)
     preserved()
@@ -282,7 +287,7 @@ it('finishes a released Discard when the platform omits its click', async () => 
   releaseDiscard(discard)
   asked()
   await waitFor(() => expect(sheet).not.toBeInTheDocument(), { timeout: 3000 })
-  expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+  await composerLineHasFocus()
   preserved()
 }, 20000)
 
@@ -298,7 +303,7 @@ for (const input of ['Enter', 'switch'] as const) {
       fireEvent.keyUp(discard, { key: 'Enter' })
     } else fireEvent.click(discard, { detail: 0 })
     await waitFor(() => expect(sheet).not.toBeInTheDocument(), { timeout: 3000 })
-    expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+    await composerLineHasFocus()
     expect(read).toHaveBeenCalledTimes(2)
     const next = await open()
     fireEvent.click(discard, { detail: 1 })
