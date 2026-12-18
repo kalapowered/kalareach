@@ -724,6 +724,8 @@ async fn a_sweep_whose_look_was_held_begins_no_read_after_privacy_mode_took_effe
         let first = world.shell_in(1, "/w1", 1);
         let second = world.shell_in(2, "/w2", 2);
         world.restore.shared.read_folders().await;
+        // The thread of that sweep gives its place back, so that the next sweep can take it.
+        settled(&world.restore);
         world.moves_to(&first, "/w1/src", 11);
         world.moves_to(&second, "/w2/src", 12);
         world.probe.hold_looks_at(&gate);
@@ -779,6 +781,8 @@ async fn a_sweep_whose_read_was_held_makes_no_look_after_privacy_mode_took_effec
         let _frees = Releases(Arc::clone(&gate));
         let process = world.shell_in(1, "/work", 7);
         world.restore.shared.read_folders().await;
+        // The thread of that sweep gives its place back, so that the next sweep can take it.
+        settled(&world.restore);
         world.moves_to(&process, "/work/src", 8);
         world.probe.hold_reads_at(&gate);
         let (reads, begun) = (world.probe.reads_made(), world.probe.looks_begun());
