@@ -1407,6 +1407,23 @@ function tellNarrowForm(page: Page): Promise<void> {
   })
 }
 
+/**
+ * Makes the narrow query answer yes and tells the page of nothing: a page that is drawn again reads
+ * the new form, though the window is as it was.
+ */
+function answerNarrowForm(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    ;(window as unknown as { krNarrow: NarrowControl }).krNarrow.force(true)
+  })
+}
+
+/** Tells the page of the change that the narrow query now answers. */
+function tellNarrowChange(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    ;(window as unknown as { krNarrow: NarrowControl }).krNarrow.tell()
+  })
+}
+
 /** The window has been drawn in its narrow form: the sidebar is the closed drawer, out of sight. */
 async function expectNarrowFormDrawn(page: Page): Promise<void> {
   await expect
@@ -1525,14 +1542,14 @@ test.describe('the focus when the window narrows, whichever of the drawing and t
       await openWindow(page, 800)
       await page.locator(control).focus()
       await expect(page.locator(control)).toBeFocused()
-      await forceNarrow(page, true)
+      await answerNarrowForm(page)
       // A change to what the account shows draws the page again, and the page reads the new form
       // from the query, though the window is as it was and the page has not been told.
       await page.evaluate((view) => {
         window.krTestHost?.account.set(view)
       }, { ...SIGNED_IN, email: 'lee@example.com', generation: 'bbbb' })
       await expect(menuOf(page), 'the page has its narrow form before it is told').toHaveCount(1)
-      await narrowQuery(page, 'tell')
+      await tellNarrowChange(page)
       await expect(menuOf(page), 'the focus is on "Menu" once the page is told').toBeFocused()
       await expect(menuOf(page), 'the drawer did not open').toHaveAttribute('aria-expanded', 'false')
     })
