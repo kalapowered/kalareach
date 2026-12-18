@@ -1024,17 +1024,24 @@ needs no host answer, no review and no confirmed revision. The phone
 compares the draft the person saw (the draft ID, the revision, which may be unknown, and the
 transfer IDs in binding order) with the saved entry for the same account and session. It
 removes that entry only if they still match, and keeps a draft that changed since. The press
-sends no discard request, no read and no prompt. The phone reads the draft while it is in
-contact with the host, so out of contact the press changes nothing and says to reconnect. The
-device does not remove the note. Before it removes the entry, the phone gives a prompt that
-stopped before it learned its action ID the ID that its last read of the entry holds, so that a
-later check can still read that prompt's receipt. A row of the phone takes the ID only if it
-holds that prompt. When the last read is older than the entry's marker (the web view started
-again while the app kept running), or no row holds the prompt, the removal can end the only copy
-of the ID: the phone then cannot check that prompt and no longer holds Send for it. The press
-sends the host nothing and changes none of its records. The phone says that the host keeps its
-draft and files, and that a waiting prompt can still run. It cannot tell whether a Clear that is
-pending or unconfirmed has since ended the host's draft, so those words can be wrong then.
+also names the action ID of the entry's marker that the phone saw, or none, and the entry stays
+when its marker is another one. The press sends no discard request, no draft read and no prompt.
+The phone reads the draft while it is in contact with the host, so out of contact the press
+changes nothing and says to reconnect. The device does not remove the note. The marker holds the
+action ID of the prompt that used the draft, and the removal deletes it. Before the phone removes
+the entry, something else must hold that ID: a row of the phone that waits on the host and names
+it, or the row that the marker's press made, saved on the device. That row takes the ID only under
+the checks that link a row to a receipt: one row has the press ID, it has no action and no
+share, its recorded draft, revision, ordered files and destination are the marker's and the
+live conversation's, and, once the phone has read the action, the method (Send or Queue) is the
+one that press sent. The host's word that the action is settled also suffices. If no row can hold
+the ID and the host has not settled it, or the device could not save the rows, the press stops,
+removes nothing and says that the draft stays. A marker that a lost edit stripped of its proof
+holds an ID that no read of the draft shows, so a press cannot name it. The press sends the host
+nothing and changes none of its records. Afterwards the phone checks that prompt as before, by its
+action ID: that read asks for the prompt's record, not for the draft. The phone says that the host
+keeps its draft and files, and that a waiting prompt can still run. While a Clear is pending or
+unconfirmed it says only that the press sent nothing and that the earlier Clear may have worked.
 
 If a send is refused while the phone has no confirmed revision of the draft (a bind or a text
 edit was stopped or its answer was lost), the refusal ends only the link between the prompt
