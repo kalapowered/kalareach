@@ -1,0 +1,675 @@
+//! The terminal profile as an emulator's default: the gates, what each key held, the look, the
+//! removal that puts the earlier default back first, and a change that waited for the program.
+//!
+//! Konsole's default is a line of a file, so its cases run on any machine. GNOME Terminal and
+//! Ptyxis run the real `gsettings` against the schemas installed on the machine, with a keyfile of
+//! the test's own as the backend, and skip loudly where the schema is not there unless
+//! `KR_REQUIRE_LINUX_TERMINALS` is set, which makes it a failure: the build box sets it. Nothing
+//! here reaches the person's own settings, and no terminal program runs: a program that is not
+//! running is one that no change waits for.
+
+#![cfg(unix)]
+
+use std::path::PathBuf;
+
+use kr_shell_integration::host::terminal_profile::defaults::{
+    Defaulting, KeyEnd, NoDefault, Outside, ShellEntry, Start, Trial, make_default,
+    restore_defaults,
+};
+use kr_shell_integration::host::terminal_profile::record::{
+    EarlierDefault, HeldProfiles, PROFILE_WRITTEN, Pending, ProfileRecord, RecordedProfile,
+};
+use kr_shell_integration::host::terminal_profile::{
+    self as profile, Applied, ProfileHome, ProfileTerminal, Removed,
+};
+
+/// Every gate that needs nothing of a program holds.
+const fn gates_hold() -> Outside {
+    Outside {
+        starts_at_sign_in: true,
+        shell_entry: ShellEntry::InPlace,
+        roots_from_environment: false,
+        trial: Trial::Qualified,
+    }
+}
+
+/// A person with a home of their own and the programs folder a terminal program is found in.
+struct Person {
+    home: PathBuf,
+    programs: PathBuf,
+    // Declared last: the directory is removed after every field above has let go of its files.
+    tree: kr_ipc::testing::TempHost,
+}
+
+impl Person {
+    fn new(program: &str) -> Self {
+        let tree = kr_ipc::testing::TempHost::create();
+        let home = tree.root().join("home");
+        let programs = tree.root().join("programs");
+        for directory in [&home, &programs, &home.join(".config")] {
+            std::fs::create_dir_all(directory).expect("a directory");
+        }
+        std::fs::write(programs.join(program), b"#!/bin/sh\n").expect("a program");
+        Self {
+            home,
+            programs,
+            tree,
+        }
+    }
+
+    fn places(&self) -> ProfileHome {
+        ProfileHome::under(&self.home, vec![self.programs.clone()])
+    }
+
+    fn command(&self) -> Vec<String> {
+        [
+            self.tree
+                .root()
+                .join("kr dir")
+                .join("kr")
+                .to_str()
+                .expect("text"),
+            "new",
+            "--attach",
+            "--or-shell",
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    }
+
+    /// Runs `work` with the record held, as a command does.
+    fn held<T>(&self, work: impl FnOnce(&HeldProfiles<'_>) -> T) -> T {
+        let writers = kr_cli::barrier::hold(self.tree.paths()).expect("the writers' lock");
+        let permit = kr_cli::barrier::permit(&writers, &PROFILE_WRITTEN).expect("a permit");
+        let record = ProfileRecord::in_state_directory(self.tree.paths().state_root());
+        let held = record.hold(&permit).expect("holds the record");
+        work(&held)
+    }
+
+    fn install(&self, terminal: ProfileTerminal) {
+        let places = self.places();
+        self.held(|held| {
+            let recorded = held.profile(terminal).expect("reads");
+            let plan = profile::plan(terminal, &places, &self.command(), recorded.as_ref())
+                .expect("plans");
+            profile::install(held, &plan).expect("installs");
+        });
+    }
+
+    fn make(&self, terminal: ProfileTerminal, outside: &Outside) -> Defaulting {
+        let places = self.places();
+        self.held(|held| make_default(held, terminal, &places, outside).expect("no failure"))
+    }
+
+    fn remove(&self, terminal: ProfileTerminal) -> Removed {
+        let places = self.places();
+        self.held(|held| profile::remove(held, terminal, &places).expect("removes"))
+    }
+
+    fn recorded(&self, terminal: ProfileTerminal) -> Option<RecordedProfile> {
+        ProfileRecord::in_state_directory(self.tree.paths().state_root())
+            .profiles()
+            .expect("the record reads")
+            .into_iter()
+            .find(|profile| profile.terminal == terminal)
+    }
+}
+
+// Konsole.
+
+const KONSOLE: ProfileTerminal = ProfileTerminal::Konsole;
+const RC: &str = "[Desktop Entry]\nDefaultProfile=Mine.profile\n\n[Other]\nKey=Value\n";
+
+/// Konsole as a person who has used it has it: a default profile of their own in `konsolerc`.
+fn konsole_person(rc: Option<&str>) -> Person {
+    let person = Person::new("konsole");
+    let profiles = person.home.join(".local/share/konsole");
+    std::fs::create_dir_all(&profiles).expect("a directory");
+    for name in ["Mine.profile", "Third.profile"] {
+        std::fs::write(
+            profiles.join(name),
+            "[General]\nName=Theirs\nParent=FALLBACK/\n",
+        )
+        .expect("a profile");
+    }
+    if let Some(rc) = rc {
+        std::fs::write(person.home.join(".config/konsolerc"), rc).expect("konsolerc");
+    }
+    person
+}
+
+fn konsolerc(person: &Person) -> String {
+    std::fs::read_to_string(person.home.join(".config/konsolerc")).unwrap_or_default()
+}
+
+fn konsole_profile(person: &Person) -> String {
+    std::fs::read_to_string(person.home.join(".local/share/konsole/KalaReach.profile"))
+        .unwrap_or_default()
+}
+
+/// KR-REQ-01.21: the default is made where the gates hold, with what the key held recorded and the
+/// look of the earlier default; a removal puts the key back as it was, and the profile is gone.
+#[test]
+fn a_default_made_by_an_install_is_put_back_first_by_a_removal() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    assert_eq!(
+        konsolerc(&person),
+        RC,
+        "an install alone leaves the default"
+    );
+
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    assert!(konsolerc(&person).contains("DefaultProfile=KalaReach.profile"));
+    assert!(
+        konsolerc(&person).contains("[Other]\nKey=Value\n"),
+        "the rest of the file is as it was: {}",
+        konsolerc(&person)
+    );
+    assert!(
+        konsole_profile(&person).contains("Parent=Mine.profile\n"),
+        "the profile looks as the earlier default does: {}",
+        konsole_profile(&person)
+    );
+    let recorded = person.recorded(KONSOLE).expect("recorded");
+    assert_eq!(recorded.defaults.len(), 1);
+    assert_eq!(
+        recorded.defaults[0].was,
+        EarlierDefault::Value("Mine.profile".to_owned())
+    );
+    assert_eq!(recorded.defaults[0].wrote, "KalaReach.profile");
+    assert!(recorded.made_the_default());
+
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+    assert_eq!(konsolerc(&person), RC, "the default is back as it was");
+    assert_eq!(konsole_profile(&person), "", "the profile is gone");
+    assert!(person.recorded(KONSOLE).is_none());
+}
+
+/// A second make while the key still names the profile keeps the first earlier default and copies
+/// the look no second time.
+#[test]
+fn a_second_make_keeps_the_first_earlier_default() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    let profile_after_first = konsole_profile(&person);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Already);
+    assert_eq!(konsole_profile(&person), profile_after_first);
+    let recorded = person.recorded(KONSOLE).expect("recorded");
+    assert_eq!(
+        recorded.defaults[0].was,
+        EarlierDefault::Value("Mine.profile".to_owned()),
+        "the earlier default is not the profile itself"
+    );
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+    assert_eq!(konsolerc(&person), RC);
+}
+
+/// A default the person set since the install is the earlier default that a make records and a
+/// removal puts back.
+#[test]
+fn a_default_changed_before_the_make_is_the_earlier_default_that_is_recorded() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    let changed = RC.replace("Mine.profile", "Third.profile");
+    std::fs::write(person.home.join(".config/konsolerc"), &changed).expect("konsolerc");
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    assert_eq!(
+        person.recorded(KONSOLE).expect("recorded").defaults[0].was,
+        EarlierDefault::Value("Third.profile".to_owned())
+    );
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+    assert_eq!(konsolerc(&person), changed);
+}
+
+/// A default the person moved after the make is theirs: the removal takes the profile out and
+/// leaves their choice.
+#[test]
+fn a_default_the_person_moved_is_left_theirs() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    let moved = RC.replace("Mine.profile", "Third.profile");
+    std::fs::write(person.home.join(".config/konsolerc"), &moved).expect("konsolerc");
+    let places = person.places();
+    let ends = person.held(|held| restore_defaults(held, KONSOLE, &places).expect("restores"));
+    assert_eq!(ends, vec![KeyEnd::TheirsKept]);
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+    assert_eq!(konsolerc(&person), moved, "their choice stands");
+}
+
+/// A key that was not set is deleted by the removal, and the rest of the file is kept.
+#[test]
+fn a_key_that_was_not_set_is_deleted_by_the_removal() {
+    let person = konsole_person(Some("[General]\nX=1\n"));
+    person.install(KONSOLE);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    assert_eq!(
+        person.recorded(KONSOLE).expect("recorded").defaults[0].was,
+        EarlierDefault::Absent
+    );
+    assert!(konsolerc(&person).contains("DefaultProfile=KalaReach.profile"));
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+    let after = konsolerc(&person);
+    assert!(!after.contains("DefaultProfile"), "{after}");
+    assert!(after.contains("[General]\nX=1\n"), "{after}");
+}
+
+/// Each gate that fails writes nothing: the file, the profile and the record are as they were.
+#[test]
+fn a_gate_that_fails_writes_nothing() {
+    let cases = [
+        (
+            Outside {
+                starts_at_sign_in: false,
+                ..gates_hold()
+            },
+            NoDefault::SignInStart,
+        ),
+        (
+            Outside {
+                shell_entry: ShellEntry::NotInPlace,
+                ..gates_hold()
+            },
+            NoDefault::ShellEntry,
+        ),
+        (
+            Outside {
+                roots_from_environment: true,
+                ..gates_hold()
+            },
+            NoDefault::StateRoots,
+        ),
+        (
+            Outside {
+                trial: Trial::Failed,
+                ..gates_hold()
+            },
+            NoDefault::TrialFailed,
+        ),
+    ];
+    for (outside, gate) in cases {
+        let person = konsole_person(Some(RC));
+        person.install(KONSOLE);
+        let profile_before = konsole_profile(&person);
+        assert_eq!(person.make(KONSOLE, &outside), Defaulting::Not(gate));
+        assert_eq!(konsolerc(&person), RC, "{gate:?}");
+        assert_eq!(konsole_profile(&person), profile_before, "{gate:?}");
+        assert!(
+            !person
+                .recorded(KONSOLE)
+                .expect("recorded")
+                .made_the_default()
+        );
+    }
+}
+
+/// An earlier default that starts a command of its own is no default, with its own word.
+#[test]
+fn an_earlier_default_that_starts_a_command_gives_no_default() {
+    let person = konsole_person(Some(RC));
+    std::fs::write(
+        person.home.join(".local/share/konsole/Mine.profile"),
+        "[General]\nName=Theirs\nCommand=/opt/tools/session\n",
+    )
+    .expect("a profile");
+    person.install(KONSOLE);
+    assert_eq!(
+        person.make(KONSOLE, &gates_hold()),
+        Defaulting::Not(NoDefault::EarlierDefaultStarts(Start::Command))
+    );
+    assert_eq!(konsolerc(&person), RC);
+}
+
+/// A key that cannot be read is written over by nothing.
+#[test]
+fn a_key_that_cannot_be_read_is_not_written_over() {
+    let person = konsole_person(None);
+    // A directory where the file should be: it does not read, and it is not "not there".
+    std::fs::create_dir(person.home.join(".config/konsolerc")).expect("a directory");
+    person.install(KONSOLE);
+    assert_eq!(
+        person.make(KONSOLE, &gates_hold()),
+        Defaulting::Not(NoDefault::KeyUnreadable)
+    );
+    assert!(person.home.join(".config/konsolerc").is_dir());
+    assert!(
+        !person
+            .recorded(KONSOLE)
+            .expect("recorded")
+            .made_the_default()
+    );
+}
+
+/// A change that waited for the program is made from the record alone, with the gates read again;
+/// nothing waits where nothing is pending.
+#[test]
+fn a_pending_install_is_applied_from_the_record_alone() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    let places = person.places();
+    let outside = Outside {
+        trial: Trial::EarlierRun,
+        ..gates_hold()
+    };
+    let nothing = person.held(|held| profile::apply(held, KONSOLE, &places, &outside));
+    assert_eq!(nothing.expect("applies"), Applied::NothingPending);
+
+    person.held(|held| {
+        let waiting = held.profile(KONSOLE).expect("reads").expect("recorded");
+        held.put(RecordedProfile {
+            pending: Some(Pending::Install),
+            ..waiting
+        })
+        .expect("records");
+    });
+    assert_eq!(konsolerc(&person), RC, "the pending change wrote nothing");
+    let applied = person.held(|held| profile::apply(held, KONSOLE, &places, &outside));
+    assert_eq!(
+        applied.expect("applies"),
+        Applied::Installed(Defaulting::Made)
+    );
+    assert!(konsolerc(&person).contains("DefaultProfile=KalaReach.profile"));
+    assert_eq!(person.recorded(KONSOLE).expect("recorded").pending, None);
+}
+
+/// A removal that waited is made from the record alone: the default goes back and the entry goes.
+#[test]
+fn a_pending_removal_puts_the_default_back_and_forgets_the_entry() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    person.held(|held| {
+        let made = held.profile(KONSOLE).expect("reads").expect("recorded");
+        held.put(RecordedProfile {
+            pending: Some(Pending::Remove),
+            ..made
+        })
+        .expect("records");
+    });
+    let places = person.places();
+    let outside = Outside {
+        trial: Trial::EarlierRun,
+        ..gates_hold()
+    };
+    let applied = person.held(|held| profile::apply(held, KONSOLE, &places, &outside));
+    assert_eq!(
+        applied.expect("applies"),
+        Applied::Removed(Removed::Removed)
+    );
+    assert_eq!(konsolerc(&person), RC);
+    assert!(person.recorded(KONSOLE).is_none());
+}
+
+// GNOME Terminal and Ptyxis.
+
+/// How one of the two applications keeps its profiles and its default.
+struct Application {
+    terminal: ProfileTerminal,
+    program: &'static str,
+    list_schema: &'static str,
+    list_key: &'static str,
+    default_key: &'static str,
+    profile_schema: &'static str,
+    profile_path: fn(&str) -> String,
+    name_key: &'static str,
+    /// Two profiles of the person's own: the default, and another.
+    theirs: [&'static str; 2],
+    /// A key of a profile that kr does not write, and a value the person gave it.
+    look_key: &'static str,
+    look_value: &'static str,
+}
+
+const GNOME: Application = Application {
+    terminal: ProfileTerminal::GnomeTerminal,
+    program: "gnome-terminal",
+    list_schema: "org.gnome.Terminal.ProfilesList",
+    list_key: "list",
+    default_key: "default",
+    profile_schema: "org.gnome.Terminal.Legacy.Profile",
+    profile_path: |uuid| format!("/org/gnome/terminal/legacy/profiles:/:{uuid}/"),
+    name_key: "visible-name",
+    theirs: [
+        "b1dcc9dd-5262-4d8d-a863-c897e6d979b9",
+        "c2edd0ee-6373-4e9e-b974-d908f7e080ca",
+    ],
+    look_key: "font",
+    look_value: "'Monospace 14'",
+};
+
+const PTYXIS: Application = Application {
+    terminal: ProfileTerminal::Ptyxis,
+    program: "ptyxis",
+    list_schema: "org.gnome.Ptyxis",
+    list_key: "profile-uuids",
+    default_key: "default-profile-uuid",
+    profile_schema: "org.gnome.Ptyxis.Profile",
+    profile_path: |uuid| format!("/org/gnome/Ptyxis/Profiles/{uuid}/"),
+    name_key: "label",
+    theirs: [
+        "0123456789abcdef0123456789abcdef",
+        "fedcba9876543210fedcba9876543210",
+    ],
+    look_key: "scrollback-lines",
+    look_value: "4242",
+};
+
+/// A person who has the application and a keyfile settings backend of their own.
+struct Settings {
+    person: Person,
+    application: &'static Application,
+}
+
+impl Settings {
+    /// `None` where this machine cannot run the case.
+    fn new(application: &'static Application) -> Option<Self> {
+        let person = Person::new(application.program);
+        let settings = Self {
+            person,
+            application,
+        };
+        let schemas = [
+            settings.gsettings(&["list-schemas"]),
+            settings.gsettings(&["list-relocatable-schemas"]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+        let ready = schemas.lines().any(|line| line == application.list_schema)
+            && schemas
+                .lines()
+                .any(|line| line == application.profile_schema);
+        if !ready {
+            assert!(
+                std::env::var_os("KR_REQUIRE_LINUX_TERMINALS").is_none(),
+                "KR_REQUIRE_LINUX_TERMINALS is set, and {} is not installed with gsettings here",
+                application.program
+            );
+            eprintln!(
+                "skipped: gsettings or the schema of {} is not installed here",
+                application.program
+            );
+            return None;
+        }
+        settings.seed();
+        Some(settings)
+    }
+
+    fn gsettings(&self, arguments: &[&str]) -> Option<String> {
+        let tool = self.person.places().settings;
+        let output = std::process::Command::new(&tool.program)
+            .args(arguments)
+            .envs(tool.environment.iter().map(|(name, value)| (name, value)))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+
+    fn get(&self, target: &str, key: &str) -> String {
+        self.gsettings(&["get", target, key])
+            .unwrap_or_else(|| panic!("gsettings get {target} {key}"))
+    }
+
+    fn set(&self, target: &str, key: &str, value: &str) {
+        self.gsettings(&["set", target, key, value])
+            .unwrap_or_else(|| panic!("gsettings set {target} {key}"));
+    }
+
+    fn target(&self, uuid: &str) -> String {
+        format!(
+            "{}:{}",
+            self.application.profile_schema,
+            (self.application.profile_path)(uuid)
+        )
+    }
+
+    fn default(&self) -> String {
+        self.get(self.application.list_schema, self.application.default_key)
+    }
+
+    fn set_default(&self, uuid: &str) {
+        self.set(
+            self.application.list_schema,
+            self.application.default_key,
+            &format!("'{uuid}'"),
+        );
+    }
+
+    /// The application once the person has used it: two profiles of their own, the first of which
+    /// is the default and has a look of its own.
+    fn seed(&self) {
+        let application = self.application;
+        self.set(
+            application.list_schema,
+            application.list_key,
+            &format!("['{}', '{}']", application.theirs[0], application.theirs[1]),
+        );
+        self.set_default(application.theirs[0]);
+        for (index, uuid) in application.theirs.iter().enumerate() {
+            self.set(
+                &self.target(uuid),
+                application.name_key,
+                &format!("'Mine {index}'"),
+            );
+        }
+        self.set(
+            &self.target(application.theirs[0]),
+            application.look_key,
+            application.look_value,
+        );
+    }
+
+    fn ours(&self) -> String {
+        self.person
+            .recorded(self.application.terminal)
+            .and_then(|recorded| match recorded.wrote {
+                profile::record::Wrote::Settings(wrote) => Some(wrote.list.member),
+                _ => None,
+            })
+            .expect("the record names the profile")
+    }
+
+    fn each(case: impl Fn(&Self)) {
+        for application in [&GNOME, &PTYXIS] {
+            if let Some(settings) = Self::new(application) {
+                case(&settings);
+            }
+        }
+    }
+}
+
+/// The default goes to the profile, with the earlier one recorded and its look copied once; the
+/// removal puts the default back and resets every key of the profile, the copied ones too.
+#[test]
+fn a_settings_default_is_made_with_the_look_and_put_back_by_a_removal() {
+    Settings::each(|settings| {
+        let terminal = settings.application.terminal;
+        let theirs = settings.application.theirs[0];
+        let their_look = settings.get(&settings.target(theirs), settings.application.look_key);
+        settings.person.install(terminal);
+        assert_eq!(
+            settings.default(),
+            format!("'{theirs}'"),
+            "an install leaves it"
+        );
+        assert_eq!(
+            settings.person.make(terminal, &gates_hold()),
+            Defaulting::Made
+        );
+        let ours = settings.ours();
+        assert_eq!(settings.default(), format!("'{ours}'"));
+        assert_eq!(
+            settings.get(&settings.target(&ours), settings.application.look_key),
+            their_look,
+            "the person's look comes with the profile"
+        );
+        let recorded = settings.person.recorded(terminal).expect("recorded");
+        assert_eq!(
+            recorded.defaults[0].was,
+            EarlierDefault::Value(theirs.to_owned())
+        );
+        assert_eq!(settings.person.remove(terminal), Removed::Removed);
+        assert_eq!(
+            settings.default(),
+            format!("'{theirs}'"),
+            "the default is back"
+        );
+        assert_eq!(
+            settings.get(&settings.target(theirs), settings.application.look_key),
+            their_look,
+            "their own look is as it was"
+        );
+        assert!(settings.person.recorded(terminal).is_none());
+    });
+}
+
+/// An earlier default that is gone is not put back where it would dangle: the removal writes the
+/// first profile that is there.
+#[test]
+fn an_earlier_default_that_is_gone_gives_a_valid_default() {
+    Settings::each(|settings| {
+        let terminal = settings.application.terminal;
+        let [first, second] = settings.application.theirs;
+        settings.person.install(terminal);
+        assert_eq!(
+            settings.person.make(terminal, &gates_hold()),
+            Defaulting::Made
+        );
+        let ours = settings.ours();
+        settings.set(
+            settings.application.list_schema,
+            settings.application.list_key,
+            &format!("['{second}', '{ours}']"),
+        );
+        let places = settings.person.places();
+        let ends = settings
+            .person
+            .held(|held| restore_defaults(held, terminal, &places).expect("restores"));
+        assert_eq!(ends, vec![KeyEnd::EarlierGone(Some(second.to_owned()))]);
+        assert_eq!(settings.default(), format!("'{second}'"));
+        let _ = first;
+    });
+}
+
+/// An earlier default that starts a command of its own is no default, and the default is not
+/// touched.
+#[test]
+fn a_settings_default_whose_earlier_profile_starts_a_command_is_not_made() {
+    Settings::each(|settings| {
+        let terminal = settings.application.terminal;
+        let theirs = settings.application.theirs[0];
+        settings.set(&settings.target(theirs), "use-custom-command", "true");
+        settings.person.install(terminal);
+        assert_eq!(
+            settings.person.make(terminal, &gates_hold()),
+            Defaulting::Not(NoDefault::EarlierDefaultStarts(Start::Command))
+        );
+        assert_eq!(settings.default(), format!("'{theirs}'"));
+    });
+}
