@@ -1240,7 +1240,9 @@ mod tests {
     /// POSIX shell, gives `gsettings` the words the write of the default gives it: the schema, the key
     /// and the value as the GVariant text of a string, with its quotes. The value is a uuid, and
     /// also text with every character that a shell or GVariant reads specially. `gsettings` is a
-    /// stand-in that records its words, one call a line, each word ended by a tab.
+    /// stand-in that records its words, one call a line, each word ended by a tab. Its folder is the
+    /// shell's whole search path, so that a stand-in that cannot be run fails the case and no
+    /// `gsettings` of the machine is found.
     #[cfg(unix)]
     #[test]
     fn the_line_that_puts_a_settings_default_back_gives_gsettings_the_words_the_write_does() {
@@ -1253,7 +1255,6 @@ mod tests {
             "gsettings",
             "#!/bin/sh\nprintf '%s\\t' \"$@\" >> \"${0%/*}/calls\"\nprintf '\\n' >> \"${0%/*}/calls\"\n",
         );
-        let search_path = format!("{}:/usr/bin:/bin", directory.path().display());
         for terminal in [ProfileTerminal::GnomeTerminal, ProfileTerminal::Ptyxis] {
             let spec = settings_spec(terminal).expect("a program that keeps profiles in settings");
             for value in [
@@ -1287,7 +1288,7 @@ mod tests {
                 let status = Command::new("/bin/sh")
                     .arg("-c")
                     .arg(&line)
-                    .env("PATH", &search_path)
+                    .env("PATH", directory.path())
                     .status()
                     .expect("a shell");
                 assert!(status.success(), "{line}: {status:?}");
