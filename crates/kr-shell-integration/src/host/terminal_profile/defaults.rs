@@ -641,6 +641,21 @@ fn shell_word(text: &str) -> String {
     }
 }
 
+/// `value` as the word that `gsettings set` is given for a string key, written for a POSIX shell: the
+/// GVariant text of the string, with its single quotes, inside double quotes so that the shell
+/// passes those quotes on. It is the text the write of the default gives `gsettings`.
+fn variant_word(value: &str) -> String {
+    let mut word = String::from("\"");
+    for character in gsettings::variant_string(value).chars() {
+        if matches!(character, '\\' | '"' | '$' | '`') {
+            word.push('\\');
+        }
+        word.push(character);
+    }
+    word.push('"');
+    word
+}
+
 /// One line that puts one key of the default back as the record holds it, for a person who runs it
 /// with no `kr`: the program's own command, or for Konsole the line to set in its settings file.
 /// `None` where the record does not know what the key held, where there is nothing to put back, and
@@ -672,7 +687,7 @@ fn undo_line(terminal: ProfileTerminal, write: &DefaultWrite) -> Option<String> 
             "gsettings set {} {} {}",
             shell_word(&place.holder),
             shell_word(&place.key),
-            shell_word(value)
+            variant_word(value)
         )),
         // The settings database always holds a default: it is never recorded as absent.
         (ProfileTerminal::GnomeTerminal | ProfileTerminal::Ptyxis, EarlierDefault::Absent) => None,
@@ -1163,7 +1178,7 @@ mod tests {
                 )
             )
             .as_deref(),
-            Some("gsettings set org.gnome.Terminal.ProfilesList default b1dcc9dd-5262")
+            Some("gsettings set org.gnome.Terminal.ProfilesList default \"'b1dcc9dd-5262'\"")
         );
         let konsole = line(
             ProfileTerminal::Konsole,
@@ -1198,6 +1213,71 @@ mod tests {
             "'it'\\''s'",
             "a quote inside a word is closed, escaped and opened again"
         );
+    }
+
+    /// KR-REQ-01.21: the line a person runs to put a GNOME Terminal or Ptyxis default back, run by a
+    /// POSIX shell, gives `gsettings` the words the write of the default gives it: the schema, the key
+    /// and the value as the GVariant text of a string, with its quotes. The value is a uuid, and
+    /// also text with every character that a shell or GVariant reads specially. `gsettings` is a
+    /// stand-in that records its words, one call a line, each word ended by a tab.
+    #[cfg(unix)]
+    #[test]
+    fn the_line_that_puts_a_settings_default_back_gives_gsettings_the_words_the_write_does() {
+        use std::process::Command;
+
+        let directory = kr_ipc::testing::PrivateTempDir::create();
+        let calls = directory.path().join("calls");
+        let stand_in = super::super::tool::standing_in::program(
+            directory.path(),
+            "gsettings",
+            "#!/bin/sh\nprintf '%s\\t' \"$@\" >> \"${0%/*}/calls\"\nprintf '\\n' >> \"${0%/*}/calls\"\n",
+        );
+        let search_path = format!("{}:/usr/bin:/bin", directory.path().display());
+        for terminal in [ProfileTerminal::GnomeTerminal, ProfileTerminal::Ptyxis] {
+            let spec = settings_spec(terminal).expect("a program that keeps profiles in settings");
+            for value in [
+                "0123456789abcdef0123456789abcdef",
+                "b1dcc9dd-5262-4d8d-a863-c897e6d979b9",
+                "it's a \"mixed\" $HOME `word` with \\ and a tab\t",
+            ] {
+                let _ = std::fs::remove_file(&calls);
+                gsettings::write_default(
+                    &gsettings::Gsettings {
+                        program: stand_in.clone(),
+                        environment: Vec::new(),
+                    },
+                    spec,
+                    value,
+                )
+                .expect("the write is made");
+                let written = std::fs::read_to_string(&calls).expect("the write was recorded");
+
+                let line = undo_line(
+                    terminal,
+                    &default_write(
+                        spec.list_schema,
+                        None,
+                        spec.default_key,
+                        EarlierDefault::Value(value.to_owned()),
+                    ),
+                )
+                .expect("a line");
+                let _ = std::fs::remove_file(&calls);
+                let status = Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(&line)
+                    .env("PATH", &search_path)
+                    .status()
+                    .expect("a shell");
+                assert!(status.success(), "{line}: {status:?}");
+                let put_back = std::fs::read_to_string(&calls).expect("the line was recorded");
+                assert_eq!(put_back, written, "{terminal:?}: {line}");
+                assert!(
+                    put_back.ends_with(&format!("{}\t\n", gsettings::variant_string(value))),
+                    "the value is GVariant text: {put_back:?}"
+                );
+            }
+        }
     }
 
     /// Each gate has its own word, and the first that fails in the order a person cures them is
