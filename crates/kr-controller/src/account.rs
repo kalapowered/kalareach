@@ -1160,6 +1160,25 @@ impl HostAccount {
         }
     }
 
+    /// Sends again the ending of every sign-in the service has not acknowledged, and returns how
+    /// many it still has not. The start's recovery sends them once, and a sign-out sends them once;
+    /// this is the send that repeats them while the daemon runs. A grant this host holds is not
+    /// ended by it.
+    ///
+    /// What an earlier run left is settled first, as for a token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when what an earlier run left cannot be settled, or when the store cannot
+    /// be read or changed.
+    pub async fn send_owed_endings(&self) -> kr_client::Result<usize> {
+        self.inner.settled_first().await?;
+        match &self.inner.held {
+            Some(held) => held.signed_in.send_pending().await,
+            None => Ok(0),
+        }
+    }
+
     /// A signal that changes each time a change of the account begins or ends: a sign-in that was
     /// kept, a sign-out, a replacement. Whoever waits on it reads [`Self::grant_mark`] after each
     /// change to learn what the account is now.

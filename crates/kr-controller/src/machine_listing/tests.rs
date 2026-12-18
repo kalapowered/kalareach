@@ -167,6 +167,11 @@ struct Account {
     listed: Mutex<Option<Vec<String>>>,
     /// How many reads of the service's public metadata have begun.
     offer_reads: AtomicUsize,
+    /// How many times the keeper has sent the owed endings again.
+    sends: AtomicUsize,
+    /// Whether the service takes the endings a send gives it: until it does, a send reaches nothing
+    /// and every ending stays owed.
+    service_takes_endings: AtomicBool,
 }
 
 /// Where a token, a request or a read waits until the case lets it go.
@@ -202,7 +207,20 @@ impl Account {
             answer_gate: Mutex::default(),
             listed: Mutex::default(),
             offer_reads: AtomicUsize::new(0),
+            sends: AtomicUsize::new(0),
+            service_takes_endings: AtomicBool::new(false),
         }
+    }
+
+    /// From now on the service takes every ending that a send gives it. Until a case says so, the
+    /// service is out of reach, and a send leaves every ending owed.
+    fn service_is_back(&self) {
+        self.service_takes_endings.store(true, Ordering::SeqCst);
+    }
+
+    /// How many times the keeper has sent the owed endings again.
+    fn sends(&self) -> usize {
+        self.sends.load(Ordering::SeqCst)
     }
 
     /// From now on a read of the endings that are owed publishes the account's state again, with
@@ -398,6 +416,17 @@ impl SignIn for Account {
                 // The sign-in the host holds, as a token read under it names it.
                 generation: self.mark().sign_in().unwrap_or("none").to_owned(),
             })
+        })
+    }
+
+    fn send_owed(&self) -> ServiceFuture<'_, usize> {
+        Box::pin(async move {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.service_takes_endings.load(Ordering::SeqCst) {
+                owed.clear();
+            }
+            Ok(owed.len())
         })
     }
 
@@ -2138,7 +2167,7 @@ async fn the_check_of_a_host_signed_out_is_not_applicable() {
 }
 
 #[tokio::test]
-async fn the_check_of_a_host_signed_out_says_that_a_sign_out_is_not_settled_with_the_service() {
+async fn the_check_of_a_host_signed_out_warns_that_a_sign_out_is_not_settled_with_the_service() {
     let directory = tempfile::tempdir().expect("a directory");
     let record = Arc::new(Record::open(directory.path()).expect("a new record opens"));
     record
@@ -2156,11 +2185,44 @@ async fn the_check_of_a_host_signed_out_says_that_a_sign_out_is_not_settled_with
     rig.run();
     rig.waits(1).await;
     let check = rig.keeper.doctor_check(rig.timer.unix_ms());
-    assert_eq!(check.status, DoctorStatus::NotApplicable);
+    assert_eq!(check.status, DoctorStatus::Warning);
     assert_eq!(
         check.detail(),
-        "This computer is not signed in, so it does not list itself. A sign-out is not settled \
-         with the service yet. Until then this computer can stay on your account's list."
+        "A sign-out is not settled with the service yet. Until then this computer can stay on \
+         your account's list. It tries again every 5 minutes."
+    );
+}
+
+#[tokio::test]
+async fn an_ending_the_service_has_not_taken_is_sent_again_at_each_pace_until_it_is_taken() {
+    let rig = signed_out_owing("owed");
+    rig.run();
+    rig.waits(1).await;
+    assert_eq!(rig.account.sends(), 1, "the first look sends the ending");
+    assert!(rig.keeper.row_of("owed").expect("reads").is_some());
+
+    // The service is still out of reach: the look at the pace sends the ending again, and it stays
+    // owed.
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(2).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.sends(), 2, "the next look sends it again");
+    assert!(rig.keeper.row_of("owed").expect("reads").is_some());
+    assert_eq!(
+        rig.keeper.doctor_check(rig.timer.unix_ms()).status,
+        DoctorStatus::Warning
+    );
+
+    // The service takes the ending at the next send, and then nothing of it is owed.
+    rig.account.service_is_back();
+    rig.lets_the_wait_end(STANDING_RETRY).await;
+    rig.waits(3).await;
+    the_keeper_has_every_turn_it_can_take().await;
+    assert_eq!(rig.account.sends(), 3);
+    assert_eq!(rig.keeper.row_of("owed").expect("reads"), None);
+    assert_eq!(
+        rig.keeper.doctor_check(rig.timer.unix_ms()).status,
+        DoctorStatus::NotApplicable
     );
 }
 

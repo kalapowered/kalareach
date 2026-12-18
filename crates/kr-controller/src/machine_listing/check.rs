@@ -1,7 +1,9 @@
 //! What `kr doctor` says of this computer's listing.
 //!
-//! The check reports the last result the service confirmed, as that and no more. It never says a
-//! computer is listed because a request was sent, and it says nothing of a result that belongs to
+//! The check reports the last result the service confirmed, and what the host itself knows: that it
+//! is not signed in, that the service offers no list, or that a sign-out is not settled, in which
+//! case the computer may still be on the list. It never says a computer is listed because a
+//! request was sent, and it says nothing of a result that belongs to
 //! another sign-in than the one this computer holds now: after a new sign-in, and before its first
 //! answer, there is no result to report. A listing does not admit a device here. This check is
 //! about the account's list, not about who may reach the computer.
@@ -32,14 +34,22 @@ const NOT_SIGNED_IN: &str = "This computer is not signed in, so it does not list
 /// A host whose store of the sign-in could not be read, so that the check cannot judge either way.
 const UNREAD: &str = "This computer's sign-in could not be read.";
 
-/// Said after [`NOT_SIGNED_IN`] only while a row of the record remains and the keeper's last look,
-/// which was made while no sign-in stood, read an ending that the host still owes the service. It
-/// speaks from the last look that ended, which is at most one pace old unless a look or a try that
-/// is under way holds the next one back. It says "a sign-out" because an older ending can be the
-/// one that is owed, and "settled" because the service may have taken the ending where this
-/// computer could not record that.
-const ENDING_NOT_SETTLED: &str = "A sign-out is not settled with the service yet. Until then this \
-                                  computer can stay on your account's list.";
+/// Said, in place of [`NOT_SIGNED_IN`], only while a row of the record remains and the keeper's last
+/// look, which was made while no sign-in stood, read an ending that the host still owes the
+/// service. It speaks from the last look that ended, which is at most one pace old unless a look or
+/// a try that is under way holds the next one back. It says "a sign-out" because an older ending
+/// can be the one that is owed, and "settled" because the service may have taken the ending where
+/// this computer could not record that. Each look sends the ending again, so it says so, with the
+/// pace of the look.
+fn ending_not_settled() -> Sentence {
+    Sentence::new()
+        .stated(
+            "A sign-out is not settled with the service yet. Until then this computer can stay \
+             on your account's list. It tries again every ",
+        )
+        .number(STANDING_RETRY.as_secs() / 60)
+        .stated(" minutes.")
+}
 
 /// A service whose offered list does not name the scope that lists computers.
 const NOT_OFFERED: &str = "The account service does not offer a list of computers, so this \
@@ -80,16 +90,7 @@ pub fn check(
 ) -> DoctorCheck {
     let Some(present) = present else {
         return if ending_waits {
-            DoctorCheck::new(
-                ID,
-                TITLE,
-                DoctorStatus::NotApplicable,
-                Sentence::new()
-                    .stated(NOT_SIGNED_IN)
-                    .stated(" ")
-                    .stated(ENDING_NOT_SETTLED),
-                None,
-            )
+            warning(ending_not_settled())
         } else {
             not_applicable(NOT_SIGNED_IN)
         };

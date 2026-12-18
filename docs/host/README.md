@@ -601,8 +601,9 @@ indicates how many paired devices have leases, and when the next refill is due.
 
 ### Listing this computer in your account
 
-After a sign-in the daemon tells the account service that this computer exists, so that the apps of
-the account can list it. The service is not trusted for admission. A listing never lets a device
+Once the daemon is on the network, and after a sign-in, it tells the account service that this
+computer exists, so that the apps of the account can list it. The service is not trusted for
+admission. A listing never lets a device
 reach this computer: pairing does, and nothing the daemon reads from the list is evidence for it.
 The daemon sends one request, `publish`. Its body has three members: the daemon's own endpoint, a
 word for its platform, and the account's identifier that the sign-in's token names. The request
@@ -615,8 +616,9 @@ read of the service's public metadata, with no body and no token, to learn wheth
 offers the scope. Where the service does not offer the scope, the sign-in asks for no such scope,
 the daemon asks the service for nothing more, and the sign-in is whole.
 
-The daemon asks when a sign-in finishes, when it starts signed in, and whenever the sign-in it holds
-is another one or has other scopes, and never twice within a minute. After an answer that lists or
+A daemon that is not on the network asks nothing. Once it is, it asks when a sign-in finishes, when
+it starts signed in, and whenever the sign-in it holds is another one or has other scopes, and never
+twice within a minute. After an answer that lists or
 removes the computer it asks no more until the sign-in changes. When the account already lists 32
 computers, when a request failed or was cut, and when the service says the person must sign in
 again, it asks again every five minutes, so that removing a computer in an app takes effect without
@@ -624,8 +626,8 @@ a restart. A sign-out does not wait for a request. It refuses a token that would
 and a refresh that has begun runs on; the daemon then asks again after a minute, if a sign-in is
 still held.
 
-The daemon looks at the sign-ins it holds, or owes an ending for, at these times: at its start; when
-the sign-in it holds changes (another sign-in, or other scopes); when the person's own sign-in or
+The daemon looks at the sign-ins it holds, or owes an ending for, at these times: when it joins the
+network; when the sign-in it holds changes (another sign-in, or other scopes); when the person's own sign-in or
 sign-out ends; every five minutes, in every state; and at the time that the answer to a request asks
 for. It looks at nothing else. A daemon that is waiting sees a change of the sign-in, and the end of
 a sign-in or a sign-out, at once; a look or a request that is under way ends first. A daemon that
@@ -636,9 +638,10 @@ that could not be read. After a look whose first reading of the sign-in could no
 end of the person's own sign-in or sign-out and the five minutes wake the daemon. No listing request
 is made on a timer after a success: the five minutes only make the daemon look, and they count the
 time that the daemon runs. While the recovery that the daemon makes at its start has not succeeded,
-each look runs it once. The recovery sends the owed revocations again when it reaches the send,
-which it may fail to do, so they can go to the service again every five minutes and at a change of
-the sign-in. A look has no time limit of its own, because it waits for the account's lock and for
+each look runs it once. Each look then sends the owed revocations again, so an ending that the
+service did not take goes out every five minutes and at a change of the sign-in, and no more once
+the service has taken it; a send that fails leaves the ending owed. A look has no time limit of its
+own, because it waits for the account's lock and for
 that recovery. A request goes through the relay's deadlines, which give the whole exchange 30
 seconds; only the wait for its token has no limit.
 
@@ -656,9 +659,11 @@ with the sign-in's own end. `kr privacy status` lists the listing as "account li
 the first request was about to leave, and `kr account sign-out` ends it.
 
 The `machine-listing` check in `kr doctor` says what the service last confirmed for the sign-in the
-host holds now, and no more. It is not applicable before the first answer of that sign-in, whatever
-an earlier sign-in left in the file, on a host with no sign-in, and where the service lists no
-computers. While the store of the sign-in cannot be read it says only that the computer's sign-in
+host holds now, and what the daemon itself knows: that no sign-in is held, or that a sign-out is not
+settled with the service, which is a warning because the computer can stay on the account's list
+until the service takes the ending. It is not applicable before the first answer of that sign-in,
+which comes once the daemon is on the network, whatever an earlier sign-in left in the file, on a
+host with no sign-in, and where the service lists no computers. While the store of the sign-in cannot be read it says only that the computer's sign-in
 could not be read, and judges nothing else. `listed` is the service's word. It does not prove that
 this sign-in's entry stands in the list, because a request that a later sign-in superseded is
 answered `listed` with nothing changed. A removal of this computer in an application shows in the

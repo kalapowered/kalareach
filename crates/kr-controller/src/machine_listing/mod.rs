@@ -32,8 +32,10 @@
 //! service does not offer it, or the configuration the daemon started with names no account
 //! service that this host signs in at (the daemon reads it once, when it starts).
 //!
-//! A look reads the sign-ins the host holds or owes an ending for, lets go of the rows of the
-//! others, and makes a try when one is due. The keeper looks at its start, after what an earlier
+//! A look sends again each ending the service has not acknowledged, reads the sign-ins the host
+//! holds or owes an ending for, lets go of the rows of the others, and makes a try when one is due.
+//! So an ending that did not reach the service is sent again at the keeper's pace until the service
+//! takes it, and the check is a warning until then. The keeper looks at its start, after what an earlier
 //! run left has been settled, so that the endings it reads are the ones the service has not taken;
 //! when the standing changes (which sign-in stands, and its scopes); when the account's change
 //! gate falls, which is the end of the person's own sign-in or sign-out; every
@@ -115,11 +117,14 @@ pub enum Answer {
     /// A sign-out began and refused a token that would have started a refresh: the try has no
     /// result.
     Cancelled,
-    /// The host's configuration names no account service that this host signs in at, which the
-    /// daemon read when it started and reads again only at its next start: the try has no result,
-    /// and only a change of the sign-in asks again.
+    /// The token was refused as one that this host does not hold: the host's configuration names no
+    /// account service that this host signs in at (which the daemon read when it started and reads
+    /// again only at its next start), or a sign-out removed the sign-in since the look began. The
+    /// try has no result, and only a change of the sign-in asks again.
     NotConfigured,
-    /// The sign-in was not given the scope that lists this computer, and the service offers it.
+    /// The token was refused as one the sign-in cannot give, and the service offers the scope that
+    /// lists this computer: the sign-in was not given that scope, or it has ended. Either way the
+    /// person mends it by signing in again.
     NoScope,
     /// The service offers no scope that lists computers, so this computer lists nothing there.
     NotOffered,
@@ -233,6 +238,10 @@ pub trait SignIn: Send + Sync {
 
     /// The name of every sign-in the host holds or still owes the service an ending for.
     fn held(&self) -> ServiceFuture<'_, Vec<String>>;
+
+    /// Sends again the ending of every sign-in the service has not acknowledged, and says how many
+    /// it still has not.
+    fn send_owed(&self) -> ServiceFuture<'_, usize>;
 }
 
 impl SignIn for HostAccount {
@@ -258,6 +267,10 @@ impl SignIn for HostAccount {
 
     fn held(&self) -> ServiceFuture<'_, Vec<String>> {
         Box::pin(self.sign_ins_held())
+    }
+
+    fn send_owed(&self) -> ServiceFuture<'_, usize> {
+        Box::pin(self.send_owed_endings())
     }
 }
 
@@ -401,15 +414,21 @@ impl Shared {
         answer
     }
 
-    /// Lets go of the rows of sign-ins that the host neither holds nor owes the service an ending
-    /// for, and returns the name of each sign-in that it holds or owes an ending for: none when
-    /// they could not be read, which lets go of nothing.
+    /// Sends again each ending the service has not acknowledged, then lets go of the rows of
+    /// sign-ins that the host neither holds nor owes the service an ending for, and returns the
+    /// name of each sign-in that it holds or owes an ending for: none when they could not be read,
+    /// which lets go of nothing.
+    ///
+    /// The send is at each look, so an ending that failed at the start, or that a sign-out could
+    /// not send, goes out again at the keeper's pace and stops when the service takes it. A send
+    /// that fails changes nothing: the ending stays owed, and the look goes on.
     ///
     /// A known limit: the queue of endings keeps sixteen and drops the oldest untold one when a
     /// seventeenth comes, so the row of that sign-in goes here while the service may still hold its
     /// listing; this needs seventeen untold endings on one computer within thirty days, and the
     /// service ends such a listing with the sign-in's own end.
     async fn forget_ended(&self) -> Option<Vec<String>> {
+        let _ = self.account.send_owed().await;
         let held = self.account.held().await.ok();
         if let Some(held) = &held {
             let _ = self.record.retain(held);
@@ -429,10 +448,11 @@ impl Shared {
             // no result, and the record of the sign-in that is held still speaks.
             ErrorCode::ResourceUnavailable => Answer::Cancelled,
             // The configuration the daemon started with names no account service that this host
-            // signs in at: no result either, and nothing a wait could mend.
+            // signs in at, or a sign-out removed the sign-in: no result either, and nothing a wait
+            // could mend.
             ErrorCode::HostNotConfigured => Answer::NotConfigured,
-            // The sign-in was not given the scope: the person mends it by signing in again, unless
-            // the service has no such scope to give.
+            // The sign-in was not given the scope, or it has ended: the person mends either by
+            // signing in again, unless the service has no such scope to give.
             ErrorCode::PermissionDenied => match self.account.offers_publish().await {
                 Ok(true) => Answer::NoScope,
                 Ok(false) => Answer::NotOffered,
@@ -547,8 +567,9 @@ impl Keeper {
     }
 
     /// What `kr doctor` says of this computer's listing at `now_ms`: the last result the service
-    /// confirmed for the sign-in held now, as that and no more. Before the first answer of a
-    /// sign-in it is not applicable, whatever an earlier sign-in's record holds.
+    /// confirmed for the sign-in held now, and what the host itself knows (it is not signed in, or
+    /// a sign-out is not settled). Before the first answer of a sign-in it is not applicable,
+    /// whatever an earlier sign-in's record holds.
     #[must_use]
     pub fn doctor_check(&self, now_ms: u64) -> kr_protocol::hostinfo::DoctorCheck {
         let mark = self.shared.account.mark();
@@ -633,8 +654,9 @@ fn changed(before: &Reading, now: &Reading) -> bool {
 
 /// What the keeper does for as long as the daemon lives.
 ///
-/// The keeper LOOKS: it reads the sign-ins the host holds or owes an ending for, lets go of the
-/// rows of the others, and makes a try when one is due. It looks (1) at its start; (2) when the
+/// The keeper LOOKS: it sends again each ending the service has not acknowledged, reads the
+/// sign-ins the host holds or owes an ending for, lets go of the rows of the others, and makes a
+/// try when one is due. It looks (1) at its start; (2) when the
 /// standing changes, which is which sign-in stands and its scopes, seen by the account's two
 /// signals and compared against the standing that was read before the look's read; (3) when the
 /// account's change gate falls, which is the end of the person's own sign-in or sign-out, the only
@@ -662,10 +684,9 @@ fn changed(before: &Reading, now: &Reading) -> bool {
 ///   change counts only where both standings were read, so after a look whose first reading was
 ///   unread the account's signals show no change of standing: only the end of the person's own
 ///   sign-in or sign-out and the pace wake the keeper. While the start's recovery is owed each
-///   look runs it once, and the recovery sends the owed endings again when it reaches the send,
-///   which it may fail to do, so they can go to the service at this pace and at a change of
-///   standing; other callers of a token run the recovery at their own pace, which the keeper does
-///   not change.
+///   look runs it once. Each look then sends the owed endings again, so an ending that the
+///   service did not take goes out at this pace and at a change of standing, and no more once the
+///   service has taken it; a send that fails leaves the ending owed and the look goes on.
 /// - The standing is read before the look's read and once more after it. A change during the look
 ///   gives a try under the later standing and one more look at once, with no second try for the
 ///   one change; a replacement after the second read can still give one more try after the gap.
