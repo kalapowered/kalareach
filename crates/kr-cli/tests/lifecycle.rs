@@ -5753,10 +5753,13 @@ fn the_plain_shell_a_window_ends_in_has_default_signals_no_inherited_descriptor_
 
     let mark = window.mark();
     window.type_text(b"printf 'zero-%s\\n' \"$0\"\r");
+    // The shell is run by the path `SHELL` names, so `$0` is that path; a login shell's is the file
+    // name with a dash before it, which this does not match.
+    let zero = format!("zero-{}", copy.display());
     window.wait_for(
         mark,
-        b"zero-kr-test-sh",
-        "the shell was started under its own name: not as a login shell, which only macOS asks for",
+        zero.as_bytes(),
+        "the shell was started by its own path: not as a login shell, which only macOS asks for",
     );
 
     let mark = window.mark();
