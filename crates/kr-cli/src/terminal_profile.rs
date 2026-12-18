@@ -731,9 +731,7 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
         if let Some(reason) = reason {
             output::say(&shown!("  not the default: {}", Shown::said(reason.said())));
         }
-        if let Some(recorded) = &status.recorded {
-            say_undo(&undo_commands(recorded));
-        }
+        say_undo(&undo_of(status));
         match status.recorded.as_ref().map(|recorded| &recorded.wrote) {
             Some(Wrote::File(wrote)) => {
                 if let Ok(file) = wrote.file() {
@@ -855,16 +853,7 @@ fn status_json(status: &terminal_profile::Status, no_default: Option<NoDefault>)
         .with("profile", state_word(status))
         .with("pending", pending)
         .with("no_default", no_default.map(NoDefault::id))
-        .with(
-            "undo",
-            undo_words(
-                &status
-                    .recorded
-                    .as_ref()
-                    .map(undo_commands)
-                    .unwrap_or_default(),
-            ),
-        )
+        .with("undo", undo_words(&undo_of(status)))
         .with(
             "default_made",
             status
@@ -999,6 +988,18 @@ impl Made {
             output::say(&shown!("  default: not made: {}", Shown::said(gate.said())));
         }
     }
+}
+
+/// The commands that put the earlier default back with no `kr`, where the profile is the default or
+/// may be. Where it was read not to be, the person has moved the default, and the commands would
+/// take it back from them.
+fn undo_of(status: &terminal_profile::Status) -> Vec<String> {
+    status
+        .recorded
+        .as_ref()
+        .filter(|_| status.default || !status.default_known)
+        .map(undo_commands)
+        .unwrap_or_default()
 }
 
 /// The commands that put the earlier default back with no `kr`, as a script is given them.
@@ -1723,14 +1724,15 @@ mod tests {
 
     use kr_shell_integration::host::terminal_profile::defaults::{Defaulting, KeyEnd, NoDefault};
     use kr_shell_integration::host::terminal_profile::record::{
-        FileWrote, Pending, PreferencesWrote, RecordedProfile, Wrote,
+        DefaultPlace, DefaultWrite, EarlierDefault, FileWrote, Pending, PreferencesWrote,
+        RecordedProfile, Wrote,
     };
     use kr_shell_integration::host::terminal_profile::{Standing, Status};
 
     use super::{
         ARGUMENTS, Document, HELD_ARGUMENTS, Made, ProfileTerminal, RemovalReport, Removed,
         UNDO_LEAD_IN, Watcher, command_shown, command_words, entry_waits_for_its_first_write,
-        options_of, pending_words, plain_window_for, refusal_without_host, status_line,
+        options_of, pending_words, plain_window_for, refusal_without_host, status_line, undo_of,
         where_to_open, written_arguments,
     };
 
@@ -1792,6 +1794,42 @@ mod tests {
             "{UNDO_LEAD_IN}"
         );
         assert!(UNDO_LEAD_IN.contains("with no kr"), "{UNDO_LEAD_IN}");
+    }
+
+    /// `status` gives the commands that put the earlier default back where the profile is the
+    /// default, or where that could not be read. A default that the person moved to another profile
+    /// is theirs, and the commands would take it back.
+    #[test]
+    fn the_commands_that_put_the_earlier_default_back_are_given_where_the_profile_is_the_default() {
+        let mut made = waiting_terminal(None, Standing::Matches);
+        made.recorded
+            .as_mut()
+            .expect("the record is there")
+            .defaults = vec![DefaultWrite {
+            place: DefaultPlace {
+                holder: "com.apple.Terminal".to_owned(),
+                section: None,
+                key: "Default Window Settings".to_owned(),
+            },
+            was: EarlierDefault::Value("Pro".to_owned()),
+            wrote: "KalaReach".to_owned(),
+            name: None,
+        }];
+        let line = "defaults write com.apple.Terminal 'Default Window Settings' -string Pro";
+
+        made.default = true;
+        assert_eq!(undo_of(&made), [line], "the profile is the default");
+        made.default = false;
+        assert!(
+            undo_of(&made).is_empty(),
+            "the default was read and is another profile"
+        );
+        made.default_known = false;
+        assert_eq!(
+            undo_of(&made),
+            [line],
+            "whether it is the default could not be read"
+        );
     }
 
     /// An entry of the record for `terminal`: what a window of it runs and what it wrote do not
