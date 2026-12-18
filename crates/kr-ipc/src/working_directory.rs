@@ -97,17 +97,20 @@ mod platform {
         })
     }
 
+    // The kernel's `AT_STATX_DONT_SYNC`. rustix names the flag on Linux but not on Android, where
+    // it calls the C library and leaves the name out, so Android passes the kernel's value
+    // (`0x4000`, in `linux/fcntl.h`) by its bits; any kernel that has `statx` takes it.
+    #[cfg(target_os = "linux")]
+    const STATX_DONT_SYNC: rustix::fs::AtFlags = rustix::fs::AtFlags::STATX_DONT_SYNC;
+    #[cfg(target_os = "android")]
+    const STATX_DONT_SYNC: rustix::fs::AtFlags = rustix::fs::AtFlags::from_bits_retain(0x4000);
+
     /// The device and the file number of what the link names. `statx` is asked for no round trip to
     /// a server, so a folder on a share that has stopped answering still gives its numbers from
     /// what the kernel holds.
     fn numbers(link: &Path) -> Option<(u64, u64)> {
         let wanted = rustix::fs::StatxFlags::TYPE | rustix::fs::StatxFlags::INO;
-        match rustix::fs::statx(
-            rustix::fs::CWD,
-            link,
-            rustix::fs::AtFlags::STATX_DONT_SYNC,
-            wanted,
-        ) {
+        match rustix::fs::statx(rustix::fs::CWD, link, STATX_DONT_SYNC, wanted) {
             Ok(found) if found.stx_mask & rustix::fs::StatxFlags::INO.bits() != 0 => Some((
                 rustix::fs::makedev(found.stx_dev_major, found.stx_dev_minor),
                 found.stx_ino,
