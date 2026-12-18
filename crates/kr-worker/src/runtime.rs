@@ -2512,18 +2512,25 @@ const CLOSURE_STEPS: std::time::Duration = GRACE_PERIOD
     .saturating_add(CLOSURE_NOTICE_TIMEOUT)
     .saturating_add(crate::diagnostics::EXIT_DRAIN);
 
-/// The longest a worker takes to end once it has admitted a close and the acceptance has reached
-/// the requester: the bounds of its own steps added one after the other, the end of its servers
-/// among them where a platform has servers. A worker that is still running a moment after this has
-/// outrun every wait it holds itself to, and a caller that waits for the end of a worker it asked to
-/// close takes its limit from here.
+/// The sum of the timed waits on a worker's way to end once it has admitted a close and the
+/// acceptance has reached the requester, taken one after the other: the grace period, the drain,
+/// the end of its servers, the wait for its attachments to be sent the closure and the time its
+/// last lines are given to be written. It is no ceiling. The way also holds waits with no bound of
+/// their own, the drop of the runtime among them, which waits for the blocking tasks in progress,
+/// and timed waits that this sum leaves out. A caller that waits for the end of a worker it asked
+/// to close takes its limit from here. A worker that is still running after it has outrun the waits
+/// that are summed, which a slow wait outside the sum can cause as well as a hang.
 #[cfg(unix)]
 pub const CLOSURE_BOUND: std::time::Duration = CLOSURE_STEPS.saturating_add(SERVERS_ENDING_BOUND);
 
-/// The longest a worker takes to end once it has admitted a close and the acceptance has reached
-/// the requester: the bounds of its own steps added one after the other. A worker that is still
-/// running a moment after this has outrun every wait it holds itself to, and a caller that waits
-/// for the end of a worker it asked to close takes its limit from here.
+/// The sum of the timed waits on a worker's way to end once it has admitted a close and the
+/// acceptance has reached the requester, taken one after the other: the grace period, the drain,
+/// the wait for its attachments to be sent the closure and the time its last lines are given to be
+/// written. It is no ceiling. The way also holds waits with no bound of their own, the drop of the
+/// runtime among them, which waits for the blocking tasks in progress, and timed waits that this
+/// sum leaves out. A caller that waits for the end of a worker it asked to close takes its limit
+/// from here. A worker that is still running after it has outrun the waits that are summed, which a
+/// slow wait outside the sum can cause as well as a hang.
 #[cfg(not(unix))]
 pub const CLOSURE_BOUND: std::time::Duration = CLOSURE_STEPS;
 
@@ -2595,7 +2602,8 @@ impl CloseGate {
             };
             // The grace period is an allowance, not a delay. A session whose processes have all
             // stopped moves on immediately; one that still holds something is given the full five
-            // seconds before anything is forced.
+            // seconds before anything is forced. Its bound is a term of `CLOSURE_BOUND`: change the
+            // two together.
             let deadline = begun + GRACE_PERIOD;
             loop {
                 let remaining = {
@@ -2616,11 +2624,13 @@ impl CloseGate {
                 let mut session = runtime.session();
                 let _ = session.force_close();
             }
+            // The drain's bound is a term of `CLOSURE_BOUND`: change the two together.
             tokio::time::sleep(DRAIN_PERIOD).await;
             #[cfg(unix)]
             if let Some(servers) = servers {
                 // Not under the session's lock: each step of an ending reads or changes the
-                // record of the processes the session owns.
+                // record of the processes the session owns. The bound is a term of
+                // `CLOSURE_BOUND` where a platform has servers: change the two together.
                 let _ = tokio::time::timeout(SERVERS_ENDING_BOUND, servers).await;
             }
             #[cfg(feature = "testing")]

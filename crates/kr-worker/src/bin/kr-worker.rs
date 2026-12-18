@@ -113,6 +113,7 @@ struct Arguments {
 
 fn main() -> ExitCode {
     let ended = serve();
+    // This wait is the last term of `kr_worker::runtime::CLOSURE_BOUND`: change the two together.
     kr_worker::diagnostics::drain(kr_worker::diagnostics::EXIT_DRAIN);
     ended
 }
@@ -724,6 +725,7 @@ async fn finish(
     if let Some(server) = bridge_server {
         server.abort();
     }
+    // This wait is a term of `kr_worker::runtime::CLOSURE_BOUND`: change the two together.
     if !runtime.closure_delivered(CLOSURE_NOTICE_TIMEOUT).await {
         tell(format_args!(
             "an attachment had not been sent the closure after {} seconds, and the worker ends \
