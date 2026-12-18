@@ -837,9 +837,15 @@ fn parent_of(path: &Path) -> PathBuf {
 pub fn install(held: &HeldProfiles<'_>, plan: &Plan) -> Result<(), ProfileError> {
     let before = held.profile(plan.terminal)?;
     // An install again writes the profile and leaves what the entry holds of the emulator's default
-    // as it is.
+    // as it is. A removal that waited is withdrawn by it: the profile is wanted again, and the host
+    // must not take it out at the program's next exit.
     let (defaults, pending) = before.as_ref().map_or((Vec::new(), None), |profile| {
-        (profile.defaults.clone(), profile.pending)
+        (
+            profile.defaults.clone(),
+            profile
+                .pending
+                .filter(|pending| *pending != Pending::Remove),
+        )
     });
     let recorded = |wrote: Wrote| RecordedProfile {
         terminal: plan.terminal,
