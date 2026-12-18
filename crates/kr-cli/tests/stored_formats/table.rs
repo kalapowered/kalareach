@@ -1337,6 +1337,26 @@ pub fn table() -> Vec<Store> {
                 &["Record", "StoredLaunchCommand"],
             )],
         },
+        // The last search path a `kr` command reported, kept so that a restart keeps it. An earlier
+        // release does not name this store and leaves the file alone; its daemon holds the report
+        // in memory only.
+        Store {
+            levels: None,
+            writers: Writers::Daemon,
+            entry: entry(
+                kr_controller::search_path::STORE_NAME,
+                StoreScope::Environment,
+                kr_controller::search_path::FILE_NAME,
+                member("version", 0),
+                kr_controller::search_path::RECORD_VERSION,
+                kr_controller::search_path::RECORD_VERSION,
+            ),
+            owned: Vec::new(),
+            kept: vec![Kept::Source(
+                "crates/kr-controller/src/search_path.rs",
+                &["Stored"],
+            )],
+        },
         // The last policy the host wrote, kept beside the registry so that a registry put back to an
         // earlier state does not bring an older policy back. Every one of the 50 releases of level
         // 0.78 names this store, at the version this release writes.
