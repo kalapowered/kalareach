@@ -227,29 +227,38 @@ it('retires the working state and description when the same computer replaces it
   expect(within(rowOn(studio, job)).queryByTestId('status-pill')).toBeNull()
 })
 
-it('keeps one read on a contact report and rejects both late replies after a replacement moves the epoch', async () => {
-  const { controls, job } = await phone()
+it('reads again when a contact report moves the epoch and rejects the late replies of both earlier reads', async () => {
+  const { controls, port, job } = await phone()
   tab('Sessions')
   await screen.findByText('Checks the archive')
+  const epoch = (await port.connectionState()).inbox_epoch
   const lists = controls.hold('sessionList')
   const words = controls.hold('sessionDescribe')
   fireEvent(document, new Event('visibilitychange'))
   await waitFor(() => expect([lists.count, words.count]).toEqual([1, 1]))
-  await act(async () => controls.setUnreadContact())
+  // Native code moves the epoch when a contact becomes unread, and the stand-in's control does not:
+  // the report and the epoch are told together, as native code tells them.
+  await act(async () => {
+    controls.setUnreadContact()
+    controls.setInboxEpoch(epoch + 1)
+  })
   expect(screen.getByTestId('host-unread-words')).toHaveTextContent("Could not read Studio's answer.")
-  expect(rowOn(studio, job)).toHaveTextContent('Checks the archive')
-  expect([lists.count, words.count]).toEqual([1, 1])
+  await waitFor(() => expect([lists.count, words.count]).toEqual([2, 1]))
+  const unread = rowOn(studio, job)
+  expect(unread).toHaveAttribute('data-status', 'unknown')
+  expect(unread).not.toHaveTextContent('Checks the archive')
 
   controls.setForeground(job, null)
   controls.describe(job, { title: 'Archive', source: 'pinned', activity_text: null, freshness: 'none' })
   await act(async () => {
     controls.setContact(null)
     controls.replaceConnection()
-    controls.setInboxEpoch(2)
+    controls.setInboxEpoch(epoch + 2)
   })
-  await waitFor(() => expect([lists.count, words.count]).toEqual([2, 1]))
+  await waitFor(() => expect([lists.count, words.count]).toEqual([3, 1]))
   await act(async () => {
     lists.answer(0)
+    lists.answer(1)
     words.answer(0)
   })
   const retained = rowOn(studio, job)

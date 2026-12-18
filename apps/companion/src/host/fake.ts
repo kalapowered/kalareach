@@ -766,7 +766,9 @@ export interface FakeHostControls {
    * native code's words, the contact `unread` and the fit. The fit stands in the contact and in the
    * state alike where the two releases differ and that explains the failure (`versionFit`), and in
    * neither otherwise. `null` ends it: the host is reached again and its contact is the
-   * connection's own. A case for an open that could not be read uses this.
+   * connection's own. A case for an open that could not be read uses this. It leaves the epoch where
+   * it is, as `setUnreadContact` does: native code moves the epoch when a contact first becomes
+   * unread, so a case for that sequence also calls `setInboxEpoch`.
    */
   setOpenUnread(unread: { readonly versionFit?: VersionFit } | null): void
   /**
@@ -774,7 +776,9 @@ export interface FakeHostControls {
    * could not read, as native code says it after a read on a live connection: the connection stays
    * live, and the state holds no fit (it rides only while no connection is held). The contact carries
    * the fit where the two releases differ and that explains it (`versionFit`), and none otherwise. A
-   * case for a read that could not be read uses this, with the failure of that read.
+   * case for a read that could not be read uses this, with the failure of that read. It leaves the
+   * epoch where it is: native code moves the epoch when a contact first becomes unread, so a case for
+   * that sequence also calls `setInboxEpoch`, and the page reads again under the new epoch.
    */
   setUnreadContact(versionFit?: VersionFit): void
   /**
