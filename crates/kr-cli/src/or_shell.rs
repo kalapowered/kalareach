@@ -66,7 +66,7 @@ pub enum Fallback {
     SettingsUnusable,
     /// The host refused the create because the environment holds as many sessions as it may.
     NoRoom,
-    /// The host refused the create because the shell has no startup entry or no qualified package.
+    /// The host refused the create, and this account's record says the shell has no startup entry.
     NoStartupEntry,
     /// The host refused the create for another reason, or an older host did not say.
     Refused(Shown),
@@ -88,11 +88,16 @@ impl Fallback {
 
     /// What the host's refusal of a create comes to. The two refusals whose remedy a line can name
     /// have a line of their own, whole; every other is its first line, cut.
+    ///
+    /// The host's code for a shell that cannot be managed also stands for start files that do not
+    /// qualify in time, a root shell that was replaced and a shell with no package, so the line that
+    /// names the startup entry is said only where `entry_missing` finds the record of this account
+    /// without one. It is asked only for that code.
     #[must_use]
-    pub fn of_refusal(code: ErrorCode, said: &Shown) -> Self {
+    pub fn of_refusal(code: ErrorCode, said: &Shown, entry_missing: impl FnOnce() -> bool) -> Self {
         match code {
             ErrorCode::SessionLimit => Self::NoRoom,
-            ErrorCode::ShellIntegrationUnsupported => Self::NoStartupEntry,
+            ErrorCode::ShellIntegrationUnsupported if entry_missing() => Self::NoStartupEntry,
             _ => Self::Refused(said.clone()),
         }
     }
@@ -125,6 +130,19 @@ impl Fallback {
             ),
         }
     }
+}
+
+/// Whether the record of this account says that its shell has no startup entry. A record that
+/// cannot be read, a shell that is not one KalaReach qualifies and an account whose paths cannot
+/// be found are no such word.
+#[must_use]
+pub fn shell_entry_missing() -> bool {
+    kr_ipc::paths::HostPaths::discover().is_ok_and(|paths| {
+        matches!(
+            crate::terminal_profile::shell_entry(&paths),
+            Some((_, kr_shell_integration::host::startup::EntryInPlace::No))
+        )
+    })
 }
 
 /// What a window's process stands in, as far as its first step is concerned.
@@ -412,6 +430,7 @@ mod tests {
         let line = said(&Fallback::of_refusal(
             ErrorCode::SessionLimit,
             &Shown::said("environment already has 12 of 12"),
+            || unreachable!("a limit does not ask about the startup entry"),
         ));
         assert!(line.contains("kr close --idle"), "{line}");
         assert!(
@@ -421,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_for_the_startup_entry_keeps_its_remedy_whole() {
+    fn a_refusal_for_the_startup_entry_keeps_its_remedy_whole_where_the_record_has_none() {
         let line = said(&Fallback::of_refusal(
             ErrorCode::ShellIntegrationUnsupported,
             &Shown::said(
@@ -429,8 +448,27 @@ mod tests {
                  to this session; run `kr shell install`, or create the session with --shell-mode \
                  native_compat",
             ),
+            || true,
         ));
         assert!(line.ends_with("run kr shell install"), "{line}");
+    }
+
+    /// The code stands for start files that do not qualify in time, a replaced root shell and a
+    /// shell with no package as well: where the record has an entry, `kr shell install` would change
+    /// nothing, so the line is the refusal's own first line.
+    #[test]
+    fn the_same_refusal_with_an_entry_in_place_is_said_as_the_reason_it_gave() {
+        let line = said(&Fallback::of_refusal(
+            ErrorCode::ShellIntegrationUnsupported,
+            &Shown::said("the root integration did not qualify within 30 seconds; closed"),
+            || false,
+        ));
+        assert_eq!(
+            line,
+            "plain shell: KalaReach made no session (the root integration did not qualify within \
+             30 seconds; closed)"
+        );
+        assert!(!line.contains("kr shell install"), "{line}");
     }
 
     #[test]
@@ -438,6 +476,7 @@ mod tests {
         let line = said(&Fallback::of_refusal(
             ErrorCode::PermissionDenied,
             &Shown::said("short reason\nwith a second line"),
+            || unreachable!("another code does not ask about the startup entry"),
         ));
         assert_eq!(
             line,
@@ -457,6 +496,7 @@ mod tests {
                 "0123456789",
                 "0123456789"
             )),
+            || unreachable!("another code does not ask about the startup entry"),
         );
         let cut = said(&long);
         let kept = cut
