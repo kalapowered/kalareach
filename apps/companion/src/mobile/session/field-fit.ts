@@ -123,6 +123,17 @@ function caretTop(area: HTMLTextAreaElement, style: CSSStyleDeclaration, positio
 }
 
 /**
+ * Gives the field's frame a height of its own, or none (`''`). A frame that already has the height is not written to, so
+ * that a fit that changes nothing leaves the page as it was and the field's watch has nothing to see. The field's height
+ * is a length of its own and does not follow the frame's, so a write to the frame never changes the field's size.
+ */
+function setFrameHeight(frame: HTMLElement, value: string): void {
+  if (frame.style.height === value) return
+  if (value === '') frame.style.removeProperty('height')
+  else frame.style.setProperty('height', value)
+}
+
+/**
  * Sizes `area` to its text, to at most `most` lines, or as far as its style allows where `most` is
  * null, and scrolls it so that the line of its caret stands inside it. Says how many lines the text
  * takes and whether the field shows them all; a page with no layout says nothing.
@@ -134,13 +145,18 @@ export function fitField(area: HTMLTextAreaElement, most: number | null, lineEnd
   const above = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.borderTopWidth) || 0)
   const below = (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0)
   const inner = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
-  // Keep the frame at its current height during the one-row measurement. Otherwise the pane
-  // briefly grows, the browser clamps its scroll position and the stream stops following.
+  // The frame holds its height through the whole fit. The measure makes the field one row high, and a frame that followed
+  // it would shrink and the pane would grow, the browser would clamp the pane's scroll position and the stream would stop
+  // following. Where the fit ends with a field of more than one row the frame also keeps that height afterwards, set to the
+  // field's used height: a frame given back to auto is laid out at the measure's one-row height for a moment, and WebKit
+  // takes the pane's scroll position back to the end of that larger pane, in every fit, also one that changes nothing. A
+  // field of one row is as high as the measure, so there the frame is given back to auto and follows the field by itself.
   const frame = area.closest<HTMLElement>('.ms-field')
   const height = frame?.style.height ?? ''
   const alignment = area.style.alignSelf
   if (frame !== null) {
-    frame.style.height = getComputedStyle(frame).height
+    // A frame that is held already stands at the height to keep through the measure.
+    if (height === '') setFrameHeight(frame, getComputedStyle(frame).height)
     area.style.alignSelf = 'start'
   }
   // The text is measured at the field's own row height (`rows` is one), where a draft of several lines overflows and a
@@ -157,8 +173,17 @@ export function fitField(area: HTMLTextAreaElement, most: number | null, lineEnd
   const wanted = most === null ? content : Math.min(content, most * line + above + below)
   area.style.height = `${String(wanted)}px`
   if (frame !== null) {
-    frame.style.height = height
     area.style.alignSelf = alignment
+    // The field takes its height here, in the frame that still holds the old one, and the pane does not change. A field
+    // of more than one row (half a row over, for the engines' rounding of a line) is then held: the frame is given the
+    // field's used height, which is `wanted` unless the style's own least or most height says otherwise, and keeps it until
+    // the next fit. A field with no box leaves the frame as it was.
+    if ((wanted - above - below) / line > 1.5) {
+      const used = parseFloat(getComputedStyle(area).height)
+      setFrameHeight(frame, used > 0 ? `${String(used)}px` : height)
+    } else {
+      setFrameHeight(frame, '')
+    }
   }
   const shown = area.clientHeight
   const stride = revealFieldCaret(area, lineEnd, style)

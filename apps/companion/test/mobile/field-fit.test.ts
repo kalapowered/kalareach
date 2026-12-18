@@ -30,6 +30,34 @@ function fieldWithHint(hintLines: number): HTMLTextAreaElement {
   return area
 }
 
+/** Puts `area` in a frame of the class the page gives the field's frame, as the composer does. */
+function framed(area: HTMLTextAreaElement): HTMLElement {
+  const frame = document.createElement('div')
+  frame.className = 'ms-field'
+  document.body.append(frame)
+  frame.append(area)
+  return frame
+}
+
+/** Every write to the frame's height from now on, with the height that the field has at the write. */
+function writesToFrame(
+  frame: HTMLElement,
+  area: HTMLTextAreaElement
+): { property: string; value: string | null; field: string }[] {
+  const writes: { property: string; value: string | null; field: string }[] = []
+  const set = frame.style.setProperty.bind(frame.style)
+  vi.spyOn(frame.style, 'setProperty').mockImplementation((property, value, priority) => {
+    writes.push({ property, value, field: area.style.height })
+    set(property, value, priority)
+  })
+  const remove = frame.style.removeProperty.bind(frame.style)
+  vi.spyOn(frame.style, 'removeProperty').mockImplementation((property) => {
+    writes.push({ property, value: null, field: area.style.height })
+    return remove(property)
+  })
+  return writes
+}
+
 describe("the composer's field fits its value (KR-REQ-13.19)", () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -47,18 +75,13 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     expect(area.style.height).toBe(`${String(2 * LINE + 2 * PADDING)}px`)
   })
 
-  it('holds the frame during measurement and releases it when the draft shrinks', () => {
+  it('holds the frame during measurement and releases it when the draft shrinks to one row', () => {
     const area = fieldWithHint(1)
-    const frame = document.createElement('div')
-    frame.className = 'ms-field'
-    document.body.append(frame)
-    frame.append(area)
+    const frame = framed(area)
     area.value = 'one\ntwo\nthree'
     fitField(area, null, null)
-    const full = area.style.height
-    const rule = document.createElement('style')
-    rule.textContent = `.ms-field { height: ${full}; }`
-    document.body.append(rule)
+    const full = `${String(3 * LINE + 2 * PADDING)}px`
+    expect(frame.style.height).toBe(full)
     area.value = 'one'
     Object.defineProperty(area, 'scrollHeight', {
       get: () => {
@@ -71,6 +94,92 @@ describe("the composer's field fits its value (KR-REQ-13.19)", () => {
     expect(area.style.height).toBe(`${String(LINE + 2 * PADDING)}px`)
     expect(frame.style.height).toBe('')
     expect(area.style.alignSelf).toBe('')
+  })
+
+  it('keeps the frame at the height of a field of more than one row, and gives it the new height once the field has it', () => {
+    const area = fieldWithHint(1)
+    const frame = framed(area)
+    area.value = 'one\ntwo\nthree'
+    fitField(area, null, null)
+    const full = `${String(3 * LINE + 2 * PADDING)}px`
+    expect(area.style.height).toBe(full)
+    expect(frame.style.height).toBe(full)
+
+    // What the frame and the field hold at each read that makes a layout.
+    const seen: { read: string; frame: string; field: string; align: string }[] = []
+    const real = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      if (element === area) seen.push({ read: 'field style', frame: frame.style.height, field: area.style.height, align: area.style.alignSelf })
+      return real(element, pseudo)
+    })
+    area.value = 'one\ntwo'
+    Object.defineProperty(area, 'scrollHeight', {
+      get: () => {
+        seen.push({ read: 'scroll height', frame: frame.style.height, field: area.style.height, align: area.style.alignSelf })
+        return 2 * LINE + 2 * PADDING
+      }
+    })
+    expect(fitField(area, null, null)).toEqual({ lines: 2, whole: true })
+
+    const two = `${String(2 * LINE + 2 * PADDING)}px`
+    expect(area.style.height).toBe(two)
+    expect(area.style.alignSelf).toBe('')
+    // The measure runs in the frame at its old height, with the field taking its row height alone.
+    expect(seen.find((each) => each.read === 'scroll height')).toEqual({ read: 'scroll height', frame: full, field: 'auto', align: 'start' })
+    // The field's used height is read with the field at its final height and the frame still at the old one,
+    // and only then does the frame take the new height: it is never left to follow the field.
+    expect(seen[seen.length - 1]).toEqual({ read: 'field style', frame: full, field: two, align: '' })
+    expect(frame.style.height).toBe(two)
+  })
+
+  it('gives the frame back to auto where the field stands at one row, whatever the draft holds', () => {
+    const area = fieldWithHint(1)
+    const frame = framed(area)
+    // An empty field and a field of one line stand at one row and never hold the frame.
+    expect(fitField(area, null, null)).toEqual({ lines: 1, whole: true })
+    expect(frame.style.height).toBe('')
+    area.value = 'one'
+    expect(fitField(area, null, null)).toEqual({ lines: 1, whole: true })
+    expect(frame.style.height).toBe('')
+    // A draft of three lines in a field that shows one (the short form's one line) is one row high too.
+    area.value = 'one\ntwo\nthree'
+    expect(fitField(area, 1, null)).toEqual({ lines: 3, whole: false })
+    expect(area.style.height).toBe(`${String(LINE + 2 * PADDING)}px`)
+    expect(frame.style.height).toBe('')
+    // A frame that was held at the height of more rows is given back to auto when the field is cut to one.
+    fitField(area, null, null)
+    expect(frame.style.height).toBe(`${String(3 * LINE + 2 * PADDING)}px`)
+    expect(fitField(area, 1, null)).toEqual({ lines: 3, whole: false })
+    expect(frame.style.height).toBe('')
+  })
+
+  it('writes to the frame only where its height changes, after the field has its own, and a second fit writes nothing', () => {
+    const area = fieldWithHint(1)
+    const frame = framed(area)
+    const writes = writesToFrame(frame, area)
+    area.value = 'one\ntwo\nthree'
+    fitField(area, null, null)
+    const full = `${String(3 * LINE + 2 * PADDING)}px`
+    // The last write is the field's height, made when the field already has it: the field's size is not the frame's to change.
+    expect(writes[writes.length - 1]).toEqual({ property: 'height', value: full, field: full })
+    expect(area.style.height).toBe(full)
+
+    // The field's own watch fits again after the write: nothing differs, and nothing is written or changed.
+    writes.length = 0
+    expect(fitField(area, null, null)).toEqual({ lines: 3, whole: true })
+    expect(writes).toEqual([])
+    expect(area.style.height).toBe(full)
+    expect(frame.style.height).toBe(full)
+
+    // A field that grows takes one write for the frame, and a second fit after it writes none.
+    area.value = 'one\ntwo\nthree\nfour'
+    fitField(area, null, null)
+    const four = `${String(4 * LINE + 2 * PADDING)}px`
+    expect(writes).toEqual([{ property: 'height', value: four, field: four }])
+    writes.length = 0
+    fitField(area, null, null)
+    expect(writes).toEqual([])
+    expect(frame.style.height).toBe(four)
   })
 
   it('counts actual rows, including wrapped text, once per line height without retaining a measuring field', () => {

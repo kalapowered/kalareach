@@ -3323,7 +3323,11 @@ export function MobileSession({
     fitNow()
     refit.current = fitNow
     const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitNow)
+    // The frame follows the field's width. A frame that is held at a height does not follow the field's height, which
+    // its style can change alone (the form, the keyboard, the window's height), so the field is watched too: a field
+    // that is no longer the height the frame holds is fitted again, and the frame is given its height.
     watch?.observe(area.parentElement ?? area)
+    if (area.parentElement !== null) watch?.observe(area)
     return () => {
       refit.current = null
       watch?.disconnect()
