@@ -136,6 +136,23 @@ pub(super) fn earlier_default(
         .and_then(|list| profile_in(list, guid)))
 }
 
+/// The parent profile the profile file's text names: the look a make gave it. `None` where it names
+/// none or the text is not a profile file of ours.
+#[must_use]
+pub(super) fn parent_in(text: &str) -> Option<String> {
+    let document: serde_json::Value = serde_json::from_str(text).ok()?;
+    document
+        .get("Profiles")?
+        .as_array()?
+        .iter()
+        .find(|profile| {
+            profile.get("Name").and_then(serde_json::Value::as_str) == Some(PROFILE_NAME)
+        })?
+        .get("Dynamic Profile Parent Name")?
+        .as_str()
+        .map(str::to_owned)
+}
+
 /// The profile file's text with the profile naming `parent`, so that it looks as that profile
 /// does. `None` where the text is not a profile file of ours.
 #[must_use]

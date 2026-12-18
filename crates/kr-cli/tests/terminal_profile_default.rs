@@ -208,6 +208,32 @@ fn a_second_make_keeps_the_first_earlier_default() {
     assert_eq!(konsolerc(&person), RC);
 }
 
+/// An install again, after the default was made, keeps the look the default gave the profile: the
+/// parent it names stays, the default stays, and the removal still puts the earlier default back.
+#[test]
+fn a_file_profile_installed_again_after_the_default_keeps_its_parent() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    assert!(konsole_profile(&person).contains("Parent=Mine.profile\n"));
+
+    person.install(KONSOLE);
+    let again = konsole_profile(&person);
+    assert!(
+        again.contains("Parent=Mine.profile\n"),
+        "the look stays through an install again: {again}"
+    );
+    assert!(konsolerc(&person).contains("DefaultProfile=KalaReach.profile"));
+    assert!(
+        person
+            .recorded(KONSOLE)
+            .expect("recorded")
+            .made_the_default()
+    );
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+    assert_eq!(konsolerc(&person), RC);
+}
+
 /// `konsolerc` is the person's own file and is replaced as a startup file is: a link to it stays a
 /// link and the file behind it is written, the file keeps its mode, and no other file is left beside
 /// it. A make through the link records the key and the restore puts it back the same way.
@@ -999,6 +1025,37 @@ fn a_settings_default_is_made_with_the_look_and_put_back_by_a_removal() {
             "their own look is as it was"
         );
         assert!(settings.person.recorded(terminal).is_none());
+    });
+}
+
+/// An install again, after the default was made, keeps the look the default gave the profile and is
+/// not refused as a profile that was changed: the copied keys stay and the install writes the three
+/// it owns over themselves.
+#[test]
+fn a_settings_install_again_after_the_default_keeps_the_look() {
+    Settings::each(|settings| {
+        let terminal = settings.application.terminal;
+        let theirs = settings.application.theirs[0];
+        let their_look = settings.get(&settings.target(theirs), settings.application.look_key);
+        settings.person.install(terminal);
+        assert_eq!(
+            settings.person.make(terminal, &gates_hold()),
+            Defaulting::Made
+        );
+        let ours = settings.ours();
+        settings.person.install(terminal);
+        assert_eq!(
+            settings.get(&settings.target(&ours), settings.application.look_key),
+            their_look,
+            "the look stays through an install again"
+        );
+        assert_eq!(
+            settings.default(),
+            format!("'{ours}'"),
+            "and so does the default"
+        );
+        assert_eq!(settings.person.remove(terminal), Removed::Removed);
+        assert_eq!(settings.default(), format!("'{theirs}'"));
     });
 }
 
