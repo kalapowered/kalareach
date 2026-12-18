@@ -2,7 +2,7 @@ name: core-ci
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "proof/**"]
   pull_request:
   workflow_dispatch:
     inputs:
