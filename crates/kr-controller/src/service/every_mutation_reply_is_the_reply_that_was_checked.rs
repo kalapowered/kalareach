@@ -133,9 +133,26 @@ impl Caller {
         }
     }
 
-    /// Waits for the daemon to end the link: events that it sends of its own accord are passed, a
-    /// frame of any other kind fails, and the call returns once a read fails. The whole wait has one
-    /// bound, so a daemon that keeps the link open ends the case at the bound.
+    /// The next frame that is not an event the daemon sends of its own accord, if one comes within
+    /// `within`; else why none came: the link ended, or the time passed.
+    async fn frame_within(&mut self, within: Duration) -> Result<ControlFrame, String> {
+        let waited = tokio::time::timeout(within, async {
+            loop {
+                match self.reader.read_message::<ControlFrame>().await {
+                    Ok(ControlFrame::Event(_)) => {}
+                    Ok(frame) => return Ok(frame),
+                    Err(failure) => return Err(format!("the link ended: {failure:?}")),
+                }
+            }
+        })
+        .await;
+        waited.unwrap_or_else(|_| Err("no frame came in time".to_owned()))
+    }
+
+    /// Waits for the daemon to end the link, in two waits that each have a bound of their own:
+    /// first until a read fails, passing the events that the daemon sends of its own accord and
+    /// failing on a frame of any other kind; then until the daemon's loop for the link has ended.
+    /// A daemon that keeps the link open ends the case at the bound of the first wait.
     async fn ended(&mut self) {
         tokio::time::timeout(REPLY, async {
             loop {
@@ -924,7 +941,8 @@ async fn checked_clear_local_read_cannot_distinguish_a_devices_draft_from_a_miss
 /// A local caller that sends one of the daemon's three questions about an offered file is refused
 /// by name, with the question's own request number, and the connection stays open after each. A
 /// worker's answer is no request, so its refusal carries request number zero and the daemon ends
-/// the connection after it: each answer is sent on a connection of its own.
+/// the connection after it, which a question sent on it afterwards shows: each answer is sent on a
+/// connection of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_frames_of_an_offer_are_refused_to_a_local_caller_by_name() {
     use kr_protocol::ids::{OfferId, QuestionId, SessionId};
@@ -1040,6 +1058,21 @@ async fn the_frames_of_an_offer_are_refused_to_a_local_caller_by_name() {
         assert_eq!(
             error.message,
             "a worker's answer about an offered file is not taken on a local connection"
+        );
+        // The daemon ended the connection after the refusal: a question sent on it is not served.
+        // The write may fail, as the daemon has closed its side.
+        let _ = answerer
+            .writer
+            .write_message(&ControlFrame::OfferClose(OfferCloseRequest {
+                request_id: RequestId::new(45),
+                offer_id,
+                reason: OfferCloseReason::Acknowledged,
+            }))
+            .await;
+        let next = answerer.frame_within(REPLY).await;
+        assert!(
+            next.is_err(),
+            "a connection that sent a worker's answer is served after the refusal: {next:?}"
         );
         answerer.ended().await;
     }
