@@ -87,6 +87,7 @@ pub mod starter;
 pub mod testing;
 pub mod verify;
 pub mod volume;
+pub mod working_directory;
 
 pub use crate::error::{IpcError, Result};
 

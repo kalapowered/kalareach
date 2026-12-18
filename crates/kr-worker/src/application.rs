@@ -1089,15 +1089,9 @@ fn first_line_of(script: &std::path::Path) -> Option<String> {
 }
 
 /// Returns the directory a process works in, as the kernel names it now.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn working_directory_of(pid: u32) -> Option<std::path::PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
-}
-
-/// Returns the directory a process works in, as the kernel names it now.
-#[cfg(target_os = "macos")]
-fn working_directory_of(pid: u32) -> Option<std::path::PathBuf> {
-    crate::broker::commands::working_directory_path_of(u64::from(pid))
+    kr_ipc::working_directory::of_pid(pid)?.path
 }
 
 /// No platform record of a process's working directory is read here, so a script given by a

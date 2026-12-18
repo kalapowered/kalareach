@@ -3372,78 +3372,21 @@ fn confirmation() -> Vec<u8> {
 }
 
 /// Returns the identity of the directory a process works in, as the kernel keeps it: the directory
-/// object itself, whatever path names it now.
-#[cfg(target_os = "linux")]
+/// object itself, whatever path names it now. The numbers are the whole answer: a path that cannot
+/// be had leaves them.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn working_directory_of(pid: u64) -> Option<kr_transfer::authority::ObjectIdentity> {
-    use std::os::unix::fs::MetadataExt as _;
-    let metadata = std::fs::metadata(format!("/proc/{pid}/cwd")).ok()?;
+    let found = kr_ipc::working_directory::of_pid(u32::try_from(pid).ok()?)?;
     Some(kr_transfer::authority::ObjectIdentity {
-        device: metadata.dev(),
-        file_id: metadata.ino(),
+        device: found.device,
+        file_id: found.file_id,
     })
-}
-
-/// Returns the identity of the directory a process works in, as the kernel keeps it: the directory
-/// object itself, whatever path names it now.
-#[cfg(target_os = "macos")]
-fn working_directory_of(pid: u64) -> Option<kr_transfer::authority::ObjectIdentity> {
-    let pid = i32::try_from(pid).ok()?;
-    let info: WorkingDirectories = libproc::proc_pid::pidinfo(pid, 0).ok()?;
-    let stat = &info.current.vnode.stat;
-    Some(kr_transfer::authority::ObjectIdentity {
-        device: u64::from(stat.vst_dev),
-        file_id: stat.vst_ino,
-    })
-}
-
-/// Returns the path of the directory a process works in, as the kernel names it now.
-#[cfg(target_os = "macos")]
-pub(crate) fn working_directory_path_of(pid: u64) -> Option<std::path::PathBuf> {
-    let pid = i32::try_from(pid).ok()?;
-    let info: WorkingDirectories = libproc::proc_pid::pidinfo(pid, 0).ok()?;
-    let path = &info.current.path;
-    let end = path.iter().position(|byte| *byte == 0)?;
-    let text = std::str::from_utf8(&path[..end]).ok()?;
-    (!text.is_empty()).then(|| std::path::PathBuf::from(text))
 }
 
 /// No platform record of a process's working directory is read here, so none is granted.
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 const fn working_directory_of(_pid: u64) -> Option<kr_transfer::authority::ObjectIdentity> {
     None
-}
-
-/// The kernel's `struct proc_vnodepathinfo`: the current and the root directory of a process.
-#[cfg(target_os = "macos")]
-#[repr(C)]
-struct WorkingDirectories {
-    current: VnodeWithPath,
-    root: VnodeWithPath,
-}
-
-/// The kernel's `struct vnode_info_path`.
-#[cfg(target_os = "macos")]
-#[repr(C)]
-struct VnodeWithPath {
-    vnode: Vnode,
-    path: [u8; 1024],
-}
-
-/// The kernel's `struct vnode_info`.
-#[cfg(target_os = "macos")]
-#[repr(C)]
-struct Vnode {
-    stat: libproc::net_info::VInfoStat,
-    kind: i32,
-    pad: i32,
-    fsid: [i32; 2],
-}
-
-#[cfg(target_os = "macos")]
-impl libproc::proc_pid::PIDInfo for WorkingDirectories {
-    fn flavor() -> libproc::proc_pid::PidInfoFlavor {
-        libproc::proc_pid::PidInfoFlavor::VNodePathInfo
-    }
 }
 
 /// The most bytes of a refusal's reason an announcement carries.

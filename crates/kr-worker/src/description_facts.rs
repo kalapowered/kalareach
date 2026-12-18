@@ -707,16 +707,9 @@ fn same_directory(_first: &Path, _second: &Path) -> bool {
 
 /// The directory a shell process is in, as the operating system keeps it, where this platform
 /// can say.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn shell_directory(pid: u64) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
-}
-
-/// The directory a shell process is in, as the operating system keeps it, where this platform
-/// can say.
-#[cfg(target_os = "macos")]
-fn shell_directory(pid: u64) -> Option<PathBuf> {
-    crate::broker::commands::working_directory_path_of(pid)
+    kr_ipc::working_directory::of_pid(u32::try_from(pid).ok()?)?.path
 }
 
 /// No platform record of a shell's directory is read here: the block's own stands.
