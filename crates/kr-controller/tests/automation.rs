@@ -5494,7 +5494,7 @@ async fn an_exhausted_chain_stays_paused_until_an_authorised_rearm_gives_it_a_ne
     // The budget reads exhausted once the dispatcher refuses the descendant past the ceiling,
     // which it decides from the settled node of the last admitted run. That run writes its own
     // end after its node settles, so the read that found the budget exhausted can show it still
-    // running. KR-REQ-25.16 pauses the chain at once and lets an admitted run go on to its end,
+    // running. KR-REQ-25.16 pauses the chain at once; this chain's admitted runs still end,
     // so the checks on the chain wait, under one bound, until every run the chain admitted, the
     // ceiling's worth of the first generation and those of the second, has an end.
     let admitted = limit + again.total_runs.get();
@@ -6008,7 +6008,7 @@ async fn mutually_triggering_workflows_exhaust_one_budget_across_a_daemon_proces
     // The budget reads exhausted once the dispatcher refuses the descendant past the ceiling,
     // which it decides from the settled node of the last admitted run. That run writes its own
     // end after its node settles, so the read that found the budget exhausted can show it still
-    // running. KR-REQ-25.16 pauses the chain at once and lets an admitted run go on to its end,
+    // running. KR-REQ-25.16 pauses the chain at once; this chain's admitted runs still end,
     // so the checks on the chain wait, under one bound, until every run the budget admitted has
     // an end.
     let admitted = budget.total_runs.get();
