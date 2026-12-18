@@ -956,7 +956,8 @@ what became of each key once, and `--json` lists those as `defaults` (`restored`
 made the default by hand, or that an earlier release's record names with no default, is not put
 back by `remove`: it is left until another profile is the default. Where the profile is the default,
 `install` and `status` print the command, for each key, that puts the earlier default back with no
-`kr`, for a person who has no `kr` left to run `remove` with.
+`kr`, for a person who has no `kr` left to run `remove` with. The program is quit first: one that
+runs writes its settings again when it quits.
 
 A profile that is the default starts a session for every window and tab, including the ones the
 person meant as plain shells, and closing such a window leaves its session running. The application
