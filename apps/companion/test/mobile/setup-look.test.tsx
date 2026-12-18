@@ -507,6 +507,59 @@ describe('the session screen that opens on the terminal', () => {
     await quiet()
     expect(controls.setupCalls.filter((call) => call.startsWith('list:'))).toHaveLength(1)
   })
+
+  it('draws no row while the visit’s look is held, and then the row without the agent that was not found', async () => {
+    const { port, controls, release } = host([CODEX], true)
+    controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    controls.offerAgents(2)
+    const session = controls.addWorkingSession()
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={session} initialPane="terminal" />
+      </AppProvider>
+    )
+    // The look is out, and the terminal view has read the surface that the row is drawn from.
+    await waitFor(() => {
+      expect(controls.setupCalls.filter((call) => call.startsWith('list:'))).toHaveLength(1)
+      expect(controls.terminalViews[0]?.launchReads).toBeGreaterThan(0)
+    }, WAIT)
+    await quiet()
+    expect(paneShown()).toBe('terminal')
+    // No row stands, so none can move when the look answers.
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+    await act(async () => {
+      release()
+      await Promise.resolve()
+    })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Claude Code'])
+  })
+
+  it('draws every agent in the row where the visit’s look never answers, once the look has passed its bound', async () => {
+    // The look is never released: a host that does not answer must not leave the terminal with no row at all.
+    const { port, controls } = host([CODEX], true)
+    controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    controls.offerAgents(2)
+    const session = controls.addWorkingSession()
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={session} initialPane="terminal" />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(controls.setupCalls.filter((call) => call.startsWith('list:'))).toHaveLength(1)
+      expect(controls.terminalViews[0]?.launchReads).toBeGreaterThan(0)
+    }, WAIT)
+    await quiet()
+    expect(paneShown()).toBe('terminal')
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+    // The bound is five seconds from the look's start, and the wait here ends at eight.
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Try Claude Code',
+      'Try Codex CLI'
+    ])
+  })
 })
 
 describe('the conversation’s starts', () => {
