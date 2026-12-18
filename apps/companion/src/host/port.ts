@@ -1279,6 +1279,8 @@ export interface SetupList {
   readonly host_device_id: string
   readonly environment_id: string
   readonly rows: readonly SetupRow[]
+  /** The agents whose program the host looked for and did not find: the palette draws no start for them. */
+  readonly not_found: readonly string[]
 }
 
 /** The confirmations this computer's hosts ask for. */

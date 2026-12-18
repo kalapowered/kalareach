@@ -213,6 +213,8 @@ const UNCONFIRMED_SUMMARY = 'Unconfirmed. Sending again could run it twice.'
  * draws no field for it, and no hint beside one, so the words are only a send's refusal.
  */
 const NO_BINDING_REASON = 'Messages from the phone do not reach this session. Choose Terminal.'
+/** The plugins whose program no look has found missing: none. One value, so that a drawing that holds it stays equal. */
+const NONE: readonly string[] = []
 
 /** Actions made so far by this window, which keeps two apart even if the random source repeats itself. */
 let actionsMade = 0
@@ -1555,6 +1557,12 @@ export function MobileSession({
   const setupOpenings = useMemo(() => ({
     tokenOf: (id: string) => currentSetup.current === setupGeneration ? openings.tokenOf(id) : undefined
   }), [openings, setupGeneration])
+  // Each visit of the setup has its own key. What its look found of the agents' programs belongs to that visit: the
+  // answer of an earlier one is ignored, so that no start stays hidden after the visit that hid it.
+  const setupKey = JSON.stringify([sessionId, token, visit.number, setupGeneration])
+  const [absent, setAbsent] = useState<{ readonly key: string; readonly ids: readonly string[] }>({ key: '', ids: NONE })
+  const notFound = absent.key === setupKey ? absent.ids : NONE
+  const reportNotFound = useCallback((ids: readonly string[]) => setAbsent({ key: setupKey, ids }), [setupKey])
   useLayoutEffect(() => {
     let setupAllowed = false
     let inputAllowed = false
@@ -1636,7 +1644,8 @@ export function MobileSession({
     connected,
     unreadHost,
     terminalCommands,
-    agentName
+    agentName,
+    notFound
   })
 
   const palette = stale && offeredPalette.kind === 'starts'
@@ -3283,8 +3292,9 @@ export function MobileSession({
   )
   const setupChoices = token ? (
     <AgentSetup
-      key={JSON.stringify([sessionId, token, visit.number, setupGeneration])}
+      key={setupKey}
       prompt={setup}
+      onNotFound={reportNotFound}
       activePlugins={
         setup && palette.kind === 'starts' && palette.lit && paletteReading?.state === 'served' &&
         paletteReading.surface.session_id === sessionId

@@ -107,6 +107,9 @@ pub(crate) struct Page {
     host_device_id: DeviceId,
     environment_id: EnvironmentId,
     rows: Vec<Row>,
+    /// The agents whose program the host looked for and did not find: the palette draws no start
+    /// for them.
+    not_found: Vec<PluginId>,
 }
 #[derive(Serialize)]
 struct Row {
@@ -427,6 +430,24 @@ fn unique<'a>(facts: &'a HostAgentProgramsListResult, id: &PluginId) -> Option<&
     let mut matches = facts.packages.iter().filter(|p| p.plugin_id == *id);
     let package = matches.next()?;
     matches.next().is_none().then_some(package)
+}
+
+/// The installed, enabled agents whose program the host looked for and did not find. A program the
+/// host cannot vouch for reads as unknown and is not named here, and a package that the answer
+/// lists twice is not named either.
+fn not_found(facts: &HostAgentProgramsListResult) -> Vec<PluginId> {
+    facts
+        .packages
+        .iter()
+        .filter(|package| {
+            package.installed
+                && package.enabled
+                && package.program == ProgramLookup::NotFound
+                && unique(facts, &package.plugin_id).is_some()
+        })
+        .map(|package| package.plugin_id.clone())
+        .take(LIMIT)
+        .collect()
 }
 
 fn offers(
@@ -1060,6 +1081,7 @@ pub(crate) async fn list(state: &AppState, request: Request) -> Result<Page> {
         host_device_id: scope.host.host_device_id,
         environment_id: environment,
         rows,
+        not_found: not_found(&facts),
     })
 }
 
