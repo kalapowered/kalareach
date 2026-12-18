@@ -270,7 +270,7 @@ impl List {
 
     /// The list as the bytes of its file.
     ///
-    /// The file may not be larger than [`FILE_LIMIT`], the limit of version 1: an older release
+    /// The file may not be larger than `FILE_LIMIT`, the limit of version 1: an older release
     /// replaces a file over it as too large, where it keeps a file of a higher version. A list
     /// that would not fit leaves last folders out of the bytes, the longest path first, and only
     /// as many as it takes; the list in memory keeps them.
