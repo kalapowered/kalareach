@@ -595,12 +595,22 @@ pub fn make_default(
     }
 }
 
+/// Whether kr writes a default for `terminal`: every program but Windows Terminal, whose profile
+/// keeps the hold on failure and is chosen by hand.
+#[must_use]
+pub const fn writes_a_default(terminal: ProfileTerminal) -> bool {
+    !matches!(terminal, ProfileTerminal::WindowsTerminal)
+}
+
 fn make(
     held: &HeldProfiles<'_>,
     terminal: ProfileTerminal,
     home: &ProfileHome,
     outside: &Outside,
 ) -> Result<Defaulting, Refused> {
+    if !writes_a_default(terminal) {
+        return Err(NoDefault::NotWritten.into());
+    }
     outside_gate(outside)?;
     let profile = held.profile(terminal)?.ok_or(NoDefault::NotRecorded)?;
     if !home.confines(&profile) {

@@ -3,9 +3,11 @@
 //! `--hold-on-failure`), so that each window or tab opened through it is a session of its own, and
 //! a window where none can be made is the person's own shell.
 //!
-//! The profile is available and is never made the emulator's default, and nothing here writes a
-//! shell startup file. What an install wrote is kept in a record of its own ([`record`]) that is
-//! written before the profile, and removal works from that record alone.
+//! The profile is made the emulator's default only where [`defaults`] finds every gate holds, and
+//! nothing here writes a shell startup file. What an install wrote is kept in a record of its own
+//! ([`record`]) that is written before the profile, and removal works from that record alone: it
+//! puts the earlier default back first, and where the program runs and rewrites its settings when
+//! it quits, the removal waits for it.
 
 pub mod defaults;
 pub mod record;
@@ -1181,7 +1183,8 @@ pub enum Removed {
     Waiting,
 }
 
-/// Takes `terminal`'s profile out, working from the record alone.
+/// Takes `terminal`'s profile out, working from the record alone. What became of each key of the
+/// default is dropped: [`remove_reporting`] says it.
 ///
 /// # Errors
 ///
@@ -1191,32 +1194,54 @@ pub fn remove(
     terminal: ProfileTerminal,
     home: &ProfileHome,
 ) -> Result<Removed, ProfileError> {
+    remove_reporting(held, terminal, home).map(|(removed, _)| removed)
+}
+
+/// Takes `terminal`'s profile out, working from the record alone, and says what became of each key
+/// of the default it put back: none where the profile was never made the default, or where the
+/// removal waits.
+///
+/// The default goes back first. Where the program runs and rewrites its settings when it quits, the
+/// removal waits for it when the profile was made the default, and when the profile is an entry of
+/// the program's own preferences: a profile that is still its default must not be taken out from
+/// under it, and an entry written to the preferences while it runs is lost or written back when it
+/// ends. A profile that is a file, with no default made, is taken out at once.
+///
+/// # Errors
+///
+/// Returns the failure of the record or of the removal; the record keeps the entry then.
+pub fn remove_reporting(
+    held: &HeldProfiles<'_>,
+    terminal: ProfileTerminal,
+    home: &ProfileHome,
+) -> Result<(Removed, Vec<defaults::KeyEnd>), ProfileError> {
     let Some(profile) = held.profile(terminal)? else {
-        return Ok(Removed::NotRecorded);
+        return Ok((Removed::NotRecorded, Vec::new()));
     };
     if !home.confines(&profile) {
         return Err(ProfileError::Outside(terminal));
     }
-    if profile.made_the_default() {
-        // The default goes back first, and where the program runs the whole removal waits for it
-        // to quit: it rewrites its settings then, and a profile that is still its default must not
-        // be taken out from under it.
-        if must_wait(terminal) {
-            held.put(RecordedProfile {
-                pending: Some(Pending::Remove),
-                ..profile
-            })?;
-            return Ok(Removed::Waiting);
-        }
-        defaults::restore(terminal, home, &profile)?;
+    if must_wait(terminal)
+        && (profile.made_the_default() || matches!(profile.wrote, Wrote::Preferences(_)))
+    {
+        held.put(RecordedProfile {
+            pending: Some(Pending::Remove),
+            ..profile
+        })?;
+        return Ok((Removed::Waiting, Vec::new()));
     }
+    let ends = if profile.made_the_default() {
+        defaults::restore(terminal, home, &profile)?
+    } else {
+        Vec::new()
+    };
     let removed = match &profile.wrote {
         Wrote::File(wrote) => {
             let destination = wrote.file()?;
             if standing(&profile, home) != Standing::Missing
                 && is_default(terminal, home, &profile)?
             {
-                return Ok(Removed::Default);
+                return Ok((Removed::Default, ends));
             }
             let staging = match terminal {
                 ProfileTerminal::Konsole => konsole::staging(&destination),
@@ -1244,7 +1269,7 @@ pub fn remove(
             let spec = settings_spec(terminal)?;
             let reading = gsettings::read(&home.settings, spec, wrote)?;
             if reading != gsettings::Reading::Gone && is_default(terminal, home, &profile)? {
-                return Ok(Removed::Default);
+                return Ok((Removed::Default, ends));
             }
             match reading {
                 gsettings::Reading::Gone => Removed::AlreadyGone,
@@ -1262,7 +1287,7 @@ pub fn remove(
             }
         }
         Wrote::Preferences(wrote) => match apple::take_out(&wrote.domain, wrote)? {
-            apple::TakenOut::Default => return Ok(Removed::Default),
+            apple::TakenOut::Default => return Ok((Removed::Default, ends)),
             apple::TakenOut::Removed => Removed::Removed,
             apple::TakenOut::AlreadyGone => Removed::AlreadyGone,
             apple::TakenOut::Changed => Removed::Changed {
@@ -1271,5 +1296,5 @@ pub fn remove(
         },
     };
     held.forget(terminal)?;
-    Ok(removed)
+    Ok((removed, ends))
 }

@@ -6,11 +6,13 @@
 //! the test's own as the backend, and skip loudly where the schema is not there unless
 //! `KR_REQUIRE_LINUX_TERMINALS` is set, which makes it a failure: a machine that must run them sets it. Nothing
 //! here reaches the person's own settings, and no terminal program runs: a program that is not
-//! running is one that no change waits for.
+//! running is one that no change waits for, and a case that needs one running starts a copy of
+//! `sleep` under the program's name, in a folder of its own.
 
 #![cfg(unix)]
 
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 
 use kr_shell_integration::host::terminal_profile::defaults::{
     Defaulting, KeyEnd, NoDefault, Outside, ShellEntry, Start, Trial, make_default,
@@ -400,6 +402,144 @@ fn a_pending_removal_puts_the_default_back_and_forgets_the_entry() {
     );
     assert_eq!(konsolerc(&person), RC);
     assert!(person.recorded(KONSOLE).is_none());
+}
+
+/// A program that runs under the name `konsole`, in a folder of the case's own: a copy of `sleep`,
+/// so that no real terminal program starts. It is ended when it is dropped.
+struct Running(Child);
+
+impl Running {
+    fn as_konsole(person: &Person) -> Self {
+        let folder = person.tree.root().join("running");
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let copy = folder.join("konsole");
+        let sleep = ["/bin/sleep", "/usr/bin/sleep"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+            .expect("a sleep program");
+        std::fs::copy(&sleep, &copy).expect("a copy of sleep");
+        let child = Command::new(&copy)
+            .arg("600")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("starts");
+        Self(child)
+    }
+
+    /// The program quits, and is gone from the table of programs when this returns.
+    fn quit(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.quit();
+    }
+}
+
+/// A removal says what became of the key it put back, as the restore alone says it, and a profile
+/// that was never the default has no key to say.
+#[test]
+fn a_removal_reports_the_end_of_each_key_it_put_back() {
+    let alone = konsole_person(Some(RC));
+    alone.install(KONSOLE);
+    assert_eq!(alone.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    let places = alone.places();
+    let restored = alone.held(|held| restore_defaults(held, KONSOLE, &places).expect("restores"));
+
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    let places = person.places();
+    let removed =
+        person.held(|held| profile::remove_reporting(held, KONSOLE, &places).expect("removes"));
+    assert_eq!(removed, (Removed::Removed, vec![KeyEnd::Restored]));
+    assert_eq!(removed.1, restored, "the ends are the restore's own");
+    assert_eq!(konsolerc(&person), RC);
+
+    let plain = konsole_person(Some(RC));
+    plain.install(KONSOLE);
+    let places = plain.places();
+    let removed =
+        plain.held(|held| profile::remove_reporting(held, KONSOLE, &places).expect("removes"));
+    assert_eq!(removed, (Removed::Removed, Vec::new()));
+    assert_eq!(konsolerc(&plain), RC, "no key was touched");
+}
+
+/// Where the program runs and holds the profile as its default, the removal waits: no key is
+/// touched, the record holds the removal, and the change is made from the record once the program
+/// has quit.
+#[test]
+fn a_removal_waits_for_a_running_program_that_holds_the_default() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    let mut running = Running::as_konsole(&person);
+    let places = person.places();
+    let waited =
+        person.held(|held| profile::remove_reporting(held, KONSOLE, &places).expect("records"));
+    assert_eq!(waited, (Removed::Waiting, Vec::new()));
+    assert!(
+        konsolerc(&person).contains("DefaultProfile=KalaReach.profile"),
+        "the key was not touched: {}",
+        konsolerc(&person)
+    );
+    assert!(
+        !konsole_profile(&person).is_empty(),
+        "the profile is still there"
+    );
+    assert_eq!(
+        person.recorded(KONSOLE).expect("recorded").pending,
+        Some(Pending::Remove)
+    );
+
+    let still = person.held(|held| profile::apply(held, KONSOLE, &places, &gates_hold()));
+    assert_eq!(still.expect("applies"), Applied::Waiting);
+
+    running.quit();
+    let applied = person.held(|held| profile::apply(held, KONSOLE, &places, &gates_hold()));
+    assert_eq!(
+        applied.expect("applies"),
+        Applied::Removed(Removed::Removed)
+    );
+    assert_eq!(konsolerc(&person), RC, "the default is back");
+    assert_eq!(konsole_profile(&person), "");
+    assert!(person.recorded(KONSOLE).is_none());
+}
+
+/// A profile that is a file and was never the default has nothing the program holds, so the
+/// removal is made at once while the program runs.
+#[test]
+fn a_file_profile_that_is_no_default_is_removed_at_once_while_the_program_runs() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    let _running = Running::as_konsole(&person);
+    let places = person.places();
+    let removed =
+        person.held(|held| profile::remove_reporting(held, KONSOLE, &places).expect("removes"));
+    assert_eq!(removed, (Removed::Removed, Vec::new()));
+    assert_eq!(konsole_profile(&person), "");
+    assert!(person.recorded(KONSOLE).is_none());
+}
+
+/// No default is written for Windows Terminal, whatever the gates say and whether or not the record
+/// names a profile for it.
+#[test]
+fn windows_terminal_gets_no_default() {
+    let person = Person::new("konsole");
+    assert!(!profile::defaults::writes_a_default(
+        ProfileTerminal::WindowsTerminal
+    ));
+    assert_eq!(
+        person.make(ProfileTerminal::WindowsTerminal, &gates_hold()),
+        Defaulting::Not(NoDefault::NotWritten)
+    );
+    assert!(person.recorded(ProfileTerminal::WindowsTerminal).is_none());
 }
 
 // GNOME Terminal and Ptyxis.
