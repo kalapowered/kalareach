@@ -548,7 +548,7 @@ describe('a card the device kept for an earlier sign-in', () => {
           active: true,
           busy: false,
           prompts: [],
-          holdAction: () => undefined,
+          holdAction: () => 'kept',
           surface: 'ios',
           sessionId: SESSION,
           draft,
@@ -585,7 +585,7 @@ describe('a card the device kept for an earlier sign-in', () => {
           active: true,
           busy: false,
           prompts: [],
-          holdAction: () => undefined,
+          holdAction: () => 'kept',
           surface: 'ios',
           sessionId: SESSION,
           draft,
@@ -873,7 +873,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
           active: true,
           busy,
           prompts: prompts.current,
-          holdAction: () => undefined,
+          holdAction: () => 'kept',
           surface: 'ios',
           sessionId: SESSION,
           draft,
@@ -1279,7 +1279,7 @@ describe('paired account cache', () => {
         const app = useApp()
         usePairedFiles({
           alreadyApplied: () => false,
-          active, surface: 'ios', busy: false, prompts: [], holdAction: () => undefined, sessionId: SESSION, draft, nameSession: () => Promise.resolve(subject),
+          active, surface: 'ios', busy: false, prompts: [], holdAction: () => 'kept', sessionId: SESSION, draft, nameSession: () => Promise.resolve(subject),
           removed: { current: new Set<string>() }, changeFiles: (change) => { files = change(files) }
         })
         return app

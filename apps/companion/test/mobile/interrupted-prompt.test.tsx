@@ -15,6 +15,8 @@ const FILE = '8a7b6c50-22bb-4c3d-8e4f-000000000801'
 const STAGED = '8a7b6c50-22bb-4c3d-8e4f-000000000902'
 const NOTE = 'Check this report.'
 const WARNING = 'The earlier prompt is unconfirmed. Sending again could run it twice.'
+const UNCONFIRMED_WORDS = 'The computer has not answered the earlier prompt. The draft stays on this phone.'
+const NOT_SAVED_WORDS = 'This phone could not save the earlier prompt. The draft stays on this phone.'
 const field = () => screen.getByRole('textbox', { name: 'Message this session' })
 const send = () => screen.getByRole('button', { name: 'Send' })
 const retry = () => screen.queryByTestId('composer-send-anyway')
@@ -990,6 +992,46 @@ it('gives the interrupted row its action before Remove from phone deletes the ma
   expect(end).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
   expect(files.ended).toEqual([])
+  expect(field()).toHaveValue(NOTE)
+  expect(controls.submissions).toBe(0)
+}, 20000)
+
+// No row holds the marker's action: removing the marker would delete the only copy of it. The press stops, the
+// marker stays and says why.
+it('keeps the marker when no row of the phone can hold its action', async () => {
+  const { controls, port, mount, id } = await interrupt('before write', false)
+  const files = controls.pairedUploads
+  const marker = structuredClone(files.kept(SESSION))
+  writeRecord(deviceStore(localStorage), SUBMISSIONS_KEY, [])
+  const removeLocal = vi.spyOn(port, 'draftRemoveLocal')
+  const person = await mount()
+  await person.click(await screen.findByRole('button', { name: 'Remove from phone' }))
+  await waitFor(() => expect(screen.getAllByText(UNCONFIRMED_WORDS).length).toBeGreaterThan(0))
+  expect(removeLocal).not.toHaveBeenCalled()
+  expect(files.kept(SESSION)).toEqual(marker)
+  expect(files.kept(SESSION).submittedActionId).toBe(id)
+  expect(field()).toHaveValue(NOTE)
+  expect(controls.submissions).toBe(0)
+}, 20000)
+
+// The row that holds the action must survive a restart before the marker goes: a save the device refused
+// leaves the marker where it is.
+it('keeps the marker when the device does not keep the row that holds its action', async () => {
+  const { controls, port, mount, id } = await interrupt('before write', false)
+  const files = controls.pairedUploads
+  const marker = structuredClone(files.kept(SESSION))
+  const removeLocal = vi.spyOn(port, 'draftRemoveLocal')
+  const person = await mount()
+  const choice = await screen.findByRole('button', { name: 'Remove from phone' })
+  // The device is full from here on: every write is refused.
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('The storage is full.')
+  })
+  await person.click(choice)
+  await waitFor(() => expect(screen.getAllByText(NOT_SAVED_WORDS).length).toBeGreaterThan(0))
+  expect(removeLocal).not.toHaveBeenCalled()
+  expect(files.kept(SESSION)).toEqual(marker)
+  expect(files.kept(SESSION).submittedActionId).toBe(id)
   expect(field()).toHaveValue(NOTE)
   expect(controls.submissions).toBe(0)
 }, 20000)

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, MutexGuard, PoisonError, Weak};
 
 use kr_client::Session;
-use kr_protocol::ids::{DeviceId, EnvironmentId, SessionId};
+use kr_protocol::ids::{ActionId, DeviceId, EnvironmentId, SessionId};
 
 use super::{
     DraftFile, Drafts, NEWER_DRAFT, Read, Retired, ShownDraft, changed_draft, key_of_file, unkept,
@@ -363,19 +363,22 @@ impl Drafts {
 
     /// Removes this phone's own copy of the draft the person pressed, and asks the host for
     /// nothing: the host keeps its draft. The record is compared whole under the store lock, so a
-    /// draft that changed since the press stays. A record that retired after an applied prompt is
-    /// proof of that prompt and holds no file, so it stays too. A press for a draft that is no
+    /// draft that changed since the press stays. The press names the action of the marker it saw
+    /// (`marker`, none when it saw none): a record that holds another marker than that stays, so
+    /// the marker's action is never deleted unseen. A record that retired after an applied prompt
+    /// is proof of that prompt and holds no file, so it stays too. A press for a draft that is no
     /// longer kept leaves nothing to remove.
     ///
     /// # Errors
     ///
-    /// Refuses a press that names another draft than the one kept now, and a pairing that
-    /// `permitted` no longer allows.
+    /// Refuses a press that names another draft or another marker than the one kept now, and a
+    /// pairing that `permitted` no longer allows.
     pub fn remove_local(
         &self,
         who: &Who,
         session_id: SessionId,
         shown: &ShownDraft,
+        marker: Option<ActionId>,
         permitted: impl Fn() -> bool,
     ) -> Result<()> {
         let listing = match std::fs::read_dir(self.root()?) {
@@ -392,7 +395,7 @@ impl Drafts {
             }
             let mut projection = (*file).clone();
             projection.keep_latest();
-            if !shown.matches(&projection) {
+            if !shown.matches(&projection) || file.submitted_action() != marker {
                 return Err(changed_draft());
             }
             return self.unlink(Record::Active(&file), Authority::Worker(&permitted));

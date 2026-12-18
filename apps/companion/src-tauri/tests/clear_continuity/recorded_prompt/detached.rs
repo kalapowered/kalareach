@@ -133,6 +133,18 @@ async fn check(order: Order) {
         .unwrap();
         clear_screen(c, session);
         assert_eq!(kept(c, session).await["submittedActionId"], action);
+        // Remove from phone names the marker it saw: a press that saw none, or another one, removes
+        // nothing, so the marker's action is never deleted unseen.
+        let seen = kept(c, session).await;
+        for wrong in [Value::Null, json!("00000000-0000-4000-8000-000000000001")] {
+            let mut unseen = local_press(&remove_shown(session, &seen), &seen);
+            unseen["marker"] = wrong;
+            assert_eq!(
+                c.call("draft_remove_local", unseen).unwrap_err()["code"],
+                "DRAFT_CONFLICT"
+            );
+            assert_eq!(kept(c, session).await, seen);
+        }
         if order == Order::Before {
             check_receipt(c, session, &action);
         }
@@ -221,7 +233,7 @@ async fn check(order: Order) {
         // Remove from phone at an unknown revision asks the host for nothing.
         c.call(
             "draft_remove_local",
-            local_press(&remove_shown(session, &now)),
+            local_press(&remove_shown(session, &now), &now),
         )
         .unwrap();
         assert_eq!(kept(c, session).await["made"], false);
@@ -304,7 +316,7 @@ async fn check(order: Order) {
                 // phone's copy and asks the host for nothing.
                 c.call(
                     "draft_remove_local",
-                    local_press(&remove_shown(session, &now)),
+                    local_press(&remove_shown(session, &now), &now),
                 )
                 .unwrap();
                 assert_eq!(kept(c, session).await["made"], false);
@@ -472,7 +484,8 @@ async fn check(order: Order) {
     assert_eq!(tap.sent(Method::DraftRead), 1);
     let disk: Value = serde_json::from_slice(&draft_file(&phone).1).unwrap();
     assert_eq!(disk, expected);
-    c.call("draft_remove_local", local_press(&press)).unwrap();
+    c.call("draft_remove_local", local_press(&press, &current))
+        .unwrap();
     assert_eq!(tap.sent(Method::DraftRead), 1);
     assert_eq!(tap.sent(Method::DraftDiscard), 1);
     assert_eq!(tap.sent(Method::AgentPromptSubmit), 0);

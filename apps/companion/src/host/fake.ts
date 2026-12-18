@@ -3318,9 +3318,9 @@ export function fakeHost(
       return Promise.resolve()
     },
     // The application answers from what it holds: no connection to the host, no opening.
-    draftRemoveLocal: (sessionId, expected, mark) => {
+    draftRemoveLocal: (sessionId, expected, marker, mark) => {
       checkUploadMark(mark)
-      pairedUploads.removeLocal(sessionId, expected)
+      pairedUploads.removeLocal(sessionId, expected, marker)
       return Promise.resolve()
     },
     draftSetText: (subject, sessionId, { text, expected }, mark) => {
