@@ -119,18 +119,18 @@ mod tests {
     #[test]
     fn the_profile_file_holds_the_command_quoted_for_both_layers() {
         let command = |kr: &str| {
-            [kr, "new", "--attach", "--hold-on-failure"]
+            [kr, "new", "--attach", "--or-shell"]
                 .map(str::to_owned)
                 .to_vec()
         };
         assert_eq!(
             profile_text(&command("/opt/kr/current/bin/kr")).expect("a profile"),
-            "[General]\nCommand=/opt/kr/current/bin/kr new --attach --hold-on-failure\n\
+            "[General]\nCommand=/opt/kr/current/bin/kr new --attach --or-shell\n\
              Name=KalaReach\nParent=FALLBACK/\n"
         );
         assert_eq!(
             profile_text(&command(r"/home/a b/o'c\d/kr")).expect("a profile"),
-            "[General]\nCommand='/home/a b/o'\\\\''c\\\\d/kr' new --attach --hold-on-failure\n\
+            "[General]\nCommand='/home/a b/o'\\\\''c\\\\d/kr' new --attach --or-shell\n\
              Name=KalaReach\nParent=FALLBACK/\n"
         );
     }

@@ -5812,7 +5812,7 @@ fn a_new_window_through_the_konsole_profile_creates_a_session_each_time() {
         program_directory.join("kr").to_str().expect("text"),
         "new",
         "--attach",
-        "--hold-on-failure",
+        "--or-shell",
     ]
     .map(str::to_owned)
     .to_vec();

@@ -1,6 +1,6 @@
 //! The optional terminal profile: one profile named `KalaReach`
 //! in one terminal application's own profile mechanism, whose command is `kr new --attach
-//! --hold-on-failure`, written without touching the person's other profiles or their shell startup
+//! --or-shell`, written without touching the person's other profiles or their shell startup
 //! files, and taken out again by the record alone.
 //!
 //! Two kinds of case. The writer cases call the library with a home description of their own, for
@@ -190,7 +190,7 @@ fn command_in(directory: &Path) -> Vec<String> {
             .expect("a path that is text"),
         "new",
         "--attach",
-        "--hold-on-failure",
+        "--or-shell",
     ]
     .map(str::to_owned)
     .to_vec()
@@ -246,7 +246,7 @@ fn hard_command(root: &Path, directory: &str) -> Vec<String> {
         program.to_str().expect("a path that is text"),
         "new",
         "--attach",
-        "--hold-on-failure",
+        "--or-shell",
     ]
     .map(str::to_owned)
     .to_vec()
@@ -1599,7 +1599,14 @@ mod command {
         assert_eq!(installed["default"], false);
         assert_eq!(installed["command"][1], "new");
         assert_eq!(installed["command"][2], "--attach");
-        assert_eq!(installed["command"][3], "--hold-on-failure");
+        assert_eq!(
+            installed["command"][3],
+            if application.terminal == ProfileTerminal::WindowsTerminal {
+                "--hold-on-failure"
+            } else {
+                "--or-shell"
+            }
+        );
         let file = (application.profile)(&person);
         assert!(file.is_file());
         let after = person.everything();
@@ -1654,6 +1661,64 @@ mod command {
                 assert_eq!(found, contents, "{} is as it was", path.display());
             }
         }
+    }
+
+    /// KR-REQ-01.21: a refusal that sends a person to another terminal says the one way to a plain
+    /// terminal, in the same words each time. With no profile written it is the general words
+    /// alone; once the profile is written it names where the application opens a window of another
+    /// profile, then ends in the general words; after the removal it is the general words again.
+    /// A refusal that cannot establish whether the process is inside a session does not carry it.
+    ///
+    /// Fails today: the refusal names a window "not opened through the KalaReach profile", which is
+    /// no way out for a person whose window is of another profile.
+    #[test]
+    fn a_refusal_inside_a_session_names_the_way_to_a_plain_terminal() {
+        let Some(application) = application() else {
+            return;
+        };
+        let id = application.terminal.id();
+        let person = Person::with(&application);
+        (application.seed)(&person);
+        let stop = || -> String {
+            let output = std::process::Command::new(support::kr())
+                .args(["--json", "host", "stop"])
+                .env_clear()
+                .env("PATH", &person.programs)
+                .env("HOME", &person.home)
+                .env("USERPROFILE", &person.home)
+                .env("KR_RUNTIME_DIR", person.tree.paths().runtime_root())
+                .env("KR_STATE_DIR", person.tree.paths().state_root())
+                .env("KR_SESSION", "x")
+                .current_dir(&person.home)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("kr runs");
+            assert_eq!(output.status.code(), Some(8), "{output:?}");
+            let refused = document(&output);
+            assert_eq!(refused["code"], "PERMISSION_DENIED", "{refused}");
+            refused["message"].as_str().expect("a message").to_owned()
+        };
+        let general = "that is not a KalaReach session, such as an SSH login.";
+        let plain = "Run it in a terminal of this account that is not a KalaReach session, such as an SSH login.";
+
+        let before = stop();
+        assert!(before.contains(plain), "{before}");
+        assert!(!before.contains("opened through"), "{before}");
+
+        let (output, said) = run(&person, &["install", id, "--json"]);
+        assert!(output.status.success(), "{said}");
+        let named = stop();
+        assert!(
+            named.contains("Run it in a window of a profile other than KalaReach ("),
+            "{named}"
+        );
+        assert!(named.contains(application.terminal.name()), "{named}");
+        assert!(named.contains(general), "{named}");
+        assert!(!named.contains("opened through"), "{named}");
+
+        let (output, said) = run(&person, &["remove", "--json"]);
+        assert!(output.status.success(), "{said}");
+        assert!(stop().contains(plain));
     }
 
     /// KR-REQ-01.21: an application that is not installed is refused with a message, an
@@ -1936,7 +2001,7 @@ mod terminal_app {
         }
         let command_string = raw(&domain, "Window Settings.KalaReach.CommandString");
         assert!(
-            command_string.ends_with("kr dir/kr' new --attach --hold-on-failure"),
+            command_string.ends_with("kr dir/kr' new --attach --or-shell"),
             "the command is quoted for the shell that runs it: {command_string}"
         );
         assert_eq!(
