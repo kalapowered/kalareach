@@ -11,7 +11,8 @@ import { AgentSetup } from '../../src/mobile/session/AgentSetup'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 
 const offer = { plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: false, previous: null, label: 'OpenCode', reference: 'offer', status: 'available' } as const
-const list: SetupList = { visit: 'visit', host_device_id: 'studio', environment_id: 'local', rows: [offer] }
+const list: SetupList = { visit: 'visit', host_device_id: 'studio', environment_id: 'local', rows: [offer], not_found: [] }
+const ignore = (): void => undefined
 function owner(changes: Partial<ConfirmationRequest> = {}): OwnerView {
   return {
     hosts_known: false,
@@ -51,16 +52,52 @@ async function press(name: string, twice = false) {
 function setup(review = owner(), offers = list) {
   const { port, controls } = fakeHost()
   controls.setSetup(offers, review, 'completed')
-  const open = () => render(<AgentSetup activePlugins={[]} prompt="free" port={port} session="shell" opening="opening" openings={openings} />)
+  const open = () => render(<AgentSetup activePlugins={[]} prompt="free" port={port} session="shell" opening="opening" openings={openings} onNotFound={ignore} />)
   return { port, controls, open }
 }
+
+it('tells the palette the plugins whose program the host did not find at each look of the visit', async () => {
+  const told: (readonly string[])[] = []
+  const { port } = setup(owner(), { ...list, not_found: ['kalareach/codex'] })
+  render(
+    <AgentSetup
+      activePlugins={[]}
+      prompt="free"
+      port={port}
+      session="shell"
+      opening="opening"
+      openings={openings}
+      onNotFound={(ids) => { told.push(ids) }}
+    />
+  )
+  expect(await screen.findByRole('button', { name: 'Set up OpenCode' })).toBeVisible()
+  expect(told).toEqual([['kalareach/codex']])
+})
+
+it('tells the palette nothing where the visit made no look', async () => {
+  const told: (readonly string[])[] = []
+  const { port } = setup(owner(), { ...list, not_found: ['kalareach/codex'] })
+  render(
+    <AgentSetup
+      activePlugins={[]}
+      prompt={null}
+      port={port}
+      session="shell"
+      opening="opening"
+      openings={openings}
+      onNotFound={(ids) => { told.push(ids) }}
+    />
+  )
+  await act(async () => { await Promise.resolve() })
+  expect(told).toEqual([])
+})
 
 it('keeps the receipt in full unless exactly one active shortcut matches the completed plugin', async () => {
   const done = { ...offer, attempt: null, reference: null, status: 'completed', previous: 'completed',
     previous_attempt: 'offered' } as const
   const { port, controls } = setup(owner(), { ...list, rows: [done] })
   const content = (activePlugins: string[]) => (
-    <AgentSetup activePlugins={activePlugins} prompt="free" port={port} session="shell" opening="opening" openings={openings} />
+    <AgentSetup activePlugins={activePlugins} prompt="free" port={port} session="shell" opening="opening" openings={openings} onNotFound={ignore} />
   )
   const page = render(content([]))
   const receipt = 'OpenCode: Previous request: Setup complete'
@@ -85,7 +122,7 @@ it.each(['unknown', 'pending', 'excluded', 'refused'] as const)(
       previous_attempt: 'offered' } as const
     const other = { ...done, plugin_id: 'other', previous_attempt: 'second', label: 'Other', status, previous: null }
     const { port } = setup(owner(), { ...list, rows: [done, other] })
-    render(<AgentSetup activePlugins={['agent']} prompt="free" port={port} session="shell" opening="opening" openings={openings} />)
+    render(<AgentSetup activePlugins={['agent']} prompt="free" port={port} session="shell" opening="opening" openings={openings} onNotFound={ignore} />)
     expect(await screen.findByText('OpenCode: Previous request: Setup complete')).toBeVisible()
     expect(screen.getByText(/^Other:/)).toBeVisible()
     expect(screen.getAllByRole('status')).toHaveLength(2)
@@ -96,7 +133,7 @@ it('keeps an older unknown result beside a completed plugin with an active short
   const done = { ...offer, attempt: null, reference: null, status: 'completed', previous: 'completed',
     previous_attempt: 'offered', earlier_unknown: true } as const
   const { port } = setup(owner(), { ...list, rows: [done] })
-  render(<AgentSetup activePlugins={['agent']} prompt="free" port={port} session="shell" opening="opening" openings={openings} />)
+  render(<AgentSetup activePlugins={['agent']} prompt="free" port={port} session="shell" opening="opening" openings={openings} onNotFound={ignore} />)
   const status = await screen.findByRole('status')
   expect(status).toHaveTextContent('Previous request: Setup complete')
   expect(status).toHaveTextContent('The result of an earlier setup request is unknown.')
@@ -360,7 +397,7 @@ it('keeps the active decision when the first stream row arrives', async () => {
         items={message ? [{ source: 'entry', ...entry }] : []}
         sends={[]} aim={null} earlierRun={false} caption={null} notes={[]} panel={null}
         launcher="ready"
-        foot={<AgentSetup activePlugins={[]} prompt="free" port={port} session="shell" opening="opening" openings={openings} />}
+        foot={<AgentSetup activePlugins={[]} prompt="free" port={port} session="shell" opening="opening" openings={openings} onNotFound={ignore} />}
         emptyWords={null} openLink={() => undefined} session="shell" opening="opening" over={false}
         keeper={keeper}
       />
@@ -408,7 +445,7 @@ it('keeps a definite refusal when the host offers a fresh decision', async () =>
 it('keeps a review through a failed palette read and cancels on a new prompt', async () => {
   const { port, controls } = setup()
   const page = (prompt: string | undefined) =>
-    <AgentSetup activePlugins={[]} prompt={prompt} port={port} session="shell" opening="opening" openings={openings} />
+    <AgentSetup activePlugins={[]} prompt={prompt} port={port} session="shell" opening="opening" openings={openings} onNotFound={ignore} />
   const view = render(page('one'))
   await press('Set up OpenCode')
   const heading = screen.getByRole('heading', { name: /Review setup on Studio/ })
@@ -569,7 +606,7 @@ it('drops a late refresh result when setup authority ends', async () => {
     release = () => { resolve({ ...list, visit: 'late' }) }
   }))
   await press('Refresh setup')
-  page.rerender(<AgentSetup activePlugins={[]} prompt={null} port={port} session="shell" opening="opening" openings={openings} />)
+  page.rerender(<AgentSetup activePlugins={[]} prompt={null} port={port} session="shell" opening="opening" openings={openings} onNotFound={ignore} />)
   await act(async () => { release() })
   expect(screen.queryByRole('group', { name: 'Agent setup' })).toBeNull()
   expect(document.body).not.toHaveTextContent('OpenCode')

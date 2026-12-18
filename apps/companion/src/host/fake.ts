@@ -1289,7 +1289,12 @@ export interface FakeHostControls {
   setConfirmations(view: Omit<OwnerView, 'hosts_known'> & { readonly hosts_known?: boolean }): void
   /** What the next review answers. */
   setReviewOutcome(outcome: ReviewOutcome): void
-  setSetup(list: SetupList, review: OwnerView, result: SetupFinish): void
+  /** Sets the setup list the host answers; a list that names no missing program names none. */
+  setSetup(
+    list: Omit<SetupList, 'not_found'> & { readonly not_found?: SetupList['not_found'] },
+    review: OwnerView,
+    result: SetupFinish
+  ): void
   readonly setupCalls: string[]
   /** The references the page asked to review, in order. */
   readonly reviewed: string[]
@@ -1688,7 +1693,7 @@ export function fakeHost(
   }
   let reviewOutcome: ReviewOutcome = 'confirmed'
   const setupCalls: string[] = []
-  let setup: SetupList = { visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [] }
+  let setup: SetupList = { visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [], not_found: [] }
   let setupReview: OwnerView = { ceremony: 'none', requests: [], hosts_known: false }
   let setupResult: SetupFinish = 'refused'
   const reviewed: string[] = []
@@ -5596,7 +5601,7 @@ export function fakeHost(
     },
     setupCalls,
     setSetup(list, review, result) {
-      setup = list
+      setup = { not_found: [], ...list }
       setupReview = review
       setupResult = result
     },

@@ -133,6 +133,27 @@ fn offers_need_the_exact_trusted_winner() {
     assert!(offers(&new, &host, env).is_empty());
 }
 
+#[test]
+fn only_an_installed_enabled_agent_whose_program_is_not_found_is_named() {
+    let facts = facts();
+    let id = facts.packages[0].plugin_id.clone();
+    assert!(not_found(&facts).is_empty(), "a found program is not named");
+    let mut missing = facts.clone();
+    missing.packages[0].program = ProgramLookup::NotFound;
+    assert_eq!(not_found(&missing), vec![id]);
+    let edits: &[fn(&mut HostAgentProgramsListResult)] = &[
+        |f| f.packages[0].program = ProgramLookup::Unknown,
+        |f| f.packages[0].installed = false,
+        |f| f.packages[0].enabled = false,
+        |f| f.packages.push(f.packages[0].clone()),
+    ];
+    for (index, edit) in edits.iter().enumerate() {
+        let mut changed = missing.clone();
+        edit(&mut changed);
+        assert!(not_found(&changed).is_empty(), "guard {index}");
+    }
+}
+
 fn attempt() -> Attempt {
     let host = paired();
     let found = offers(&facts(), &host, EnvironmentId::new(kr_ipc::new_uuid()));
