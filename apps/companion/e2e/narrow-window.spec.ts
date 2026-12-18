@@ -1275,6 +1275,7 @@ const NARROW_QUERY = '(max-width: 720px)'
 
 interface NarrowControl {
   hold(): void
+  holdTelling(): void
   release(): void
   force(value: boolean | null): void
   tell(): void
@@ -1290,8 +1291,10 @@ interface NarrowControl {
  * change to those that listen). While a form is forced, the engine's own telling is dropped; `force`
  * with null gives the query back its own answer. While the telling is held, the page that is drawn
  * again for another reason still reads the old form, so that nothing but the telling changes it: only
- * the query that listens for the change answers with the new one. `reported` counts the changes that
- * the engine has told the listener of since `hold`, those held back included.
+ * the query that listens for the change answers with the new one. `holdTelling` holds the telling back
+ * and nothing else: the page that is drawn again for another reason reads the new form, as it does in
+ * an engine that answers before it tells. `reported` counts the changes that the engine has told the
+ * listener of since `hold` or `holdTelling`, those held back included.
  */
 async function controlNarrowQuery(page: Page): Promise<void> {
   await page.addInitScript((text) => {
@@ -1356,6 +1359,10 @@ async function controlNarrowQuery(page: Page): Promise<void> {
         state.reported = 0
         state.pinned = Reflect.get(MediaQueryList.prototype, 'matches', real(text))
       },
+      holdTelling: () => {
+        state.holding = true
+        state.reported = 0
+      },
       release: () => {
         state.holding = false
         state.pinned = null
@@ -1374,7 +1381,7 @@ async function controlNarrowQuery(page: Page): Promise<void> {
 }
 
 /** Holds back or lets through what the narrow query tells the page. */
-function narrowQuery(page: Page, action: 'hold' | 'release'): Promise<void> {
+function narrowQuery(page: Page, action: 'hold' | 'holdTelling' | 'release'): Promise<void> {
   return page.evaluate((what) => {
     ;(window as unknown as { krNarrow: NarrowControl }).krNarrow[what]()
   }, action)
@@ -1419,10 +1426,12 @@ async function expectEngineToldOf(page: Page, count: number, what: string): Prom
 }
 
 /**
- * The two orders in which an engine can draw a window's new form and tell the page of the change,
- * each made by the test. Drawn first: the sidebar is out of sight and the page has not been told
- * (there is no "Menu" yet); an engine of this order has already taken the focus off the control
- * that the new form hides. Told first: the page has its narrow form and the window has not.
+ * The orders in which an engine can draw a window's new form and tell the page of the change, each
+ * made by the test. Drawn first: the sidebar is out of sight and the page has not been told (there
+ * is no "Menu" yet); an engine of this order has already taken the focus off the control that the
+ * new form hides. Told first: the page has its narrow form and the window has not. Drawn again in
+ * between: the engine has answered and not yet told, and the page, drawn again for a reason of its
+ * own, reads the new form and has "Menu" before it is told.
  */
 test.describe('the focus when the window narrows, whichever of the drawing and the telling comes first', () => {
   for (const [width, ratio] of [
@@ -1468,6 +1477,30 @@ test.describe('the focus when the window narrows, whichever of the drawing and t
         await expect(menuOf(page), 'the drawer did not open').toHaveAttribute('aria-expanded', 'false')
         await expectDrawerClosed(page)
       })
+
+      test(`${width} points: the page is drawn again after the window is drawn narrow and before the page is told, and ${what} had the focus: "Menu" has it`, async ({
+        page
+      }) => {
+        await controlNarrowQuery(page)
+        await openWindow(page, 800, ratio)
+        await page.locator(control).focus()
+        await expect(page.locator(control)).toBeFocused()
+        await narrowQuery(page, 'holdTelling')
+        await page.setViewportSize({ width, height: HEIGHT })
+        await expectNarrowFormDrawn(page)
+        // A change to what the account shows draws the page again, and the page reads the window's
+        // new form, though it has not been told of the change.
+        await page.evaluate((view) => {
+          window.krTestHost?.account.set(view)
+        }, { ...SIGNED_IN, email: 'lee@example.com', generation: 'bbbb' })
+        await expect(menuOf(page), 'the page has its narrow form before it is told').toBeVisible()
+        await expectEngineToldOf(page, 1, 'the engine tells of the narrowing, and the telling is held')
+        await narrowQuery(page, 'release')
+        await expect(menuOf(page), 'the focus is on "Menu" once the page is told').toBeFocused()
+        await expectDrawnInWindow(menuOf(page), 'the focus on "Menu"')
+        await expect(menuOf(page), 'the drawer did not open').toHaveAttribute('aria-expanded', 'false')
+        await expectDrawerClosed(page)
+      })
     }
   }
 })
@@ -1479,8 +1512,8 @@ test.describe('the focus when the window narrows, whichever of the drawing and t
  * change made without changing the page's form, which the next change does not use because the focus
  * is on the page's `main` by then: that case is held by the test of where the focus is alone. No
  * case kills the form test of the layout effect that reads the record, the test of the focus that
- * left for no control, or the form test of the keeping. Two schedules have no case: a record that is
- * never told of, and a render that comes before the telling.
+ * left for no control, or the form test of the keeping. One schedule has no case: a record that is
+ * never told of.
  */
 test.describe('the focus that the person moved while the window changed form stays where it is', () => {
   for (const [width, ratio] of [

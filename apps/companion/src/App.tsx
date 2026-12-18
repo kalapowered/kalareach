@@ -10,6 +10,7 @@ import {
   useEffect,
   useMemo,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -201,19 +202,25 @@ interface HeldAtChange {
 }
 
 /**
- * Whether the window is narrow now, and again each time it becomes or stops being so. The element
- * that has the focus when the window changes form is kept in `held`, with the form that the change
- * leads to: the change is told before the page is drawn again, while the controls the new form takes
- * away are still there. An engine that draws the new form first has taken the focus off a control
- * that the form hides, and `held` is that one. The record holds a form, not the identity of a
- * change: a later change to that form keeps it while the focus is on the body or on nothing,
- * whichever change made it, and a focus that rests on a control replaces it, for that is where the
- * person is. Two schedules have no case: a record that is never told of, which stays until a change
- * to its form finds the focus on the body, and the record then moves the focus; and a render that
- * comes before the telling, where the layout effect that reads the record does not ask where the
- * focus is.
+ * Whether the window is narrow now, and again each time it becomes or stops being so, and how many
+ * times the page has been told of a change of form. The element that has the focus when the window
+ * changes form is kept in `held`, with the form that the change leads to: the change is told before
+ * the page is drawn again, while the controls the new form takes away are still there. An engine
+ * that draws the new form first has taken the focus off a control that the form hides, and `held` is
+ * that one. The record holds a form, not the identity of a change: a later change to that form keeps
+ * it while the focus is on the body or on nothing, whichever change made it, and a focus that rests
+ * on a control replaces it, for that is where the person is.
+ *
+ * The page may be drawn again between the engine's answer and the telling, for a reason of its own,
+ * and then it has the new form when it is told: what it reads as the form is already that, and the
+ * telling alone does not draw it again. The count moves with each telling that changes the form, so
+ * the page is drawn again and what reads the record runs, whichever came first, the drawing or the
+ * telling. A telling of the form that the page was last told of changes nothing and moves no count.
+ * One schedule has no case: a record that is never told of, which stays until a change to its form
+ * finds the focus on the body, and the record then moves the focus.
  */
-function useNarrow(held: { current: HeldAtChange | null }): boolean {
+function useNarrow(held: { current: HeldAtChange | null }): { narrow: boolean; told: number } {
+  const [told, tell] = useReducer((count: number) => count + 1, 0)
   const subscribe = useCallback(
     (notify: () => void): (() => void) => {
       const query = window.matchMedia(NARROW)
@@ -229,11 +236,13 @@ function useNarrow(held: { current: HeldAtChange | null }): boolean {
         }
       }
       const changed = (): void => {
+        const turned = query.matches !== form
         form = query.matches
         const active = document.activeElement
         const lost = active === null || active === document.body
         const kept = held.current
         held.current = kept !== null && kept.narrow === form && lost ? kept : { control: active, narrow: form }
+        if (turned) tell()
         notify()
       }
       document.addEventListener('focusout', blurred, true)
@@ -245,7 +254,8 @@ function useNarrow(held: { current: HeldAtChange | null }): boolean {
     },
     [held]
   )
-  return useSyncExternalStore(subscribe, isNarrow, () => false)
+  const narrow = useSyncExternalStore(subscribe, isNarrow, () => false)
+  return { narrow, told }
 }
 
 /**
@@ -377,7 +387,7 @@ export function App(): ReactNode {
           : lostLine(connection).words
   const { clipped, more } = useClipped(words, connectionWords)
   const heldAtChange = useRef<HeldAtChange | null>(null)
-  const narrow = useNarrow(heldAtChange)
+  const { narrow, told } = useNarrow(heldAtChange)
   const topBar = useRef<HTMLElement | null>(null)
   useRoomUnderTopBar(topBar, narrow)
   useTextFieldInRoom(topBar)
@@ -428,7 +438,9 @@ export function App(): ReactNode {
   // drawer, and a control of it that had the focus hands it to "Menu", the control that now stands for
   // the sidebar; the drawer does not open, for a resize is not an act that it answers. Widened,
   // "Menu" and "Close menu" go, and when one of them had the focus it goes to the item of the
-  // destination that is shown, where the sidebar now stands.
+  // destination that is shown, where the sidebar now stands. The record is read against the form
+  // that is drawn, and it is read again when the page is told of a change: a page that was drawn in
+  // the new form before it was told has no record to read when it is drawn, and has one when told.
   useLayoutEffect(() => {
     const record = heldAtChange.current
     heldAtChange.current = null
@@ -442,7 +454,7 @@ export function App(): ReactNode {
     const item = firstStop()
     focusAfter.current = item
     item?.focus()
-  }, [narrow, firstStop])
+  }, [narrow, told, firstStop])
   // Where the focus goes as Account closes when the control that led there is gone: to "Menu" in the
   // window's narrow form, and in the wide one, which has no "Menu", to the shown destination's item.
   const whenMenuIsGone = useCallback(() => menu.current ?? firstStop(), [firstStop])
