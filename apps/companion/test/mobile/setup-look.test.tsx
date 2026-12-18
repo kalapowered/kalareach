@@ -6,14 +6,14 @@
 
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import type { HostPort, LaunchSurfaceReading, SetupList } from '../../src/host/port'
 import { chipsDrawing } from '../../src/mobile/session/launch-chips'
-import { useSetupLook, type SetupLookInput } from '../../src/mobile/session/useSetupLook'
+import { LOOK_BOUND_MS, useSetupLook, type SetupLookInput } from '../../src/mobile/session/useSetupLook'
 import { MobileSession } from '../../src/mobile/views/MobileSession'
 import { useLifecycle } from '../../src/mobile/useLifecycle'
 
@@ -30,6 +30,7 @@ const list = (notFound: readonly string[]): SetupList => ({
 
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
 })
 
 /** The ready reading of the launch surface, with the two agents that the host offers. */
@@ -107,6 +108,50 @@ describe('the look that the terminal view makes for its row', () => {
       expect(view.result.current.looked).toBe(true)
     })
     expect(chips(view.result.current.notFound)).toEqual(['Claude Code'])
+  })
+
+  it('counts a look that never answers as failed at its bound, and drops the answer that comes after it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { port, controls, release } = host([CODEX], true)
+    const view = renderHook(useSetupLook, { initialProps: look(port) })
+    expect(controls.setupCalls).toEqual(['list:shell:opening'])
+    // Until its bound the look is out, and the visit has nothing to draw from.
+    act(() => {
+      vi.advanceTimersByTime(LOOK_BOUND_MS - 1)
+    })
+    expect(view.result.current.looked).toBe(false)
+    // At its bound the look counts as failed: every offer is drawn, as where a look fails.
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(view.result.current.looked).toBe(true)
+    expect(view.result.current.notFound).toEqual([])
+    expect(chips(view.result.current.notFound)).toEqual(['Claude Code', 'Codex CLI'])
+    // The answer that comes after the bound is dropped, and the visit is still let go.
+    await act(async () => {
+      release()
+    })
+    expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:one'])
+    expect(view.result.current.notFound).toEqual([])
+    expect(chips(view.result.current.notFound)).toEqual(['Claude Code', 'Codex CLI'])
+  })
+
+  it('keeps the answer of a look that comes within its bound, and the bound does nothing after it', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { port, release } = host([CODEX], true)
+    const view = renderHook(useSetupLook, { initialProps: look(port) })
+    act(() => {
+      vi.advanceTimersByTime(LOOK_BOUND_MS - 1)
+    })
+    await act(async () => {
+      release()
+    })
+    expect(view.result.current.notFound).toEqual([CODEX])
+    act(() => {
+      vi.advanceTimersByTime(LOOK_BOUND_MS)
+    })
+    expect(view.result.current.notFound).toEqual([CODEX])
+    expect(view.result.current.looked).toBe(true)
   })
 
   it('draws every offer where the look fails, and tries again only when the terminal view returns', async () => {
@@ -441,5 +486,29 @@ describe('the conversation’s starts', () => {
     })
     const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
     expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Claude Code'])
+  })
+
+  it('draws every start where the visit’s look never answers, once the look has passed its bound', async () => {
+    // The look is never released: a host that does not answer must not leave the visit with no start at all.
+    const { port, controls } = host([CODEX], true)
+    controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    controls.offerAgents(2)
+    const session = controls.addWorkingSession()
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={session} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(controls.setupCalls.filter((call) => call.startsWith('list:'))).toHaveLength(1)
+    }, WAIT)
+    await quiet()
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+    // The bound is five seconds from the look's start, and the wait here ends at eight.
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Try Claude Code',
+      'Try Codex CLI'
+    ])
   })
 })
