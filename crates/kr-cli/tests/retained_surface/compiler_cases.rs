@@ -1171,6 +1171,22 @@ fn cargo_names_the_procedural_macro_crates_each_client_depends_on() {
         !meta.folders.contains_key("kr_harness"),
         "a crate under tests/ is no client"
     );
+    // The source file of each library target, a procedural-macro crate's too, is where the walk of a
+    // crate's modules starts; a crate under tests/ has none.
+    for (krate, folder) in [("kr_user", "kr-user"), ("kr_derive", "kr-derive")] {
+        let roots = &meta.roots[krate];
+        assert!(
+            roots.len() == 1
+                && roots
+                    .iter()
+                    .all(|source| source.ends_with(format!("crates/{folder}/src/lib.rs"))),
+            "{krate}: {roots:?}"
+        );
+    }
+    assert!(
+        !meta.roots.contains_key("kr_harness"),
+        "a crate under tests/ has no roots"
+    );
     assert!(
         !meta.proc_macros.contains_key("kr_protocol"),
         "a receiver is not checked"

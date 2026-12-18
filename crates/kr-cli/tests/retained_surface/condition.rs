@@ -74,8 +74,10 @@ pub fn enabled(attrs: &[Attribute], at: &str) -> Result<bool, String> {
 
 /// Whether one `cfg` around a place is provably false for a build for `system`, which is `linux`,
 /// `macos` or `windows`. An unknown name never makes a place false, and the attributes that are no
-/// `cfg` are no condition. `at` names the file for the error.
+/// `cfg` are no condition. Every `cfg` is read before the answer, so a condition that cannot be read
+/// is an error whatever else is written on the place. `at` names the file for the error.
 pub fn false_on(attrs: &[Attribute], at: &str, system: &str) -> Result<bool, String> {
+    let mut provably_false = false;
     for attribute in attrs {
         if !attribute.path().is_ident("cfg") {
             continue;
@@ -83,11 +85,9 @@ pub fn false_on(attrs: &[Attribute], at: &str, system: &str) -> Result<bool, Str
         let meta = attribute
             .parse_args_with(parse_one)
             .map_err(|_| unreadable(at, &attribute.to_token_stream().to_string()))?;
-        if value(&meta, at, Basis::System(system))? == Value::False {
-            return Ok(true);
-        }
+        provably_false |= value(&meta, at, Basis::System(system))? == Value::False;
     }
-    Ok(false)
+    Ok(provably_false)
 }
 
 /// Whether the attributes a `cfg_attr` adds (after its predicate) set a path, looking into a

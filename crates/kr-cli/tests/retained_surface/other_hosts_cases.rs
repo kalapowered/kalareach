@@ -1,8 +1,9 @@
 //! The cases of the places that another host builds: what a condition is for each system, which
 //! places a reading leaves out, and the closed check over a crate of files with no build. A place is
 //! left out only where its condition is provably false for the reading and not provably false for the
-//! other host; an unknown, a place no host builds and a condition that cannot be read stay in the
-//! check.
+//! other host; an unknown, a place whose own condition no host meets and a condition that cannot be
+//! read stay in the check. The limit is a place for one host inside a place for the other host, which
+//! each reading leaves to the other.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -75,11 +76,16 @@ fn a_condition_that_cannot_be_read_is_an_error_and_never_false() {
         "#[cfg(target_os = 1)]",
         r#"#[cfg(target_os = "linux" == 1)]"#,
         "#[cfg(not())]",
+        // Whatever else is written on the place: a `cfg` that is false for the system, before or after.
+        r#"#[cfg(target_os = "linux")] #[cfg(not())]"#,
+        r#"#[cfg(not())] #[cfg(target_os = "linux")]"#,
     ] {
-        assert!(
-            condition::false_on(&attributes(text), "a.rs", "macos").is_err(),
-            "{text}"
-        );
+        for system in SYSTEMS {
+            assert!(
+                condition::false_on(&attributes(text), "a.rs", system).is_err(),
+                "{text} on {system}"
+            );
+        }
     }
 }
 
@@ -111,8 +117,26 @@ fn a_reading_leaves_a_place_out_only_where_the_other_host_may_build_it() {
     // Windows is built by every platform.
     assert!(!leaves(&macos, "#[cfg(windows)]"));
     assert!(!leaves(&linux, "#[cfg(windows)]"));
-    // A condition that cannot be read leaves nothing out.
+    // A condition that cannot be read leaves nothing out, whatever else is written on the place: the
+    // other `cfg` is false for the reading and not for the other host, and is read with the rest.
     assert!(!leaves(&macos, "#[cfg(target_os = 1)]"));
+    assert!(!leaves(
+        &macos,
+        r#"#[cfg(target_os = "linux")] #[cfg(not())]"#
+    ));
+    assert!(!leaves(
+        &linux,
+        r#"#[cfg(target_os = "macos")] #[cfg(not())]"#
+    ));
+    // Two `cfg` that are both readable count together: one false for the reading is enough.
+    assert!(leaves(
+        &macos,
+        r#"#[cfg(unix)] #[cfg(target_os = "linux")]"#
+    ));
+    assert!(!leaves(
+        &macos,
+        r#"#[cfg(unix)] #[cfg(target_os = "macos")]"#
+    ));
     // A reading of both hosts leaves nothing out.
     assert!(!leaves(&both, linux_only));
     assert!(!leaves(&both, macos_only));
@@ -331,12 +355,28 @@ fn an_unknown_condition_stays_unread_in_every_reading() {
 }
 
 #[test]
-fn a_place_no_host_builds_stays_unread_in_every_reading() {
+fn a_place_whose_own_condition_no_host_meets_stays_unread_in_every_reading() {
     let (root, meta, _) = crate_of(LIB);
     for platforms in [&["macos"][..], &["linux"], &["linux", "macos"]] {
         let found = unread(root.path(), &meta, platforms);
         assert!(found.contains("ios_only"), "{platforms:?}: left out");
     }
+}
+
+/// The limit of the reading: a place is read by its own condition and not with the places around it.
+/// `on_neither` is built by no host, yet each host's reading leaves it to the other: macOS because
+/// Linux may build the function, Linux because macOS may build the module. Nothing is lost by this, as
+/// no build of either host holds a mutation in it, and a reading of both hosts reads it.
+#[test]
+fn a_place_for_one_host_inside_a_place_for_the_other_is_read_by_no_one_host() {
+    let lib = "#[cfg(target_os = \"macos\")]\nmod on_macos {\n    #[cfg(target_os = \"linux\")]\n    pub fn on_neither() -> &'static str {\n        \"agent.turn.cancel\"\n    }\n}\n";
+    let (root, meta, _) = crate_of(lib);
+    for platforms in [&["macos"][..], &["linux"]] {
+        let found = unread(root.path(), &meta, platforms);
+        assert!(!found.contains("on_neither"), "{platforms:?}: {found:?}");
+    }
+    let found = unread(root.path(), &meta, &["linux", "macos"]);
+    assert!(found.contains("on_neither"), "{found:?}");
 }
 
 #[test]

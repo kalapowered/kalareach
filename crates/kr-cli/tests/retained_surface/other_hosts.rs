@@ -14,8 +14,14 @@
 //!   Windows, which every platform builds; and
 //! * its condition is not provably false for a host that the reading did not make.
 //!
-//! An unknown never leaves a place out. A place that no host builds (`target_os = "ios"`), one whose
-//! condition cannot be read and a file that no module declares stay in the check.
+//! An unknown never leaves a place out. A place whose own condition no host meets
+//! (`target_os = "ios"`), one whose condition cannot be read and a file that no module declares stay
+//! in the check.
+//!
+//! The limit: a place is read by its own condition, with no regard to the places around it. A place
+//! for one host inside a place for the other host (`#[cfg(target_os = "macos")] mod m {
+//! #[cfg(target_os = "linux")] fn f() {} }`) is left by each reading to the other, and no reading
+//! reads it. No host builds that code, so no mutation can come from it.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

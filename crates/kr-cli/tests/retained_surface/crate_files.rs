@@ -1,9 +1,11 @@
 //! The files of a crate's product code, for the root digests' index.
 //!
-//! This is the file list of the digests and no reader of what sends a mutation: the compiler reads
-//! that (see `compiler`). The walk starts at each library and binary root that Cargo names and follows
-//! the `mod` declarations by rustc's two file rules (`name.rs`, `name/mod.rs`) and `#[path]`, leaving
-//! out a place whose `cfg` is false for every configuration without `test`.
+//! This is the file list of the digests, and the closed check's walk of the modules that another host
+//! builds (`other_hosts`, which gives the walk its own rule for a place). It is no reader of what sends
+//! a mutation: the compiler reads that (see `compiler`). The walk starts at each library and binary
+//! root that Cargo names and follows the `mod` declarations by rustc's two file rules (`name.rs`,
+//! `name/mod.rs`) and `#[path]`, leaving out a place that the rule it is given refuses: for the
+//! digests, a place whose `cfg` is false for every configuration without `test`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -156,7 +158,7 @@ pub fn read_with(
     Ok(reached.into_iter().collect())
 }
 
-/// Reads one parsed file for the module declarations that product code makes in it.
+/// Reads one parsed file for the module declarations that the places the walk enters make in it.
 struct Reader<'a> {
     at: &'a str,
     enter: &'a Enter<'a>,
@@ -169,7 +171,7 @@ struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// Whether product code is in a place with these attributes.
+    /// Whether the walk enters a place with these attributes (the rule it was given decides).
     fn enter(&mut self, attrs: &[syn::Attribute]) -> bool {
         if self.error.is_some() {
             return false;
@@ -190,7 +192,7 @@ impl Reader<'_> {
     }
 }
 
-/// The overrides that leave a place out where no configuration without `test` builds it.
+/// The overrides that leave a place out where the walk's rule refuses it.
 macro_rules! gated {
     ($($visit:ident => $walk:ident($node:ty);)*) => {$(
         fn $visit(&mut self, node: &'ast $node) {

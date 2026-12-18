@@ -14,7 +14,9 @@
 //!   outermost call site (`syn` with span locations), and the closed check. A token that names a
 //!   stamped item and lies on no report of any build is an `Unread` sighting, which is loud: the
 //!   derive output, code that no built configuration reaches and a wire name in a literal all end
-//!   there. A result that cannot be complete is refused with a text and never turned into a pass.
+//!   there. The one exception is a place that only another host builds (`other_hosts`): a reading by
+//!   one host leaves it to the reading of the other, and a reading of both hosts leaves nothing out.
+//!   A result that cannot be complete is refused with a text and never turned into a pass.
 //! * **The record** ([`record_lines`]): the sightings of a release tag, one line for each kind.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -438,7 +440,8 @@ pub struct Meta {
     pub proc_macros: BTreeMap<String, BTreeSet<(String, bool)>>,
     /// The members (by package name) that depend directly on `llama-cpp-2`, the model runtime.
     pub model_runtime: BTreeSet<String>,
-    /// The source file of each library and binary target of a client crate, by crate name.
+    /// The source file of each library and binary target of each member outside `tests/`, by crate
+    /// name. The closed check walks the modules of the clients among them.
     pub roots: BTreeMap<String, Vec<PathBuf>>,
 }
 
@@ -2009,7 +2012,8 @@ pub fn merge(
         }
     }
     // The closed check: each token that names a stamped item, in each file a client crate holds or a
-    // compiler read for it, lies on a report of some build or is an `Unread` sighting.
+    // compiler read for it, lies on a report of some build or is an `Unread` sighting, except in a place
+    // or a file that only another host builds (below).
     let mut files: BTreeSet<(String, String)> = BTreeSet::new();
     for (krate, folder) in &meta.folders {
         if !is_client(krate) {
@@ -2048,15 +2052,24 @@ pub fn merge(
         );
     }
     // A place that only another host builds is that host's to read (`other_hosts`): a reading by both
-    // hosts leaves nothing out, and a walk of a crate's modules that fails leaves no file of it out.
+    // hosts leaves nothing out, and a walk of a crate's modules that fails leaves no file of it out. The
+    // crate and the text of a failed walk are written to the output, so that a closed check that then
+    // fails for the files of that crate shows why.
     let systems = other_hosts::Systems::of(platforms.iter().map(|platform| platform.name.as_str()));
     let mut left_files: BTreeMap<&str, BTreeSet<PathBuf>> = BTreeMap::new();
     if let Some(systems) = &systems {
         for (krate, roots) in &meta.roots {
-            if is_client(krate)
-                && let Ok(found) = other_hosts::files(krate, roots, root, systems)
-            {
-                left_files.insert(krate, found);
+            if is_client(krate) {
+                match other_hosts::files(krate, roots, root, systems) {
+                    Ok(found) => {
+                        left_files.insert(krate, found);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "the walk of the modules of {krate} failed ({error}); every file of it is read"
+                        );
+                    }
+                }
             }
         }
     }
