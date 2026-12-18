@@ -7192,8 +7192,8 @@ async fn a_rollback_to_a_release_without_the_store_of_binding_revisions_states_t
     // version 6 through: the journal is put back at version 6 before the rollback, and the rollback
     // takes it as it is, so it brings nothing back and says nothing of the limit. The journal's
     // number is not read afterwards: the rollback starts the daemon of the release it goes to, and a
-    // daemon of this build brings a journal at version 6 forward to version 7 as it opens it, so the
-    // number would read 7 whether the rollback left the journal at 6 or brought it back to 5.
+    // daemon of this build brings a journal at version 6 forward to version 8 as it opens it, so the
+    // number would read 8 whether the rollback left the journal at 6 or brought it back to 5.
     {
         let (host, _one, _two, archive) = host_to_update_between(
             without(Some((5, Some(6)))),

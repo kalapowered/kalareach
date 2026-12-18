@@ -1109,7 +1109,10 @@ impl TransferService {
     ///
     /// # Errors
     ///
-    /// Returns [`TransferError::StoreUnavailable`] when the row cannot be written.
+    /// Returns [`TransferError::StoreUnavailable`] when the row cannot be written. A failure to
+    /// write the flip is returned as it is and the call does not try to close the row, which would
+    /// write to the same journal: the row keeps its charge and its place, and the next start of the
+    /// service closes it as a reservation that an earlier daemon left.
     pub fn confirm_offer_snapshot(
         &self,
         staged: StagedOffer,

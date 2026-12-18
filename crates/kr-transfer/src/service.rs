@@ -3083,7 +3083,8 @@ impl TransferService {
                 ),
             });
         }
-        // Check again inside the transaction before taking the claim.
+        // Check the draft and the binding as they are held now; the claim checks them again inside
+        // its transaction before it is taken.
         if row.revision != begin.shown_revision
             || existing.binding_occurrence != Some(begin.binding_occurrence)
         {

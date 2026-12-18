@@ -1,10 +1,11 @@
 //! `transfers.sqlite`: the transfer journal.
 //!
-//! Write-ahead logging with full synchronisation, migrations that only go forward but for one step
-//! back, from the version that kept a draft's binding revision in a column, which a rollback takes
-//! and a daemon of this build takes when it opens such a journal, and every state change committed
-//! together with the outbox row that announces it. The order the rows are written in is what makes
-//! an interrupted transfer resumable:
+//! Write-ahead logging with full synchronisation, migrations that go forward when a journal is
+//! opened and have two steps back that only a rollback takes (from the version that kept a draft's
+//! binding revision in a column, and from the version before the offered files; a daemon of this
+//! build moves a journal at either of them forward), and every state change committed together
+//! with the outbox row that announces it. The order the rows are written in is what makes an
+//! interrupted transfer resumable:
 //!
 //! * An **upload** row exists before a single byte is accepted, with its declared size already
 //!   charged against the environment's budget.
@@ -48,11 +49,12 @@ pub use pastes::{PasteRecord, PasteRow};
 
 /// The schema version this build reads, and the one a journal holds nothing of the sessions of
 /// earlier builds at ([`Noting`]). A journal at it has the table of ended sessions, the columns
-/// that say which offer a binding was claimed for and the table of paste settlements. The binding
-/// revision a draft that names an application was written under is not in the journal: it is kept
-/// in a store of its own ([`crate::revisions`]). Its snapshots table has the columns that make a
-/// snapshot of an offered file: the session, the offer and the question it was made for, its life
-/// on the boot's own counter, its ceiling and the mark a dismissal sets.
+/// that say what a binding was claimed for (an offer of the attachment to an agent, or a paste of
+/// its path) and the table of paste settlements. The binding revision a draft that names an
+/// application was written under is not in the journal: it is kept in a store of its own
+/// ([`crate::revisions`]). Its snapshots table has the columns that make a snapshot of a file that
+/// is offered to a phone: the session, the offer and the question it was made for, its life on the
+/// boot's own counter, its ceiling and the mark a dismissal sets.
 ///
 /// A release that reads only up to [`BEFORE_OFFERS_VERSION`] refuses a journal at this one, and no
 /// step goes back: a host that this release started cannot go back to the release before it.
@@ -907,9 +909,11 @@ pub struct BindingRow {
     pub ordinal: i64,
     /// The revision at the last bind. A row written by an older build has no proof.
     pub binding_occurrence: Option<DraftRevision>,
-    /// The offer that claimed the binding, as its owner names it: the actor and the action the
-    /// offer is made for. Absent until a claim, and kept after the offer is reported, so a repeat
-    /// of the report is recognised.
+    /// What claimed the binding, as its owner names it: the actor and the action that an offer of
+    /// the attachment to an agent, or a paste of its path, is made for. Absent until a claim, and
+    /// kept after an offer is reported, so a repeat of the report is recognised. A paste that is
+    /// settled clears it or removes the binding, and the table of paste settlements recognises a
+    /// repeat of that report.
     pub claimed_by: Option<String>,
     /// The read grant the claim issued for the one file. It is not the binding's `grant_id`: a
     /// draft's reply shows the latter and never the former.
@@ -5547,7 +5551,7 @@ mod tests {
     }
 
     #[test]
-    fn a_version_five_journal_is_read_as_it_is_and_a_draft_the_release_before_wrote_holds_no_revision()
+    fn a_version_five_journal_moves_forward_with_its_tables_as_they_are_and_a_draft_the_release_before_wrote_holds_no_revision()
      {
         // The tables as the release before wrote them: the table of ended sessions, the table of
         // drafts without the column, and a draft that names an application.
@@ -5574,7 +5578,7 @@ mod tests {
         );
         assert!(
             !drafts_have_the_column(&path),
-            "nothing else in the journal is changed: it is the one the release before reads"
+            "nothing else in the journal is changed: the table of drafts gets no column"
         );
         assert_eq!(store.noting().expect("reads the noting"), Noting::Done);
         let kept = store
@@ -6043,7 +6047,7 @@ mod tests {
         assert_eq!(table_rows(&path), expected);
         assert!(
             !Store::bring_back_from_the_paste_version(&path).expect("reads"),
-            "a journal that was brought back is not at the current version any more"
+            "a journal that was brought back is not at the version before the offered files"
         );
 
         // The release before the pastes left it at version 5; this build moves it forward again.
@@ -6373,7 +6377,7 @@ mod tests {
         let opened = Store::open(&path, environment());
         assert!(
             opened.is_ok(),
-            "the step from the column version brings the journal back and opens it: {:?}",
+            "the step from the column version moves the journal forward and opens it: {:?}",
             opened.as_ref().err()
         );
         let store = opened.expect("opened");
@@ -6393,7 +6397,7 @@ mod tests {
         assert_eq!(side_rows(&path), 2);
         assert!(
             drafts_have_the_column(&path),
-            "the column stays in the journal, unused: the release before ignores it"
+            "the column stays in the journal, unused: this build neither reads nor writes it"
         );
         drop(store);
 
