@@ -4,7 +4,7 @@
 //! Konsole's default is a line of a file, so its cases run on any machine. GNOME Terminal and
 //! Ptyxis run the real `gsettings` against the schemas installed on the machine, with a keyfile of
 //! the test's own as the backend, and skip loudly where the schema is not there unless
-//! `KR_REQUIRE_LINUX_TERMINALS` is set, which makes it a failure: the build box sets it. Nothing
+//! `KR_REQUIRE_LINUX_TERMINALS` is set, which makes it a failure: a machine that must run them sets it. Nothing
 //! here reaches the person's own settings, and no terminal program runs: a program that is not
 //! running is one that no change waits for.
 
