@@ -6486,11 +6486,19 @@ impl Session {
     /// Storage failure never blocks an authorised stop. What it changes is the answer the host
     /// gives: a closure that could not be written says `volatile` rather than claiming durability
     /// it does not have.
+    ///
+    /// The session's own connection keeps writing to the file it opened after that file was moved
+    /// or replaced, so a write that succeeded is not enough: the path must still name the journal
+    /// the session made, or the record is in a file nothing will read. The failure is noted as any
+    /// other, so the closure and the session's durability answer the same.
     fn commit_closure(&mut self, record: &ClosureRecord) -> Durability {
         let Some(journal) = self.journal.as_mut() else {
             return Durability::Volatile;
         };
-        match journal.record_closure(record) {
+        match journal
+            .record_closure(record)
+            .and_then(|()| journal.verify_launch_file())
+        {
             Ok(()) => Durability::Durable,
             Err(error) => {
                 self.note_journal_failure(error);

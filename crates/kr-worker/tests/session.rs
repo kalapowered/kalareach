@@ -3021,6 +3021,66 @@ async fn no_program_is_started_for_a_session_that_is_closing() {
     );
 }
 
+/// The files of the journal at `path`: the main file, and its `-wal` and `-shm` where they stand,
+/// each with the name it is moved to under `extension`.
+///
+/// A connection that holds the journal open keeps the files it has, so moving all of them takes
+/// the journal from its path whole, and nothing of it is left there for another journal to meet.
+#[cfg(unix)]
+fn journal_files(
+    path: &std::path::Path,
+    extension: &str,
+) -> Vec<(std::path::PathBuf, std::path::PathBuf)> {
+    ["", "-wal", "-shm"]
+        .into_iter()
+        .map(|suffix| {
+            (
+                std::path::PathBuf::from(format!("{}{suffix}", path.display())),
+                path.with_extension(format!("{extension}{suffix}")),
+            )
+        })
+        .filter(|(source, _)| source.exists())
+        .collect()
+}
+
+/// The closure record of a session says whether the journal holds it. The session's own connection
+/// goes on writing to the file it opened after that file has left the path, so the write of the
+/// closure succeeds and holds nothing a reader of the path will find: the closure must say
+/// `volatile`, as the session's durability answer does for the same journal.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_journal_has_gone_from_its_path_closes_as_volatile() {
+    let host = kr_ipc::testing::TempHost::create();
+    let config = configuration(&host, "exec cat");
+    let journal = config.journal_path.clone().expect("a journal file");
+    let mut session = Session::open(config).expect("opens");
+    session.launch().expect("launches");
+    let runtime = std::sync::Arc::new(
+        SessionRuntime::start(
+            session,
+            std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+        )
+        .expect("starts"),
+    );
+
+    for (source, target) in journal_files(&journal, "gone") {
+        std::fs::rename(source, target).expect("the journal goes from its path");
+    }
+    assert!(!journal.exists(), "the journal is still at its path");
+    let (_, gate) = runtime.close(ClosureReason::CloseRequested);
+    gate.release();
+    let record = closure_record(&runtime, "the closure finishes").await;
+    assert_eq!(
+        record.durability,
+        kr_protocol::session::Durability::Volatile,
+        "the closure claims a record in a journal that is not at its path"
+    );
+    assert!(
+        runtime.session().journal_failure().is_some(),
+        "the session's durability answer still says its journal is whole"
+    );
+}
+
 /// What a start of the root shell waits for before it is asked whether it may go ahead. Apple
 /// only: the start lock is a real lock there, and a unit value on Linux.
 #[cfg(target_vendor = "apple")]
