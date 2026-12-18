@@ -126,7 +126,7 @@ class WrittenArguments {
         Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications"),
     ],
 )
-class PlatformPlugin(activity: Activity) : Plugin(activity) {
+class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
     private val application = activity.applicationContext
     @Volatile private var background: Channel? = null
 
