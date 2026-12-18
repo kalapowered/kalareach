@@ -800,7 +800,7 @@ pub struct ReleaseStore {
     /// For example, previous versions of the software wrote the transfers journal with version 5
     /// and listed version 6 here. When their daemons opened a version 6 transfers journal, they
     /// migrated it to version 5. This version of the software writes the transfers journal with
-    /// version 7 and migrates the transfers journal from version 6 when opened. This version of
+    /// version 8 and migrates the transfers journal from version 6 when opened. This version of
     /// the software omits this field for the transfers journal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reads_through: Option<u32>,
