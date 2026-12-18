@@ -9,6 +9,9 @@
  * No start is drawn before the visit has what it draws from: its own answer, the failure of its look (every offer
  * stays), or, until its own answer comes, the last answer of the same opening, so that the starts that stand do not
  * move at each visit.
+ *
+ * A look has a bound of its own. A host that never answers would leave a new visit with no start at all, so at the
+ * bound the look counts as failed, and an answer that comes after it is dropped.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -17,6 +20,9 @@ import type { HostPort } from '../../host/port'
 import type { Openings } from '../../model/openings'
 
 const NONE: readonly string[] = []
+
+/** How long a look of a visit may stay unanswered before it counts as failed. */
+export const LOOK_BOUND_MS = 5_000
 
 export interface SetupLookInput {
   readonly port: Pick<HostPort, 'setupList' | 'setupCancel'>
@@ -71,15 +77,22 @@ export function useSetupLook({ port, session, opening, openings, key, makes, wan
   useEffect(() => {
     if (!makes || answered || opening === undefined) return
     const look = async (): Promise<void> => {
+      // Past its bound the look counts as failed, and the answer that may still come is dropped.
+      let late = false
+      const bound = setTimeout(() => {
+        late = true
+        report(null)
+      }, LOOK_BOUND_MS)
       try {
         const list = await port.setupList(session, opening)
         // Nothing is asked of this visit: it is let go at once, whether or not its answer is still wanted.
         void port.setupCancel(list.visit).catch(() => undefined)
-        if (openings.tokenOf(session) === opening) report(list.not_found)
+        if (!late && openings.tokenOf(session) === opening) report(list.not_found)
       } catch {
         // No answer: every offer stays, as it does where no look was made.
         report(null)
       } finally {
+        clearTimeout(bound)
         if (out.current === key) out.current = null
       }
     }

@@ -9,6 +9,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { ConfirmationRequest, OwnerView, SetupList } from '../../src/host/port'
 import { AgentSetup } from '../../src/mobile/session/AgentSetup'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
+import { LOOK_BOUND_MS } from '../../src/mobile/session/useSetupLook'
 
 const offer = { plugin_id: 'agent', attempt: 'offered', previous_attempt: null, earlier_unknown: false, previous: null, label: 'OpenCode', reference: 'offer', status: 'available' } as const
 const list: SetupList = { visit: 'visit', host_device_id: 'studio', environment_id: 'local', rows: [offer], not_found: [] }
@@ -90,6 +91,37 @@ it('tells the palette that its look gave no answer where the host cannot be read
   )
   expect(await screen.findByText('Could not check agent setup')).toBeVisible()
   expect(told).toEqual([null])
+})
+
+it('tells the palette that its look gave no answer at the look’s bound, and tells no answer that comes after it', async () => {
+  const told: (readonly string[] | null)[] = []
+  const { port } = setup()
+  let release: () => void = () => { throw new Error('No pending call') }
+  vi.spyOn(port, 'setupList').mockImplementationOnce(() => new Promise<SetupList>((resolve) => {
+    release = () => { resolve({ ...list, not_found: ['kalareach/codex'] }) }
+  }))
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  await act(async () => {
+    render(
+      <AgentSetup
+        activePlugins={[]}
+        prompt="free"
+        port={port}
+        session="shell"
+        opening="opening"
+        openings={openings}
+        onNotFound={(ids) => { told.push(ids) }}
+      />
+    )
+  })
+  act(() => { vi.advanceTimersByTime(LOOK_BOUND_MS - 1) })
+  expect(told).toEqual([])
+  act(() => { vi.advanceTimersByTime(1) })
+  expect(told).toEqual([null])
+  // The sheet still waits for its own read, and draws it when it comes; the visit is not told of it.
+  await act(async () => { release() })
+  expect(told).toEqual([null])
+  expect(screen.getByRole('button', { name: 'Set up OpenCode' })).toBeVisible()
 })
 
 it('tells the palette nothing where the visit made no look', async () => {
