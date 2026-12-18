@@ -463,6 +463,13 @@ impl Restore {
         self.shared.lock().list.entries.clone()
     }
 
+    /// Reads the folders of the listed shells once, as the daemon's sweep does at each period, for
+    /// the cases that need the read at a moment of their own. The daemon never calls it.
+    #[cfg(test)]
+    pub(crate) async fn read_folders_once(&self) {
+        self.shared.read_folders().await;
+    }
+
     /// The sessions that stand listed, in the order they were made: the ones that a start asks the
     /// registry about before it freezes the list.
     #[must_use]

@@ -52,6 +52,8 @@ pub(super) struct Scripted {
     /// When its session was created, which every description of the session says.
     created_at_ms: kr_protocol::scalars::TimestampMs,
     application: std::sync::Mutex<Option<&'static str>>,
+    /// The root process its description names, once a test has it name one.
+    root_process: std::sync::Mutex<Option<kr_protocol::identity::ProcessStartIdentity>>,
     before_read_reply: super::ReadPause,
     /// How many reads have reached it.
     reads: AtomicUsize,
@@ -224,6 +226,7 @@ impl Scripted {
             dimensions: std::sync::Mutex::new(INVISIBLE_DEFAULT_DIMENSIONS),
             created_at_ms: kr_ipc::now_ms(),
             application: std::sync::Mutex::default(),
+            root_process: std::sync::Mutex::default(),
             before_read_reply: super::ReadPause::default(),
             reads: AtomicUsize::new(0),
             refusing: AtomicBool::new(false),
@@ -967,6 +970,18 @@ impl Scripted {
         *self.application.lock().expect("application") = Some(name);
     }
 
+    /// Has this worker name `process` as its session's root process in every description it gives.
+    #[cfg(unix)]
+    pub(super) fn names_its_root_process(
+        &self,
+        process: kr_protocol::identity::ProcessStartIdentity,
+    ) {
+        *self
+            .root_process
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(process);
+    }
+
     /// How many reads have reached this worker.
     fn reads(&self) -> usize {
         self.reads.load(Ordering::Acquire)
@@ -1003,6 +1018,12 @@ impl Scripted {
             .expect("application")
             .map(str::to_owned);
         read.session.created_at_ms = self.created_at_ms;
+        read.session.root_process = Nullable(
+            self.root_process
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        );
         read.session.state = self.state();
         read.session.dimensions = *self
             .dimensions

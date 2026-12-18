@@ -644,6 +644,54 @@ mod tests {
         );
     }
 
+    /// The root process of a session is the one its worker last described, and none where the
+    /// worker has described none, the description is another session's, or the directory holds no
+    /// worker for the session.
+    #[test]
+    fn the_root_process_of_a_session_is_the_one_its_worker_last_described() {
+        let host = kr_ipc::testing::TempHost::create();
+        let session_id = SessionId::new(Uuid::from_bytes([1; 16]));
+        let other = SessionId::new(Uuid::from_bytes([2; 16]));
+        let root = ProcessStartIdentity::new(31, ProcessStartSource::LinuxProcStat, 41);
+        let mut directory = Directory::default();
+        assert_eq!(
+            directory.root_process(session_id),
+            None,
+            "a session with no worker here has none"
+        );
+
+        directory.insert(worker(&host, session_id), None);
+        assert_eq!(
+            directory.root_process(session_id),
+            None,
+            "a worker that has described nothing names none"
+        );
+        directory.heard(session_id, &described(session_id, SessionState::Live, 80));
+        assert_eq!(
+            directory.root_process(session_id),
+            None,
+            "nor does a description that names none"
+        );
+
+        let mut elsewhere = described(other, SessionState::Live, 80);
+        elsewhere.root_process = Nullable::some(root.clone());
+        directory.heard(session_id, &elsewhere);
+        assert_eq!(
+            directory.root_process(session_id),
+            None,
+            "a description of another session names nothing for this one"
+        );
+
+        let mut named = described(session_id, SessionState::Live, 80);
+        named.root_process = Nullable::some(root.clone());
+        directory.heard(session_id, &named);
+        assert_eq!(
+            directory.root_process(session_id),
+            Some(root),
+            "the description of the session itself names its root process"
+        );
+    }
+
     /// An acceptance without a description, as a worker built before it gives one, still marks
     /// the session closing, from the description already kept.
     #[test]

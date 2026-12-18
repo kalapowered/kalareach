@@ -3068,6 +3068,10 @@ mod tests {
         (backup, delivery, descriptions)
     }
 
+    /// How long the restore list's hook waits for its writer in these tests: a bound that only a
+    /// stalled disk reaches, since the wait ends at the write.
+    const RESTORE_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
     /// The restore list of one environment, over `state`, as a daemon that is not the
     /// superuser's opens it.
     fn restore_list(state: &Path) -> Restore {
@@ -3129,7 +3133,7 @@ mod tests {
                 Arc::clone(&backup),
                 Arc::clone(&delivery),
                 Arc::clone(&descriptions),
-                restore.privacy(),
+                restore.privacy().with_wait(RESTORE_WAIT),
             )
             .expect("the privacy record");
             Self {
@@ -3148,6 +3152,12 @@ mod tests {
         /// The same host after a restart: every store opened again, the backup service unready,
         /// and nothing driven yet.
         fn restarted(self) -> Self {
+            self.restarted_after(|_| {})
+        }
+
+        /// The same host after a restart, with `between` run over the state directory once every
+        /// store is closed and before any is opened again.
+        fn restarted_after(self, between: impl FnOnce(&Path)) -> Self {
             let Self {
                 root,
                 writer,
@@ -3164,6 +3174,7 @@ mod tests {
             drop(delivery);
             drop(descriptions);
             drop(restore);
+            between(root.path());
             let (backup, delivery, descriptions) = services(root.path());
             let restore = restore_list(root.path());
             let privacy = EnvironmentPrivacy::open(
@@ -3171,7 +3182,7 @@ mod tests {
                 Arc::clone(&backup),
                 Arc::clone(&delivery),
                 Arc::clone(&descriptions),
-                restore.privacy(),
+                restore.privacy().with_wait(RESTORE_WAIT),
             )
             .expect("the privacy record");
             Self {
@@ -3352,7 +3363,7 @@ mod tests {
                 Arc::clone(&self.backup),
                 Arc::clone(&self.delivery),
                 Arc::clone(&self.descriptions),
-                self.restore.privacy(),
+                self.restore.privacy().with_wait(RESTORE_WAIT),
             )
             .expect("the privacy record");
         }
@@ -5168,6 +5179,211 @@ mod tests {
             .expect("a read")
             .answer;
         assert_eq!(pinned.title, "Release prep");
+    }
+
+    /// Writes a restore list that holds one listed session with a last folder into `state`, as the
+    /// file of a run that stopped before its clear reached the disk.
+    fn seed_a_last_folder(state: &Path) {
+        let folder = |path: &str| crate::restore::Folder {
+            path: path.to_owned(),
+            volume: Some("5c1f0a52-9b1e-4a77-8d2f-0c3d5e6f7a81".to_owned()),
+            file_id: Some(7),
+        };
+        let list = crate::restore::List {
+            version: crate::restore::RECORD_VERSION,
+            boot: None,
+            next_order: 1,
+            entries: vec![crate::restore::Entry {
+                session_id: session(7),
+                order: 0,
+                folder: Some(folder("/work")),
+                last_folder: Some(folder("/work/deeper")),
+                closed_at_ms: None,
+                state: crate::restore::State::Listed,
+                offered_at_ms: None,
+            }],
+        };
+        kr_ipc::paths::write_owner_only_file(
+            &state.join(crate::restore::RESTORE_FILE),
+            &list.encode().expect("a list that encodes"),
+        )
+        .expect("the file is written");
+    }
+
+    /// A host whose restore list holds that last folder, read from its file at the host's start.
+    fn host_with_a_last_folder() -> Host {
+        let host = Host::open();
+        seed_a_last_folder(host.root.path());
+        host.restarted()
+    }
+
+    /// How many of `entries` have a last folder.
+    fn last_folders(entries: &[crate::restore::Entry]) -> usize {
+        entries
+            .iter()
+            .filter(|entry| entry.last_folder.is_some())
+            .count()
+    }
+
+    /// The entries of the restore list's file, as the host wrote them.
+    fn restore_file(state: &Path) -> Vec<crate::restore::Entry> {
+        let bytes =
+            std::fs::read(state.join(crate::restore::RESTORE_FILE)).expect("the restore file");
+        crate::restore::List::parse(&bytes)
+            .expect("a list this host wrote")
+            .entries
+    }
+
+    /// The restore list is one of the subsystems that privacy mode drives: enabling clears the last
+    /// folders that the list holds, in memory and in its file, and keeps the folder that the
+    /// session started in.
+    #[test]
+    fn enabling_clears_the_restore_lists_last_folders_in_memory_and_in_its_file() {
+        let host = host_with_a_last_folder();
+        assert_eq!(
+            last_folders(&host.restore.entries()),
+            1,
+            "control: the list holds the last folder"
+        );
+        assert_eq!(
+            last_folders(&restore_file(host.root.path())),
+            1,
+            "control: and so does its file"
+        );
+
+        let report = host
+            .privacy
+            .enable(&[], at(10), &standing)
+            .expect("privacy mode is enabled");
+
+        assert!(report.completion.is_complete(), "{:?}", report.completion);
+        let kept = host.restore.entries();
+        assert_eq!(last_folders(&kept), 0, "the list holds none");
+        assert_eq!(
+            last_folders(&restore_file(host.root.path())),
+            0,
+            "nor does its file"
+        );
+        assert_eq!(kept.len(), 1, "the entry stays");
+        assert!(
+            kept[0].folder.is_some(),
+            "with the folder the session started in"
+        );
+    }
+
+    /// A start that finds privacy mode on takes the restore list through its steps again: the last
+    /// folders that a run before it left in the file are gone once `resume` returns.
+    #[test]
+    fn a_start_in_privacy_mode_clears_the_last_folders_the_restore_file_was_left_holding() {
+        let host = Host::open();
+        host.privacy
+            .enable(&[], at(10), &standing)
+            .expect("privacy mode is enabled");
+        let host = host.restarted_after(seed_a_last_folder);
+        assert!(
+            host.privacy.state().is_private(),
+            "the record is read before anything runs"
+        );
+        assert_eq!(
+            last_folders(&host.restore.entries()),
+            1,
+            "control: the list holds the last folder the earlier run left"
+        );
+
+        let report = host.privacy.resume(at(100));
+
+        assert!(
+            unavailable(&report, "restore").is_empty(),
+            "{:?}",
+            report.completion
+        );
+        assert_eq!(last_folders(&host.restore.entries()), 0);
+        assert_eq!(
+            last_folders(&restore_file(host.root.path())),
+            0,
+            "the file the earlier run left holds no last folder"
+        );
+    }
+
+    /// A clear of the restore list that cannot be written is owed with the reason, and the host's
+    /// next round takes the list through its steps again on its own: nothing else is owed then, and
+    /// the list is still what is owed.
+    #[test]
+    fn a_clear_of_the_restore_list_that_cannot_be_written_is_owed_and_tried_again() {
+        let mut host = host_with_a_last_folder();
+        // A list that has ended no longer writes: its hook answers that the clear cannot be written.
+        let elsewhere = tempfile::tempdir().expect("a directory");
+        drop(std::mem::replace(
+            &mut host.restore,
+            restore_list(elsewhere.path()),
+        ));
+
+        let report = host
+            .privacy
+            .enable(&[], at(10), &standing)
+            .expect("privacy mode is enabled");
+        assert!(!report.completion.is_complete());
+        assert!(
+            unavailable(&report, "restore")
+                .iter()
+                .any(|reason| reason.contains("no longer written")),
+            "{:?}",
+            report.completion
+        );
+        let (_, retry) = host
+            .owed(Subsystem::Restore)
+            .expect("the clear is owed, and is the only step owed");
+
+        let report = host.privacy.tick(at(retry));
+        assert!(
+            host.owed(Subsystem::Restore).is_some(),
+            "the round took the list through its steps again, and they still cannot end"
+        );
+        assert!(
+            !unavailable(&report, "restore").is_empty(),
+            "{:?}",
+            report.completion
+        );
+    }
+
+    /// Where the delivery outbox cannot be reached, the restore list is still taken through its
+    /// steps: its last folders go, and only delivery is owed.
+    #[test]
+    fn the_restore_list_is_cleared_where_the_delivery_outbox_cannot_be_reached() {
+        let host = host_with_a_last_folder();
+        let delivery = Arc::clone(&host.delivery);
+        let left_poisoned = std::thread::spawn(move || {
+            let _ = delivery.with::<()>(|_| panic!("a task that fails while it holds the outbox"));
+        })
+        .join();
+        assert!(
+            left_poisoned.is_err(),
+            "control: the task failed while it held the outbox"
+        );
+
+        let report = host
+            .privacy
+            .enable(&[], at(10), &standing)
+            .expect("privacy mode is enabled");
+
+        assert!(
+            unavailable(&report, "delivery")
+                .iter()
+                .any(|reason| reason.contains("could not be reached")),
+            "{:?}",
+            report.completion
+        );
+        assert!(
+            unavailable(&report, "restore").is_empty(),
+            "{:?}",
+            report.completion
+        );
+        assert_eq!(last_folders(&host.restore.entries()), 0);
+        assert_eq!(
+            last_folders(&restore_file(host.root.path())),
+            0,
+            "the file holds no last folder"
+        );
     }
 
     /// An exchange for work of an earlier generation is not admitted once privacy mode has come

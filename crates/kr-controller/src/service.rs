@@ -2533,6 +2533,10 @@ mod a_create_whose_session_closed;
 #[cfg(test)]
 mod a_worker_that_reports_after_its_create_gave_up;
 
+/// The sweep of the shells' folders, where the daemon hands the list what it reads by.
+#[cfg(all(test, unix))]
+mod a_sweep_that_reads_the_shells_folders;
+
 /// A session that closed, described from the journal its worker left.
 #[cfg(test)]
 mod a_closed_session_read_back;
