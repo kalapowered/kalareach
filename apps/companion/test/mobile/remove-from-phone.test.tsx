@@ -25,6 +25,9 @@ const local = () => button('Remove from phone')
 const click = (target: HTMLElement) => fireEvent.click(target, { detail: 0 })
 const REMOVED_WORDS = 'Removed from this phone. The computer keeps its copy.'
 const WAITING_WORDS = 'Removed from this phone. The computer keeps its copy, and the prompt can still run.'
+const CLEAR_OPEN_WORDS = 'Removed from this phone. This sent nothing to the computer, and the earlier Clear may have worked.'
+const CLEAR_OPEN_WAITING_WORDS =
+  'Removed from this phone. This sent nothing to the computer. The earlier Clear may have worked, and the prompt can still run.'
 const RECONNECT_WORDS = 'Reconnect to the computer to remove this draft.'
 
 afterEach(() => {
@@ -40,13 +43,9 @@ afterEach(() => {
 it('keeps the uncertainty of an earlier Clear in what a removal says', () => {
   expect(removedWords(false, false)).toBe(REMOVED_WORDS)
   expect(removedWords(false, true)).toBe(WAITING_WORDS)
-  for (const waits of [false, true]) {
-    const said = removedWords(true, waits)
-    expect(said).not.toMatch(/keeps its copy/)
-    expect(said).toContain('This sent nothing to the computer')
-    expect(said).toContain('the earlier Clear may have worked')
-    expect(said.includes('the prompt can still run')).toBe(waits)
-  }
+  expect(removedWords(true, false)).toBe(CLEAR_OPEN_WORDS)
+  expect(removedWords(true, true)).toBe(CLEAR_OPEN_WAITING_WORDS)
+  for (const waits of [false, true]) expect(removedWords(true, waits)).not.toMatch(/keeps its copy/)
 })
 
 async function advance(ms = 0) {
