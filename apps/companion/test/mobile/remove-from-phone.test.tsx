@@ -30,6 +30,7 @@ const CLEAR_OPEN_WORDS = 'Removed from this phone. This sent nothing to the comp
 const CLEAR_OPEN_WAITING_WORDS =
   'Removed from this phone. This sent nothing to the computer. The earlier Clear may have worked, and the prompt can still run.'
 const RECONNECT_WORDS = 'Reconnect to the computer to remove this draft.'
+const UNREAD_WORDS = 'This device could not keep the draft: Input/output error (os error 5)'
 
 afterEach(() => {
   cleanup()
@@ -386,4 +387,36 @@ it('says nothing of the answer to a Remove from phone press that an account chan
   expect(read).not.toHaveBeenCalled()
   expect(controls.submissions).toBe(1)
   expect(files.ended).toEqual([])
+})
+
+// The application fails the press where it cannot read a record of the draft, because the file may still be on the
+// phone: the page keeps the cards and the offer, and says the failure instead of that the draft was removed.
+it('keeps the cards and says the failure when the application cannot remove the phone copy', async () => {
+  const { files, submit, controls, end, read, removeLocal, field, draftId } = await composer()
+  files.refuseNextPrompt()
+  await submit('Send')
+  expect(local()).toBeEnabled()
+  const before = structuredClone(files.kept(session))
+  removeLocal.mockRejectedValueOnce(receivedFailure({
+    code: 'RESOURCE_UNAVAILABLE', retry: 'transient', user_action: 'none',
+    message: 'this device could not keep the draft: Input/output error (os error 5)'
+  }))
+  click(local())
+  await advance()
+  await advance(SETTLE_MS + 1)
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(screen.getAllByText(UNREAD_WORDS).length).toBeGreaterThan(0)
+  expect(screen.queryByText(REMOVED_WORDS)).toBeNull()
+  expect(screen.queryByText(WAITING_WORDS)).toBeNull()
+  expect(screen.getAllByTestId('m-upload')).toHaveLength(1)
+  expect(remove()).toBeEnabled()
+  expect(local()).toBeEnabled()
+  expect(files.kept(session)).toEqual(before)
+  expect(files.kept(session).made).toBe(true)
+  expect(files.recorded(draftId)).toBe(true)
+  expect(files.ended).toEqual([])
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(controls.submissions).toBe(1)
+  expect(field).toHaveValue(note)
 })

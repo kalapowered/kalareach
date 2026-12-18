@@ -703,25 +703,34 @@ impl Drafts {
 
     // Directory scans and direct reads must agree on both the entry and its name.
     fn read_file(path: &Path) -> Read {
+        Self::try_read_file(path).unwrap_or_else(|error| {
+            tracing::warn!(%error,"could not read a paired draft");
+            Read::Other
+        })
+    }
+
+    /// As [`Self::read_file`], but a read that fails for a reason other than a missing file is the
+    /// error itself: a scan that must not mistake a record it could not read for one that is gone
+    /// reads through this.
+    fn try_read_file(path: &Path) -> std::io::Result<Read> {
         if path.extension().is_none_or(|ext| ext != EXTENSION) {
-            return Read::Other;
+            return Ok(Read::Other);
         }
         let bytes = match std::fs::read(path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Absent,
-            Err(error) => {
-                tracing::warn!(%error,"could not read a paired draft");
-                return Read::Other;
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Read::Absent);
             }
+            Err(error) => return Err(error),
         };
         let Ok(mut file) = serde_json::from_slice::<DraftFile>(&bytes) else {
             if let Ok(retired) = serde_json::from_slice::<Retired>(&bytes)
                 && let Some(key) = retired.key()
                 && path.file_stem().and_then(|s| s.to_str()) == Some(key.to_string().as_str())
             {
-                return Read::Retired(Box::new(retired));
+                return Ok(Read::Retired(Box::new(retired)));
             }
-            return Read::Other;
+            return Ok(Read::Other);
         };
         // The flag is never written again, so a record read back after a write must not carry it either.
         file.other_files = false;
@@ -731,9 +740,9 @@ impl Drafts {
                 .and_then(|s| s.to_str())
                 .is_none_or(|name| name != key_of_file(&file).to_string())
         {
-            return Read::Other;
+            return Ok(Read::Other);
         }
-        Read::Entry(Box::new(file))
+        Ok(Read::Entry(Box::new(file)))
     }
 
     fn edit_stamp(file: &DraftFile) -> Result<[u8; 32]> {
@@ -3761,6 +3770,46 @@ mod stored_environments {
             assert!(drafts.write_main(&paired, Some(&file), &file).is_err());
             assert!(drafts.remove_main(&paired, &file).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), opaque);
+        }
+
+        // Remove from phone must not report success while the file stays: a record that cannot be
+        // read is not a record that is gone.
+        #[tokio::test]
+        async fn remove_from_phone_fails_where_the_record_cannot_be_read() {
+            let (_root, state, _host, file) = setup();
+            let paired = state.paired().await.unwrap();
+            let drafts = state.paired_drafts();
+            let who = paired.who();
+            let shown = confirmation(&file);
+            drafts.write_main(&paired, None, &file).unwrap();
+            let path = drafts.path(key_of_file(&file)).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+
+            // A directory under the record's own name cannot be read, as any user, root included.
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            let failed = drafts
+                .remove_local(&who, file.session_id, &shown, None, || true)
+                .expect_err("the press reported a removal of a file that stays");
+            assert_eq!(failed.code, ErrorCode::ResourceUnavailable);
+            assert!(path.is_dir(), "the file is no longer named where it was");
+
+            // A readable record is removed, whatever else in the folder cannot be read.
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            let stranger = drafts.path(Uuid::from_bytes([9; 16])).unwrap();
+            std::fs::create_dir(&stranger).unwrap();
+            drafts
+                .remove_local(&who, file.session_id, &shown, None, || true)
+                .unwrap();
+            assert!(!path.exists());
+            assert!(stranger.is_dir());
+
+            // A record that is absent, with nothing unreadable beside it, leaves nothing to remove.
+            std::fs::remove_dir(&stranger).unwrap();
+            drafts
+                .remove_local(&who, file.session_id, &shown, None, || true)
+                .unwrap();
         }
     }
 }

@@ -369,12 +369,15 @@ impl Drafts {
     /// the proof: the press names none, the compare passes, and the marker's action goes with the
     /// record. A record that retired after an applied prompt
     /// is proof of that prompt and holds no file, so it stays too. A press for a draft that is no
-    /// longer kept leaves nothing to remove.
+    /// longer kept leaves nothing to remove. An entry that cannot be read is not a draft that is no
+    /// longer kept: it may be the one pressed, so unless a readable record of the pressed draft is
+    /// found, the press fails and the file stays.
     ///
     /// # Errors
     ///
     /// Refuses a press that names another draft or another marker than the one kept now, and a
-    /// pairing that `permitted` no longer allows.
+    /// pairing that `permitted` no longer allows. Fails when an entry of the folder cannot be read
+    /// and no readable record of the pressed draft is found.
     pub fn remove_local(
         &self,
         who: &Who,
@@ -388,9 +391,16 @@ impl Drafts {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(unkept(error)),
         };
-        for item in listing.flatten() {
-            let Read::Entry(file) = Self::read_file(&item.path()) else {
-                continue;
+        let mut unread = None;
+        for item in listing {
+            let file = match item.and_then(|item| Self::try_read_file(&item.path())) {
+                Ok(Read::Entry(file)) => file,
+                Ok(_) => continue,
+                Err(error) => {
+                    tracing::warn!(%error,"could not read a paired draft to remove it");
+                    unread.get_or_insert(error);
+                    continue;
+                }
             };
             if file.session_id != session_id || !file.belongs_to(who) {
                 continue;
@@ -402,7 +412,7 @@ impl Drafts {
             }
             return self.unlink(Record::Active(&file), Authority::Worker(&permitted));
         }
-        Ok(())
+        unread.map_or(Ok(()), |error| Err(unkept(error)))
     }
 
     pub(super) fn remove_main(&self, paired: &Paired, before: &DraftFile) -> Result<()> {
