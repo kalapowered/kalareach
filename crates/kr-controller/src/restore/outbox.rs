@@ -15,13 +15,18 @@
 //! writes is said once in the daemon's log, when it begins, and once when a write succeeds again:
 //! the tries between say nothing.
 //!
+//! A write goes through a temporary file that carries the list's name. A stop between the flush of
+//! that file and its rename leaves it, with the whole list in it. The start of the daemon removes
+//! such files, and so does privacy mode's clear, once the cleared list is written; the removal
+//! leaves the files alone while a write is under way, which owns its own.
+//!
 //! The list owns the thread. When the list is dropped the outbox stops taking snapshots, the
 //! thread writes the newest it already holds, and the drop returns when the thread has ended. A
 //! snapshot put after that is dropped, so nothing that a thread of the dropped list still holds can
 //! write the file.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
 /// The wait before the first new try of a write that failed.
@@ -43,15 +48,31 @@ pub trait Store: Send + Sync + 'static {
     ///
     /// Returns why the file could not be replaced.
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), String>;
+
+    /// Removes the temporary files that a write of the file at `path` left standing. A stop between
+    /// the flush of a write and its rename leaves one, with the whole list in it, last folders
+    /// included. It is called where no write is under way.
+    ///
+    /// # Errors
+    ///
+    /// Returns why a temporary file could not be removed.
+    fn remove_leftovers(&self, path: &Path) -> Result<(), String>;
 }
 
-/// The host's own store: an owner-only file, replaced through a temporary one.
+/// The host's own store: an owner-only file, replaced through a temporary one that carries the
+/// file's name, so that what a stop leaves can be found and removed.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemStore;
 
 impl Store for SystemStore {
     fn write(&self, path: &Path, bytes: &[u8]) -> Result<(), String> {
-        kr_ipc::paths::write_owner_only_file(path, bytes).map_err(|error| error.to_string())
+        kr_ipc::paths::write_owner_only_file_with_named_temporary(path, bytes)
+            .map_err(|error| error.to_string())
+    }
+
+    fn remove_leftovers(&self, path: &Path) -> Result<(), String> {
+        // The system's reason names no path.
+        kr_ipc::paths::remove_named_temporaries(path).map_err(|error| error.to_string())
     }
 }
 
@@ -92,6 +113,10 @@ pub struct Outbox {
     state: Mutex<State>,
     changed: Condvar,
     ended: tokio::sync::Notify,
+    /// Held by the writer across each write, and by the removal of what a write left standing, so
+    /// that the removal never takes the temporary file of a write that is under way. It guards the
+    /// disk and nothing in memory: no call that changes the list takes it.
+    disk: Mutex<()>,
 }
 
 impl Outbox {
@@ -105,6 +130,7 @@ impl Outbox {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             ended: tokio::sync::Notify::new(),
+            disk: Mutex::new(()),
         }
     }
 
@@ -199,8 +225,41 @@ impl Outbox {
         state.written_well >= number
     }
 
+    /// Removes the temporary files that a stop in the middle of an earlier write left beside the
+    /// file, through the store. A write that is under way owns its temporary file, so the call
+    /// leaves the files alone and says that a write is under way; the caller asks again.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the files were not removed, in words that name no folder.
+    pub fn remove_leftovers(&self) -> Result<(), String> {
+        let _idle = match self.disk.try_lock() {
+            Ok(held) => held,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                return Err(
+                    "the restore list is being written, so a temporary file that an \
+                            earlier write left is not removed yet"
+                        .to_owned(),
+                );
+            }
+        };
+        self.store.remove_leftovers(&self.path).map_err(|reason| {
+            format!("a temporary file of the restore list could not be removed: {reason}")
+        })
+    }
+
+    /// Removes what an earlier daemon's stop left, before the writer starts, and says in the log
+    /// where it could not: the clear of privacy mode asks again and keeps the clear owed.
+    pub fn remove_leftovers_at_start(&self) {
+        if let Err(reason) = self.remove_leftovers() {
+            self.say(&reason);
+        }
+    }
+
     /// The writer's loop: takes the newest snapshot and writes it, until the outbox is stopped and
-    /// holds none. No lock is held while the store writes.
+    /// holds none. No lock of the list's state is held while the store writes; the disk's own lock
+    /// is, which only the removal of an earlier write's temporary files takes, and without waiting.
     ///
     /// A write that fails is tried again after a wait that doubles from [`FIRST_RETRY`] to
     /// [`LONGEST_RETRY`]. The wait is a wait on the outbox's own condition with that bound, so a
@@ -227,7 +286,10 @@ impl Outbox {
             };
             let mut delay = self.first_retry;
             loop {
-                let result = self.store.write(&self.path, &bytes);
+                let result = {
+                    let _writing = self.disk.lock().unwrap_or_else(PoisonError::into_inner);
+                    self.store.write(&self.path, &bytes)
+                };
                 let try_again = {
                     let mut state = self.lock();
                     state.written = number;

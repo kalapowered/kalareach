@@ -144,6 +144,134 @@ fn the_clear_ends_once_the_disk_takes_it_and_the_file_then_holds_no_last_folder(
     );
 }
 
+/// Plants a file that holds `bytes` at the name that a write of the list makes for its temporary
+/// file, as a stop between the flush of the write and its rename leaves it, and a file at the name
+/// that another writer of the directory makes. Returns the two.
+fn plant_leftovers(directory: &Path, bytes: &[u8]) -> (PathBuf, PathBuf) {
+    let own = directory.join(format!(".{RESTORE_FILE}.{}.tmp", kr_ipc::new_uuid()));
+    let others = directory.join(format!(".{}.tmp", kr_ipc::new_uuid()));
+    std::fs::write(&own, bytes).expect("planted");
+    std::fs::write(&others, b"another writer's").expect("planted");
+    (own, others)
+}
+
+#[test]
+fn a_temporary_file_that_a_stop_left_goes_with_the_clear_and_no_other_file_does() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    seed(&path, &[(1, "/work/src")]);
+    let restore = Restore::open(path.clone(), seams(&probe, &clock));
+    let seeded = std::fs::read(&path).expect("the seeded file");
+    // The stop came after this daemon started: the temporary file holds the last folder.
+    let (own, others) = plant_leftovers(directory.path(), &seeded);
+    assert!(
+        holds_last_folder(&std::fs::read(&own).expect("planted")),
+        "control: the temporary file holds the last folder"
+    );
+
+    let mut hook = restore.privacy().with_wait(Duration::from_secs(20));
+    let ended = round(&mut hook);
+    assert!(
+        ended.unfinished("restore").is_none(),
+        "the clear ends: {:?}",
+        ended.unfinished("restore")
+    );
+    assert!(
+        !holds_last_folder(&std::fs::read(&path).expect("the file")),
+        "the file holds no last folder"
+    );
+    assert!(
+        !own.exists(),
+        "the temporary file that held it went with the clear"
+    );
+    assert!(
+        others.exists(),
+        "the temporary file of another writer stays"
+    );
+}
+
+#[test]
+fn a_temporary_file_that_a_stop_left_goes_at_the_start_of_a_list_that_writes() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    seed(&path, &[(1, "/work/src")]);
+    let seeded = std::fs::read(&path).expect("the seeded file");
+    let (own, others) = plant_leftovers(directory.path(), &seeded);
+
+    // The superuser's list writes no file: what stands beside it is not its own to remove.
+    let mut as_root = seams(&probe, &clock);
+    as_root.root = true;
+    drop(Restore::open(path.clone(), as_root));
+    assert!(own.exists(), "a list that writes no file removes nothing");
+
+    let restore = Restore::open(path, seams(&probe, &clock));
+    assert!(!own.exists(), "the start removed the temporary file");
+    assert!(
+        others.exists(),
+        "and left the temporary file of another writer"
+    );
+    drop(restore);
+}
+
+#[test]
+fn the_clear_stays_owed_while_a_temporary_file_cannot_be_removed_and_while_a_write_is_under_way() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    seed(&path, &[(1, "/work/src")]);
+    let store = RecordingStore::open();
+    let restore = Restore::open(path, seams_on(&store, &probe, &clock));
+    assert_eq!(store.removals(), 1, "the start asked for the removal");
+
+    store.fail_removals(1);
+    let mut hook = restore.privacy().with_wait(Duration::from_secs(20));
+    let first = round(&mut hook);
+    let owed = first.unfinished("restore").expect("the clear is owed");
+    assert_eq!(owed.step, Step::Remove);
+    assert!(
+        owed.unavailable
+            .reason()
+            .contains("the temporary file is held"),
+        "the owing carries the store's reason: {}",
+        owed.unavailable.reason()
+    );
+    let second = round(&mut hook);
+    assert!(
+        second.unfinished("restore").is_none(),
+        "the clear ends once the removal works: {:?}",
+        second.unfinished("restore")
+    );
+    assert_eq!(store.removals(), 3, "each round asked once");
+
+    // A write that is under way owns its temporary file: the removal asks nothing of the store.
+    let held = RecordingStore::held();
+    let plain = Restore::open(
+        directory.path().join("plain"),
+        seams_on(&held, &probe, &clock),
+    );
+    let _frees = Releases(Arc::clone(&held.gate));
+    plain.created(session(5), Some("relative/dir"));
+    held.wait_started(1);
+    let asked = held.removals();
+    let refused = plain
+        .shared
+        .outbox
+        .remove_leftovers()
+        .expect_err("a write is under way");
+    assert!(refused.contains("being written"), "{refused}");
+    assert_eq!(held.removals(), asked, "the store was not asked");
+    held.gate.release();
+    written(&plain);
+    plain
+        .shared
+        .outbox
+        .remove_leftovers()
+        .expect("no write is under way");
+    assert_eq!(held.removals(), asked + 1, "and now it is");
+}
+
 #[test]
 fn a_refused_write_keeps_the_clear_owed_with_the_stores_reason_until_a_write_lands() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));

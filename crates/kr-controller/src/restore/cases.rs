@@ -313,6 +313,10 @@ struct Seen {
     ended: Vec<Vec<u8>>,
     /// The name of the thread that made each write, in the order the writes began.
     writers: Vec<Option<String>>,
+    /// How many removals of an earlier write's temporary files were asked for.
+    removals: usize,
+    /// How many of the removals that are asked for from now on fail.
+    removals_failing: usize,
 }
 
 impl RecordingStore {
@@ -356,6 +360,16 @@ impl RecordingStore {
         self.seen.lock().expect("the store").failing = count;
     }
 
+    /// How many removals of an earlier write's temporary files were asked for.
+    fn removals(&self) -> usize {
+        self.seen.lock().expect("the store").removals
+    }
+
+    /// Makes the next `count` removals of temporary files that are asked for fail.
+    fn fail_removals(&self, count: usize) {
+        self.seen.lock().expect("the store").removals_failing = count;
+    }
+
     /// The lists whose writes have ended, in the order they ended.
     fn lists(&self) -> Vec<List> {
         self.seen
@@ -389,6 +403,16 @@ impl Store for RecordingStore {
         seen.ended.push(bytes.to_vec());
         drop(seen);
         self.changed.notify_all();
+        Ok(())
+    }
+
+    fn remove_leftovers(&self, _path: &Path) -> Result<(), String> {
+        let mut seen = self.seen.lock().expect("the store");
+        seen.removals += 1;
+        if seen.removals_failing > 0 {
+            seen.removals_failing -= 1;
+            return Err("the temporary file is held".to_owned());
+        }
         Ok(())
     }
 }

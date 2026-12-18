@@ -121,14 +121,18 @@ impl PrivacySubsystem for RestorePrivacy {
                  be written",
             ));
         }
-        if outbox.wait_written_well(outbox.made(), self.wait) {
-            return Ok(Removed::default());
+        if !outbox.wait_written_well(outbox.made(), self.wait) {
+            // The store's own reason where a write failed; the folders are named in neither.
+            return Err(Unavailable::new(outbox.failure().unwrap_or_else(|| {
+                "the restore list has not been written yet, so its last folders are still in the \
+                 file"
+                    .to_owned()
+            })));
         }
-        // The store's own reason where a write failed; the folders are named in neither.
-        Err(Unavailable::new(outbox.failure().unwrap_or_else(|| {
-            "the restore list has not been written yet, so its last folders are still in the file"
-                .to_owned()
-        })))
+        // The file holds the clear. A temporary file that a stop in the middle of an earlier write
+        // left still holds the list as it was, so the clear is not true until that file is gone.
+        outbox.remove_leftovers().map_err(Unavailable::new)?;
+        Ok(Removed::default())
     }
 
     fn outstanding(&self) -> Result<u64, Unavailable> {

@@ -248,7 +248,7 @@ version lower than this release reads, a list of version 1 that is damaged or ha
 version never had, a list of this version that fails a limit, bytes that are no list) is replaced by
 the first write of the start; while privacy mode is on, the clear of the last folders writes that
 replacement at once, so that the file does not keep them. A person then loses the offer of the sessions of the boot
-before, once. The list is written whole through the shared writer's temporary name, so a stop in the
+before, once. The list is written whole through a temporary file named after the list, so a stop in the
 middle of a write leaves the old list or the new one, and a list that still cannot be read is damage
 from outside that the next write mends. A release that raises a limit of the list raises its
 version, so that an older release keeps the newer file. The shared writer makes that temporary name
@@ -304,4 +304,10 @@ the clear forgets what the sweep remembered. A result that began under another g
 privacy mode is dropped. A host that writes no list (the superuser's, or one that stands on a newer
 release's file) has nothing to write, so the clear answers done there and the file keeps its last
 folders; an older host in privacy mode does the same. A file that a crash left with last folders is
-cleared at the next start while privacy mode is on.
+cleared at the next start while privacy mode is on. A stop between the flush of a write and its
+rename leaves the temporary file, with the whole list in it, beside the file. The start removes such
+files, and so does the clear of privacy mode once the cleared list is written: it stays owed, with
+the reason, while a file cannot be removed or a write is under way. Only names that the write
+makes are removed (the list's name, an identifier and the ending `.tmp`), never another writer's
+temporary file. A file that an earlier release left under a name that did not carry the list's is
+not found.

@@ -3387,7 +3387,108 @@ pub fn read_owner_only_file(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> 
 /// Returns an error when the file cannot be written or renamed into place, and on Windows when the
 /// read back refuses the list of the new file.
 pub fn write_owner_only_file(path: &Path, contents: &[u8]) -> Result<()> {
-    replace_through_temporary(path, contents, make_owner_only)
+    replace_through_temporary(path, contents, make_owner_only, unnamed_temporary(path))
+}
+
+/// Writes a file as [`write_owner_only_file`] writes it, through a temporary file that carries the
+/// file's own name: `.<name>.<identifier>.tmp`, beside the file.
+///
+/// A stop between the flush and the rename leaves the temporary file, with the whole of what was
+/// being written in it. The name says whose it is, so [`remove_named_temporaries`] finds what a
+/// stop left without touching the temporary file of any other writer in the directory.
+///
+/// # Errors
+///
+/// Returns the errors that [`write_owner_only_file`] returns.
+pub fn write_owner_only_file_with_named_temporary(path: &Path, contents: &[u8]) -> Result<()> {
+    replace_through_temporary(path, contents, make_owner_only, named_temporary(path))
+}
+
+/// Removes the temporary files that [`write_owner_only_file_with_named_temporary`] left beside
+/// `path`, and no other file: a name is the file's own only where it is `.<name>.<identifier>.tmp`
+/// and the identifier is a lower-case hyphenated UUID, as [`crate::new_uuid`] prints it. A
+/// directory that is not there has none.
+///
+/// The caller is the file's only writer, and calls this where no write of the file is under way: a
+/// write that is under way owns its temporary file, and this removes it.
+///
+/// # Errors
+///
+/// Returns the first failure to read the directory or to remove a file. The other files that match
+/// are still removed.
+pub fn remove_named_temporaries(path: &Path) -> std::io::Result<()> {
+    let prefix = format!(".{}.", file_name_text(path));
+    let entries = match std::fs::read_dir(directory_of(path)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut refused = None;
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                refused.get_or_insert(error);
+                continue;
+            }
+        };
+        let name = entry.file_name();
+        let named = name
+            .to_str()
+            .is_some_and(|name| is_named_temporary(name, &prefix));
+        let removable = entry.file_type().is_ok_and(|kind| !kind.is_dir());
+        if named && removable {
+            match std::fs::remove_file(entry.path()) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    refused.get_or_insert(error);
+                }
+            }
+        }
+    }
+    refused.map_or(Ok(()), Err)
+}
+
+/// Whether `name` is `prefix`, an identifier in the form [`crate::new_uuid`] prints, and `.tmp`:
+/// exactly the names [`named_temporary`] makes.
+fn is_named_temporary(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix(".tmp"))
+        .is_some_and(|identifier| {
+            identifier
+                .parse::<kr_protocol::scalars::Uuid>()
+                .is_ok_and(|parsed| parsed.to_string() == identifier)
+        })
+}
+
+/// The directory a file's temporary file is made in: the file's own.
+fn directory_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// The file's name as text, for the name of its temporary file.
+fn file_name_text(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().map_or(
+        std::borrow::Cow::Borrowed(""),
+        std::ffi::OsStr::to_string_lossy,
+    )
+}
+
+/// A name for a new temporary file beside `path`, which says nothing of `path`.
+fn unnamed_temporary(path: &Path) -> PathBuf {
+    directory_of(path).join(format!(".{}.tmp", crate::new_uuid()))
+}
+
+/// A name for a new temporary file beside `path` that carries the name of `path`.
+fn named_temporary(path: &Path) -> PathBuf {
+    directory_of(path).join(format!(
+        ".{}.{}.tmp",
+        file_name_text(path),
+        crate::new_uuid()
+    ))
 }
 
 /// Writes a file that is private by its mode where there are modes, and that takes its
@@ -3404,7 +3505,12 @@ pub fn write_owner_only_file(path: &Path, contents: &[u8]) -> Result<()> {
 ///
 /// Returns an error when the file cannot be written or renamed into place.
 pub fn write_file_in_directory_access(path: &Path, contents: &[u8]) -> Result<()> {
-    replace_through_temporary(path, contents, make_in_directory_access)
+    replace_through_temporary(
+        path,
+        contents,
+        make_in_directory_access,
+        unnamed_temporary(path),
+    )
 }
 
 /// How a new file is made: open for writing, at a name that is not there yet.
@@ -3454,12 +3560,16 @@ fn make_by_mode(path: &Path) -> Result<std::fs::File> {
         .map_err(|error| IpcError::io("create", path, error))
 }
 
-/// The replacement of a file by a new one made beside it, made by `make`.
-fn replace_through_temporary(path: &Path, contents: &[u8], make: MakeFile) -> Result<()> {
+/// The replacement of a file by a new one made beside it, made by `make` at the name `temporary`.
+fn replace_through_temporary(
+    path: &Path,
+    contents: &[u8],
+    make: MakeFile,
+    temporary: PathBuf,
+) -> Result<()> {
     use std::io::Write as _;
 
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let temporary = directory.join(format!(".{}.tmp", crate::new_uuid()));
     let mut file = make(&temporary)?;
     let written = file
         .write_all(contents)
@@ -3531,7 +3641,7 @@ fn create_new_through_temporary(path: &Path, contents: &[u8], make: MakeFile) ->
     // A publication that never replaces gives it the name, so it answers "who got there first" as
     // well as making the publication atomic.
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let temporary = directory.join(format!(".{}.tmp", crate::new_uuid()));
+    let temporary = unnamed_temporary(path);
     let mut file = make(&temporary)?;
     let written = file
         .write_all(contents)
@@ -6560,5 +6670,82 @@ mod tests {
             "{refused}"
         );
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// The names in a directory, in order.
+    fn names_in(directory: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(directory)
+            .expect("the directory is read")
+            .map(|entry| {
+                entry
+                    .expect("an entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A write that names its temporary file after the file leaves what a stop in the middle of it
+    /// would leave where the next start and a clear of the file can find it: exactly the names the
+    /// write makes are removed, and no other file in the directory is.
+    #[test]
+    fn a_named_temporary_file_is_found_by_the_name_of_its_file_and_no_other_is() {
+        let directory = std::env::temp_dir().join(format!("kr-named-{}", crate::new_uuid()));
+        std::fs::create_dir(&directory).expect("a directory");
+        let list = directory.join("restore");
+
+        write_owner_only_file_with_named_temporary(&list, b"one").expect("written");
+        write_owner_only_file_with_named_temporary(&list, b"two").expect("written again");
+        assert_eq!(std::fs::read(&list).expect("read"), b"two");
+        assert_eq!(
+            names_in(&directory),
+            ["restore"],
+            "a write that ends leaves no temporary file"
+        );
+
+        // What a stop between the flush and the rename leaves is a file at a name that the write
+        // makes. Two of them, so that the removal is shown to go on after the first.
+        let left = [named_temporary(&list), named_temporary(&list)];
+        for temporary in &left {
+            assert_eq!(temporary.parent(), Some(directory.as_path()));
+            std::fs::write(temporary, b"the list that was being written").expect("planted");
+        }
+        // What is not the file's own: the temporary file of a writer that names none, the named
+        // temporary file of another file, a name that is not an identifier, the same name with
+        // more after it or without the dot, and a folder at a name that the write makes.
+        let others = [
+            unnamed_temporary(&list),
+            directory.join(format!(".other.{}.tmp", crate::new_uuid())),
+            directory.join(".restore.notes.tmp"),
+            directory.join(format!(".restore.{}.tmp.bak", crate::new_uuid())),
+            directory.join(format!("restore.{}.tmp", crate::new_uuid())),
+        ];
+        for other in &others {
+            std::fs::write(other, b"not the list's").expect("planted");
+        }
+        let folder = named_temporary(&list);
+        std::fs::create_dir(&folder).expect("a folder at a name the write makes");
+
+        remove_named_temporaries(&list).expect("removed");
+
+        for temporary in &left {
+            assert!(!temporary.exists(), "{}", temporary.display());
+        }
+        for other in &others {
+            assert!(other.exists(), "{} stays", other.display());
+        }
+        assert!(folder.is_dir(), "a folder is not removed");
+        assert_eq!(
+            std::fs::read(&list).expect("read"),
+            b"two",
+            "the file stays"
+        );
+
+        // A directory that is not there has none.
+        std::fs::remove_dir_all(&directory).expect("removed");
+        remove_named_temporaries(&list).expect("no directory, nothing to remove");
     }
 }

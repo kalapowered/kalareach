@@ -390,7 +390,14 @@ impl Restore {
         let outbox = Arc::new(outbox);
         // The superuser's host writes no list, and neither does a host that keeps a newer
         // release's file as it is, so neither has a writer.
-        let writer = if writes { start_writer(&outbox) } else { None };
+        let writer = if writes {
+            // What a stop in the middle of an earlier daemon's write left beside the file holds a
+            // whole list, last folders included: it goes before the first write of this start.
+            outbox.remove_leftovers_at_start();
+            start_writer(&outbox)
+        } else {
+            None
+        };
         let restore = Self {
             shared: Arc::new(Shared {
                 writes,
