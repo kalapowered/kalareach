@@ -664,7 +664,7 @@ fn remove_profiles(
             .map(|profile| {
                 let status =
                     terminal_profile::status(profile.terminal, home, Some(profile.clone()));
-                (profile.terminal, Ok(RemovalReport::Would(status)))
+                (profile.terminal, Ok(RemovalReport::Would(Box::new(status))))
             })
             .collect()
     };
@@ -724,7 +724,7 @@ fn remove_profiles(
 /// What a removal, or a dry run of one, came to for one profile.
 enum RemovalReport {
     /// What a removal would do, from the profile's state now.
-    Would(terminal_profile::Status),
+    Would(Box<terminal_profile::Status>),
     /// What a removal did.
     Did(Removed),
 }

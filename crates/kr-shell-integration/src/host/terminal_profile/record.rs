@@ -5,8 +5,10 @@
 //! crash between the two leaves an entry whose destination is missing or different, which removal
 //! reads as gone or changed, and never a profile that no record names.
 //!
-//! It is one owner-only file in the installation's state directory, replaced whole by every change,
-//! and changed only while it is held for a whole install or removal ([`ProfileRecord::hold`]).
+//! It is one owner-only file in the installation's state directory, replaced whole by every change
+//! (and taken away by the change that leaves no profile in it), and changed only while it is held
+//! for a whole install or removal ([`ProfileRecord::hold`]). A record of format 1 is read as it is
+//! and written as format 2 the next time it changes.
 
 use std::path::{Path, PathBuf};
 
@@ -24,7 +26,16 @@ const PROFILE_RECORD_LIMIT: u64 = 1024 * 1024;
 
 /// The format of the record this build writes, recorded in it as `version`. A record that states
 /// none, or a later one, is not a record this build writes, and is refused and left as it is.
-pub const PROFILE_RECORD_VERSION: u32 = 1;
+///
+/// Format 2 gives each entry the defaults it wrote and the change that waits for its program.
+pub const PROFILE_RECORD_VERSION: u32 = 2;
+
+/// The oldest format of the record this build reads. Raise it, and delete [`former`] with the
+/// step in [`ProfileRecord::read`] that brings a record of format 1 forward, once no supported
+/// upgrade starts from a host that holds one: a host holds format 1 until it runs `install`,
+/// `remove`, `apply` or a setup step of a release that writes format 2, so a host that runs none of
+/// those keeps it through that release.
+pub const OLDEST_PROFILE_RECORD_VERSION: u32 = 1;
 
 /// The record, as a release's manifest lists it and at the version this build writes it.
 pub const PROFILE_WRITTEN: Written =
@@ -74,6 +85,83 @@ pub struct RecordedProfile {
     pub command: Vec<String>,
     /// What was written.
     pub wrote: Wrote,
+    /// The keys an install wrote to make the profile the emulator's default, each with the value
+    /// it held before. Terminal has two; the other emulators have one; an entry that made no
+    /// default has none.
+    pub defaults: Vec<DefaultWrite>,
+    /// The change that waits for the emulator to quit, or none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<Pending>,
+}
+
+impl RecordedProfile {
+    /// Whether an install made the profile the emulator's default and recorded what it replaced.
+    ///
+    /// An entry with no recorded default is one that made none, or an entry of format 1, where the
+    /// person may have made the profile the default by hand: a removal puts no default back for it
+    /// and leaves the emulator's default as it is.
+    #[must_use]
+    pub fn made_the_default(&self) -> bool {
+        !self.defaults.is_empty()
+    }
+}
+
+/// A change to an emulator's settings that waits for the emulator to quit, because the emulator
+/// rewrites its settings when it ends.
+///
+/// The state of the profile is what the emulator's own files hold, never this: it only says that
+/// an act waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pending {
+    /// The install is to be made.
+    Install,
+    /// The removal is to be made.
+    Remove,
+}
+
+/// What a key held before an install replaced it with the profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum EarlierDefault {
+    /// The key held this identifier or name.
+    Value(String),
+    /// The key was not set: a removal deletes it.
+    Absent,
+    /// The key could not be read, or the profile was already the default when this build first saw
+    /// it. A removal puts nothing back, and an install writes nothing over a key it did not read.
+    Unknown,
+}
+
+/// Where the key that names an emulator's default profile is, in the words that find it again, so
+/// that a removal never works out the place from the emulator's present settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultPlace {
+    /// The preferences domain, the schema of the settings list, or the path of the file (as its own
+    /// bytes in hexadecimal) that holds the key.
+    pub holder: String,
+    /// The section of the file the key is in. It is none for a preferences domain and a settings
+    /// schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// The key.
+    pub key: String,
+}
+
+/// One key an install wrote to make a profile the emulator's default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefaultWrite {
+    /// Where the key is.
+    pub place: DefaultPlace,
+    /// What the key held before the install.
+    pub was: EarlierDefault,
+    /// What the install put there: the identifier or name of the profile.
+    pub wrote: String,
+    /// The name of the earlier default profile as a person knows it, where it can be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// What an install wrote: a file, settings keys or a preferences entry.
@@ -319,17 +407,85 @@ impl ProfileRecord {
                 profiles: Vec::new(),
             }),
             Some(bytes) => {
-                let recorded = serde_json::from_slice::<Recorded>(&bytes)
+                let Stated { version } = serde_json::from_slice::<Stated>(&bytes)
                     .map_err(|_| RecordError::NotARecord)?;
-                if recorded.version > PROFILE_RECORD_VERSION {
-                    return Err(RecordError::Later {
-                        found: recorded.version,
-                    });
+                if version > PROFILE_RECORD_VERSION {
+                    return Err(RecordError::Later { found: version });
                 }
-                if recorded.version != PROFILE_RECORD_VERSION {
-                    return Err(RecordError::NotARecord);
+                match version {
+                    PROFILE_RECORD_VERSION => serde_json::from_slice::<Recorded>(&bytes)
+                        .map_err(|_| RecordError::NotARecord),
+                    OLDEST_PROFILE_RECORD_VERSION => {
+                        serde_json::from_slice::<former::Format1>(&bytes)
+                            .map(Recorded::from)
+                            .map_err(|_| RecordError::NotARecord)
+                    }
+                    _ => Err(RecordError::NotARecord),
                 }
-                Ok(recorded)
+            }
+        }
+    }
+
+    /// Takes the record's file away: a record that names nothing is no file. A file that is not
+    /// there is as it should be.
+    fn delete(&self) -> Result<(), RecordError> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(kr_ipc::IpcError::io("remove", &self.path, error).into()),
+        }
+    }
+}
+
+/// The one member every format of the record states, read before any other.
+#[derive(Deserialize)]
+struct Stated {
+    /// The format of the record.
+    version: u32,
+}
+
+/// Format 1 of the record, which has no `defaults` and no `pending` on an entry. It is read once and
+/// written as format 2 at the next change; [`OLDEST_PROFILE_RECORD_VERSION`] says when it goes.
+mod former {
+    use serde::Deserialize;
+
+    use super::{ProfileTerminal, Recorded as Current, RecordedProfile as CurrentProfile, Wrote};
+
+    /// A record of format 1.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Format1 {
+        /// The format of the record, which is 1.
+        #[serde(rename = "version")]
+        _version: u32,
+        /// Each profile an install wrote, one for each emulator.
+        profiles: Vec<Format1Profile>,
+    }
+
+    /// One profile of a record of format 1.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Format1Profile {
+        terminal: ProfileTerminal,
+        command: Vec<String>,
+        wrote: Wrote,
+    }
+
+    impl From<Format1> for Current {
+        fn from(former: Format1) -> Self {
+            Self {
+                version: super::PROFILE_RECORD_VERSION,
+                profiles: former
+                    .profiles
+                    .into_iter()
+                    .map(|profile| CurrentProfile {
+                        terminal: profile.terminal,
+                        command: profile.command,
+                        wrote: profile.wrote,
+                        defaults: Vec::new(),
+                        pending: None,
+                    })
+                    .collect(),
             }
         }
     }
@@ -400,10 +556,15 @@ impl HeldProfiles<'_> {
         self.change(|profiles| profiles.retain(|profile| profile.terminal != terminal))
     }
 
-    /// Reads the record, changes it and writes it back whole.
+    /// Reads the record, changes it and writes it back whole, as format 2. A record that names no
+    /// profile after the change is no file, so that a release which does not read the record has
+    /// nothing to refuse for once the last profile is removed.
     fn change(&self, edit: impl FnOnce(&mut Vec<RecordedProfile>)) -> Result<(), RecordError> {
         let mut recorded = self.record.read()?;
         edit(&mut recorded.profiles);
+        if recorded.profiles.is_empty() {
+            return self.record.delete();
+        }
         recorded.version = PROFILE_RECORD_VERSION;
         let bytes = serde_json::to_vec(&recorded).map_err(|_| RecordError::NotARecord)?;
         kr_ipc::paths::write_owner_only_file(&self.record.path, &bytes)?;
@@ -446,6 +607,8 @@ mod tests {
                 "[General]\n",
                 &[PathBuf::from("/home/someone/.local/share/konsole")],
             )),
+            defaults: Vec::new(),
+            pending: None,
         }
     }
 
@@ -468,6 +631,45 @@ mod tests {
                 },
                 earlier: None,
             }),
+            defaults: Vec::new(),
+            pending: None,
+        }
+    }
+
+    /// A profile that made the default of its emulator, with one key of each state.
+    fn a_profile_that_is_the_default() -> RecordedProfile {
+        let place = |key: &str| DefaultPlace {
+            holder: "com.apple.Terminal".to_owned(),
+            section: None,
+            key: key.to_owned(),
+        };
+        RecordedProfile {
+            defaults: vec![
+                DefaultWrite {
+                    place: place("Default Window Settings"),
+                    was: EarlierDefault::Value("Pro".to_owned()),
+                    wrote: "KalaReach".to_owned(),
+                    name: Some("Pro".to_owned()),
+                },
+                DefaultWrite {
+                    place: place("Startup Window Settings"),
+                    was: EarlierDefault::Absent,
+                    wrote: "KalaReach".to_owned(),
+                    name: None,
+                },
+                DefaultWrite {
+                    place: DefaultPlace {
+                        holder: "2f686f6d65".to_owned(),
+                        section: Some("Desktop Entry".to_owned()),
+                        key: "DefaultProfile".to_owned(),
+                    },
+                    was: EarlierDefault::Unknown,
+                    wrote: "KalaReach.profile".to_owned(),
+                    name: None,
+                },
+            ],
+            pending: Some(Pending::Remove),
+            ..a_file_profile()
         }
     }
 
@@ -537,8 +739,27 @@ mod tests {
             ),
             ("not json".to_owned(), false),
             ("{\"profiles\":[]}".to_owned(), false),
+            ("{\"version\":0,\"profiles\":[]}".to_owned(), false),
             (
                 "{\"version\":1,\"profiles\":[],\"extra\":true}".to_owned(),
+                false,
+            ),
+            (
+                "{\"version\":2,\"profiles\":[],\"extra\":true}".to_owned(),
+                false,
+            ),
+            // An entry of format 2 states its defaults, and an entry of format 1 has none to state.
+            (
+                "{\"version\":2,\"profiles\":[{\"terminal\":\"konsole\",\"command\":[],\
+                 \"wrote\":{\"file\":{\"path\":\"\",\"sha256\":\"\",\"made\":[]}}}]}"
+                    .to_owned(),
+                false,
+            ),
+            (
+                "{\"version\":1,\"profiles\":[{\"terminal\":\"konsole\",\"command\":[],\
+                 \"wrote\":{\"file\":{\"path\":\"\",\"sha256\":\"\",\"made\":[]}},\
+                 \"defaults\":[]}]}"
+                    .to_owned(),
                 false,
             ),
         ] {
@@ -556,6 +777,116 @@ mod tests {
                 text
             );
         }
+    }
+
+    /// An entry keeps what it wrote to make its emulator's default, each key in one of three states
+    /// and with the place that holds it, and the change that waits for the emulator; an entry that
+    /// made no default says nothing of either, and a removal reads it as one that put none back.
+    #[test]
+    fn an_entry_keeps_each_default_it_wrote_in_one_of_three_states_and_the_change_that_waits() {
+        let root = tempfile::tempdir().expect("a directory");
+        let record = ProfileRecord::in_state_directory(&root.path().join("state"));
+        let held = hold_the_record(&record).expect("holds");
+        held.put(a_profile_that_is_the_default()).expect("records");
+        held.put(a_settings_profile()).expect("records");
+        drop(held);
+
+        let read = record.profiles().expect("reads");
+        assert_eq!(read[0], a_profile_that_is_the_default());
+        assert!(read[0].made_the_default());
+        assert!(
+            !read[1].made_the_default(),
+            "an entry with no recorded default made none"
+        );
+
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(record.path()).expect("the record"))
+                .expect("JSON");
+        let defaults = &written["profiles"][0]["defaults"];
+        assert_eq!(defaults[0]["was"]["value"], "Pro");
+        assert_eq!(defaults[0]["place"]["holder"], "com.apple.Terminal");
+        assert_eq!(defaults[0]["name"], "Pro");
+        assert_eq!(defaults[1]["was"], "absent");
+        assert!(defaults[1].get("name").is_none(), "no name is no member");
+        assert_eq!(defaults[2]["was"], "unknown");
+        assert_eq!(defaults[2]["place"]["section"], "Desktop Entry");
+        assert_eq!(written["profiles"][0]["pending"], "remove");
+        assert!(
+            written["profiles"][1].get("pending").is_none(),
+            "no waiting change is no member"
+        );
+        assert_eq!(written["profiles"][1]["defaults"], serde_json::json!([]));
+    }
+
+    /// A record of format 1 is read as it is, its entries with no recorded default, and the next
+    /// change writes the whole of it as format 2.
+    #[test]
+    fn a_record_of_format_one_is_read_once_and_written_as_format_two() {
+        let root = tempfile::tempdir().expect("a directory");
+        let state = root.path().join("state");
+        let record = ProfileRecord::in_state_directory(&state);
+        drop(hold_the_record(&record).expect("holds"));
+        let former = serde_json::json!({
+            "version": 1,
+            "profiles": [{
+                "terminal": "konsole",
+                "command": ["/opt/kr/current/bin/kr", "new", "--attach", "--hold-on-failure"],
+                "wrote": serde_json::to_value(a_file_profile().wrote).expect("a write"),
+            }],
+        });
+        kr_ipc::paths::write_owner_only_file(record.path(), former.to_string().as_bytes())
+            .expect("a record of format 1");
+
+        assert_eq!(
+            record.profiles().expect("format 1 reads"),
+            vec![a_file_profile()],
+            "an entry of format 1 has no default and no waiting change"
+        );
+        assert_eq!(
+            std::fs::read_to_string(record.path()).expect("the file"),
+            former.to_string(),
+            "reading writes nothing"
+        );
+
+        let held = hold_the_record(&record).expect("holds");
+        held.put(a_settings_profile()).expect("records");
+        drop(held);
+        let written: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(record.path()).expect("the record"))
+                .expect("JSON");
+        assert_eq!(written["version"], PROFILE_RECORD_VERSION);
+        assert_eq!(written["profiles"][0]["terminal"], "konsole");
+        assert_eq!(written["profiles"][0]["defaults"], serde_json::json!([]));
+        assert_eq!(written["profiles"][1]["terminal"], "gnome-terminal");
+    }
+
+    /// A record that names no profile is no file, so a release that does not read the record has
+    /// nothing to refuse for after the last removal; the lock beside it stays.
+    #[test]
+    fn the_record_is_taken_away_when_its_last_profile_is_forgotten() {
+        let root = tempfile::tempdir().expect("a directory");
+        let state = root.path().join("state");
+        let record = ProfileRecord::in_state_directory(&state);
+        let held = hold_the_record(&record).expect("holds");
+        held.put(a_file_profile()).expect("records");
+        held.put(a_settings_profile()).expect("records");
+        held.forget(ProfileTerminal::Konsole).expect("forgets");
+        assert!(record.path().is_file(), "one profile is still named");
+        held.forget(ProfileTerminal::GnomeTerminal)
+            .expect("forgets");
+        assert!(
+            !record.path().exists(),
+            "a record that names nothing is no file"
+        );
+        assert!(
+            state
+                .join(format!(".{PROFILE_RECORD_NAME}.kalareach-lock"))
+                .is_file(),
+            "the lock stays"
+        );
+        held.forget(ProfileTerminal::Konsole)
+            .expect("forgetting what is not there is not an error");
+        assert!(record.profiles().expect("reads").is_empty());
     }
 
     fn key(name: &str, value: &str) -> RecordedKey {

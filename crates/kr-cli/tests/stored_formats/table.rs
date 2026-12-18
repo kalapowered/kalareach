@@ -429,7 +429,7 @@ pub fn table() -> Vec<Store> {
                 "terminal-profiles.json",
                 member("version", 0),
                 kr_shell_integration::host::terminal_profile::record::PROFILE_WRITTEN.version,
-                0,
+                kr_shell_integration::host::terminal_profile::record::OLDEST_PROFILE_RECORD_VERSION,
             ),
             owned: Vec::new(),
             kept: vec![
@@ -438,6 +438,10 @@ pub fn table() -> Vec<Store> {
                     &[
                         "Recorded",
                         "RecordedProfile",
+                        "Pending",
+                        "EarlierDefault",
+                        "DefaultPlace",
+                        "DefaultWrite",
                         "Wrote",
                         "FileWrote",
                         "SettingsWrote",
