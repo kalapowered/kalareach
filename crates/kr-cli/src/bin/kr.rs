@@ -2044,6 +2044,8 @@ async fn close_if_still_idle(
     if judged != Verdict::Close {
         return false;
     }
+    // The host's answer is read, not only that one came: a refusal is an answer too, and a session
+    // it left open is not one that was closed.
     client
         .mutate(
             Method::SessionClose,
@@ -2052,6 +2054,8 @@ async fn close_if_still_idle(
             &SessionCloseParams { session_id },
         )
         .await
+        .map_err(CliError::from)
+        .and_then(typed::<SessionCloseResult>)
         .is_ok()
 }
 
