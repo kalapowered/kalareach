@@ -295,6 +295,9 @@ host is still processing an earlier message. Then, after reviewing the result, t
 **Send new message** or **Queue new message**, whichever is available, to submit a new text-only
 message.
 
+If the session changes while you type, the sheet says where the message would go. Tap **Move new
+message here** to send it there. **Send new message** and **Queue new message** stay off until you do.
+
 Before retrying a prompt with files, check the session first. The prompt may run twice.
 Tapping **I checked; send anyway** starts a fresh check of the receipt for the original
 prompt. Only if this succeeds and confirms the result is still unknown will it submit a new
