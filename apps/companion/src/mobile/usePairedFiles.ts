@@ -106,6 +106,16 @@ export async function readKeptDraft(port: HostPort, sessionId: string, subject: 
 type Kept = Awaited<ReturnType<typeof readKeptDraft>>
 
 const APPLIED_WITHOUT_PROOF = 'The host applied the earlier prompt. Check the saved text before sending it again.'
+const REMOVED_FROM_PHONE = 'Removed from this phone. The computer keeps its copy.'
+const REMOVED_WITH_PROMPT = 'Removed from this phone. The computer keeps its copy, and the prompt can still run.'
+const RECONNECT_TO_REMOVE = 'Reconnect to the computer to remove this draft.'
+
+/** What an earlier prompt of the session says of its draft: the draft it names, if its row names one, and whether the host still owes it an outcome. */
+export interface PromptOfDraft {
+  readonly draftId: string | null
+  readonly files: boolean
+  readonly waiting: boolean
+}
 
 /** The old note can leave after another bind. The native store still owns every file. */
 export function laterBind(entry: Submission, saved: Kept): boolean {
@@ -191,7 +201,7 @@ export function usePairedFiles({
   active,
   alreadyApplied,
   busy,
-  awaiting,
+  prompts,
   holdAction,
   sessionId,
   draft,
@@ -206,8 +216,8 @@ export function usePairedFiles({
   readonly alreadyApplied: (saved: Kept) => boolean
   /** A bound removal would discard the whole draft while this screen checks or sends it. */
   readonly busy: boolean
-  /** A prompt that may carry this draft's files has not been answered by the host. */
-  readonly awaiting: boolean
+  /** The session's earlier prompts: the host keeps a draft that one of them names, and refuses to clear it. */
+  readonly prompts: readonly PromptOfDraft[]
   /**
    * Gives the row of the press that the draft's marker names the marker's action, when the row has none, and
    * keeps it on the device. Remove from phone calls it before the marker goes, so that no copy of the action is lost.
@@ -679,8 +689,21 @@ export function usePairedFiles({
     if (notice) say('Clear failed. The files are still on this draft.', 'danger')
   }, [notice, say])
 
+  // The prompts that the host's draft is tied to: one that names this draft, and one that names none and may carry files.
+  // A pending bind can leave a visible list with no known revision. It cannot authorise an edit.
+  const visible = shown?.sessionId === sessionId && shown.cycle === cycle && shown.draftId.trim() !== ''
+  const shownId = visible ? shown.draftId : null
+  const tied = shownId === null ? [] : prompts.filter((prompt) =>
+    prompt.draftId === shownId || (prompt.draftId === null && prompt.waiting && prompt.files))
+  const promptWaits = tied.some((prompt) => prompt.waiting)
+
   const actOnDraft = useCallback((key: string | null, action: 'read' | 'remove' | 'local' | Decision) => {
     const opening = openings.tokenOf(sessionId)
+    if (action === 'local' && (!opening || !active)) {
+      // The button stays while the computer is out of contact: a press then says why nothing happens.
+      say(RECONNECT_TO_REMOVE, 'danger')
+      return
+    }
     if (!opening || !active || latest.current.busy || pending.current ||
       cycle !== uploads.cycle || !uploads.ready(sessionId)) return
     if (typeof action === 'object' && (!action.current() || action.local !== shown)) return
@@ -820,6 +843,7 @@ export function usePairedFiles({
       if (current()) {
         setDecision(null)
         remember(null, null)
+        if (action === 'local') say(promptWaits ? REMOVED_WITH_PROMPT : REMOVED_FROM_PHONE)
       }
     }).catch((failure: unknown) => {
       if (key !== null) removed.current.delete(key)
@@ -852,7 +876,7 @@ export function usePairedFiles({
       // The sheet needs an enabled Back button when it first moves focus.
       if (next && current()) setDecision(next)
     })
-  }, [account, active, changeFiles, cycle, files, found, holdAction, nameSession, openings, port, remember, removed, rows, say, sessionId, shown, uploads])
+  }, [account, active, changeFiles, cycle, files, found, holdAction, nameSession, openings, port, promptWaits, remember, removed, rows, say, sessionId, shown, uploads])
 
   const remove = useCallback(
     (key: string) => {
@@ -871,8 +895,6 @@ export function usePairedFiles({
     [actOnDraft, changeFiles, cycle, files, removed, rows, sessionId, unlisted, uploads]
   )
 
-  // A pending bind can leave a visible list with no known revision. It cannot authorise an edit.
-  const visible = shown?.sessionId === sessionId && shown.cycle === cycle && shown.draftId.trim() !== ''
   const checkRequired = visible && needsCheck(shown)
   const interrupted = visible && shown.revision === null && !checkRequired
   const known = visible && !checkRequired && shown.revision !== null && /^(0|[1-9]\d{0,19})$/.test(shown.revision) &&
@@ -905,9 +927,10 @@ export function usePairedFiles({
         .find((row) => row?.phase.kind === 'bound' && row.sessionId === sessionId)
       actOnDraft(first?.key ?? null, 'read')
     },
-    // The draft's own state and the prompts waiting on it decide this: no receipt, review or host answer is needed.
-    // The kept record names its marker only after a later read, so a waiting prompt offers it too.
-    canRemove: visible && (awaiting || checkRequired || interrupted || shown.submittedActionId !== null ||
+    // The draft's own state and the prompts tied to it decide this: no receipt, review or host answer is needed.
+    // A prompt that named the draft, whatever the host said of it, leaves the host's copy in place: the kept record
+    // names its marker only after a later read, and a settled prompt leaves no marker at all.
+    canRemove: visible && (tied.length > 0 || checkRequired || interrupted || shown.submittedActionId !== null ||
       shown.heldAfterDelivery || shown.discardPending || shown.discardUnknown || shown.clearRefused),
     removeFromPhone: () => {
       const first = [...files.map((file) => rows.get(file.localId)), ...found]

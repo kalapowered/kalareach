@@ -889,6 +889,12 @@ export function MobileSession({
     [submissions, sessionId]
   )
 
+  // What the earlier prompts say of their drafts. The host keeps a draft that a prompt named, and refuses to clear it.
+  const prompts = useMemo(() => paired ? mine.map((row) => ({
+    draftId: submittedDraft(row)?.draftId ?? null,
+    files: mayHaveFiles(row, null) !== false,
+    waiting: awaitsHost(row)
+  })) : [], [mine, paired])
   // Remove from phone deletes the draft's marker, which can hold the only copy of the action of a press that stopped
   // before its row learnt it. The row takes the action first, and the row store keeps it before the marker goes.
   const { setSubmissions: setRows } = lifecycle
@@ -903,9 +909,8 @@ export function MobileSession({
   // where it stands and what the person can do about it.
   const pairedFiles = usePairedFiles({
     busy,
+    prompts,
     holdAction,
-    // A prompt that may carry the draft's files has no answer yet: the draft stays on the phone.
-    awaiting: paired && mine.some((row) => awaitsHost(row) && mayHaveFiles(row, null) !== false),
     active: paired && connected === true,
     alreadyApplied: (saved) => mine.some((entry) => {
       if (entry.state !== 'applied' || isInterruptSubmission(entry)) return false

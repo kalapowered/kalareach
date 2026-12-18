@@ -22,6 +22,9 @@ const remove = () => button(/^Remove report[.]pdf/)
 const review = () => screen.getByRole('dialog', { name: 'Review draft files' })
 const local = () => button('Remove from phone')
 const click = (target: HTMLElement) => fireEvent.click(target, { detail: 0 })
+const REMOVED_WORDS = 'Removed from this phone. The computer keeps its copy.'
+const WAITING_WORDS = 'Removed from this phone. The computer keeps its copy, and the prompt can still run.'
+const RECONNECT_WORDS = 'Reconnect to the computer to remove this draft.'
 
 afterEach(() => {
   cleanup()
@@ -124,6 +127,9 @@ for (const action of ['Send', 'Queue'] as const) {
     expect(field).not.toHaveFocus()
     expect(field).toHaveValue(edited)
     expect(controls.submissions).toBe(1)
+    // The prompt was refused: the press says only that the host keeps its copy.
+    expect(screen.getAllByText(REMOVED_WORDS).length).toBeGreaterThan(0)
+    expect(screen.queryByText(WAITING_WORDS)).toBeNull()
     expect(button('Send')).toBeEnabled()
     click(button('Send'))
     await advance()
@@ -195,6 +201,8 @@ it('offers Remove from phone while a submitted prompt is unconfirmed, and asks t
   expect(files.ended).toEqual([])
   expect(controls.submissions).toBe(1)
   expect(field).toHaveValue(note)
+  // The prompt still waits on the host: the press says the host keeps its copy and the prompt can still run.
+  expect(screen.getAllByText(WAITING_WORDS).length).toBeGreaterThan(0)
 })
 
 it('stays offered and says nothing is refused when the receipt of an unconfirmed prompt cannot be read', async () => {
@@ -224,7 +232,46 @@ it('stays offered and says nothing is refused when the receipt of an unconfirmed
   expect(field).toHaveValue(note)
 })
 
-it('drops a Remove from phone press that an account change overtakes', async () => {
+// The offer comes from the row that names the draft: the host keeps such a draft and refuses to clear it, so no
+// Clear press, review or refused answer comes first.
+it('offers Remove from phone at once for a draft that a refused prompt named', async () => {
+  const { files, submit, end, read, removeLocal, controls, field, draftId } = await composer()
+  files.refuseNextPrompt()
+  await submit('Send')
+  expect(files.recorded(draftId)).toBe(true)
+  expect(local()).toBeEnabled()
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  click(local())
+  await advance()
+  await advance(SETTLE_MS + 1)
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(files.kept(session).made).toBe(false)
+  expect(files.recorded(draftId)).toBe(true)
+  expect(files.ended).toEqual([])
+  expect(controls.submissions).toBe(1)
+  expect(field).toHaveValue(note)
+})
+
+it('says why a Remove from phone press does nothing while the computer is out of contact', async () => {
+  const { files, submit, end, read, removeLocal, controls } = await composer()
+  controls.holdSendsAsReceived()
+  await submit('Send')
+  expect(local()).toBeEnabled()
+  controls.setConnected(false)
+  await advance(SETTLE_MS + 1)
+  click(local())
+  await advance()
+  expect(screen.getAllByText(RECONNECT_WORDS).length).toBeGreaterThan(0)
+  expect(removeLocal).not.toHaveBeenCalled()
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(files.kept(session).made).toBe(true)
+})
+
+it('says nothing of the answer to a Remove from phone press that an account change overtakes', async () => {
   const { files, submit, controls, end, read, removeLocal } = await composer()
   controls.holdSendsAsReceived()
   await submit('Send')
