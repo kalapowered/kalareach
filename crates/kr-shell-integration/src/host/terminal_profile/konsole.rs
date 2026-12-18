@@ -85,8 +85,22 @@ pub(super) fn is_default(home: &ProfileHome) -> Result<bool, ProfileError> {
     }
 }
 
-/// The default profile a `konsolerc` text names, compared with this profile's file name.
-fn default_in(text: &str) -> bool {
+/// The section of `konsolerc` that holds the default profile, and its key.
+pub(super) const DEFAULT_SECTION: &str = "Desktop Entry";
+pub(super) const DEFAULT_KEY: &str = "DefaultProfile";
+
+/// The file name of this profile, which is what the default key holds when it names it.
+pub(super) const OWN_FILE: &str = FILE_NAME;
+
+/// Where Konsole keeps the key that names its default profile.
+#[must_use]
+pub(super) fn settings_path(home: &ProfileHome) -> PathBuf {
+    home.config_home.join("konsolerc")
+}
+
+/// The default profile a `konsolerc` text names: the first `DefaultProfile` of its section.
+#[must_use]
+pub(super) fn default_value(text: &str) -> Option<String> {
     let mut section = "";
     for line in text.lines() {
         let line = line.trim();
@@ -95,13 +109,115 @@ fn default_in(text: &str) -> bool {
             .and_then(|rest| rest.strip_suffix(']'))
         {
             section = name;
-        } else if section == "Desktop Entry"
+        } else if section == DEFAULT_SECTION
             && let Some(value) = line.strip_prefix("DefaultProfile=")
         {
-            return value.trim() == FILE_NAME;
+            return Some(value.trim().to_owned());
+        }
+    }
+    None
+}
+
+/// The default profile a `konsolerc` text names, compared with this profile's file name.
+fn default_in(text: &str) -> bool {
+    default_value(text).is_some_and(|value| value == FILE_NAME)
+}
+
+/// The lines of `text` and the span of the default's section: the header's index and the index
+/// after the section's last line.
+fn lines_and_section(text: &str) -> (Vec<String>, Option<(usize, usize)>) {
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let is_header = |line: &str| line.trim().starts_with('[') && line.trim().ends_with(']');
+    let start = lines
+        .iter()
+        .position(|line| line.trim() == format!("[{DEFAULT_SECTION}]"));
+    let span = start.map(|start| {
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| is_header(line))
+            .map_or(lines.len(), |offset| start + 1 + offset);
+        (start, end)
+    });
+    (lines, span)
+}
+
+/// The text with the section's `DefaultProfile` set to `value`, every other line as it was. A
+/// text with no such section gets one at its end.
+#[must_use]
+pub(super) fn with_default(text: &str, value: &str) -> String {
+    let (mut lines, span) = lines_and_section(text);
+    let entry = format!("{DEFAULT_KEY}={value}");
+    match span {
+        Some((start, end)) => {
+            let existing =
+                (start + 1..end).find(|index| lines[*index].trim().starts_with("DefaultProfile="));
+            if let Some(index) = existing {
+                lines[index] = entry;
+            } else {
+                let mut at = end;
+                while at > start + 1 && lines[at - 1].trim().is_empty() {
+                    at -= 1;
+                }
+                lines.insert(at, entry);
+            }
+        }
+        None => {
+            if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{DEFAULT_SECTION}]"));
+            lines.push(entry);
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The text without the section's `DefaultProfile`, every other line as it was.
+#[must_use]
+pub(super) fn without_default(text: &str) -> String {
+    let (lines, span) = lines_and_section(text);
+    let kept: Vec<&String> = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, line)| {
+            !span.is_some_and(|(start, end)| *index > start && *index < end)
+                || !line.trim().starts_with("DefaultProfile=")
+        })
+        .map(|(_, line)| line)
+        .collect();
+    kept.iter()
+        .map(|line| line.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+/// Whether a profile file starts a command of its own: a `Command` in its `General` section.
+#[must_use]
+pub(super) fn starts_command(profile: &str) -> bool {
+    let mut section = "";
+    for line in profile.lines() {
+        let line = line.trim();
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = name;
+        } else if section == "General"
+            && let Some(value) = line.strip_prefix("Command=")
+        {
+            return !value.trim().is_empty();
         }
     }
     false
+}
+
+/// This profile's file text with the earlier default profile's file as its parent, so that it looks
+/// as that profile does. `None` where the text names the fallback no longer.
+#[must_use]
+pub(super) fn with_parent(text: &str, parent: &str) -> Option<String> {
+    text.contains("Parent=FALLBACK/\n")
+        .then(|| text.replace("Parent=FALLBACK/\n", &format!("Parent={parent}\n")))
 }
 
 /// The directory a removal stages a file in: the parent of the directory Konsole watches.
@@ -155,5 +271,73 @@ mod tests {
         ));
         assert!(!default_in("[Other]\nDefaultProfile=KalaReach.profile\n"));
         assert!(!default_in(""));
+    }
+
+    /// The default is set in place, added to its section, or given a section; every other line
+    /// stays as it was.
+    #[test]
+    fn the_default_is_set_in_its_section_and_nothing_else_moves() {
+        let text = "[Desktop Entry]\nDefaultProfile=Mine.profile\n\n[Other]\nKey=Value\n";
+        assert_eq!(
+            with_default(text, "KalaReach.profile"),
+            "[Desktop Entry]\nDefaultProfile=KalaReach.profile\n\n[Other]\nKey=Value\n"
+        );
+        assert_eq!(
+            with_default(
+                "[Desktop Entry]\nA=1\n\n[Other]\nB=2\n",
+                "KalaReach.profile"
+            ),
+            "[Desktop Entry]\nA=1\nDefaultProfile=KalaReach.profile\n\n[Other]\nB=2\n"
+        );
+        assert_eq!(
+            with_default("[General]\nX=1\n", "KalaReach.profile"),
+            "[General]\nX=1\n\n[Desktop Entry]\nDefaultProfile=KalaReach.profile\n"
+        );
+        assert_eq!(
+            with_default("", "KalaReach.profile"),
+            "[Desktop Entry]\nDefaultProfile=KalaReach.profile\n"
+        );
+        // A key of the same name in another section is not the default.
+        assert_eq!(
+            with_default("[Other]\nDefaultProfile=Z\n", "K"),
+            "[Other]\nDefaultProfile=Z\n\n[Desktop Entry]\nDefaultProfile=K\n"
+        );
+    }
+
+    /// The default is taken out of its section alone.
+    #[test]
+    fn the_default_is_taken_out_of_its_section_alone() {
+        let text = "[Desktop Entry]\nDefaultProfile=Mine.profile\nA=1\n[Other]\nDefaultProfile=Z\n";
+        assert_eq!(
+            without_default(text),
+            "[Desktop Entry]\nA=1\n[Other]\nDefaultProfile=Z\n"
+        );
+        assert_eq!(default_value(&without_default(text)), None);
+        assert_eq!(
+            default_value("[Desktop Entry]\nDefaultProfile=Mine.profile\n"),
+            Some("Mine.profile".to_owned())
+        );
+    }
+
+    /// A profile file starts a command only where its `General` section has a `Command`.
+    #[test]
+    fn a_profile_starts_a_command_only_with_a_command_in_general() {
+        assert!(starts_command("[General]\nCommand=/opt/tools/run\n"));
+        assert!(!starts_command("[General]\nName=Mine\n"));
+        assert!(!starts_command("[General]\nCommand=\n"));
+        assert!(!starts_command("[Other]\nCommand=/opt/tools/run\n"));
+    }
+
+    /// The profile takes the earlier default's file as its parent, once.
+    #[test]
+    fn the_profile_names_the_earlier_default_as_its_parent() {
+        let command = ["/opt/kr/current/bin/kr", "new", "--attach", "--or-shell"]
+            .map(str::to_owned)
+            .to_vec();
+        let text = profile_text(&command).expect("a profile");
+        let with = with_parent(&text, "Mine.profile").expect("a parent");
+        assert!(with.contains("Parent=Mine.profile\n"));
+        assert!(!with.contains("FALLBACK"));
+        assert_eq!(with_parent(&with, "Third.profile"), None);
     }
 }

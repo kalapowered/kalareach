@@ -84,6 +84,79 @@ pub(super) fn is_default(home: &ProfileHome, guid: &str) -> Result<bool, Profile
         })
 }
 
+/// The profile iTerm2 opens windows with, as far as the default needs to know it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EarlierProfile {
+    /// The profile's name.
+    pub name: String,
+    /// Whether it runs a command of its own: `Custom Command` is anything but `No`, which takes in
+    /// the `Yes` of a command and the `Custom Shell` of a shell of its own.
+    pub starts_command: bool,
+}
+
+/// The profile of the list that has this identifier, or the first of the list where the default
+/// names none: iTerm2 opens its first profile then.
+fn profile_in(list: &[serde_json::Value], guid: Option<&str>) -> Option<EarlierProfile> {
+    let profile = match guid {
+        Some(guid) => list.iter().find(|profile| {
+            profile.get("Guid").and_then(serde_json::Value::as_str) == Some(guid)
+        })?,
+        None => list.first()?,
+    };
+    let name = profile.get("Name").and_then(serde_json::Value::as_str)?;
+    let custom = profile
+        .get("Custom Command")
+        .and_then(serde_json::Value::as_str);
+    Some(EarlierProfile {
+        name: name.to_owned(),
+        starts_command: custom.is_some_and(|custom| custom != "No"),
+    })
+}
+
+/// The profile with this identifier in iTerm2's own list of profiles. `None` where it is not in
+/// that list: a Dynamic Profile of another file, or an identifier that names nothing.
+///
+/// # Errors
+///
+/// Returns [`ProfileError::DefaultUnknown`] when the list cannot be read.
+pub(super) fn earlier_default(
+    home: &ProfileHome,
+    guid: Option<&str>,
+) -> Result<Option<EarlierProfile>, ProfileError> {
+    let list =
+        super::preferences::read_json(&home.iterm_preferences, "New Bookmarks").map_err(|_| {
+            ProfileError::DefaultUnknown {
+                terminal: ProfileTerminal::Iterm2,
+                place: PathBuf::from(&home.iterm_preferences),
+            }
+        })?;
+    Ok(list
+        .as_ref()
+        .and_then(serde_json::Value::as_array)
+        .and_then(|list| profile_in(list, guid)))
+}
+
+/// The profile file's text with the profile naming `parent`, so that it looks as that profile
+/// does. `None` where the text is not a profile file of ours.
+#[must_use]
+pub(super) fn with_parent(text: &str, parent: &str) -> Option<String> {
+    let mut document: serde_json::Value = serde_json::from_str(text).ok()?;
+    let ours = document
+        .get_mut("Profiles")?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|profile| {
+            profile.get("Name").and_then(serde_json::Value::as_str) == Some(PROFILE_NAME)
+        })?;
+    ours.as_object_mut()?.insert(
+        "Dynamic Profile Parent Name".to_owned(),
+        serde_json::Value::String(parent.to_owned()),
+    );
+    let mut text = serde_json::to_string_pretty(&document).ok()?;
+    text.push('\n');
+    Some(text)
+}
+
 /// The directory a removal stages a file in: the folder above the one iTerm2 watches.
 #[must_use]
 pub(super) fn staging(destination: &Path) -> Option<PathBuf> {
@@ -93,6 +166,55 @@ pub(super) fn staging(destination: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The earlier default is found by its identifier, or is the first profile where none is named;
+    /// any `Custom Command` but `No` is a command of its own.
+    #[test]
+    fn the_earlier_default_is_found_and_its_command_read() {
+        let list: Vec<serde_json::Value> = serde_json::from_str(
+            r#"[
+                {"Name": "First", "Guid": "A", "Custom Command": "No"},
+                {"Name": "Second", "Guid": "B", "Custom Command": "Yes"},
+                {"Name": "Third", "Guid": "C", "Custom Command": "Custom Shell"},
+                {"Name": "Fourth", "Guid": "D"}
+            ]"#,
+        )
+        .expect("JSON");
+        let found = |guid: Option<&str>| profile_in(&list, guid);
+        assert_eq!(
+            found(Some("A")),
+            Some(EarlierProfile {
+                name: "First".to_owned(),
+                starts_command: false
+            })
+        );
+        assert!(found(Some("B")).expect("found").starts_command);
+        assert!(found(Some("C")).expect("found").starts_command);
+        assert!(!found(Some("D")).expect("found").starts_command);
+        assert_eq!(found(None).expect("the first").name, "First");
+        assert_eq!(found(Some("Z")), None);
+    }
+
+    /// The profile names the earlier default as its parent and keeps everything else.
+    #[test]
+    fn the_profile_names_the_earlier_default_as_its_parent() {
+        let command = ["/opt/kr/current/bin/kr", "new", "--attach", "--or-shell"]
+            .map(str::to_owned)
+            .to_vec();
+        let text = profile_text(&command, "11111111-2222-4333-8444-555555555555");
+        let with = with_parent(&text, "My Profile").expect("a parent");
+        let document: serde_json::Value = serde_json::from_str(&with).expect("JSON");
+        assert_eq!(
+            document["Profiles"][0]["Dynamic Profile Parent Name"],
+            "My Profile"
+        );
+        assert_eq!(document["Profiles"][0]["Name"], "KalaReach");
+        assert_eq!(
+            document["Profiles"][0]["Guid"],
+            "11111111-2222-4333-8444-555555555555"
+        );
+        assert_eq!(with_parent("not json", "x"), None);
+    }
 
     /// The profile file: a Dynamic Profiles document with one profile, a custom command quoted for
     /// iTerm2's parse of it, and the file's own JSON escaping for a path with a quote and a
