@@ -821,10 +821,17 @@ fn parent_of(path: &Path) -> PathBuf {
 /// Returns the failure of the record or of the write.
 pub fn install(held: &HeldProfiles<'_>, plan: &Plan) -> Result<(), ProfileError> {
     let before = held.profile(plan.terminal)?;
+    // An install again writes the profile and leaves what the entry holds of the emulator's default
+    // as it is.
+    let (defaults, pending) = before.as_ref().map_or((Vec::new(), None), |profile| {
+        (profile.defaults.clone(), profile.pending)
+    });
     let recorded = |wrote: Wrote| RecordedProfile {
         terminal: plan.terminal,
         command: plan.command.clone(),
         wrote,
+        defaults: defaults.clone(),
+        pending,
     };
     // While a profile is written over one kr wrote before, it may hold either: the record says so,
     // and says it of the new write only until the write is known to hold.
