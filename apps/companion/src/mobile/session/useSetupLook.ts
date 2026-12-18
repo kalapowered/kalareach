@@ -14,7 +14,7 @@
  * bound the look counts as failed, and an answer that comes after it is dropped.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { HostPort } from '../../host/port'
 import type { Openings } from '../../model/openings'
@@ -45,7 +45,8 @@ export interface SetupLook {
   readonly looked: boolean
   /**
    * Records what a look of this visit found, or, with null, that it gave no answer. The setup sheet tells it at each of
-   * its own reads. A failure after an answer changes nothing.
+   * its own reads. A failure after an answer changes nothing, and neither does the failure of a visit that is no longer
+   * the current one.
    */
   readonly report: (ids: readonly string[] | null) => void
 }
@@ -63,10 +64,20 @@ export function useSetupLook({ port, session, opening, openings, key, makes, wan
   const [answer, setAnswer] = useState<Answer | null>(null)
   // The key whose look gave no answer.
   const [failed, setFailed] = useState<string | null>(null)
+  // The key of the visit now. A look of an older key can fail, or pass its bound, after a new visit has begun: its
+  // failure must not take the place of the new visit's own, which would leave the visit with nothing to draw from and no
+  // look to make.
+  const current = useRef(key)
+  useLayoutEffect(() => {
+    current.current = key
+  }, [key])
   const report = useCallback(
     (ids: readonly string[] | null) => {
-      if (ids === null) setFailed(key)
-      else setAnswer({ session, opening, key, ids })
+      if (ids === null) {
+        if (current.current === key) setFailed(key)
+      } else {
+        setAnswer({ session, opening, key, ids })
+      }
     },
     [key, session, opening]
   )
