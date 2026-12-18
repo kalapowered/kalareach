@@ -13613,8 +13613,9 @@ const OPEN_GAPS: [OpenGap; 1] = [OpenGap {
 ///   format 2 then refuses the file and leaves it, which puts the merge it holds out of reach until
 ///   a release that writes format 2 reads it again;
 /// - a release before the one that writes version 2 of the terminal profiles reads no version 2
-///   record, and after a rollback across this release its host treats the terminal profiles as
-///   unrecorded and its setup offers them again.
+///   record; the update refuses a rollback across this release while a profile is recorded, and a
+///   `kr` outside the lock can still write the record at version 2 under an older release, which
+///   then refuses it.
 ///
 /// The gaps the check had (a root no daemon recorded, a document a later daemon with other
 /// variables would read) are closed: a command registers the roots and the document it writes
@@ -13672,9 +13673,11 @@ const ACCEPTED_LIMITS: [AcceptedLimit; 4] = [
         record: "terminal-profiles",
         statement: "The terminal profiles are written at version 2, which gives each entry the keys of \
             the default it made and the change that waits for its program. A release before this \
-            one reads no version 2 record. After a rollback across this release the older host \
-            treats the terminal profiles as unrecorded and its setup offers them again. Nothing \
-            the person made is lost, and the profiles on disk stand.",
+            one reads no version 2 record. The update refuses a rollback across this release \
+            while a terminal profile is recorded, and `kr host terminal-profile remove` takes the \
+            profiles out first. A `kr` outside the lock can still write the record at version 2 \
+            under an older release. That release refuses the record as one of a later format, \
+            and a default that the profile made opens a command that its `kr` does not take.",
     },
 ];
 
