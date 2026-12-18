@@ -397,8 +397,15 @@ fn edit_konsolerc(
         // A file that stands is the person's own, and is replaced as a startup file is: through a
         // link, with its own mode, and in one step, so that no moment leaves the program with no
         // `konsolerc` and a change made since it was read is not written over.
-        Ok(text) => crate::host::startup::replace(&path, &text, &edit(&text))
-            .map_err(|error| ProfileError::io(&path, error)),
+        Ok(text) => crate::host::startup::replace(&path, &text, &edit(&text)).map_err(|error| {
+            // A file saved since it was read is the one failure that a second try cures, and it is
+            // said as that, not as an error of the system.
+            if std::fs::read_to_string(&path).is_ok_and(|now| now != text) {
+                ProfileError::Changing(terminal)
+            } else {
+                ProfileError::io(&path, error)
+            }
+        }),
         // Not there: written new, with the directories it needs.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let directory = path
@@ -1086,6 +1093,32 @@ mod tests {
             wrote: "KalaReach".to_owned(),
             name: None,
         }
+    }
+
+    /// A `konsolerc` that was saved between the read and the write is not written over, and the
+    /// failure says that the file changed, not that the system failed.
+    #[test]
+    fn a_konsolerc_saved_since_it_was_read_is_left_and_says_it_changed() {
+        let directory = kr_ipc::testing::PrivateTempDir::create();
+        let path = directory.path().join("konsolerc");
+        std::fs::write(&path, "[Desktop Entry]\nDefaultProfile=Mine.profile\n").expect("konsolerc");
+        let place = DefaultPlace {
+            holder: encoded(&path),
+            section: Some("Desktop Entry".to_owned()),
+            key: "DefaultProfile".to_owned(),
+        };
+        let saved = "[Desktop Entry]\nDefaultProfile=Other.profile\n";
+        let error = edit_konsolerc(&place, |text| {
+            // The person saves the file after kr has read it and before kr writes.
+            std::fs::write(&path, saved).expect("a save");
+            konsole::with_default_profile(text, "KalaReach.profile")
+        })
+        .expect_err("a file that changed is not written over");
+        assert!(
+            matches!(error, ProfileError::Changing(ProfileTerminal::Konsole)),
+            "{error:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).expect("konsolerc"), saved);
     }
 
     /// The line that puts a key back without `kr` is the program's own command for each program, a
