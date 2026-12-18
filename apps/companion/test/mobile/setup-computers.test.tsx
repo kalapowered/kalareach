@@ -403,7 +403,8 @@ it('discards a late Studio setup offer after opening the same shell ID on Laptop
     }
   }, 'paired-setup')
 
-  async function open(device: 'studio' | 'laptop', visit: string) {
+  // Where the visit's look is held, no start is drawn until the look answers or passes its bound: none is waited for.
+  async function open(device: 'studio' | 'laptop', visit: string, held = false) {
     const computer = device === 'studio' ? studio : laptop
     const list = await screen.findByRole('list', { name: computer.name })
     const row = await within(list).findByRole('button', { name: /Session 4\b/ })
@@ -417,6 +418,11 @@ it('discards a late Studio setup offer after opening the same shell ID on Laptop
       }] : []
     }, { hosts_known: true, ceremony: 'none', requests: [] }, 'refused')
     fireEvent.click(row)
+    if (held) {
+      await waitFor(() => expect(screen.getByTestId('mobile-conversation')).toHaveTextContent(computer.name))
+      expect(screen.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+      return null
+    }
     const shortcut = await screen.findByRole('button', { name: 'Try Codex CLI' })
     await waitFor(() => expect(shortcut).toHaveAccessibleDescription('Run in Terminal'))
     expect(screen.getByTestId('mobile-conversation')).toHaveTextContent(computer.name)
@@ -435,7 +441,7 @@ it('discards a late Studio setup offer after opening the same shell ID on Laptop
     fireEvent.click(tabs.getByRole('button', { name: 'Sessions' }))
   }
 
-  await open('studio', 'first')
+  await open('studio', 'first', true)
   await waitFor(() => expect(controls.setupCalls).toHaveLength(1))
   await switchTo(laptop.name)
   const shortcut = await open('laptop', 'empty')
