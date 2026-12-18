@@ -3044,7 +3044,10 @@ describe('the phone queueing a prompt with files on a paired host (KR-REQ-13.12)
       const status = outcome === 'receipt conflict' ? 'Refused by the host' : 'Outcome unknown'
       expect(await screen.findByText(status)).toBeInTheDocument()
       expect(queue).toHaveBeenCalledTimes(1)
-      expect(read).not.toHaveBeenCalled()
+      // A lost answer leaves the device's record of the draft naming the prompt's action, so the page reads
+      // the kept draft once. The two failures settle that record in native code and leave nothing to read.
+      expect(read).toHaveBeenCalledTimes(outcome === 'lost answer' ? 1 : 0)
+      await waitFor(() => expect(uploads.ready(SESSION)).toBe(true))
       expect(screen.queryByRole('dialog', { name: 'Check files' })).toBeNull()
       expect(controls.pairedUploads.kept(SESSION).attachments).toHaveLength(1)
       expect(controls.pairedUploads.ended).toEqual([])
