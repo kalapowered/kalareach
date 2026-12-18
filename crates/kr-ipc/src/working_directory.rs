@@ -159,12 +159,32 @@ mod platform {
             );
         }
 
+        /// Whether the kernel answers a `statx` of the link as a kernel that has no such call does.
+        fn the_kernel_has_no_statx(link: &Path) -> bool {
+            let answer = rustix::fs::statx(
+                rustix::fs::CWD,
+                link,
+                rustix::fs::AtFlags::empty(),
+                rustix::fs::StatxFlags::INO,
+            );
+            matches!(answer, Err(refusal) if refusal == rustix::io::Errno::NOSYS)
+        }
+
         #[test]
         fn a_kernel_with_statx_gives_the_numbers_of_the_folder() {
             let here = Path::new("/proc/self/cwd");
             let metadata = std::fs::metadata(here).expect("the folder's metadata");
+            let read = numbers(here);
+            // A kernel with no `statx` rightly gives no numbers (the case above), so there is
+            // nothing to read there and the case says so. Any other host must give them.
+            if read.is_none() && the_kernel_has_no_statx(here) {
+                eprintln!(
+                    "not exercised: this kernel has no statx, so the reader gives no numbers"
+                );
+                return;
+            }
             assert_eq!(
-                numbers(here),
+                read,
                 Some((metadata.dev(), metadata.ino())),
                 "control: statx gives the numbers that a plain read gives"
             );
