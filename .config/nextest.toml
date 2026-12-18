@@ -93,6 +93,23 @@ test-group = 'worker-ownership'
 filter = 'package(kr-worker) & binary(ownership) & test(~an_idle_sessions_observation_reads_no_process_outside_its_own_tree)'
 threads-required = 'num-test-threads'
 
+# A case of the terminal profile suites that starts a copy of `sleep` under a program's name (`konsole`, or
+# `Terminal` through the real `kr`) puts a process in the table that the library's look at the programs that
+# rewrite their settings when they quit reads for every other case: one that expects its change to be made
+# would find it waiting. These cases run alone, as the other that reads the process table does.
+[[profile.default.overrides]]
+filter = '''
+  package(kr-cli) & (
+    (binary(terminal_profile_default) & (
+        test(~a_removal_waits_for_a_running_program_that_holds_the_default)
+        | test(~a_file_profile_that_is_no_default_is_removed_at_once_while_the_program_runs)
+        | test(~a_default_is_never_written_on_a_trial_left_for_later)
+    ))
+    | (binary(terminal_profile) & test(~the_command_waits_for_a_running_terminal_and_apply_finishes_the_removal))
+  )
+'''
+threads-required = 'num-test-threads'
+
 [[profile.default.overrides]]
 filter = 'package(kr-shell-integration) & binary(module_abi)'
 test-group = 'module-build'
