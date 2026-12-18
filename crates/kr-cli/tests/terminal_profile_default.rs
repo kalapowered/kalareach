@@ -295,7 +295,8 @@ fn konsolerc_is_written_through_a_link_and_keeps_its_mode() {
     std::fs::create_dir_all(&behind).expect("a directory");
     let target = behind.join("konsolerc");
     std::fs::write(&target, RC).expect("konsolerc");
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+    // Not the mode of a file the writer makes new (owner-only): a mode that is not copied is seen.
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).expect("a mode");
     let link = person.home.join(".config/konsolerc");
     std::os::unix::fs::symlink(&target, &link).expect("a link");
 
@@ -319,7 +320,7 @@ fn konsolerc_is_written_through_a_link_and_keeps_its_mode() {
             .permissions()
             .mode()
             & 0o777,
-        0o600,
+        0o640,
         "the file keeps its mode"
     );
     let beside: Vec<_> = std::fs::read_dir(&behind)
