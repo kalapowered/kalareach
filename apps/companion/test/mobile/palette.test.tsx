@@ -44,8 +44,8 @@ function activate(target: Element): void {
 }
 
 /** The starts of the two offers, lit or not, with the words that say why where they are not. */
-function starts(lit: boolean, words: string | null = null, missing: readonly string[] = []): PaletteState {
-  return { kind: 'starts', offers: OFFERS, missing, lit, words, act: false, prompt: { generation: '7', revision: '3' } }
+function starts(lit: boolean, words: string | null = null): PaletteState {
+  return { kind: 'starts', offers: OFFERS, lit, words, act: false, prompt: { generation: '7', revision: '3' } }
 }
 
 const STARTS = starts(true)
@@ -235,30 +235,23 @@ describe('the palette of starts', () => {
 
 describe('the lines that stand for the palette', () => {
   it('says_the_one_line_where_the_host_offers_no_agent_and_draws_no_start', () => {
-    draw({ kind: 'no-offer', missing: [] })
+    draw({ kind: 'no-offer', notFound: false })
     expect(screen.getByText('No terminal shortcuts for this session.')).toBeTruthy()
     expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
     expect(screen.queryByTestId('palette-missing')).toBeNull()
   })
 
-  it('names_the_agents_whose_program_was_not_found_under_the_line_where_no_start_is_left', () => {
-    draw({ kind: 'no-offer', missing: ['OpenCode'] })
+  it('says_that_no_agent_was_found_under_the_line_where_no_start_is_left_for_want_of_a_program', () => {
+    draw({ kind: 'no-offer', notFound: true })
     expect(screen.getByText('No terminal shortcuts for this session.')).toBeTruthy()
     expect(screen.getByTestId('palette-missing').textContent).toBe(
-      'Not found: OpenCode. Just installed? Run kr in a terminal.'
+      'No agent found. Installed one? Run kr in a terminal.'
     )
   })
 
-  it('names_the_agents_whose_program_was_not_found_under_the_starts_that_remain', () => {
-    draw(starts(true, null, ['OpenCode', 'Codex CLI']))
-    expect(screen.getByRole('button', { name: chipName(FIRST) })).toBeTruthy()
-    expect(screen.getByTestId('palette-missing').textContent).toBe(
-      'Not found: OpenCode, Codex CLI. Just installed? Run kr in a terminal.'
-    )
-  })
-
-  it('says_nothing_of_a_program_where_none_is_missing', () => {
+  it('says_nothing_of_a_program_under_the_starts_that_remain', () => {
     draw(STARTS)
+    expect(screen.getByRole('button', { name: chipName(FIRST) })).toBeTruthy()
     expect(screen.queryByTestId('palette-missing')).toBeNull()
   })
 
@@ -295,7 +288,7 @@ describe('the lines that stand for the palette', () => {
 
 it('passes the offered command unchanged even when its label differs from the shell word', () => {
   const alias = { ...FIRST, command: { arguments: ['my-alias'] } }
-  const view = draw({ kind: 'starts', offers: [alias], missing: [], lit: true, words: null, act: false,
+  const view = draw({ kind: 'starts', offers: [alias], lit: true, words: null, act: false,
     prompt: { generation: '7', revision: '3' } })
   const control = screen.getByRole('button', { name: 'Try Claude Code' })
   expect(view.onStart).not.toHaveBeenCalled()
