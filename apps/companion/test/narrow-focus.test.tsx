@@ -13,6 +13,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
+import { StrictMode } from 'react'
 
 import { App } from '../src/App'
 import { AppProvider } from '../src/app/state'
@@ -57,16 +58,23 @@ function controlNarrowQuery(): NarrowQuery {
   }
 }
 
-/** Draws the application with the narrow query in the test's hand, and gives a way to draw it again. */
-async function start(): Promise<{ drawAgain: () => void; query: NarrowQuery }> {
+/**
+ * Draws the application with the narrow query in the test's hand, and gives a way to draw it again.
+ * Under `strict` it is drawn inside `StrictMode`, which runs the clean-up of each control as it
+ * mounts, as a development build does.
+ */
+async function start(strict = false): Promise<{ drawAgain: () => void; query: NarrowQuery }> {
   const query = controlNarrowQuery()
   const { port } = fakeHost()
   // A new element each time, for an element that is the same as the last one draws nothing again.
-  const tree = () => (
-    <AppProvider port={port}>
-      <App />
-    </AppProvider>
-  )
+  const tree = () => {
+    const app = (
+      <AppProvider port={port}>
+        <App />
+      </AppProvider>
+    )
+    return strict ? <StrictMode>{app}</StrictMode> : app
+  }
   const view = render(tree())
   // What the application asks of the host as it starts is answered before the case begins.
   await act(async () => {
@@ -275,4 +283,26 @@ describe('the focus when the window widens, whichever of the drawing and the tel
       })
     })
   }
+
+  // A development build runs the clean-up of "Menu" as it mounts, and as the window narrows the focus
+  // is on "Menu" by then. The clean-up speaks only when the window is wide; if it spoke now, the
+  // person who moved the focus off "Menu" and then widened the window would have it taken to the item.
+  it('is drawn under StrictMode, where the clean-up of "Menu" runs as it mounts with the focus on it: the focus the person took off it stays off as the window widens', async () => {
+    const { query } = await start(true)
+    act(() => {
+      accountItem().focus()
+    })
+    query.resize(true)
+    query.tell()
+    expectMenuHasTheFocus()
+
+    act(() => {
+      menuButton().blur()
+    })
+    expect(document.body, 'the focus is on no control').toHaveFocus()
+    query.resize(false)
+    query.tell()
+    expect(menu(), 'the page has its wide form').toBeNull()
+    expect(document.body, 'the focus stays on no control').toHaveFocus()
+  })
 })

@@ -283,7 +283,10 @@ function useNarrow(held: { current: HeldAtChange | null }): { narrow: boolean; t
  * told of the change removes the one that has the focus before the telling can name it, and an engine
  * may say nothing as a control that has the focus goes. So the control says, as it goes and while it
  * is still in the page, that it had the focus, and the page hands the focus on from there. It speaks
- * only when the window is wide: no other form takes it away.
+ * only when the window is wide: no other form takes it away. A development build also runs the
+ * clean-up as the control mounts, when the window is narrow and "Menu" may already have the focus;
+ * the check keeps that run from writing a record, which the next widening would read as a focus that
+ * "Menu" still had. A unit case draws the page under `StrictMode` to hold the check.
  */
 function MenuControl({
   kind,
