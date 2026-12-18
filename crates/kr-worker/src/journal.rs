@@ -491,7 +491,7 @@ impl LaunchFile {
             .map_err(|error| unavailable_detail_owned(error.to_string()))?;
         if !metadata.is_file() {
             return Err(unavailable_detail(
-                "the new journal is no longer a regular file",
+                "the journal is no longer a regular file",
             ));
         }
         #[cfg(unix)]
@@ -501,7 +501,7 @@ impl LaunchFile {
             .and_then(|file| crate::broker::image::FileIdentity::of_file(&file))
             .map_err(|error| unavailable_detail_owned(error.to_string()))?;
         if (id.device, id.inode) != (self.device, self.inode) {
-            return Err(unavailable_detail("the new journal was replaced"));
+            return Err(unavailable_detail("the journal was replaced"));
         }
         Ok(())
     }
