@@ -373,6 +373,52 @@ describe('the look that the terminal view makes for its row', () => {
     })
     expect(view.result.current.notFound).toEqual([])
   })
+
+  it('takes the failure of an older visit’s look for nothing of the visit that is current', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const { port: stand } = host([CODEX])
+    // The first read fails only when told to; the second never answers.
+    let reads = 0
+    let refuse: (error: Error) => void = () => undefined
+    const port: HostPort = {
+      ...stand,
+      setupList: () => {
+        reads += 1
+        if (reads > 1) return new Promise<SetupList>(() => undefined)
+        return new Promise<SetupList>((_, reject) => {
+          refuse = reject
+        })
+      }
+    }
+    const view = renderHook(useSetupLook, { initialProps: look(port) })
+    expect(reads).toBe(1)
+    // The key changes while the first look is out, and the new visit makes its own look.
+    act(() => {
+      vi.advanceTimersByTime(1_500)
+    })
+    view.rerender(look(port, { key: 'second' }))
+    expect(reads).toBe(2)
+    expect(view.result.current.looked).toBe(false)
+    // The first look passes its bound: that does not end the wait of the visit that is current.
+    act(() => {
+      vi.advanceTimersByTime(LOOK_BOUND_MS - 1_500)
+    })
+    expect(view.result.current.looked).toBe(false)
+    // The new look passes its bound: every offer is drawn.
+    act(() => {
+      vi.advanceTimersByTime(1_500)
+    })
+    expect(view.result.current.looked).toBe(true)
+    expect(view.result.current.notFound).toEqual([])
+    // The first look fails at last. The visit that is current still draws every offer, and makes no look again.
+    await act(async () => {
+      refuse(new Error('The host did not answer.'))
+    })
+    expect(view.result.current.looked).toBe(true)
+    expect(view.result.current.notFound).toEqual([])
+    expect(chips(view.result.current.notFound)).toEqual(['Claude Code', 'Codex CLI'])
+    expect(reads).toBe(2)
+  })
 })
 
 /** The session screen on its own, opened as a route into the session opens it. */
