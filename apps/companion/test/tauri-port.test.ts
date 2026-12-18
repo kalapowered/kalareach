@@ -794,7 +794,7 @@ describe('the desktop port and an agent’s questions', () => {
     ])
   })
 
-  it('views, opens and dismisses a quiet item by naming it, and never sends an address', async () => {
+  it('views, opens and dismisses a quiet item by naming it, and sends only the line it drew with the open', async () => {
     const port = tauriPort()
     const item = { session_id: SESSION, question_id: QUESTION, expected_revision: '2' }
     await port.linkItemView(item)
@@ -1456,7 +1456,7 @@ describe('the desktop port and an unread contact in the connection state', () =>
       expect((await port.hostsUse('x')).contact).toEqual(kept)
       shell.answers.set('connection_since', { revision: 2, resync: false, states: [said] })
       expect((await port.connectionSince(1)).states[0]?.contact).toEqual(kept)
-      const told: { contact: unknown }[] = []
+      const told: { contact: unknown; revision: number }[] = []
       port.watchConnection(
         (each) => {
           told.push(each)
@@ -1464,8 +1464,13 @@ describe('the desktop port and an unread contact in the connection state', () =>
         () => undefined
       )
       await settle()
-      shell.handlers.get(CONNECTION_EVENT)?.({ payload: said })
-      expect(told[0]?.contact).toEqual(kept)
+      // The event is the next revision, so the read that the watch starts with cannot stand for it.
+      const handler = shell.handlers.get(CONNECTION_EVENT)
+      expect(handler, 'the connection event is listened to').toBeDefined()
+      handler?.({ payload: published('env-a', 3, { contact: sent }) })
+      await settle()
+      expect(told.at(-1)?.revision).toBe(3)
+      expect(told.at(-1)?.contact).toEqual(kept)
     }
   })
 

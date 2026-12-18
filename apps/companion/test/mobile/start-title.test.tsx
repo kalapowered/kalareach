@@ -148,7 +148,8 @@ it.each(['empty', 'refresh failed', 'already listed'])('opens the listed session
   }
   await screen.findByText('Session 4', { selector: '[data-testid="session-number"]' })
   expect(controls.standings.opens).toEqual([])
-  // The number moves from the title to the second line when the host's description arrives. Tap the row, which stays.
+  // Tap the row. It stays when the host's description arrives, and this case does not depend on whether
+  // the number stands in the title or in the second line.
   const [started] = created
   const row = screen.getAllByRole('button').find((button) => button.getAttribute('data-session') === started)
   if (!row) throw new Error('Missing session row')

@@ -170,7 +170,6 @@ for (const surface of ['ios', 'android'] as const) {
       await tick()
       unsent()
       const accept = sheet.queryByRole('button', { name: move })
-      console.log('INTENT42 method', surface, uploads, actionId, !!accept, p.controls.submissions)
       expect(accept, 'text-only method change must offer Move').not.toBeNull()
       expect(accept).toHaveAccessibleDescription('Method changed. Send to Codex CLI')
       await tick(SETTLE_MS + 1)
@@ -296,14 +295,13 @@ async function restoreFile(surface: Surface, conflict: boolean) {
 
 for (const surface of ['ios', 'android'] as const) {
   it(surface + ' reviews a known unknown file Submit without moving the conflicted note', async () => {
-    const { p, to, token, action, prior, retry, visible, retained, unsent, check } = await restoreFile(surface, true)
+    const { p, to, token, prior, retry, visible, retained, unsent, check } = await restoreFile(surface, true)
     expect(retry).toBeDisabled()
     expect(button('Move draft here')).toBeEnabled()
     fireEvent.click(retry, { detail: 0 })
     await tick()
     unsent()
     const choice = screen.queryByRole('button', { name: review })
-    console.log('INTENT42 conflict', surface, action, !!choice, p.controls.submissions)
     expect(choice, 'known action with a conflicted note must offer Review').not.toBeNull()
     await press(choice!)
     const notice = within(screen.getByRole('dialog', { name: review }))
