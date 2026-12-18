@@ -1102,11 +1102,10 @@ async fn the_listing_goes_to_the_account_service_through_the_proxy_the_document_
     named.network.proxy_url = Nullable::some(proxy.url.clone());
     let owner = DeviceKeys::generate().expect("owner keys");
     let host = Host::start_with_document(&owner, &named).await;
-    assert!(
-        proxy.asked().is_empty(),
-        "nothing is asked of the proxy before the host is signed in: {:?}",
-        proxy.asked()
-    );
+    // The daemon's own start check asks the proxy once for a tunnel to the first service the
+    // document names, which is the account service here. The keeper asks nothing before the host
+    // is signed in, so what it asks is what comes after these.
+    let at_start = proxy.asked().len();
 
     host.controller()
         .host_account()
@@ -1131,27 +1130,38 @@ async fn the_listing_goes_to_the_account_service_through_the_proxy_the_document_
         }
     })
     .await;
+    let asked = proxy.asked();
+    let after_the_start = asked.get(at_start..).unwrap_or_default();
     assert!(
-        proxy
-            .asked()
-            .contains(&"CONNECT account.example.test:443 HTTP/1.1".to_owned()),
-        "the keeper asked the proxy for the account service: {:?}",
-        proxy.asked()
+        !after_the_start.is_empty(),
+        "the keeper asked the proxy after the start check did: {asked:?}"
+    );
+    assert!(
+        after_the_start
+            .iter()
+            .all(|line| line == "CONNECT account.example.test:443 HTTP/1.1"),
+        "what the keeper asked the proxy for is the account service: {asked:?}"
     );
     host.stop().await;
 }
 
-/// A daemon whose document names no account service has no keeper and says it lists nothing.
+/// A daemon whose document names no account service lists nothing: it has made no request for the
+/// listing, and it says it is not signed in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_daemon_that_signs_in_nowhere_has_no_keeper_and_says_it_lists_nothing() {
+async fn a_daemon_that_signs_in_nowhere_lists_nothing_and_says_it_is_not_signed_in() {
     let owner = DeviceKeys::generate().expect("owner keys");
     let host = Host::start_with_document(&owner, &document(None, None, None)).await;
-    assert!(host.controller().machine_keeper().is_none());
+    assert!(
+        host.controller()
+            .machine_keeper()
+            .is_none_or(|keeper| keeper.observed().last.is_none()),
+        "no request for the listing was made"
+    );
     let check = listing_check(&host).await;
     assert_eq!(check.status, DoctorStatus::NotApplicable);
     assert_eq!(
         check.detail(),
-        "This computer reaches no account service, so it does not list itself."
+        "This computer is not signed in, so it does not list itself."
     );
     assert_eq!(listing_in(&privacy_status(&host).await), None);
     host.stop().await;

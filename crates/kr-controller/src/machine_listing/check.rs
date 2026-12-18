@@ -25,7 +25,7 @@ const TITLE: &str = "Your account's list: the service's last answer";
 /// A day, in milliseconds.
 const DAY_MS: u64 = 86_400_000;
 
-/// A host with no account service to sign in at, or whose route to it is closed.
+/// A host with no account service it can use, or whose route to it is closed.
 const NO_SERVICE: &str = "This computer reaches no account service, so it does not list itself.";
 
 /// A host that holds no sign-in.
@@ -122,7 +122,7 @@ pub fn check(
     }
 }
 
-/// The check for a host that has no keeper: its document names no managed service, or its route is
+/// The check for a host that has no keeper: it has no account service it can use, or its route is
 /// closed.
 #[must_use]
 pub fn unconfigured_check() -> DoctorCheck {
@@ -403,10 +403,9 @@ mod tests {
         let check = super::check(None, &seen("earlier", Answer::Listed), None, true, NOW);
         says(
             &check,
-            DoctorStatus::NotApplicable,
-            "This computer is not signed in, so it does not list itself. A sign-out is not \
-             settled with the service yet. Until then this computer can stay on your account's \
-             list.",
+            DoctorStatus::Warning,
+            "A sign-out is not settled with the service yet. Until then this computer can stay \
+             on your account's list. It tries again every 5 minutes.",
         );
     }
 

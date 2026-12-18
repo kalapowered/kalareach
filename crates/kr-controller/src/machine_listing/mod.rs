@@ -477,9 +477,10 @@ impl std::fmt::Debug for Keeper {
 
 impl Keeper {
     /// The keeper of this host's listing at the account service the host signs in at, signing its
-    /// requests with `host_key`, through the route the daemon started with. None when the host
-    /// signs in nowhere, or when its route is closed: nothing is sent then, and the account says
-    /// why.
+    /// requests with `host_key`, through the route the daemon started with. None when the host has
+    /// no account service it can use, or when its route is closed: nothing is sent then, and the
+    /// account says why. A host whose document names no managed service still has a keeper, which
+    /// asks nothing while no sign-in stands.
     #[must_use]
     pub fn managed(
         account: &Arc<HostAccount>,
@@ -605,8 +606,8 @@ impl Keeper {
         )
     }
 
-    /// What `kr doctor` says of a host that has no keeper: its document names no managed service,
-    /// or its route to the service is closed.
+    /// What `kr doctor` says of a host that has no keeper: it has no account service it can use, or
+    /// its route to the service is closed.
     #[must_use]
     pub fn unconfigured_check() -> kr_protocol::hostinfo::DoctorCheck {
         check::unconfigured_check()
