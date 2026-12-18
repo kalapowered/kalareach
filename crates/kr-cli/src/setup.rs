@@ -17,6 +17,7 @@ pub mod path;
 pub mod plan;
 pub mod start;
 pub mod steps;
+mod terminals;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -402,7 +403,12 @@ fn closing_words(
         let path = results
             .iter()
             .find_map(|(step, outcome)| (*step == Step::Path).then_some(outcome));
+        // A window that opens as a session needs no typed command, and a session refuses a bare kr.
+        let windows = results
+            .iter()
+            .any(|(step, outcome)| *step == Step::Terminals && outcome.holds());
         words.push(Shown::said(match path {
+            _ if windows => "KalaReach is ready. Open a new terminal window to start a session.",
             // The path step gives this advice only when it writes the profile.
             Some(Outcome::AlreadyDone)
                 if interactive.is_some_and(|host| host.on_path("kr").is_none()) =>
@@ -1149,6 +1155,36 @@ mod closing {
             assert!(
                 said.iter().all(|line| !line.contains("Not done yet")),
                 "{said:?}"
+            );
+        }
+    }
+
+    /// A run that made each new window a session says so in place of the advice to type kr.
+    #[test]
+    fn a_run_whose_windows_are_sessions_tells_the_person_to_open_a_window() {
+        for terminals in [Outcome::Done, Outcome::AlreadyDone] {
+            let said = said(&[
+                (Step::Check, Outcome::Done),
+                (Step::Path, Outcome::Done),
+                (Step::Terminals, terminals),
+            ]);
+            assert_eq!(
+                said,
+                [
+                    "",
+                    "KalaReach is ready. Open a new terminal window to start a session."
+                ]
+            );
+        }
+        for terminals in [Outcome::Kept, Outcome::NotNeeded, Outcome::Declined] {
+            let said = said(&[
+                (Step::Check, Outcome::Done),
+                (Step::Path, Outcome::Done),
+                (Step::Terminals, terminals),
+            ]);
+            assert_eq!(
+                said,
+                ["", "KalaReach is ready. Type kr to start a session."]
             );
         }
     }

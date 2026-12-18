@@ -34,6 +34,8 @@ pub enum Step {
     Linger,
     /// Keep a laptop awake while an agent works.
     Power,
+    /// Make each new window of the terminal programs found here a session.
+    Terminals,
     /// Connect the agents found on the search path.
     Agents,
     /// Sign this computer in to a KalaReach account, which the relay needs to serve it.
@@ -44,7 +46,7 @@ pub enum Step {
 
 impl Step {
     /// Every step, in the order they run.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Check,
         Self::Path,
         Self::Shell,
@@ -55,6 +57,7 @@ impl Step {
         Self::Boot,
         Self::Linger,
         Self::Power,
+        Self::Terminals,
         Self::Agents,
         Self::Account,
         Self::Pair,
@@ -62,10 +65,15 @@ impl Step {
 
     /// The answer that `--yes` and `--json` give for this step. A step that makes the host start by
     /// itself, or changes the computer's power policy, has the answer no: it is done in a terminal,
-    /// after the list, or by the person's own command.
+    /// after the list, or by the person's own command. So has the step that makes each new window a
+    /// session: it depends on the start at sign-in, which these runs do not take, so with them it
+    /// would only ever say that it needs it.
     #[must_use]
     pub const fn default_yes(self) -> bool {
-        !matches!(self, Self::Login | Self::Boot | Self::Linger | Self::Power)
+        !matches!(
+            self,
+            Self::Login | Self::Boot | Self::Linger | Self::Power | Self::Terminals
+        )
     }
 
     /// The name `--skip` takes and `setup.json` records.
@@ -82,6 +90,7 @@ impl Step {
             Self::Boot => "boot",
             Self::Linger => "linger",
             Self::Power => "power",
+            Self::Terminals => "terminals",
             Self::Agents => "agents",
             Self::Account => "account",
             Self::Pair => "pair",
@@ -108,6 +117,7 @@ impl Step {
             Self::Boot => "Start the host when the system starts",
             Self::Linger => "Keep your service manager running after you sign out",
             Self::Power => "Keep this computer awake while an agent works",
+            Self::Terminals => "Open new terminal windows as sessions",
             Self::Agents => "Connect your agents",
             Self::Account => "Sign this computer in",
             Self::Pair => "Pair your phone",
@@ -517,8 +527,8 @@ impl Plan {
                 None => {
                     return Err(Shown::said(
                         "--skip names something that is not a step; the steps are check, path, \
-                         shell, startup, network, start, login, boot, linger, power, agents, \
-                         account and pair",
+                         shell, startup, network, start, login, boot, linger, power, terminals, \
+                         agents, account and pair",
                     ));
                 }
             }

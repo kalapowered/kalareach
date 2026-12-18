@@ -60,6 +60,7 @@ impl Course {
                 | Step::Network
                 | Step::Start
                 | Step::Power
+                | Step::Terminals
                 | Step::Agents => wanted(*step),
                 Step::Login => wanted(*step) && (host.macos || host.machine.desktop),
                 Step::Boot | Step::Linger => at_boot,
@@ -146,6 +147,7 @@ mod tests {
             Step::Boot,
             Step::Linger,
             Step::Power,
+            Step::Terminals,
             Step::Account,
             Step::Pair,
         ] {
