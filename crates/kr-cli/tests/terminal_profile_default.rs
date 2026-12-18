@@ -18,6 +18,7 @@
 
 #![cfg(unix)]
 
+use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
@@ -764,6 +765,10 @@ impl Running {
 
     /// A copy of `sleep` called `name`, in the case's own folder. Only a program that is called
     /// after a terminal program is the table's to hold alone: [`Self::as_konsole`] asks for that.
+    ///
+    /// The copy runs as `sleep`: where `sleep` is one multi-call program for many tools (uutils
+    /// coreutils), a copy that ran under its new name would look that name up and end at once, and
+    /// no process of that name would be left. The name the table of processes reads is the file's.
     fn named(person: &Person, name: &str) -> Self {
         let folder = person.tree.root().join("running");
         std::fs::create_dir_all(&folder).expect("a folder");
@@ -775,6 +780,7 @@ impl Running {
             .expect("a sleep program");
         std::fs::copy(&sleep, &copy).expect("a copy of sleep");
         let child = Command::new(&copy)
+            .arg0("sleep")
             .arg("600")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
