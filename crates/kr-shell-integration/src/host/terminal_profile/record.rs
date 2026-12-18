@@ -30,8 +30,8 @@ const PROFILE_RECORD_LIMIT: u64 = 1024 * 1024;
 /// Format 2 gives each entry the defaults it wrote and the change that waits for its program.
 pub const PROFILE_RECORD_VERSION: u32 = 2;
 
-/// The oldest format of the record this build reads. Raise it, and delete [`former`] with the
-/// step in [`ProfileRecord::read`] that brings a record of format 1 forward, once no supported
+/// The oldest format of the record this build reads. Raise it, and delete `former` with the
+/// step in `ProfileRecord::read` that brings a record of format 1 forward, once no supported
 /// upgrade starts from a host that holds one: a host holds format 1 until it runs `install`,
 /// `remove`, `apply` or a setup step of a release that writes format 2, so a host that runs none of
 /// those keeps it through that release.
