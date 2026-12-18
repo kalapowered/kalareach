@@ -57,7 +57,7 @@ function setup(review = owner(), offers = list) {
   return { port, controls, open }
 }
 
-it('tells the palette the plugins whose program the host did not find at each look of the visit', async () => {
+it('tells the palette the plugins whose program the host did not find when the look of the visit answers', async () => {
   const told: (readonly string[] | null)[] = []
   const { port } = setup(owner(), { ...list, not_found: ['kalareach/codex'] })
   render(
