@@ -57,7 +57,7 @@ impl Watch {
 }
 
 /// The programs the record holds a change for that waits. A record that cannot be read names none:
-/// `kr doctor` and `kr host terminal-profile status` say why.
+/// `kr host terminal-profile status` says why.
 fn waiting_changes(record: &ProfileRecord) -> Vec<ProfileTerminal> {
     record
         .profiles()
@@ -71,8 +71,8 @@ fn waiting_changes(record: &ProfileRecord) -> Vec<ProfileTerminal> {
         .unwrap_or_default()
 }
 
-/// The `kr` of this host's own release: the window attaches to a worker this daemon launched, and
-/// the command that applies a change reads what that release wrote.
+/// The `kr` of this host's own release: the command that applies a change reads what that release
+/// wrote.
 fn own_kr() -> PathBuf {
     kr_ipc::install::this_process().map_or_else(
         |_| PathBuf::from("kr"),
