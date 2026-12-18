@@ -9,7 +9,7 @@
  */
 
 import type { ShellLaunchResult } from '@kalareach/protocol'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useApp } from '../../app/state'
 import { useLaunchSurface, type LaunchSurfaceOptions } from '../../app/launch-surface'
@@ -126,19 +126,20 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
 
   // Until the visit's look has answered or failed, neither the row nor its place is drawn: the agents that the look
   // takes out would leave the others to move.
-  const drawn: ChipsDrawing = waiting
-    ? LOOKING
-    : chipsDrawing({
-        reading: readSince ? reading : null,
-        holdsRight,
-        typing,
-        inFlight,
-        notFound
-      })
-  const place =
-    drawn.kind === 'row' || waiting
-      ? null
-      : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal, notFound })
+  // Kept between renders: where the look hides an agent the offers left are a new list at each call, and the row measures
+  // its controls again whenever the list it is given is a new one.
+  const standing = readSince ? reading : null
+  const drawn = useMemo<ChipsDrawing>(
+    () => (waiting ? LOOKING : chipsDrawing({ reading: standing, holdsRight, typing, inFlight, notFound })),
+    [waiting, standing, holdsRight, typing, inFlight, notFound]
+  )
+  const place = useMemo<LaunchOffers | null>(
+    () =>
+      drawn.kind === 'row' || waiting
+        ? null
+        : chipsPlace({ reading: standing, holdsRight, inFlight, terminal, notFound }),
+    [drawn, waiting, standing, holdsRight, inFlight, terminal, notFound]
+  )
 
   const lit = connected && !dark && reading?.state === 'served' && Boolean(reading.contact)
   const start = useCallback(
@@ -181,5 +182,5 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
     [launch, drawn, newest, again, say, controlNumber, lit, reading, claim]
   )
 
-  return { drawing: drawn, place, lit, reading: readSince ? reading : null, flying: inFlight, start, again }
+  return { drawing: drawn, place, lit, reading: standing, flying: inFlight, start, again }
 }
