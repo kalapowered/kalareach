@@ -1990,7 +1990,7 @@ impl Controller {
         controller.start_device_watch();
         // A terminal profile change that waits for its program to quit is made when the program has
         // quit: the host runs the command that works from the record.
-        crate::terminal_profile_watch::start(controller.paths.state_root().to_path_buf());
+        crate::terminal_profile_watch::start(controller.paths.host_paths());
         // Delivery the same way: what an earlier daemon left on the wire becomes an outcome
         // nobody knows, and what is no longer authorised is taken back, before a pass can claim
         // anything. The loop then drives the outbox until the daemon goes.
