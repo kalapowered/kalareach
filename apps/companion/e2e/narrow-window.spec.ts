@@ -1373,18 +1373,31 @@ async function controlNarrowQuery(page: Page): Promise<void> {
   }, NARROW_QUERY)
 }
 
-/** Holds back or lets through what the narrow query tells the page, or tells it now. */
-function narrowQuery(page: Page, action: 'hold' | 'release' | 'tell'): Promise<void> {
+/** Holds back or lets through what the narrow query tells the page. */
+function narrowQuery(page: Page, action: 'hold' | 'release'): Promise<void> {
   return page.evaluate((what) => {
     ;(window as unknown as { krNarrow: NarrowControl }).krNarrow[what]()
   }, action)
 }
 
-/** Sets what the narrow query answers, or, with null, gives it back its own answer. */
-function forceNarrow(page: Page, value: boolean | null): Promise<void> {
-  return page.evaluate((wanted) => {
-    ;(window as unknown as { krNarrow: NarrowControl }).krNarrow.force(wanted)
-  }, value)
+/** Gives the narrow query its own answer again. */
+function releaseNarrowForm(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    ;(window as unknown as { krNarrow: NarrowControl }).krNarrow.force(null)
+  })
+}
+
+/**
+ * Makes the narrow query answer yes and tells the page of the change, in one step of the page's own
+ * script. Two calls leave a gap in which the page can be drawn again for another reason and read the
+ * new form before it is told: that is a different order from the one the case is about.
+ */
+function tellNarrowForm(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const control = (window as unknown as { krNarrow: NarrowControl }).krNarrow
+    control.force(true)
+    control.tell()
+  })
 }
 
 /** The window has been drawn in its narrow form: the sidebar is the closed drawer, out of sight. */
@@ -1445,12 +1458,11 @@ test.describe('the focus when the window narrows, whichever of the drawing and t
         await openWindow(page, 800, ratio)
         await page.locator(control).focus()
         await expect(page.locator(control)).toBeFocused()
-        await forceNarrow(page, true)
-        await narrowQuery(page, 'tell')
+        await tellNarrowForm(page)
         await expect(menuOf(page), 'the page has its narrow form and the focus is on "Menu"').toBeFocused()
         expect(await page.evaluate(() => window.innerWidth), 'the window has not changed').toBe(800)
         await page.setViewportSize({ width, height: HEIGHT })
-        await forceNarrow(page, null)
+        await releaseNarrowForm(page)
         await expect(menuOf(page), 'the focus stays on "Menu" as the window is drawn narrow').toBeFocused()
         await expectDrawnInWindow(menuOf(page), 'the focus on "Menu"')
         await expect(menuOf(page), 'the drawer did not open').toHaveAttribute('aria-expanded', 'false')
