@@ -137,6 +137,21 @@ login, and check again.
 Do not go on while a change is pending, because a default that names a deleted `kr` breaks every
 new window. `remove` takes `--dry-run`, which shows what would change and writes nothing.
 
+A person whose profile is broken and who has no `kr` left has another way back. `kr host
+terminal-profile install` and `kr host terminal-profile status` print, for each program whose
+default the profile is, the command that puts the earlier default back with no `kr` (`undo` in the
+JSON documents). Run it in an SSH login or on a text console. The key each one sets:
+
+| Program | Command | Domain or schema | Key |
+| --- | --- | --- | --- |
+| Terminal | `defaults write` | `com.apple.Terminal` | `Default Window Settings` and `Startup Window Settings` |
+| iTerm2 | `defaults write` | `com.googlecode.iterm2` | `Default Bookmark Guid` |
+| GNOME Terminal | `gsettings set` | `org.gnome.Terminal.ProfilesList` | `default` |
+| Ptyxis | `gsettings set` | `org.gnome.Ptyxis` | `default-profile-uuid` |
+| Konsole | a line to set | `[Desktop Entry]` of `konsolerc` | `DefaultProfile` |
+
+A key that held nothing before is deleted (`defaults delete`) or its line is removed.
+
 Then stop the host:
 
 ```

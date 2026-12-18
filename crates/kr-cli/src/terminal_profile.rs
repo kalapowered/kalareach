@@ -20,7 +20,7 @@ use kr_shell_integration::host::startup::{EntryInPlace, EntryRecord};
 use kr_shell_integration::host::terminal_profile;
 use kr_shell_integration::host::terminal_profile::defaults::{
     Defaulting, KeyEnd, NoDefault, Outside, ShellEntry, Trial, make_default, outside_gate,
-    why_no_default, writes_a_default,
+    undo_commands, why_no_default, writes_a_default,
 };
 use kr_shell_integration::host::terminal_profile::record::{
     PROFILE_WRITTEN, Pending, ProfileRecord, RecordError, RecordedProfile, Wrote,
@@ -721,6 +721,9 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
         if let Some(reason) = reason {
             output::say(&shown!("  not the default: {}", Shown::said(reason.said())));
         }
+        if let Some(recorded) = &status.recorded {
+            say_undo(&undo_commands(recorded));
+        }
         match status.recorded.as_ref().map(|recorded| &recorded.wrote) {
             Some(Wrote::File(wrote)) => {
                 if let Ok(file) = wrote.file() {
@@ -819,6 +822,16 @@ fn status_json(status: &terminal_profile::Status, no_default: Option<NoDefault>)
         .with("profile", state_word(status))
         .with("pending", pending)
         .with("no_default", no_default.map(NoDefault::id))
+        .with(
+            "undo",
+            undo_words(
+                &status
+                    .recorded
+                    .as_ref()
+                    .map(undo_commands)
+                    .unwrap_or_default(),
+            ),
+        )
         .with(
             "default_made",
             status
@@ -947,6 +960,30 @@ impl Made {
     }
 }
 
+/// The commands that put the earlier default back with no `kr`, as a script is given them.
+fn undo_words(undo: &[String]) -> Vec<Asked> {
+    undo.iter()
+        .map(|line| Asked::text(Request::TerminalProfile, line))
+        .collect()
+}
+
+/// Says the commands that put the earlier default back with no `kr`, for a person whose profile is
+/// broken and who has no `kr` to run `remove` with: from an SSH login or a text console.
+fn say_undo(undo: &[String]) {
+    if undo.is_empty() {
+        return;
+    }
+    output::say(&Shown::said(
+        "  with no kr, from an SSH login or a text console, this puts the earlier default back:",
+    ));
+    for line in undo {
+        output::line(&stdout_line!(
+            "    {}",
+            Asked::text(Request::TerminalProfile, line)
+        ));
+    }
+}
+
 /// Writes the profile for one terminal application, makes it the application's default where every
 /// gate holds, or says what it would write.
 fn install_profile(
@@ -962,7 +999,7 @@ fn install_profile(
     if !terminal_profile::is_present(terminal, home) {
         return Err(failure(&ProfileError::NotInstalled(terminal), home));
     }
-    let (plan, made) = if arguments.dry_run {
+    let (plan, made, undo) = if arguments.dry_run {
         let recorded = record
             .profiles()
             .map_err(|error| record_failure(record, &error))?
@@ -970,7 +1007,7 @@ fn install_profile(
             .find(|profile| profile.terminal == terminal);
         let plan = terminal_profile::plan(terminal, home, &command, recorded.as_ref())
             .map_err(|error| failure(&error, home))?;
-        (plan, Made::default())
+        (plan, Made::default(), Vec::new())
     } else {
         // The trial session comes before the writers' lock: it can take as long as its bounds, and
         // no other command waits for it.
@@ -1014,7 +1051,18 @@ fn install_profile(
                 })?;
             Made::of(defaulted)
         };
-        (plan, made)
+        // Where the profile is the default, the commands that put the earlier default back with no
+        // `kr`, from the keys the record holds now.
+        let undo = if made.default {
+            held.profile(terminal)
+                .ok()
+                .flatten()
+                .map(|profile| undo_commands(&profile))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        (plan, made, undo)
     };
     let readiness = readiness(paths);
     if json {
@@ -1030,6 +1078,7 @@ fn install_profile(
             .with("default", made.default)
             .with("pending", made.pending)
             .with("no_default", made.no_default.map(NoDefault::id))
+            .with("undo", undo_words(&undo))
             .with("roots_from_environment", roots_from_environment())
             .with("readiness", readiness.json()),
         );
@@ -1058,6 +1107,7 @@ fn install_profile(
         Shown::said(how_to_choose(terminal))
     ));
     made.say(terminal);
+    say_undo(&undo);
     if terminal != ProfileTerminal::WindowsTerminal {
         output::say(&Shown::said(
             "  where a window opened through it cannot make a session, it is your own shell, after \

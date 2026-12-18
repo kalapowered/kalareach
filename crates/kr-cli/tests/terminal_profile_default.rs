@@ -16,7 +16,7 @@ use std::process::{Child, Command, Stdio};
 
 use kr_shell_integration::host::terminal_profile::defaults::{
     Defaulting, KeyEnd, NoDefault, Outside, ShellEntry, Start, Trial, make_default,
-    restore_defaults,
+    restore_defaults, undo_commands,
 };
 use kr_shell_integration::host::terminal_profile::record::{
     EarlierDefault, HeldProfiles, PROFILE_WRITTEN, Pending, ProfileRecord, RecordedProfile,
@@ -186,6 +186,26 @@ fn a_default_made_by_an_install_is_put_back_first_by_a_removal() {
     assert_eq!(konsolerc(&person), RC, "the default is back as it was");
     assert_eq!(konsole_profile(&person), "", "the profile is gone");
     assert!(person.recorded(KONSOLE).is_none());
+}
+
+/// The record gives, for a profile that is the default, the line that puts the earlier default back
+/// with no `kr`; for a profile that never was, nothing.
+#[test]
+fn the_record_gives_the_line_that_puts_the_earlier_default_back_without_kr() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    assert!(
+        undo_commands(&person.recorded(KONSOLE).expect("recorded")).is_empty(),
+        "no default was made, so nothing is to be put back"
+    );
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    let lines = undo_commands(&person.recorded(KONSOLE).expect("recorded"));
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("[Desktop Entry] section of")
+            && lines[0].ends_with("set the line DefaultProfile=Mine.profile"),
+        "{lines:?}"
+    );
 }
 
 /// A second make while the key still names the profile keeps the first earlier default and copies
