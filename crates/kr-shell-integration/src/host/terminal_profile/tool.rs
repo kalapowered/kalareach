@@ -27,21 +27,26 @@ pub(super) const PLUTIL: &str = "/usr/bin/plutil";
 #[cfg(unix)]
 pub(super) const PGREP: &str = "/usr/bin/pgrep";
 
-/// Whether a process of this user is running under `name`. A `pgrep` that does not answer in time
-/// says nothing of the sort, and the process is then taken to be running: a write over a running
-/// program is lost when it ends, and a refusal is the safe mistake.
+/// Whether a process of this user is running under `name`. A `pgrep` that does not answer in time,
+/// or that cannot be started, says nothing of the sort, and the process is then taken to be running:
+/// a write over a running program is lost when it ends, and a refusal is the safe mistake.
 #[cfg(unix)]
 pub(super) fn is_running(name: &str) -> bool {
+    is_running_by(OsStr::new(PGREP), name)
+}
+
+/// [`is_running`] with the program that looks, so that a case can give it one that is not there.
+#[cfg(unix)]
+fn is_running_by(pgrep: &OsStr, name: &str) -> bool {
     let uid = rustix::process::getuid().as_raw().to_string();
     match run(&Call {
-        program: OsStr::new(PGREP),
+        program: pgrep,
         environment: &[],
         arguments: &["-x", "-u", &uid, name],
         input: b"",
     }) {
         Ended::Finished { code, .. } => code == Some(0),
-        Ended::NotStarted(_) => false,
-        Ended::Unanswered => true,
+        Ended::NotStarted(_) | Ended::Unanswered => true,
     }
 }
 
@@ -438,5 +443,18 @@ mod tests {
             run_stand_in(&directory.path().join("absent"), b"", CALL_LIMIT),
             Ended::NotStarted(std::io::ErrorKind::NotFound)
         );
+    }
+
+    /// A `pgrep` that cannot be started says nothing of the program, so it is taken to run; one that
+    /// answers is believed, in both of its answers.
+    #[test]
+    fn a_pgrep_that_cannot_start_means_the_program_runs() {
+        let directory = kr_ipc::testing::PrivateTempDir::create();
+        let absent = directory.path().join("pgrep-not-there");
+        assert!(is_running_by(absent.as_os_str(), "konsole"));
+        let found = program(directory.path(), "pgrep-found", "#!/bin/sh\nexit 0\n");
+        assert!(is_running_by(found.as_os_str(), "konsole"));
+        let none = program(directory.path(), "pgrep-none", "#!/bin/sh\nexit 1\n");
+        assert!(!is_running_by(none.as_os_str(), "konsole"));
     }
 }
