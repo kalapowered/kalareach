@@ -801,8 +801,14 @@ impl Surface for Stand {
                 } else {
                     r#""not_installed""#
                 };
+                // A second program whose profile is the default (`terminal-second-default`).
+                let second = if done("terminal-second-default") {
+                    r#",{"terminal":"gnome-terminal","name":"GNOME Terminal","installed":true,"profile":"default"}"#
+                } else {
+                    ""
+                };
                 self.answer(format!(
-                    r#"{{"ok":true,"terminals":[{{"terminal":"konsole","name":"Konsole","installed":{},"profile":"{profile}"{pending}{made}}}],"no_profile_to_add_to":[],"readiness":{{"shell":"zsh","shell_entry":{entry},"sign_in_start":{start}}}}}"#,
+                    r#"{{"ok":true,"terminals":[{{"terminal":"konsole","name":"Konsole","installed":{},"profile":"{profile}"{pending}{made}}}{second}],"no_profile_to_add_to":[],"readiness":{{"shell":"zsh","shell_entry":{entry},"sign_in_start":{start}}}}}"#,
                     done("terminal-present")
                 ))
             }
@@ -10288,6 +10294,28 @@ fn a_step_that_an_earlier_setup_took_and_whose_profile_is_gone_is_left_off() {
     };
     assert!(words.said().contains(INSTALL_KONSOLE), "{}", words.said());
     assert_eq!(stand.calls(), [Call::TerminalProfileStatus]);
+}
+
+/// A person who took one program's profile out and kept another's: setup leaves the first off and
+/// installs nothing for it, whatever the second holds.
+#[test]
+fn a_program_whose_profile_was_taken_out_is_left_off_beside_one_whose_profile_stands() {
+    let stand = terminals_ready().holding("terminal-second-default");
+    let mut record = Record::default();
+    record
+        .steps
+        .insert("terminals".to_owned(), "done".to_owned());
+    let results = terminals_run(&stand, &mut record);
+    let came = outcome(&results, Step::Terminals);
+    let Outcome::LeftOff(words) = came else {
+        panic!("{came:?}");
+    };
+    assert!(words.said().contains(INSTALL_KONSOLE), "{}", words.said());
+    assert_eq!(
+        stand.calls(),
+        [Call::TerminalProfileStatus],
+        "no install was made for the program that was turned off"
+    );
 }
 
 #[test]
