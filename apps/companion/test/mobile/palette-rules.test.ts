@@ -17,11 +17,11 @@ import {
   commandsWords,
   emptyWordsOf,
   IN_TERMINAL_WORDS,
-  missingWords,
   NO_CONVERSATION_WORDS,
   NO_LIVE_SCREEN_WORDS,
   NO_MESSAGES_WORDS,
   NO_OFFER_WORDS,
+  NOT_FOUND_WORDS,
   NOT_READ_WORDS,
   paletteOf,
   READING_WORDS,
@@ -198,48 +198,48 @@ describe('the palette states of the conversation', () => {
   it('says_the_one_line_where_the_host_offers_no_agent', () => {
     expect(paletteOf({ ...NO_AGENT, reading: reading('free_no_fence', { count: 0 }) })).toEqual({
       kind: 'no-offer',
-      missing: []
+      notFound: false
     })
     expect(NO_OFFER_WORDS).toBe('No terminal shortcuts for this session.')
   })
 
-  it('draws_no_start_for_an_offer_whose_program_the_host_did_not_find_and_names_it', () => {
+  it('draws_no_start_for_an_offer_whose_program_the_host_did_not_find_and_says_nothing_of_it_while_another_remains', () => {
     const state = paletteOf({ ...NO_AGENT, notFound: ['kalareach/codex'] })
     expect(state.kind).toBe('starts')
     if (state.kind !== 'starts') return
     expect(state.offers.map((offer) => offer.plugin_id)).toEqual(['kalareach/claude-code'])
-    expect(state.missing).toEqual(['Codex CLI'])
     expect(state.lit).toBe(true)
+    expect(state).not.toHaveProperty('missing')
   })
 
-  it('keeps_the_hidden_names_beside_every_reason_that_no_start_is_lit', () => {
+  it('says_nothing_of_the_hidden_offers_beside_any_reason_that_no_start_is_lit', () => {
     const held = reading('free_no_fence', { count: 2, input: 'held_elsewhere' })
     const unreachable = { ...NO_AGENT, reading: held, notFound: ['kalareach/codex'] }
-    expect(paletteOf(unreachable)).toMatchObject({ kind: 'starts', lit: false, missing: ['Codex CLI'] })
-    expect(paletteOf({ ...unreachable, connected: false })).toMatchObject({ kind: 'starts', missing: ['Codex CLI'] })
-    expect(paletteOf({ ...unreachable, reading: reading('free_no_fence', { count: 2, input: 'withheld' }) })).toMatchObject({
-      kind: 'starts',
-      missing: ['Codex CLI']
-    })
+    const stateOf = (input: PaletteInput) => {
+      const state = paletteOf(input)
+      if (state.kind !== 'starts') throw new Error(`expected starts, got ${state.kind}`)
+      return state
+    }
+    expect(stateOf(unreachable).lit).toBe(false)
+    expect(stateOf(unreachable).offers.map((offer) => offer.plugin_id)).toEqual(['kalareach/claude-code'])
+    expect(stateOf({ ...unreachable, connected: false }).offers).toHaveLength(1)
+    expect(stateOf({ ...unreachable, reading: reading('free_no_fence', { count: 2, input: 'withheld' }) }).offers).toHaveLength(1)
   })
 
-  it('says_that_no_agent_can_be_started_and_names_each_where_every_program_is_missing', () => {
+  it('says_that_no_agent_was_found_where_every_program_is_missing', () => {
     const state = paletteOf({ ...NO_AGENT, notFound: ['kalareach/claude-code', 'kalareach/codex'] })
-    expect(state).toEqual({ kind: 'no-offer', missing: ['Claude Code', 'Codex CLI'] })
+    expect(state).toEqual({ kind: 'no-offer', notFound: true })
   })
 
-  it('hides_nothing_for_a_plugin_the_surface_does_not_offer_and_names_nothing_for_one_it_does_not_hide', () => {
-    expect(paletteOf({ ...NO_AGENT, notFound: ['kalareach/other'] })).toMatchObject({ kind: 'starts', missing: [] })
-    expect(paletteOf(NO_AGENT)).toMatchObject({ kind: 'starts', missing: [] })
+  it('hides_nothing_for_a_plugin_the_surface_does_not_offer', () => {
+    const state = paletteOf({ ...NO_AGENT, notFound: ['kalareach/other'] })
+    expect(state.kind).toBe('starts')
+    if (state.kind !== 'starts') return
+    expect(state.offers).toHaveLength(2)
   })
 
-  it('says_the_missing_agents_in_one_line_with_the_one_way_out', () => {
-    expect(missingWords([])).toBeNull()
-    expect(missingWords(['OpenCode'])).toBe('Not found: OpenCode. Just installed? Run kr in a terminal.')
-    expect(missingWords(['A', 'B', 'C'])).toBe('Not found: A, B, C. Just installed? Run kr in a terminal.')
-    expect(missingWords(['A', 'B', 'C', 'D', 'E'])).toBe(
-      'Not found: A, B, C and 2 more. Just installed? Run kr in a terminal.'
-    )
+  it('says_the_one_line_where_no_agent_was_found_with_the_one_way_out', () => {
+    expect(NOT_FOUND_WORDS).toBe('No agent found. Installed one? Run kr in a terminal.')
   })
 
   it('says_the_surfaces_line_where_the_host_does_not_serve_the_read', () => {
@@ -481,7 +481,7 @@ describe('what an empty conversation says', () => {
   })
 
   it('leaves_it_to_the_palette_where_the_palette_says_its_own_line', () => {
-    expect(emptyWordsOf({ ...EMPTY, palette: { kind: 'no-offer', missing: [] } })).toBeNull()
+    expect(emptyWordsOf({ ...EMPTY, palette: { kind: 'no-offer', notFound: false } })).toBeNull()
     expect(emptyWordsOf({ ...EMPTY, bound: true, palette: { kind: 'in-terminal' } })).toBeNull()
   })
 
