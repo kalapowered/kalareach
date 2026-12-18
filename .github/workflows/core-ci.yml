@@ -4489,10 +4489,13 @@ jobs:
   # the one worker are the whole run's, so a case still runs alone on its machine, and a case that
   # fails fails its shard. The job after this one holds the four shards to the whole list.
   #
-  # A leg has 100 minutes. An even share of the whole run is 39 minutes on macOS and 32 on Linux,
-  # the installs and the two bundle builds add about ten, and a shard may hold twice its share:
-  # 100 minutes is more than that, and less than the whole run took. The legs do not stop one
-  # another: a run shows every shard that fails.
+  # A Linux leg has 100 minutes and a macOS leg 150. Playwright divides the cases by their number
+  # and not by their time, and the cases take unequal times: a leg took from 46 to 80 minutes on
+  # Linux and from 64 to about 107 on macOS, where the slowest shard was stopped by an earlier
+  # limit of 100 minutes with 87 of its 1,894 cases left. Each limit is a quarter or more above
+  # the slowest leg of its system. The browser run has a limit of its own, shorter than the leg's:
+  # a shard that reaches it fails that step and not the job, so the step that keeps the evidence
+  # still runs. The legs do not stop one another: a run shows every shard that fails.
   companion-e2e:
     name: companion-e2e
     strategy:
@@ -4504,7 +4507,7 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
         shard: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 100
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 150 || 100 }}
     steps:
       - name: Check out
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -4593,6 +4596,7 @@ jobs:
       # them, and the HTML report stays where the configuration puts it. Both paths come from the
       # evidence directory that the shell reader returns, as the evidence check below takes it.
       - name: Drive the built interface
+        timeout-minutes: ${{ matrix.os == 'macos-15' && 135 || 90 }}
         env:
           KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
           PLAYWRIGHT_HTML_OPEN: never
