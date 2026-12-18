@@ -923,9 +923,11 @@ or tab the application opens is a session. The gates are these, read in this ord
 that fails is named in the output and in `no_default` of the JSON document, with the profile written
 and the default left as it was:
 
-- The host starts through the service manager, which `kr host startup` shows as `service`, so that
-  it runs without a typed `kr`: a window never starts a host, so each window would be a plain shell
-  until a `kr` was typed (`sign_in_start`).
+- The host starts with no typed `kr`: the login item stands (`kr host login-item status` shows
+  `installed`), or the boot start does (enabled in the user's service manager, and its file is what
+  this installation writes). The choice `service` of `kr host startup` is not this: it starts the
+  host only when a command asks, never at sign-in. A window never starts a host, so each window
+  would be a plain shell until a `kr` was typed (`sign_in_start`).
 - The shell the person has is one KalaReach qualifies and has its startup entry, which a session
   needs (`shell_not_qualified`, `shell_entry`).
 - Neither `KR_STATE_DIR` nor `KR_RUNTIME_DIR` is set in the environment of the command, because a
@@ -1146,7 +1148,8 @@ status, with nothing printed after the document. `status` has `terminals` (for e
 `null`, `default_made` as whether an install made the profile the default and recorded what it
 replaced, and where the profile is and its `command` when one is recorded), `no_profile_to_add_to`
 (each with `terminal` and `why`) and `readiness` (`shell`, `shell_entry` as `installed`,
-`not_installed` or `unknown`, and `daemon_start`). `install` has `ok`, `terminal`, `dry_run`, where
+`not_installed` or `unknown`, and `sign_in_start` as `login_item`, `boot` or `null`: what starts the
+host with no typed `kr`). `install` has `ok`, `terminal`, `dry_run`, where
 the profile is (`file`, `settings` or `preferences`), `command` as the program and its options,
 `default` as whether the profile is now the default, `pending` as whether a change waits for the
 application to quit, `no_default` as the word of the gate that held the default back (or `null`),

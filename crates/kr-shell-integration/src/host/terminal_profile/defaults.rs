@@ -174,7 +174,8 @@ pub enum Trial {
 /// The gates that need nothing of a program: what the caller reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Outside {
-    /// The host starts without a typed `kr`: a service manager start stands.
+    /// The host starts without a typed `kr`: the login item stands, or the boot start does. The
+    /// choice of a `service` start alone is not this: it runs only when a command asks.
     pub starts_at_sign_in: bool,
     /// The person's shell and its startup entry.
     pub shell_entry: ShellEntry,
