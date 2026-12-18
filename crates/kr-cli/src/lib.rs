@@ -14,6 +14,7 @@
 //! | [`bind`] | Which session, if any, this process is inside, as the sessions' workers answer |
 //! | [`close_idle`] | `kr close --idle`: which sessions of one environment it closes |
 //! | [`or_shell`] | What a window does where `kr new --or-shell` can make no session: the line it says and the shell it ends in |
+//! | [`trial`] | The trial session of the person's shell, made and closed before a terminal profile is made a program's default |
 //! | [`pair`] | `kr pair`: invitations, approving the device that answers one, and the first owner |
 //! | [`daemon`] | Reaching an environment's control daemon for the commands below |
 //! | [`helper`] | A session whose worker runs another release: handing the command to that release's `kr`, or saying it was not read |
@@ -118,6 +119,7 @@ pub mod skill;
 pub mod startup;
 pub mod terminal;
 pub mod terminal_profile;
+pub mod trial;
 pub mod unknown;
 pub mod update;
 pub mod update_notice;
