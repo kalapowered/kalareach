@@ -891,7 +891,7 @@
         "version": 1,
         "migrates_from": 1
       },
-      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "digest": "50b2e13d51534af019444ccc2144149530b3c130a3d77d8abc7ecec70bc76493",
       "kept": [
         "Stored (crates/kr-controller/src/search_path.rs)"
       ]
@@ -945,7 +945,7 @@
         "version": 2,
         "migrates_from": 1
       },
-      "digest": "4511d1bf241b6ec751033f1f8cf7b108394db06a54b3ee04de083e7933fcbb64",
+      "digest": "2b46a835a060a5d49eae4ea692ace733d78e96a5e34b9fa8e5879fb116bc8714",
       "kept": [
         "Recorded, RecordedProfile, Pending, EarlierDefault, DefaultPlace, DefaultWrite, Wrote, FileWrote, SettingsWrote, RecordedKey, RecordedList, PreferencesWrote (crates/kr-shell-integration/src/host/terminal_profile/record.rs)",
         "ProfileTerminal (crates/kr-shell-integration/src/host/terminal_profile/mod.rs)"
