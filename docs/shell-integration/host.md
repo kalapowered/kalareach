@@ -435,7 +435,9 @@ do not prove the numbers are stable, so a filesystem that happens to answer alik
 produce a refusal the contents check would not have made.
 
 `kr host terminal-profile install` adds a terminal application's profile, and it is a separate offer
-from these entries. The profile's command is `kr new --attach --or-shell` (Windows Terminal's keeps
+from these entries; it also makes the profile the application's default where its gates hold (the
+command line reference lists them), and `kr host terminal-profile remove` puts the earlier default
+back first. The profile's command is `kr new --attach --or-shell` (Windows Terminal's keeps
 `--hold-on-failure`): it makes each window or tab a session of its own, ends in the person's own
 shell where no session can be made, and writes no startup file and no `exec kr` line there, so
 nothing in the person's shell startup changes and a shell started outside the profile is not
