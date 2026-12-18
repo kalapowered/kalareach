@@ -20,6 +20,7 @@
 import type { LaunchSurfaceReading } from '../../host/port'
 import {
   drawing,
+  offersFound,
   SURFACE_WORDS,
   UNVERIFIED_WORDS,
   type LaunchDrawing,
@@ -100,7 +101,7 @@ export interface PaletteInput {
   readonly agentName: string | null
   /**
    * The plugins whose program the host looked for and did not find, as this visit's setup read says; empty where
-   * that read was not made or the host could not say. The offers of these are not drawn.
+   * that read was not made or the host could not say. The offers of these are not drawn (`offersFound`).
    */
   readonly notFound: readonly string[]
 }
@@ -263,7 +264,7 @@ export function paletteOf(input: PaletteInput): PaletteState {
   }
   if (reading.state === 'not_served') return { kind: 'reason', words: SURFACE_WORDS.notServed, act: false }
   // An offer whose program the host looked for and did not find is not drawn. Only where none is left is that told.
-  const offers = reading.surface.offers.filter((offer) => !input.notFound.includes(offer.plugin_id))
+  const offers = offersFound(reading.surface.offers, input.notFound)
   if (offers.length === 0) return { kind: 'no-offer', notFound: reading.surface.offers.length > 0 }
   const prompt = promptOf(reading)
   // Where the contact is not known yet (before the shell's first answer) nothing is told of it and nothing is lit: the

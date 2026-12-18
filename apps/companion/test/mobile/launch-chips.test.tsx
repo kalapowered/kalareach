@@ -17,6 +17,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { LaunchPress, LaunchSurfaceReading } from '../../src/host/port'
 import { chipsDrawing, chipsPlace } from '../../src/mobile/session/launch-chips'
 import { LaunchChips, type TerminalRoom } from '../../src/mobile/session/LaunchChips'
+import { paletteOf, type PaletteInput } from '../../src/mobile/session/palette-rules'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { newShortcut, useLaunchChips, type LaunchChipsInput, type LaunchLink } from '../../src/mobile/session/useLaunchChips'
 
@@ -162,7 +163,8 @@ const HELD: LaunchChipsInput = {
   holdsRight: true,
   typing: true,
   terminal: true,
-  connected: true
+  connected: true,
+  notFound: []
 }
 
 /** What a drawing of the row may change: its input, whether a keyboard stands over the page, and whether the session is low on room. */
@@ -275,6 +277,28 @@ describe('the row of agent controls', () => {
     draw(host.link)
     await surfaceRead(host)
     expect(row()).toBeNull()
+  })
+
+  it('draws no control for an agent whose program the host did not find, and the others as they were', async () => {
+    const host = scripted()
+    draw(host.link, { notFound: ['kalareach/codex'] })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Claude Code'])
+  })
+
+  it('is not drawn where the program of every offered agent was not found', async () => {
+    const host = scripted()
+    draw(host.link, { notFound: ['kalareach/claude-code', 'kalareach/codex'] })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+  })
+
+  it('stands in its place before control without the controls of the agents whose program was not found', async () => {
+    const host = scripted()
+    host.now.reading = reading('free_no_fence', 2)
+    draw(host.link, { typing: false, controlState: 'viewing', notFound: ['kalareach/claude-code'] })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Codex CLI'])
   })
 
   it('is not drawn where this device lacks the right a launch needs', async () => {
@@ -905,6 +929,7 @@ describe('when the row is drawn', () => {
       holdsRight: true,
       typing: true,
       inFlight: false,
+      notFound: [],
       ...over
     })
 
@@ -914,6 +939,40 @@ describe('when the row is drawn', () => {
     if (drawn.kind !== 'row') return
     expect(drawn.offers.map((offer) => offer.label)).toEqual(['Claude Code', 'Codex CLI'])
     expect([drawn.promptGeneration, drawn.bufferRevision]).toEqual(['1', '1'])
+  })
+
+  it('leaves out the agents whose program the host did not find, and is absent where none is left', () => {
+    const drawn = ready({ notFound: ['kalareach/codex'] })
+    expect(drawn.kind).toBe('row')
+    if (drawn.kind !== 'row') return
+    expect(drawn.offers.map((offer) => offer.label)).toEqual(['Claude Code'])
+    expect(ready({ notFound: ['kalareach/claude-code', 'kalareach/codex'] })).toEqual({ kind: 'absent', because: 'offers' })
+    expect(ready({ notFound: ['kalareach/other'] }).kind).toBe('row')
+  })
+
+  it('draws the offers that the palette draws for the same look', () => {
+    const input: PaletteInput = {
+      settled: true,
+      over: false,
+      liveScreen: true,
+      bound: false,
+      served: 'absent',
+      reading: READY(),
+      unread: null,
+      holdsRight: true,
+      connected: true,
+      unreadHost: null,
+      terminalCommands: null,
+      agentName: null,
+      notFound: ['kalareach/claude-code']
+    }
+    const palette = paletteOf(input)
+    const drawn = ready({ notFound: input.notFound })
+    expect(palette.kind).toBe('starts')
+    expect(drawn.kind).toBe('row')
+    if (palette.kind !== 'starts' || drawn.kind !== 'row') return
+    expect(drawn.offers.map((offer) => offer.plugin_id)).toEqual(['kalareach/codex'])
+    expect(drawn.offers).toEqual(palette.offers)
   })
 
   it('names the first condition that is false', () => {
@@ -943,6 +1002,7 @@ describe('where the row keeps its place', () => {
       holdsRight: true,
       inFlight: false,
       terminal: true,
+      notFound: [],
       ...over
     })
 
@@ -955,6 +1015,11 @@ describe('where the row keeps its place', () => {
 
   it('keeps the agents of the row before control, where nobody holds the input and no fence stands', () => {
     expect(kept()?.map((offer) => offer.label)).toEqual(['Claude Code', 'Codex CLI'])
+  })
+
+  it('keeps the agents whose program the host found, and nothing where none is left', () => {
+    expect(kept({ notFound: ['kalareach/claude-code'] })?.map((offer) => offer.label)).toEqual(['Codex CLI'])
+    expect(kept({ notFound: ['kalareach/claude-code', 'kalareach/codex'] })).toBeNull()
   })
 
   it('keeps them where the prompt is verified and nobody holds the input, and where this device holds it', () => {
@@ -1025,7 +1090,7 @@ describe('where the row keeps its place', () => {
   })
 
   it('keeps what the row draws once control is held: the same agents in the same order', () => {
-    const drawn = chipsDrawing({ reading: READY(), holdsRight: true, typing: true, inFlight: false })
+    const drawn = chipsDrawing({ reading: READY(), holdsRight: true, typing: true, inFlight: false, notFound: [] })
     expect(drawn.kind).toBe('row')
     if (drawn.kind !== 'row') return
     expect(kept({ reading: reading('free_no_fence', 2) })?.map((offer) => offer.plugin_id)).toEqual(

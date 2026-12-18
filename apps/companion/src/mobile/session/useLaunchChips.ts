@@ -60,6 +60,8 @@ export interface LaunchChipsInput {
   readonly terminal: boolean
   /** Whether the host is in contact. */
   readonly connected: boolean
+  /** The plugins whose program the host looked for and did not find, as this visit's setup read says: the row draws no control for them. */
+  readonly notFound: readonly string[]
 }
 
 /** What the row draws and does. */
@@ -83,7 +85,7 @@ export interface LaunchChipsState {
  * said in a message in passing, since the row it would be said under is not drawn then.
  */
 export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
-  const { launch, claim, inputs, stamp, controlState, controlNumber, holdsRight, typing, terminal, connected } = input
+  const { launch, claim, inputs, stamp, controlState, controlNumber, holdsRight, typing, terminal, connected, notFound } = input
   const { port, say } = useApp()
   const reads = useLaunchSurface(port, launch?.read ?? null, 0, { wake: stamp, inputs })
   const { reading, number, newest, again, dark, unread } = reads
@@ -117,9 +119,11 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
     reading: readSince ? reading : null,
     holdsRight,
     typing,
-    inFlight
+    inFlight,
+    notFound
   })
-  const place = drawn.kind === 'row' ? null : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal })
+  const place =
+    drawn.kind === 'row' ? null : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal, notFound })
 
   const lit = connected && !dark && reading?.state === 'served' && Boolean(reading.contact)
   const start = useCallback(

@@ -21,6 +21,15 @@ export type LaunchOffers = ShellLaunchSurfaceResult['offers']
 /** One command the host offers. */
 export type LaunchOffer = LaunchOffers[number]
 
+/**
+ * The offers that are drawn: those whose plugin the host's look at its programs did not find missing. `notFound`
+ * holds the ids of the plugins that look found no program for. Every drawing of the offers, the conversation's
+ * palette and the terminal view's row, takes its offers through this function, so that both hide the same ones.
+ */
+export function offersFound(offers: LaunchOffers, notFound: readonly string[]): LaunchOffers {
+  return notFound.length === 0 ? offers : offers.filter((offer) => !notFound.includes(offer.plugin_id))
+}
+
 /** Why the editor is not verified. */
 export type LaunchUnverifiedReason = Extract<
   ShellLaunchSurfaceResult['editor'],
