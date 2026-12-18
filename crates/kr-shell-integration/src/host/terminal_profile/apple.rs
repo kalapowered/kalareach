@@ -161,8 +161,9 @@ pub(super) fn has_profile(domain: &str, name: &str) -> Result<bool, ProfileError
     Ok(entry(&export(domain)?, &entry_path(name))?.is_some())
 }
 
-/// The name of the profile Terminal opens windows with, and whether that profile starts a command
-/// of its own. The name is `Basic` where the preference names none, as Terminal's own choice is.
+/// The name of the profile Terminal opens windows with, and whether the profile it opens windows
+/// with or the one it starts with starts a command of its own. The name is `Basic` where the
+/// preference names none, as Terminal's own choice is.
 ///
 /// # Errors
 ///
@@ -171,10 +172,28 @@ pub(super) fn has_profile(domain: &str, name: &str) -> Result<bool, ProfileError
 pub(super) fn earlier_default(domain: &str) -> Result<(String, bool), ProfileError> {
     let exported = export(domain)?;
     let name = entry_string(&exported, DEFAULT_PROFILE)?.unwrap_or_else(|| "Basic".to_owned());
-    let profile = entry(&exported, &entry_path(&name))?
+    entry(&exported, &entry_path(&name))?
         .ok_or(ProfileError::NoProfiles(ProfileTerminal::AppleTerminal))?;
-    let command = entry_string(&profile, "CommandString")?;
-    Ok((name, command.is_some_and(|command| !command.is_empty())))
+    let mut command = starts_a_command(&exported, &name)?;
+    if let Some(startup) = entry_string(&exported, STARTUP_PROFILE)?
+        && startup != name
+    {
+        command = command || starts_a_command(&exported, &startup)?;
+    }
+    Ok((name, command))
+}
+
+/// Whether the profile called `name` starts a command of its own. Terminal's own profile of kr does,
+/// by design, and is not one that a person made: where a key names it, the other key decides. A name
+/// that no profile has starts nothing.
+fn starts_a_command(exported: &[u8], name: &str) -> Result<bool, ProfileError> {
+    if name == PROFILE_NAME {
+        return Ok(false);
+    }
+    let Some(profile) = entry(exported, &entry_path(name))? else {
+        return Ok(false);
+    };
+    Ok(entry_string(&profile, "CommandString")?.is_some_and(|command| !command.is_empty()))
 }
 
 /// The keys that name the profile Terminal opens windows with, and starts with.
@@ -733,6 +752,49 @@ mod tests {
                 .expect("reads")
                 .is_none()
         );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// The profile Terminal starts with is read beside the one it opens windows with: a command in
+    /// either refuses the default, and kr's own profile named by one key is no command of a person's,
+    /// so the other key decides.
+    #[test]
+    fn a_startup_profile_that_starts_a_command_is_read_beside_the_default_one() {
+        let (directory, domain) = scratch("startup");
+        let preferences = |default: &str, startup: Option<&str>| {
+            let startup = startup.map_or_else(String::new, |name| {
+                format!("<key>Startup Window Settings</key><string>{name}</string>")
+            });
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Default Window Settings</key><string>{default}</string>{startup}
+<key>Window Settings</key><dict>
+<key>Basic</key><dict><key>name</key><string>Basic</string></dict>
+<key>Runs</key><dict><key>name</key><string>Runs</string><key>CommandString</key><string>htop</string></dict>
+<key>{PROFILE_NAME}</key><dict><key>name</key><string>{PROFILE_NAME}</string><key>CommandString</key><string>kr new --attach --or-shell</string></dict>
+</dict></dict></plist>"#
+            )
+        };
+        let read = |default: &str, startup: Option<&str>| {
+            std::fs::write(format!("{domain}.plist"), preferences(default, startup))
+                .expect("preferences");
+            earlier_default(&domain).expect("reads")
+        };
+        assert_eq!(read("Basic", None), ("Basic".to_owned(), false));
+        assert_eq!(read("Basic", Some("Basic")), ("Basic".to_owned(), false));
+        assert_eq!(read("Basic", Some("Runs")), ("Basic".to_owned(), true));
+        assert_eq!(read("Runs", Some("Basic")), ("Runs".to_owned(), true));
+        assert_eq!(
+            read(PROFILE_NAME, Some("Basic")),
+            (PROFILE_NAME.to_owned(), false)
+        );
+        assert_eq!(
+            read(PROFILE_NAME, Some("Runs")),
+            (PROFILE_NAME.to_owned(), true)
+        );
+        // A name that no profile has starts nothing.
+        assert_eq!(read("Basic", Some("Gone")), ("Basic".to_owned(), false));
         let _ = std::fs::remove_dir_all(directory);
     }
 
