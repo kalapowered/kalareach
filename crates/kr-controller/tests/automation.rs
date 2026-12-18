@@ -5490,7 +5490,36 @@ async fn an_exhausted_chain_stays_paused_until_an_authorised_rearm_gives_it_a_ne
     )
     .await;
     assert!(again.paused, "{again:?}");
-    let (_, runs) = read_chain(&mut control, root).await;
+
+    // The budget reads exhausted once the dispatcher refuses the descendant past the ceiling,
+    // which it decides from the settled node of the last admitted run. That run writes its own
+    // end after its node settles, so the read that found the budget exhausted can show it still
+    // running. KR-REQ-25.16 pauses the chain at once and lets an admitted run go on to its end,
+    // so the checks on the chain wait, under one bound, until every run the chain admitted, the
+    // ceiling's worth of the first generation and those of the second, has an end.
+    let admitted = limit + again.total_runs.get();
+    let ended_within = std::time::Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + ended_within;
+    let mut standing = Vec::new();
+    let ended = tokio::time::timeout_at(deadline, async {
+        loop {
+            let (_, runs) = read_chain(&mut control, root).await;
+            if u64::try_from(runs.len()).is_ok_and(|held| held >= admitted)
+                && runs.iter().all(|run| run.ended_at_ms.0.is_some())
+            {
+                return runs;
+            }
+            standing = runs;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let runs = ended.unwrap_or_else(|_| {
+        panic!(
+            "every one of the {admitted} runs the chain admitted had an end within \
+             {ended_within:?} of the budget reading exhausted the second time: {standing:?}"
+        )
+    });
     let deepest = runs.iter().map(|run| run.depth.get()).max();
     assert_eq!(
         deepest,
