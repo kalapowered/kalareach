@@ -49,9 +49,9 @@ async function caretX(field: Locator, name: string): Promise<number> {
 
 for (const surface of ['ios', 'android'] as const) {
   for (const mode of ['tap', 'end', 'start'] as const) {
-    test(`cursor ${surface} ${mode} at a soft wrap when the keyboard opens`, async ({ page, browserName }) => {
-      // Home and End scroll the page in WebKit on a Mac. Its keys for a line's edges are Command with an arrow.
-      const mac = browserName === 'webkit' && platform() === 'darwin'
+    test(`cursor ${surface} ${mode} at a soft wrap when the keyboard opens`, async ({ page }) => {
+      // Home and End scroll the page in both browsers on a Mac. Its keys for a line's edges are Command with an arrow.
+      const mac = platform() === 'darwin'
       const lineStart = mac ? 'Meta+ArrowLeft' : 'Home'
       const lineEnd = mac ? 'Meta+ArrowRight' : 'End'
       await page.setViewportSize({ width: 320, height: 568 })
