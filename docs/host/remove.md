@@ -124,9 +124,12 @@ wrote, and only those. It leaves a profile that was changed and a profile that y
 yourself, and says so. A program that rewrites its settings when it quits (Terminal, iTerm2 and
 Konsole) makes the removal wait while it runs: quit it, and the host, which still runs, makes the
 change. The host looks for a quit every 5 seconds, so keep the program closed for at least 10
-seconds: one that starts again before the next look is not seen to have quit. Then check that it
-did, from a terminal program that has no change waiting or from an SSH login, since a window of the
-program that is waiting would start it again:
+seconds: one that starts again before the next look is not seen to have quit. A host that runs with
+folders of its own (a variable moved its state or runtime folder, see the start of this guide) makes
+no such change: `remove` says so and records the removal, and once the program has quit you run `kr
+host terminal-profile apply` in the same environment. Then check that it did, from a terminal
+program that has no change waiting or from an SSH login, since a window of the program that is
+waiting would start it again:
 
 ```
 kr host terminal-profile status

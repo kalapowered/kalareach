@@ -709,14 +709,24 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
             .as_ref()
             .and_then(|recorded| recorded.pending)
         {
-            output::say(&shown!(
-                "  pending: applies when you quit {} ({})",
-                Shown::said(status.terminal.name()),
-                Shown::said(match pending {
-                    Pending::Install => "install",
-                    Pending::Remove => "removal",
-                })
-            ));
+            let what = Shown::said(match pending {
+                Pending::Install => "install",
+                Pending::Remove => "removal",
+            });
+            output::say(&if host_makes_the_change(paths) {
+                shown!(
+                    "  pending: applies when you quit {} ({})",
+                    Shown::said(status.terminal.name()),
+                    what
+                )
+            } else {
+                shown!(
+                    "  pending: {} ({}) is not made by the host, which runs with roots of its own; \
+                     once it has quit, run kr host terminal-profile apply",
+                    Shown::said(status.terminal.name()),
+                    what
+                )
+            });
         }
         if let Some(reason) = reason {
             output::say(&shown!("  not the default: {}", Shown::said(reason.said())));
@@ -961,13 +971,21 @@ impl Made {
         }
     }
 
-    /// The line a person is shown, where there is one.
-    fn say(self, terminal: ProfileTerminal) {
+    /// The line a person is shown, where there is one. `host_makes_it` says whether the host makes a
+    /// change that waits for the program.
+    fn say(self, terminal: ProfileTerminal, host_makes_it: bool) {
         let name = Shown::said(terminal.name());
         if self.default {
             output::say(&shown!(
                 "  default: {} opens the KalaReach profile in each new window; kr host \
                  terminal-profile remove puts the earlier default back",
+                name
+            ));
+        } else if self.pending && !host_makes_it {
+            output::say(&shown!(
+                "  default: {} is running, and the host runs with roots of its own, so it makes no \
+                 change when {} quits; once it has quit, run kr host terminal-profile apply",
+                name,
                 name
             ));
         } else if self.pending {
@@ -1131,7 +1149,7 @@ fn install_profile(
         "  choose it: {}",
         Shown::said(how_to_choose(terminal))
     ));
-    made.say(terminal);
+    made.say(terminal, host_makes_the_change(paths));
     say_undo(&undo);
     if terminal != ProfileTerminal::WindowsTerminal {
         output::say(&Shown::said(
@@ -1197,7 +1215,7 @@ fn remove_profiles(
         .map(|writers| crate::barrier::permit(writers, &PROFILE_WRITTEN))
         .transpose()?;
     let home = &this_user()?;
-    let host_runs = host_runs(paths);
+    let watcher = watcher(paths);
     let results: Vec<(
         ProfileTerminal,
         std::result::Result<RemovalReport, CliError>,
@@ -1215,7 +1233,7 @@ fn remove_profiles(
                 let removed = terminal_profile::remove_reporting(&held, profile.terminal, home)
                     .map_err(|error| failure(&error, home))
                     .and_then(|(removed, ends)| {
-                        match refusal_without_host(&removed, host_runs, profile.terminal) {
+                        match refusal_without_host(&removed, watcher, profile.terminal) {
                             Some(refusal) => Err(refusal),
                             None => Ok(RemovalReport::Did(removed, ends)),
                         }
@@ -1464,18 +1482,51 @@ fn host_runs(paths: &HostPaths) -> bool {
         .is_some_and(|environment| crate::host_stop::named_daemon(&environment.paths).is_some())
 }
 
-/// The refusal of a removal that came to waiting for a program to quit when no host runs: nothing
-/// would make the change when the program quits, so the command fails and says how to have it made.
-/// A person with this one terminal program has no place to type `apply` once it has quit, so the
-/// first way named needs none: start the host, which makes the change when the program quits. The
-/// removal stays recorded, so that the host or `apply` has it to make.
+/// What a change that waits for a program to quit can count on from the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Watcher {
+    /// A host runs on this account's own roots and makes the change when the program quits.
+    Makes,
+    /// No host runs.
+    NoHost,
+    /// A host runs on roots of its own, and its watch makes no change.
+    OwnRoots,
+}
+
+/// Whether the host makes a change that waits for a program to quit: its watch runs the change only
+/// where the roots are the account's own, the roots this command is run with.
+fn host_makes_the_change(paths: &HostPaths) -> bool {
+    paths.are_the_defaults()
+}
+
+/// What a change that waits can count on from the host of `paths`.
+fn watcher(paths: &HostPaths) -> Watcher {
+    if !host_runs(paths) {
+        Watcher::NoHost
+    } else if !host_makes_the_change(paths) {
+        Watcher::OwnRoots
+    } else {
+        Watcher::Makes
+    }
+}
+
+/// The refusal of a removal that came to waiting for a program to quit when nothing would make it:
+/// no host runs, or the host runs on roots of its own and makes no change that waits. The command
+/// fails and says how to have the removal made. A person with this one terminal program has no place
+/// to type `apply` once it has quit, so where no host runs the first way named needs none: start the
+/// host, which makes the change when the program quits. The removal stays recorded, so that the
+/// host or `apply` has it to make.
 fn refusal_without_host(
     removed: &Removed,
-    host_runs: bool,
+    watcher: Watcher,
     terminal: ProfileTerminal,
 ) -> Option<CliError> {
-    (matches!(removed, Removed::Waiting) && !host_runs).then(|| {
-        CliError::Usage(shown!(
+    if !matches!(removed, Removed::Waiting) {
+        return None;
+    }
+    match watcher {
+        Watcher::Makes => None,
+        Watcher::NoHost => Some(CliError::Usage(shown!(
             "{} is running and no KalaReach host runs to make the removal when it quits: the \
              removal is recorded. Run kr host restart, and the host makes it when {} quits; or \
              quit {} and run kr host terminal-profile apply in another terminal application or \
@@ -1483,8 +1534,17 @@ fn refusal_without_host(
             Shown::said(terminal.name()),
             Shown::said(terminal.name()),
             Shown::said(terminal.name())
-        ))
-    })
+        ))),
+        Watcher::OwnRoots => Some(CliError::Usage(shown!(
+            "{} is running, and the KalaReach host runs with roots of its own, so it makes no \
+             change when {} quits: the removal is recorded. Quit {} and run kr host \
+             terminal-profile apply, in another terminal application or an SSH login, with the \
+             same roots",
+            Shown::said(terminal.name()),
+            Shown::said(terminal.name()),
+            Shown::said(terminal.name())
+        ))),
+    }
 }
 
 /// What a failure of the record says: where it is, and what to do about one that is not a record.
@@ -1647,7 +1707,6 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
         ProfileError::Record(error) => CliError::Other(match error {
             RecordError::Store(error) => shown!(
                 "the record of the terminal profiles kr host terminal-profile wrote: {}",
-    use kr_shell_integration::host::terminal_profile::{Standing, Status};
                 Shown::ipc(error)
             ),
             RecordError::NotARecord | RecordError::Later { .. } => Shown::said(
@@ -1656,6 +1715,25 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
             RecordError::Barred(refused) => return CliError::from(refused),
         }),
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use kr_shell_integration::host::terminal_profile::defaults::{Defaulting, KeyEnd, NoDefault};
+    use kr_shell_integration::host::terminal_profile::record::{
+        FileWrote, Pending, PreferencesWrote, RecordedProfile, Wrote,
+    };
+    use kr_shell_integration::host::terminal_profile::{Standing, Status};
+
+    use super::{
+        ARGUMENTS, Document, HELD_ARGUMENTS, Made, ProfileTerminal, RemovalReport, Removed,
+        UNDO_LEAD_IN, Watcher, command_shown, command_words, entry_waits_for_its_first_write,
+        options_of, pending_words, plain_window_for, refusal_without_host, status_line,
+        where_to_open, written_arguments,
+    };
+
     /// Terminal's record with the entry not yet written: an install that waits for the program.
     fn waiting_terminal(pending: Option<Pending>, standing: Standing) -> Status {
         let mut recorded = entry(ProfileTerminal::AppleTerminal);
@@ -1704,24 +1782,6 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
             "{gone}"
         );
     }
-
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use kr_shell_integration::host::terminal_profile::defaults::{Defaulting, KeyEnd, NoDefault};
-    use kr_shell_integration::host::terminal_profile::record::{
-        FileWrote, Pending, PreferencesWrote, RecordedProfile, Wrote,
-    };
-
-    use super::{
-        ARGUMENTS, Document, HELD_ARGUMENTS, Made, ProfileTerminal, RemovalReport, Removed,
-        UNDO_LEAD_IN, command_shown, command_words, entry_waits_for_its_first_write, options_of,
-        pending_words, plain_window_for, refusal_without_host, status_line, where_to_open,
-        written_arguments,
-    };
 
     /// The line above the undo commands says to quit the program first: a program that runs writes
     /// its settings again when it quits, and puts the profile back as the default.
@@ -1902,7 +1962,7 @@ mod tests {
     #[test]
     fn a_removal_that_waits_with_no_host_is_refused_and_names_the_way() {
         for terminal in ProfileTerminal::ALL {
-            let refusal = refusal_without_host(&Removed::Waiting, false, terminal)
+            let refusal = refusal_without_host(&Removed::Waiting, Watcher::NoHost, terminal)
                 .expect("a refusal where no host runs");
             let said = refusal.machine_message();
             assert!(
@@ -1922,8 +1982,8 @@ mod tests {
                 "{said}"
             );
             assert!(
-                refusal_without_host(&Removed::Waiting, true, terminal).is_none(),
-                "a host runs"
+                refusal_without_host(&Removed::Waiting, Watcher::Makes, terminal).is_none(),
+                "a host runs and makes it"
             );
             for removed in [
                 Removed::NotRecorded,
@@ -1931,11 +1991,37 @@ mod tests {
                 Removed::AlreadyGone,
                 Removed::Default,
             ] {
-                assert!(
-                    refusal_without_host(&removed, false, terminal).is_none(),
-                    "{removed:?} waits for nothing"
-                );
+                for watcher in [Watcher::NoHost, Watcher::OwnRoots] {
+                    assert!(
+                        refusal_without_host(&removed, watcher, terminal).is_none(),
+                        "{removed:?} waits for nothing"
+                    );
+                }
             }
+        }
+    }
+
+    /// Where a host runs on roots of its own, its watch makes no change that waits: the removal is
+    /// refused as recorded, and the words do not promise that the host makes it. They name `apply`,
+    /// and no restart, which would run the host on the same roots again.
+    #[test]
+    fn a_removal_that_waits_where_the_host_has_roots_of_its_own_is_not_promised_to_the_host() {
+        for terminal in ProfileTerminal::ALL {
+            let refusal = refusal_without_host(&Removed::Waiting, Watcher::OwnRoots, terminal)
+                .expect("a refusal where the host's watch makes nothing");
+            let said = refusal.machine_message();
+            assert!(
+                said.as_str().contains("roots of its own"),
+                "the words give the reason: {said}"
+            );
+            assert!(
+                said.as_str().contains("kr host terminal-profile apply"),
+                "the way is the command: {said}"
+            );
+            assert!(
+                !said.as_str().contains("the host makes it") && !said.as_str().contains("restart"),
+                "no promise of the host: {said}"
+            );
         }
     }
 
