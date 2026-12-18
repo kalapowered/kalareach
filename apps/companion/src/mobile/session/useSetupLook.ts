@@ -4,7 +4,11 @@
  * Each visit has a key, and the look of a visit has one answer: the conversation's palette and the terminal view's row
  * draw from it. The setup sheet makes the look where the conversation stands, as part of its own read. Where the terminal
  * view stands and the answer has not come, this makes the same read, once, and lets the visit go: the row needs only
- * which programs were not found. Until an answer comes every offer stays, and a key that changes starts the look again.
+ * which programs were not found. A key that changes starts the look again.
+ *
+ * No start is drawn before the visit has what it draws from: its own answer, the failure of its look (every offer
+ * stays), or, until its own answer comes, the last answer of the same opening, so that the starts that stand do not
+ * move at each visit.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -24,19 +28,43 @@ export interface SetupLookInput {
   readonly key: string
   /** Whether this device may look and the terminal view stands, so that the look is made here and not by the sheet. */
   readonly makes: boolean
+  /** Whether a look is made for this visit by either view: only then the last answer of the opening is kept. */
+  readonly wanted: boolean
 }
 
 export interface SetupLook {
-  /** The plugins whose program the look of this visit did not find: empty until it has answered. */
+  /** The plugins whose program the look did not find: empty where the visit has nothing to draw from. */
   readonly notFound: readonly string[]
-  /** Records what a look of this visit found. The setup sheet tells it at each of its own reads. */
-  readonly report: (ids: readonly string[]) => void
+  /** Whether the visit has what it draws from: an answer, the failure of its look, or the opening's last answer. */
+  readonly looked: boolean
+  /**
+   * Records what a look of this visit found, or, with null, that it gave no answer. The setup sheet tells it at each of
+   * its own reads. A failure after an answer changes nothing.
+   */
+  readonly report: (ids: readonly string[] | null) => void
 }
 
-export function useSetupLook({ port, session, opening, openings, key, makes }: SetupLookInput): SetupLook {
-  const [answer, setAnswer] = useState<{ readonly key: string; readonly ids: readonly string[] }>({ key: '', ids: NONE })
-  const report = useCallback((ids: readonly string[]) => setAnswer({ key, ids }), [key])
-  const answered = answer.key === key
+/** What a look found, and the session and the opening it was made for. */
+interface Answer {
+  readonly session: string
+  readonly opening: string | undefined
+  readonly key: string
+  readonly ids: readonly string[]
+}
+
+export function useSetupLook({ port, session, opening, openings, key, makes, wanted }: SetupLookInput): SetupLook {
+  // The newest answer, whichever visit made it. Another visit of the same opening keeps it until its own comes.
+  const [answer, setAnswer] = useState<Answer | null>(null)
+  // The key whose look gave no answer.
+  const [failed, setFailed] = useState<string | null>(null)
+  const report = useCallback(
+    (ids: readonly string[] | null) => {
+      if (ids === null) setFailed(key)
+      else setAnswer({ session, opening, key, ids })
+    },
+    [key, session, opening]
+  )
+  const answered = answer?.key === key
   // The key whose look is out: the view can change while it is, and the look is not made twice for the key.
   const out = useRef<string | null>(null)
 
@@ -50,6 +78,7 @@ export function useSetupLook({ port, session, opening, openings, key, makes }: S
         if (openings.tokenOf(session) === opening) report(list.not_found)
       } catch {
         // No answer: every offer stays, as it does where no look was made.
+        report(null)
       } finally {
         if (out.current === key) out.current = null
       }
@@ -64,5 +93,10 @@ export function useSetupLook({ port, session, opening, openings, key, makes }: S
     return () => document.removeEventListener('visibilitychange', begin)
   }, [makes, answered, port, session, opening, openings, key, report])
 
-  return { notFound: answered ? answer.ids : NONE, report }
+  if (answer !== null && answered) return { notFound: answer.ids, looked: true, report }
+  if (failed === key) return { notFound: NONE, looked: true, report }
+  if (wanted && answer !== null && opening !== undefined && answer.session === session && answer.opening === opening) {
+    return { notFound: answer.ids, looked: true, report }
+  }
+  return { notFound: NONE, looked: false, report }
 }

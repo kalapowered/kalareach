@@ -4,7 +4,7 @@
  * did not find without the conversation having been shown first.
  */
 
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -72,41 +72,44 @@ function host(notFound: readonly string[], held = false) {
 const openings = { tokenOf: () => 'opening' }
 
 function look(port: HostPort, over: Partial<SetupLookInput> = {}): SetupLookInput {
-  return { port, session: 'shell', opening: 'opening', openings, key: 'first', makes: true, ...over }
+  return { port, session: 'shell', opening: 'opening', openings, key: 'first', makes: true, wanted: true, ...over }
 }
 
 describe('the look that the terminal view makes for its row', () => {
   it('hides the agent that was not found in the row of a visit that opens on the terminal', async () => {
     const { port, controls } = host([CODEX])
     const view = renderHook(useSetupLook, { initialProps: look(port) })
-    // No look has answered yet: every offer stays.
+    // No look has answered yet: the visit has nothing to draw from.
     expect(view.result.current.notFound).toEqual([])
-    expect(chips(view.result.current.notFound)).toEqual(['Claude Code', 'Codex CLI'])
+    expect(view.result.current.looked).toBe(false)
     await waitFor(() => {
       expect(view.result.current.notFound).toEqual([CODEX])
     })
+    expect(view.result.current.looked).toBe(true)
     expect(chips(view.result.current.notFound)).toEqual(['Claude Code'])
     // The same read as the setup sheet's, and the visit is let go: the row needs only what the look found.
     expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:one'])
   })
 
-  it('keeps every offer while the look is out, and hides the agent when it answers', async () => {
+  it('has nothing to draw from while the look is out, and then draws without the agent that was not found', async () => {
     const { port, controls, release } = host([CODEX], true)
     const view = renderHook(useSetupLook, { initialProps: look(port) })
     await waitFor(() => {
       expect(controls.setupCalls).toEqual(['list:shell:opening'])
     })
-    expect(chips(view.result.current.notFound)).toEqual(['Claude Code', 'Codex CLI'])
+    // The look is out and the opening has no earlier answer: no start is drawn yet.
+    expect(view.result.current.looked).toBe(false)
     await act(async () => {
       release()
       await Promise.resolve()
     })
     await waitFor(() => {
-      expect(chips(view.result.current.notFound)).toEqual(['Claude Code'])
+      expect(view.result.current.looked).toBe(true)
     })
+    expect(chips(view.result.current.notFound)).toEqual(['Claude Code'])
   })
 
-  it('keeps every offer where the look fails, and tries again only when the terminal view returns', async () => {
+  it('draws every offer where the look fails, and tries again only when the terminal view returns', async () => {
     const { port } = host([CODEX])
     let reads = 0
     const failing: HostPort = {
@@ -130,6 +133,8 @@ describe('the look that the terminal view makes for its row', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
+    // A look that gave no answer ends the wait, and every offer is drawn.
+    expect(view.result.current.looked).toBe(true)
     expect(view.result.current.notFound).toEqual([])
     expect(chips(view.result.current.notFound)).toEqual(['Claude Code', 'Codex CLI'])
     expect(reads).toBe(2)
@@ -208,7 +213,7 @@ describe('the look that the terminal view makes for its row', () => {
     expect(controls.setupCalls).toEqual([])
   })
 
-  it('drops the answer of an earlier visit and makes the look of the new one at once', async () => {
+  it('keeps the answer of an earlier visit until the look of the new one answers, and then draws from the new', async () => {
     const { port, controls } = host([CODEX])
     const view = renderHook(useSetupLook, { initialProps: look(port) })
     await waitFor(() => {
@@ -216,8 +221,9 @@ describe('the look that the terminal view makes for its row', () => {
     })
     controls.setSetup({ ...list(['kalareach/claude-code']), visit: 'two' }, REVIEW, 'refused')
     view.rerender(look(port, { key: 'second' }))
-    // Until the new visit's look answers, every offer stays.
-    expect(view.result.current.notFound).toEqual([])
+    // Until the new visit's look answers, the opening's last answer stands: the starts that stand do not move.
+    expect(view.result.current.notFound).toEqual([CODEX])
+    expect(view.result.current.looked).toBe(true)
     await waitFor(() => {
       expect(view.result.current.notFound).toEqual(['kalareach/claude-code'])
     })
@@ -225,7 +231,70 @@ describe('the look that the terminal view makes for its row', () => {
     expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:one', 'list:shell:opening', 'cancel:two'])
   })
 
-  it('ignores the answer of a look that comes after its key has changed', async () => {
+  it('returns the agent that a new visit’s look finds, in place of the last answer', async () => {
+    const { port, controls } = host([CODEX])
+    const view = renderHook(useSetupLook, { initialProps: look(port) })
+    await waitFor(() => {
+      expect(view.result.current.notFound).toEqual([CODEX])
+    })
+    controls.setSetup({ ...list([]), visit: 'two' }, REVIEW, 'refused')
+    view.rerender(look(port, { key: 'second' }))
+    await waitFor(() => {
+      expect(view.result.current.notFound).toEqual([])
+    })
+    expect(chips(view.result.current.notFound)).toEqual(['Claude Code', 'Codex CLI'])
+  })
+
+  it('keeps the answer of an earlier opening or session for no other', async () => {
+    const { port } = host([CODEX])
+    const view = renderHook(useSetupLook, { initialProps: look(port) })
+    await waitFor(() => {
+      expect(view.result.current.notFound).toEqual([CODEX])
+    })
+    view.rerender(look(port, { key: 'second', opening: 'later', makes: false }))
+    expect(view.result.current.notFound).toEqual([])
+    expect(view.result.current.looked).toBe(false)
+    view.rerender(look(port, { key: 'third', session: 'other', makes: false }))
+    expect(view.result.current.notFound).toEqual([])
+    expect(view.result.current.looked).toBe(false)
+  })
+
+  it('keeps no answer for a visit where no look is wanted', async () => {
+    const { port } = host([CODEX])
+    const view = renderHook(useSetupLook, { initialProps: look(port) })
+    await waitFor(() => {
+      expect(view.result.current.notFound).toEqual([CODEX])
+    })
+    view.rerender(look(port, { key: 'second', makes: false, wanted: false }))
+    expect(view.result.current.notFound).toEqual([])
+    expect(view.result.current.looked).toBe(false)
+  })
+
+  it('changes nothing where the setup sheet tells of a failure after an answer', async () => {
+    const { port } = host([])
+    const view = renderHook(useSetupLook, { initialProps: look(port, { makes: false }) })
+    act(() => {
+      view.result.current.report([CODEX])
+    })
+    act(() => {
+      view.result.current.report(null)
+    })
+    expect(view.result.current.notFound).toEqual([CODEX])
+    expect(view.result.current.looked).toBe(true)
+  })
+
+  it('ends the wait where the setup sheet tells that its look gave no answer', async () => {
+    const { port } = host([])
+    const view = renderHook(useSetupLook, { initialProps: look(port, { makes: false }) })
+    expect(view.result.current.looked).toBe(false)
+    act(() => {
+      view.result.current.report(null)
+    })
+    expect(view.result.current.looked).toBe(true)
+    expect(view.result.current.notFound).toEqual([])
+  })
+
+  it('keeps the answer of a look that comes after its key has changed, for the same opening', async () => {
     const { port, controls, release } = host([CODEX], true)
     const view = renderHook(useSetupLook, { initialProps: look(port) })
     await waitFor(() => {
@@ -239,7 +308,7 @@ describe('the look that the terminal view makes for its row', () => {
     await waitFor(() => {
       expect(controls.setupCalls).toEqual(['list:shell:opening', 'cancel:one'])
     })
-    expect(view.result.current.notFound).toEqual([])
+    expect(view.result.current.notFound).toEqual([CODEX])
   })
 
   it('drops the answer where the opening has changed while the look was out', async () => {
@@ -346,5 +415,31 @@ describe('the session screen that opens on the terminal', () => {
     }, WAIT)
     await quiet()
     expect(controls.setupCalls.filter((call) => call.startsWith('list:'))).toHaveLength(1)
+  })
+})
+
+describe('the conversation’s starts', () => {
+  it('draws no start while the visit’s look is held, and then the starts without the agent that was not found', async () => {
+    const { port, controls, release } = host([CODEX], true)
+    controls.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    controls.offerAgents(2)
+    const session = controls.addWorkingSession()
+    render(
+      <AppProvider port={port}>
+        <OnSession sessionId={session} />
+      </AppProvider>
+    )
+    await waitFor(() => {
+      expect(controls.setupCalls.filter((call) => call.startsWith('list:'))).toHaveLength(1)
+    }, WAIT)
+    await quiet()
+    // The look is out: no start stands, so none can move when the look answers.
+    expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
+    await act(async () => {
+      release()
+      await Promise.resolve()
+    })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' }, WAIT)
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Claude Code'])
   })
 })

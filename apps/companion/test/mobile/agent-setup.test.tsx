@@ -57,7 +57,7 @@ function setup(review = owner(), offers = list) {
 }
 
 it('tells the palette the plugins whose program the host did not find at each look of the visit', async () => {
-  const told: (readonly string[])[] = []
+  const told: (readonly string[] | null)[] = []
   const { port } = setup(owner(), { ...list, not_found: ['kalareach/codex'] })
   render(
     <AgentSetup
@@ -74,8 +74,26 @@ it('tells the palette the plugins whose program the host did not find at each lo
   expect(told).toEqual([['kalareach/codex']])
 })
 
+it('tells the palette that its look gave no answer where the host cannot be read', async () => {
+  const told: (readonly string[] | null)[] = []
+  const { port } = setup()
+  render(
+    <AgentSetup
+      activePlugins={[]}
+      prompt="free"
+      port={{ ...port, setupList: () => Promise.reject(new Error('The host did not answer.')) }}
+      session="shell"
+      opening="opening"
+      openings={openings}
+      onNotFound={(ids) => { told.push(ids) }}
+    />
+  )
+  expect(await screen.findByText('Could not check agent setup')).toBeVisible()
+  expect(told).toEqual([null])
+})
+
 it('tells the palette nothing where the visit made no look', async () => {
-  const told: (readonly string[])[] = []
+  const told: (readonly string[] | null)[] = []
   const { port } = setup(owner(), { ...list, not_found: ['kalareach/codex'] })
   render(
     <AgentSetup

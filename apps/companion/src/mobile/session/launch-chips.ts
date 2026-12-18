@@ -31,7 +31,7 @@ export interface ChipsConditions {
 }
 
 /** The condition that keeps the row away, the first of them in this order. */
-export type ChipsAbsence = 'right' | 'typing' | 'flight' | 'prompt' | 'offers'
+export type ChipsAbsence = 'right' | 'typing' | 'flight' | 'prompt' | 'offers' | 'look'
 
 /** What the row draws: the agents to start and the prompt a press quotes, or why it is not drawn. */
 export type ChipsDrawing =
