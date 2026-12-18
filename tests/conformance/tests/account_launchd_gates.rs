@@ -401,7 +401,7 @@ fn names_plain_daemon(value: &str) -> bool {
 /// why none of them starts the plain daemon: the held build is placed under the installed name, and
 /// a fixture or a message holds the name without running anything. A string in any other function,
 /// or beyond a listed count, is refused.
-const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 26] = [
+const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 27] = [
     (
         "crates/kr-cli/tests/bridged_session.rs",
         &[
@@ -630,6 +630,21 @@ const PLAIN_DAEMON_NAMES: [(&str, &[Entry]); 26] = [
                 "crate_of",
                 1,
                 "the crate whose sources a program is built from, by the program's name",
+            ),
+        ],
+    ),
+    (
+        "crates/kr-cli/tests/terminal_profile_default.rs",
+        &[
+            (
+                "a_change_that_waits_says_the_host_has_roots_of_its_own_where_a_host_runs_on_set_roots",
+                1,
+                "a copy of sleep placed under the daemon's installed name, which is what `kr` reads of the environment's lock holder to tell that a host runs; the case starts no daemon",
+            ),
+            (
+                "a_change_that_waits_is_made_by_the_host_where_the_roots_are_the_accounts_own",
+                1,
+                "a copy of sleep placed under the daemon's installed name, which is what `kr` reads of the environment's lock holder to tell that a host runs; the case starts no daemon",
             ),
         ],
     ),
