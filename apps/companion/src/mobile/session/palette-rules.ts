@@ -101,8 +101,9 @@ export interface PaletteInput {
   /** The name that the page shows for the bound agent, or null where it has none. */
   readonly agentName: string | null
   /**
-   * The plugins whose program the host looked for and did not find, as this visit's setup read says; empty where
-   * that read was not made or the host could not say. The offers of these are not drawn (`offersFound`).
+   * The plugins whose program the host looked for and did not find, as this visit's setup look says, or, until that
+   * look answers, as the opening's last answer says; empty where no look was made or the host could not say. The
+   * offers of these are not drawn (`offersFound`).
    */
   readonly notFound: readonly string[]
 }
@@ -111,7 +112,7 @@ export interface PaletteInput {
 export type PaletteState =
   /** Nothing: the opening or the host's answer is not settled, or the session is over, or an agent runs. */
   | { readonly kind: 'none' }
-  /** The surface has not been read yet. */
+  /** The surface has not been read yet, or the visit's setup look, which decides the starts, has not answered or failed. */
   | { readonly kind: 'waiting' }
   /** An agent is bound and its conversation is not served. */
   | { readonly kind: 'in-terminal' }
