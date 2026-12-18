@@ -161,4 +161,5 @@ crates/kr-plugin-service/src/client.rs | write_offered | PeerClosed | 2 | stream
 crates/kr-plugin-service/src/launcher.rs | HostReservation::receive | Frame | 1 | arrived | closure | - | agrees
 crates/kr-shell-integration/src/host/endpoint.rs | occupied | Listen | 1 | macro | pattern | - | -   # a matches! on the failure; no value is made
 crates/kr-shell-integration/src/host/startup.rs | EntryRecord::hold | Io | 1 | own | own | - | agrees
+crates/kr-shell-integration/src/host/terminal_profile/record.rs | ProfileRecord::delete | Io | 1 | own | own | - | agrees
 crates/kr-shell-integration/src/host/terminal_profile/record.rs | ProfileRecord::hold | Io | 1 | own | own | - | agrees
