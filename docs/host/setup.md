@@ -39,6 +39,7 @@ Where it can, KalaReach setup will:
   - join the network, so that your phone can reach this computer
   - start KalaReach now, and each time you sign in
   - keep this computer awake while an agent works (mains power only)
+  - new terminal windows open as sessions; output is kept up to 7 days and your phone can open them
   - connect Claude Code and Codex where they are installed (adds KalaReach's hooks to their settings)
   - sign this computer in, then pair your phone (it can then control this computer's terminals)
 It skips what is done already, and what was turned off.
@@ -67,7 +68,8 @@ line for the search path.
 
 The stay-awake line reads `keep this computer awake while an agent works (mains power only)` on a
 computer with a battery. On one with none it reads `keep this computer awake while an agent works`.
-The step reaches every computer where no power value is declared. The agents line is one fixed line,
+The step reaches every computer where no power value is declared. The terminals line is one fixed
+line: it says what changes for a person who opens a window. The agents line is one fixed line,
 and each agent that is installed is read when the step runs. The last line names the sign-in and
 the pairing, and neither inside a KalaReach session. It reads `sign this computer in`, or `pair
 your phone (it can then control this computer's terminals)`, or both as shown above. The list
@@ -130,10 +132,12 @@ value, whatever the value, and says nothing of it.
   the files of the account that runs it.
 - It does not run on a system without a host. The host runs on macOS and on Linux.
 - It starts nothing by itself at login or at boot, turns lingering on and changes the sleep policy
-  only in a run at a terminal, where the Enter at the opening is the yes. Under `--yes` and `--json`
-  the answer to each of those four steps is no. A step that the run does not take changes nothing
+  only in a run at a terminal, where the Enter at the opening is the yes. So does the step that makes
+  each new terminal window a session: it depends on the start at sign-in, which a run with `--yes`
+  does not take, so it would only say that it needs it. Under `--yes` and `--json` the answer to each
+  of those five steps is no. A step that the run does not take changes nothing
   and prints nothing at a terminal. Under `--json` its outcome reads `skipped` for a step that you
-  skipped, and `declined` for the four that `--yes` answers no to. It reads `nothing to do` for a
+  skipped, and `declined` for the five that `--yes` answers no to. It reads `nothing to do` for a
   step that does not apply on this system (a login item on a server, the boot start on a Mac). The sign-in and the
   pairing say a line of their own, and an entry in the closing list where they are not done.
 - It never suggests automatic login. A Mac host serves only while someone is signed in.
@@ -188,12 +192,14 @@ value, whatever the value, and says nothing of it.
 | 8 | `boot` | On Linux, where the first start recorded the owner-only directory as the key store, runs `kr host startup --set service --boot`: the user's service manager starts the daemon when it starts itself. A host whose keys are in the system's keyring does not get it. The step reads `kr host startup` and, where a boot start is chosen or can be made, `kr host linger`, before it changes either. It ends "could not read", with nothing changed, where a read of the command, the unit's definition, the record of where the keys are, or lingering failed. It ends so too where the question to the user's service manager gave no answer in time (its member `manager` is null, with `manager_unread` beside it). It ends so too where the manager did not say whether the unit is enabled (`boot_enabled` is null, with `boot_enabled_unread` beside it). Where the host has not chosen where it keeps its keys, the step waits for the host and says `it needs a running host`. Where the keys' record was read and names another place than the owner-only directory, the step ends "not done yet", since an install cannot cure that, even where the manager gave no answer about the unit. A boot start that the record says setup set up before and that is off now is left off, whatever the word of the unit's file is, where the keys are in the owner-only directory. Where the keys are not in the owner-only directory, no line of the run names the boot command. Off means that the choice is gone, the unit is not enabled, or the file is missing. The check comes before every install. The start choice reports the word where its own reads show this state. A changed file beside a boot start that is still on is not left off: it needs your hand. Setup does what the writer's remedy says for each of the seven words of the unit's file. Where the keys are in the keyring, the line for a file that needs your hand names `kr host startup` alone: the boot install is refused there. | runs | **no** |
 | 9 | `linger` | Follows the boot step. If lingering is off and the record does not show that setup turned it on before, it runs `kr host linger --enable`. If the record shows that, the step is left off and runs no enable. This will cause the daemon to start when the computer boots, as opposed to when you log in. It never uses `sudo`. Where the system refuses, it says so and names the administrator's command, then `kr setup`. A setting that the system does not say (`unknown`) ends "could not read", never "off". After a boot start that was made in this run, a read that fails says `nothing further was changed`. The list names this step and the boot start together, and the run takes both or neither. | runs | **no** |
 | 10 | `power` | On every computer, with or without a battery, where no power value is declared, runs `kr host power --set mains_only`, so that the computer stays awake while an agent works, on mains power only. It is never set to `battery_too` during setup, but it is set by `kr host power`. A value that you declared stays, `off` too; it is neither "done" nor "not done", and the step says nothing of it. The success line says `Set to stay awake while an agent works (mains power only)`, or, on a computer with no battery, `Set to stay awake while an agent works`. If the setting cannot be read during setup, it is left alone and the step ends "could not read". Where no running host is known, it reads nothing and says `it needs a running host`. | runs | **no** |
-| 11 | `agents` | To check for Claude Code and Codex in your path, run `kr setup`. If you have a running host, the setup command will attempt to connect new agents for the account and repair incomplete connections, unless the controller has a record of removal. See [Agent connections](#agent-connections) for details. | runs | runs |
-| 12 | `account` | Reads `kr account show --json`, but only where a running host is known. A computer that is signed in and holds the relay's right is "already done". So is one that is signed in without that right, where the host's configuration names another service as its relay, which needs no account. An account that the configuration withholds is never "already done". Where the sign-in would fail until something else is put right, the step is "not done yet" and names that. Where the first read gives no answer or an answer that setup cannot read, the step ends "could not read", shows the first line that the command wrote on its errors, names `kr account show` and starts no sign-in. Otherwise it starts `kr account sign-in` with no question and waits until you are signed in, up to ten minutes. See below. | runs, waits | stops |
-| 13 | `pair` | Only where no device is paired: says how to get the phone app and runs `kr pair` at once. It reads the list of devices when it runs, before `--yes`, `--json` or a session stops it, so a host with a paired phone is "already done" in each. Where the list cannot be read, or an entry of it lacks `grant_expired`, it ends "could not read", names `kr device list` only, and starts no pairing. Where a paired device's access has ended, it is "not done yet", says to run `kr pair` and starts none. Where no running host is known, it reads no list and says `it needs a running host`. See below. | runs | stops |
+| 11 | `terminals` | For each terminal program that this platform has a profile for and that is installed (iTerm2 and Terminal on macOS; GNOME Terminal, Ptyxis and Konsole on Linux), runs `kr host terminal-profile install <program>`, which writes the KalaReach profile and makes it the program's default where its gates hold, so that each new window opens as a session. The step reads `kr host terminal-profile status` first. It needs the host to start at sign-in or at boot and your shell to have its startup entry: where one is missing, it installs nothing, says one line (`needs the start at sign-in or at boot`, or `needs the startup entry of your shell: run kr shell install`) and ends "nothing to do". Once it has made the change it says `New terminal windows open as sessions; output is kept up to 7 days and your phone can open them.` A program that is running keeps its settings until it quits: the install is recorded as pending and the host applies it at the program's exit, so the step ends "by hand" with the changed flag, takes no ready line away and names `kr host terminal-profile status`. A profile that is written and is not the default, because a gate of the install failed, ends "by hand" with the gate's words and the program's install command. A default that you moved to another profile stays: the step ends "kept". Profiles that stand as the default end "already done". Where the record shows the step done before and no profile stands now, the step is left off and names the install command of each program. Where the status cannot be read, it ends "could not read" and installs nothing. | runs | **no** |
+| 12 | `agents` | To check for Claude Code and Codex in your path, run `kr setup`. If you have a running host, the setup command will attempt to connect new agents for the account and repair incomplete connections, unless the controller has a record of removal. See [Agent connections](#agent-connections) for details. | runs | runs |
+| 13 | `account` | Reads `kr account show --json`, but only where a running host is known. A computer that is signed in and holds the relay's right is "already done". So is one that is signed in without that right, where the host's configuration names another service as its relay, which needs no account. An account that the configuration withholds is never "already done". Where the sign-in would fail until something else is put right, the step is "not done yet" and names that. Where the first read gives no answer or an answer that setup cannot read, the step ends "could not read", shows the first line that the command wrote on its errors, names `kr account show` and starts no sign-in. Otherwise it starts `kr account sign-in` with no question and waits until you are signed in, up to ten minutes. See below. | runs, waits | stops |
+| 14 | `pair` | Only where no device is paired: says how to get the phone app and runs `kr pair` at once. It reads the list of devices when it runs, before `--yes`, `--json` or a session stops it, so a host with a paired phone is "already done" in each. Where the list cannot be read, or an entry of it lacks `grant_expired`, it ends "could not read", names `kr device list` only, and starts no pairing. Where a paired device's access has ended, it is "not done yet", says to run `kr pair` and starts none. Where no running host is known, it reads no list and says `it needs a running host`. See below. | runs | stops |
 
-The terminal profile is not a step of setup. `kr host terminal-profile install` stays a command for
-you to run. A `setup.json` of an earlier run that names the `terminal` step is still read.
+The step `terminals` runs the profile's own command, `kr host terminal-profile install`, which you can
+also run by hand: it follows the same gates there. `kr host terminal-profile remove` puts each
+program's earlier default back, and a later `kr setup` leaves the step off.
 
 In a build that holds the address of the update pointer, setup says the notice's own words: under
 the list, above the prompt, and in a run with `--yes` before the first step. They say that `kr` reads one small file once a day from the site that served its install
@@ -597,6 +603,9 @@ still be unable to find `kr`. The wording of the ready message varies depending 
 | `done`, or `already done` with `kr` on `PATH` or with `--yes` | `KalaReach is ready. Type kr to start a session.` |
 | `skipped`, `by hand` or `left off` | `KalaReach is ready.` |
 
+Where the `terminals` step is `done` or `already done`, the line says what a window does instead:
+`KalaReach is ready. Open a new terminal window to start a session.`
+
 A startup file is read by one bounded reader (up to 1 MiB, regular files only: a FIFO, a folder or
 a larger file is refused with words). A file whose size plus the block would pass that limit is
 refused too, so that the next run can still read it. A path that is not absolute, or that has a `.`
@@ -631,9 +640,9 @@ the block's. [remove.md](remove.md) shows how to take the block out by hand.
 ## Options
 
 - `--skip <step>`, repeatable, leaves a step out. A name that is not a step is refused.
-- `--yes` shows no opening and asks nothing. It keeps the answer no for the four steps that start
-  by themselves or change power (the sign-in start, the boot start, lingering and the stay-awake
-  choice). It stops before the sign-in and the pairing. A run at a terminal takes each of them that
+- `--yes` shows no opening and asks nothing. It keeps the answer no for the five steps that start
+  by themselves, change power or make each new window a session (the sign-in start, the boot
+  start, lingering, the stay-awake choice and the terminals step). It stops before the sign-in and the pairing. A run at a terminal takes each of them that
   you did not skip. A run without `--yes` requires a controlling terminal to press Enter, and a
   terminal to write to.
 - `--json` is not a dry run but a form of output. It requires `--yes`, and without `--yes` refuses
