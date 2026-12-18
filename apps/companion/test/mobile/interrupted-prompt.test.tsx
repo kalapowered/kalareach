@@ -984,10 +984,14 @@ it('gives the interrupted row its action before Remove from phone deletes the ma
   })
   expect(saved().actionId).toBeNull()
   const person = await mount()
+  // The press waits for the host's current conversation, which the check of the marker's action also needs.
+  await waitFor(() => expect(controls.readActions).toContain(id))
   await person.click(await screen.findByRole('button', { name: 'Remove from phone' }))
   await waitFor(() => expect(files.kept(SESSION).made).toBe(false))
   expect(removeLocal).toHaveBeenCalledTimes(1)
   expect(held).toEqual([id])
+  // The press asks the host nothing. Any read of the host is the earlier prompt's own check, by its action.
+  expect(controls.readActions.every((action) => action === id)).toBe(true)
   expect(saved()).toMatchObject({ actionId: id, state: 'unknown' })
   expect(end).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
@@ -1057,6 +1061,7 @@ it('keeps the marker when the device does not keep the row that holds its action
   const marker = structuredClone(files.kept(SESSION))
   const removeLocal = vi.spyOn(port, 'draftRemoveLocal')
   const person = await mount()
+  await waitFor(() => expect(controls.readActions).toContain(id))
   const choice = await screen.findByRole('button', { name: 'Remove from phone' })
   // The device is full from here on: every write is refused.
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
