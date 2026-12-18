@@ -3956,7 +3956,15 @@ describe('a paired file bound while the phone replaces its window', () => {
         const queue = vi.spyOn(port, 'composerQueue')
         const chosen = action === 'Send' ? submit : queue
         const other = action === 'Send' ? queue : submit
+        // A sheet that was closed stands, inert, while it leaves, with its Queue item in it. The press waits
+        // until that sheet has gone, so that it reaches the item of the sheet that opens now.
+        const sheetLeft = async () => {
+          await waitFor(() => {
+            expect(screen.queryByRole('button', { name: 'Queue' })?.closest('[inert]') ?? null).toBeNull()
+          })
+        }
         const press = async () => {
+          if (action === 'Queue') await sheetLeft()
           const button = action === 'Send' ? screen.getByRole('button', { name: /^Send/ }) : await reach(person, 'Queue')
           await waitFor(() => {
             expect(button).toBeEnabled()
