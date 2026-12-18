@@ -1491,7 +1491,8 @@ export function MobileSession({
   const currentSetup = useRef(0)
   const [setupGeneration, setSetupGeneration] = useState(0)
   // Each visit of the setup has its own key. What its look found of the agents' programs belongs to that visit: the
-  // answer of an earlier one is ignored, so that no start stays hidden after the visit that hid it.
+  // answer of an earlier visit of the same opening stands only until this visit's own look answers or fails, so that no
+  // start stays hidden after the visit that hid it.
   const setupKey = JSON.stringify([sessionId, token, visit.number, setupGeneration])
   const setupOpenings = useMemo(() => ({
     tokenOf: (id: string) => currentSetup.current === setupGeneration ? openings.tokenOf(id) : undefined

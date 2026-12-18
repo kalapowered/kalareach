@@ -63,7 +63,10 @@ export interface LaunchChipsInput {
   readonly terminal: boolean
   /** Whether the host is in contact. */
   readonly connected: boolean
-  /** The plugins whose program the host looked for and did not find, as this visit's setup read says: the row draws no control for them. */
+  /**
+   * The plugins whose program the host looked for and did not find, as this visit's setup look says, or, until it
+   * answers, as the opening's last answer says: the row draws no control for them.
+   */
   readonly notFound: readonly string[]
   /** Whether the visit's look is due and has not answered or failed: no control is drawn, so none moves when it does. */
   readonly waiting: boolean
