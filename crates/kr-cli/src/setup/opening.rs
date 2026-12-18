@@ -17,6 +17,15 @@ const HEADING: &str = "Where it can, KalaReach setup will:";
 /// The line under the list: what the steps do about work that is done already.
 const SKIPS: &str = "It skips what is done already, and what was turned off.";
 
+/// The line of the step that makes each new terminal window a session: what changes for a person
+/// who opens a window. The run's list says it as one of its lines, and the step says it again as
+/// a sentence when it has made the change. A session's output is kept up to seven days, and less
+/// where the host's cap on retained output is reached first.
+pub const TERMINALS_LINE: &str = "new terminal windows open as sessions; output is kept up to 7 days and your phone can open them";
+
+/// [`TERMINALS_LINE`] as the sentence of the step that made the change.
+pub const TERMINALS_DONE: &str = "New terminal windows open as sessions; output is kept up to 7 days and your phone can open them.";
+
 /// The question when the person can use the short command.
 pub const PROMPT: &str = "Press Enter to go on, or Ctrl-C to stop and run kr setup later.";
 
@@ -122,6 +131,9 @@ fn lines(host: &Host, course: &Course) -> Vec<&'static str> {
         } else {
             "keep this computer awake while an agent works"
         });
+    }
+    if takes(Step::Terminals) {
+        lines.push(TERMINALS_LINE);
     }
     if takes(Step::Agents) {
         lines.push(

@@ -17,6 +17,7 @@ use kr_protocol::error::ErrorCode;
 use kr_protocol::hostinfo::configuration::{ControllerStartup, DocumentState};
 use kr_protocol::skill::{AgentTarget, UnfinishedInstallation};
 use kr_shell_integration::host::startup::HomeLayout;
+use kr_shell_integration::host::terminal_profile::ProfileTerminal;
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
@@ -24,7 +25,7 @@ use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use super::course::{Course, Go};
 use super::plan::{Outcome, Plan, Record, Step, Words};
 use super::start::Machine;
-use super::{login, path, start};
+use super::{login, path, start, terminals};
 use crate::account::no_display_sentence;
 use crate::error::CliError;
 use crate::service_manager::State;
@@ -119,9 +120,25 @@ pub enum Call {
     LingerStatus,
     /// `kr host linger --enable --json`.
     LingerEnable,
+    /// `kr host terminal-profile status --json`.
+    TerminalProfileStatus,
+    /// `kr host terminal-profile install <terminal> --json`, for one terminal program.
+    TerminalProfileInstall(ProfileTerminal),
 }
 
 kr_client::debug_as_name!(Call);
+
+/// The command that installs the profile of `terminal`, as a person types it.
+const fn install_command(terminal: ProfileTerminal) -> &'static str {
+    match terminal {
+        ProfileTerminal::Iterm2 => "kr host terminal-profile install iterm2",
+        ProfileTerminal::AppleTerminal => "kr host terminal-profile install apple-terminal",
+        ProfileTerminal::GnomeTerminal => "kr host terminal-profile install gnome-terminal",
+        ProfileTerminal::Ptyxis => "kr host terminal-profile install ptyxis",
+        ProfileTerminal::Konsole => "kr host terminal-profile install konsole",
+        ProfileTerminal::WindowsTerminal => "kr host terminal-profile install windows-terminal",
+    }
+}
 
 impl Call {
     /// The arguments of the command, after the program's own name.
@@ -169,6 +186,16 @@ impl Call {
             Self::StartupBoot => vec!["host", "startup", "--set", "service", "--boot"],
             Self::LingerStatus => vec!["host", "linger", "--json"],
             Self::LingerEnable => vec!["host", "linger", "--enable", "--json"],
+            Self::TerminalProfileStatus => vec!["host", "terminal-profile", "status", "--json"],
+            Self::TerminalProfileInstall(terminal) => {
+                vec![
+                    "host",
+                    "terminal-profile",
+                    "install",
+                    terminal.id(),
+                    "--json",
+                ]
+            }
         }
     }
 
@@ -196,6 +223,7 @@ impl Call {
             Self::PowerShow => "kr host power",
             Self::LoginItemStatus => "kr host login-item status",
             Self::LingerStatus => "kr host linger",
+            Self::TerminalProfileStatus => "kr host terminal-profile status",
             other => other.retry(),
         }
     }
@@ -223,6 +251,8 @@ impl Call {
             Self::LoginItemStatus | Self::LoginItemInstall => "kr host login-item install",
             Self::StartupBoot => "kr host startup --set service --boot",
             Self::LingerStatus | Self::LingerEnable => "kr host linger --enable",
+            Self::TerminalProfileStatus => "kr host terminal-profile status",
+            Self::TerminalProfileInstall(terminal) => install_command(*terminal),
         }
     }
 }
@@ -656,6 +686,7 @@ fn done_line(
             Some("Set to stay awake while an agent works (mains power only).")
         }
         (Step::Power, Outcome::Done) => Some("Set to stay awake while an agent works."),
+        (Step::Terminals, Outcome::Done) => Some(super::opening::TERMINALS_DONE),
         (Step::Account, Outcome::Done) => Some("This computer is signed in."),
         _ => None,
     }
@@ -847,6 +878,7 @@ fn run_step(step: Step, at: &Setting<'_>, go: Option<Go>, record: &mut Record) -
         (Step::Boot, Some(go)) => login::boot_start(at, go),
         (Step::Linger, Some(go)) => login::lingering(at, go),
         (Step::Power, Some(go)) => login::keep_awake(at, go),
+        (Step::Terminals, Some(go)) => terminals::open_as_sessions(at, go),
     }
 }
 
