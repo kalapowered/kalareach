@@ -8,7 +8,8 @@
  *   moment before (a command ended, an agent quit, a keyboard went down, a launch settled, a reading drew the
  *   place) takes no press that begins within the settle time after it came: a tap that was meant for what
  *   stood there before does not start an agent, and nothing is said of it. There is one deadline for the
- *   place and the row in it, and it holds whatever the controls are at the press's begin. A button that
+ *   place and the row in it, and it holds whatever the controls are at the press's begin. The deadline starts again
+ *   where the agents drawn change (one is taken out or added), since the buttons that stay have moved. A button that
  *   turns from dimmed to live in its place sets no deadline and clears none: the person aimed at that
  *   button, and a take of control followed at once by a start works where the place is older than the
  *   settle time. A press at once after a take is refused where the place itself came less than that ago.
@@ -72,14 +73,18 @@ export function useStartPress({
   readonly drawing: ChipsDrawing
   readonly offers: LaunchOffers | null
 }): PressGuard {
-  // When the place or the row last came where nothing of the row stood, on the clock that a press's begin is read
-  // on. A place that turns into the row, or the row into its place, sets nothing and clears nothing.
+  // When the place or the row last came where nothing of the row stood, or its list of agents changed, on the clock that
+  // a press's begin is read on. A place that turns into the row, or the row into its place, sets nothing and clears
+  // nothing.
   const settleFrom = useRef(Number.NEGATIVE_INFINITY)
   const stood = useRef<RowStands>('none')
+  const listed = useRef('')
   useLayoutEffect(() => {
-    if (stands !== 'none' && stood.current === 'none') settleFrom.current = performance.now()
+    const list = offers === null ? '' : offers.map((each) => each.plugin_id).join('\n')
+    if (stands !== 'none' && (stood.current === 'none' || listed.current !== list)) settleFrom.current = performance.now()
     stood.current = stands
-  }, [stands])
+    listed.current = list
+  }, [stands, offers])
 
   // How many times the buttons have gone from live to not live (dimmed, or gone with the row), and whether
   // they are live now.
