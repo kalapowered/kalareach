@@ -1015,16 +1015,19 @@ If the host declines a new discard because it has already recorded the prompt, t
 keeps the draft as it is and shows the host's list for another Clear. No answer from the
 host removes the draft from the phone.
 
-**Remove from phone** is a separate press that the person can make whenever the phone holds
-the draft, including a draft whose send is unconfirmed, a draft held after a send, a draft
-whose Clear is pending or unconfirmed, and a draft whose Clear the host refused. It needs
-no host answer, no review and no confirmed revision. The phone compares the draft the person
-saw (the draft ID, the revision, which may be unknown, and the transfer IDs in binding order)
-with the saved entry for the same account and session. It removes that entry only if they
-still match, and keeps a draft that changed since. The press sends no discard request, no
-read and no prompt, and it works while the host is out of contact. The device does not remove
-the note. On the host, the record of the prompt and files remains unchanged until the host's
-own Clear or the end of the session.
+**Remove from phone** is a separate press that the person can make on a draft that a prompt
+named, whatever the host said of that prompt, on a draft whose send is unconfirmed, on a draft
+held after a send, on a draft whose Clear is pending or unconfirmed, and on a draft whose Clear
+the host refused. It needs no host answer, no review and no confirmed revision. The phone
+compares the draft the person saw (the draft ID, the revision, which may be unknown, and the
+transfer IDs in binding order) with the saved entry for the same account and session. It
+removes that entry only if they still match, and keeps a draft that changed since. The press
+sends no discard request, no read and no prompt. The phone reads the draft while it is in
+contact with the host, so out of contact the press changes nothing and says to reconnect. The
+device does not remove the note. Before it removes the entry, the phone gives a prompt that
+stopped before it learned its action ID the ID that the entry holds, so that a later check can
+still read that prompt's receipt. The host keeps its record of the prompt and its draft and
+files unchanged. The phone says so, and says that a waiting prompt can still run.
 
 If a send is refused while the phone has no confirmed revision of the draft (a bind or a text
 edit was stopped or its answer was lost), the refusal ends only the link between the prompt
