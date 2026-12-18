@@ -3577,6 +3577,11 @@ describe('a paired file bound while the phone replaces its window', () => {
     expect(field).toHaveValue('keep the message')
   })
 
+  // These cases are bound at 60 s. Each is jsdom work with at most two real settle waits of 550 ms: about 5 s on a
+  // quiet runner for added and reordered files, 2 s for the other two. On a loaded build host the same code ran six
+  // times slower for a minute, and the two variants that wait on no timer took 14 s or more. A stuck wait does not
+  // hide behind this bound: each waitFor and findBy in the case ends at its own 20 s (test/setup.ts) and names the
+  // line that did not come.
   for (const action of ['Send', 'Queue'] as const) {
     for (const change of ['added', 'reordered', 'unchanged', 'unreadable'] as const) {
       it(`${action} preserves the warning after a failed confirmation read with ${change} files`, async () => {
@@ -3646,7 +3651,7 @@ describe('a paired file bound while the phone replaces its window', () => {
         expect(chosen.mock.calls[0]?.[0]).toMatchObject({ expected: { transferIds: expected } })
         expect(controls.promptParams.length + controls.queuedParams.length).toBe(1)
         expect(edit).toHaveBeenCalledTimes(2)
-      }, 15000)
+      }, 60_000)
     }
   }
 
