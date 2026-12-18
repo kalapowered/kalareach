@@ -2160,8 +2160,9 @@ mod stored_environments {
 
     // A test build wrote `otherFiles`. A record read back after a write must not carry it, or the
     // record in memory that the write came from would differ from the one on disk.
-    #[test]
-    fn an_older_record_with_the_removed_flag_is_read_without_it() {
+    // The fixture's connection starts a session, which needs a runtime.
+    #[tokio::test]
+    async fn an_older_record_with_the_removed_flag_is_read_without_it() {
         let (connection, _, _) = crate::contact::tests::connection_of_an_account(14);
         let paired = Paired {
             device_id: DeviceId::new(Uuid::from_bytes([2; 16])),
