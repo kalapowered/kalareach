@@ -1,3 +1,4 @@
+import type { Receipt } from '@kalareach/protocol'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -992,11 +993,40 @@ it('gives the interrupted row its action before Remove from phone deletes the ma
   expect(held).toEqual([id])
   // The press asks the host nothing. Any read of the host is the earlier prompt's own check, by its action.
   expect(controls.readActions.every((action) => action === id)).toBe(true)
-  expect(saved()).toMatchObject({ actionId: id, state: 'unknown' })
+  // The device keeps the row with a mark that it took its action from the marker, not from the host's answer.
+  expect(saved()).toMatchObject({ actionId: id, state: 'unknown', fromMarker: true })
   expect(end).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
   expect(files.ended).toEqual([])
   expect(field()).toHaveValue(NOTE)
+  expect(controls.submissions).toBe(0)
+}, 20000)
+
+// A row that took the marker's action before any read of that action names the method of its own press only. A
+// final receipt of another method belongs to another action, and the row stays as it was.
+it('keeps a row that took its action from the marker when a receipt names another method', async () => {
+  const { controls, port, mount, id } = await interrupt('before write', false)
+  const files = controls.pairedUploads
+  let answering = false
+  const final: Receipt = {
+    accepted_deadline_ms: '4102444800000', action_id: id, actor_id: 'device-1', error: null,
+    method: 'agent.prompt.queue', method_version: 1, payload_digest: 'f'.repeat(64), reason: null,
+    revision: '1', state: 'applied', updated_at_ms: '1'
+  }
+  // No read of the action succeeds before the press, so the row takes the action with no method to compare.
+  const lookup = vi.spyOn(port, 'actionRead').mockImplementation(() =>
+    answering ? Promise.resolve({ receipt: final, result: null }) : Promise.reject(new Error('Receipt unavailable')))
+  const person = await mount()
+  await waitFor(() => expect(lookup).toHaveBeenCalled())
+  await person.click(await screen.findByRole('button', { name: 'Remove from phone' }))
+  await waitFor(() => expect(files.kept(SESSION).made).toBe(false))
+  expect(saved()).toMatchObject({ actionId: id, state: 'unknown', fromMarker: true })
+  answering = true
+  const count = lookup.mock.calls.length
+  await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+  await waitFor(() => expect(lookup.mock.calls.length).toBeGreaterThan(count))
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
+  expect(saved()).toMatchObject({ actionId: id, state: 'unknown', fromMarker: true })
   expect(controls.submissions).toBe(0)
 }, 20000)
 
