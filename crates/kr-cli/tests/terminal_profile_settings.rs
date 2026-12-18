@@ -294,13 +294,15 @@ fn for_each_application(case: impl Fn(&Person)) {
     }
 }
 
-/// KR-REQ-01.21: an install writes the profile's keys and one place in the list, leaves the
-/// person's own profiles and the default as they were, and records what it wrote; a removal takes
-/// it out and leaves the settings as they were.
+/// KR-REQ-01.21: the library's install writes the profile's keys and one place in the list, leaves
+/// the person's own profiles and the default as they were, and records what it wrote (the default is
+/// made by `make_default`, which the cases of the default exercise); a removal takes it out and
+/// leaves the settings as they were.
 ///
-/// KR-REQ-07.42, the part about the optional profile: an install adds one profile and one place in
-/// the application's own list, leaves the person's own profiles and the default as they were, and a
-/// removal takes it out. Not shown here: a window of the profile starting a session.
+/// KR-REQ-07.42, the part about the optional profile: the library's install adds one profile and
+/// one place in the application's own list, leaves the person's own profiles and the default as
+/// they were, and a removal takes it out. Not shown here: a window of the profile starting a
+/// session.
 #[test]
 fn an_install_adds_a_profile_and_a_place_in_the_list_and_a_removal_takes_them_out() {
     for_each_application(|person| {

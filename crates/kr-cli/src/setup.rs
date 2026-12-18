@@ -50,6 +50,18 @@ pub const OPENING_STOPPED: &str = opening::STOPPED;
 /// How long one command of this program may run before setup ends it.
 const COMMAND_BOUND: Duration = Duration::from_secs(120);
 
+/// How long the install of a terminal profile may run before setup ends it. The install makes a
+/// trial session before it makes the default, and that has bounds of its own (the create and the
+/// close of the session, together `crate::trial::CREATE_BOUND` and `crate::trial::CLOSE_BOUND`); the
+/// install also waits for the writers' lock and reads and writes the program's settings.
+const TERMINAL_INSTALL_BOUND: Duration = Duration::from_secs(240);
+
+const _: () = assert!(
+    TERMINAL_INSTALL_BOUND.as_secs()
+        >= crate::trial::CREATE_BOUND.as_secs() + crate::trial::CLOSE_BOUND.as_secs() + 60,
+    "the install's bound must cover the trial session and its close with a margin"
+);
+
 /// How long the person may take over a command that setup runs attached to the terminal, such as
 /// the pairing: the person answers it, so the bound is long, and it ends a child that outlasts it.
 const ATTACHED_BOUND: Duration = Duration::from_secs(30 * 60);
@@ -511,7 +523,7 @@ impl Surface for Console {
         } else {
             Streams::Held
         };
-        run_own_program(&self.program, call, streams, self.quiet, COMMAND_BOUND).0
+        run_own_program(&self.program, call, streams, self.quiet, call.bound()).0
     }
 
     fn show(&self, printed: &[u8]) {
