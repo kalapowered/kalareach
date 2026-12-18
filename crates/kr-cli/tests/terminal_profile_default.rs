@@ -208,6 +208,61 @@ fn a_second_make_keeps_the_first_earlier_default() {
     assert_eq!(konsolerc(&person), RC);
 }
 
+/// `konsolerc` is the person's own file and is replaced as a startup file is: a link to it stays a
+/// link and the file behind it is written, the file keeps its mode, and no other file is left beside
+/// it. A make through the link records the key and the restore puts it back the same way.
+#[test]
+fn konsolerc_is_written_through_a_link_and_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let person = konsole_person(None);
+    let behind = person.home.join("dotfiles");
+    std::fs::create_dir_all(&behind).expect("a directory");
+    let target = behind.join("konsolerc");
+    std::fs::write(&target, RC).expect("konsolerc");
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("a mode");
+    let link = person.home.join(".config/konsolerc");
+    std::os::unix::fs::symlink(&target, &link).expect("a link");
+
+    person.install(KONSOLE);
+    assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .expect("the link")
+            .file_type()
+            .is_symlink(),
+        "the link is still a link"
+    );
+    let written = std::fs::read_to_string(&target).expect("the file behind the link");
+    assert!(
+        written.contains("DefaultProfile=KalaReach.profile"),
+        "the file behind the link holds the default: {written}"
+    );
+    assert_eq!(
+        std::fs::metadata(&target)
+            .expect("the file")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600,
+        "the file keeps its mode"
+    );
+    let beside: Vec<_> = std::fs::read_dir(&behind)
+        .expect("the folder")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert_eq!(beside, vec![std::ffi::OsString::from("konsolerc")]);
+
+    assert_eq!(person.remove(KONSOLE), Removed::Removed);
+    assert_eq!(std::fs::read_to_string(&target).expect("restored"), RC);
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .expect("the link")
+            .file_type()
+            .is_symlink()
+    );
+}
+
 /// A default the person set since the install is the earlier default that a make records and a
 /// removal puts back.
 #[test]

@@ -2017,7 +2017,7 @@ fn strip(contents: &str, marker_begin: &str, marker_end: &str) -> Option<(String
 /// need the platform to offer a comparison and a rename in one step. The identity half of the
 /// check is a Unix one, and it is used only where the filesystem's numbers hold still: elsewhere a
 /// file that was replaced rather than edited is caught by its contents.
-fn replace(path: &Path, expected: &str, contents: &str) -> std::io::Result<()> {
+pub(in crate::host) fn replace(path: &Path, expected: &str, contents: &str) -> std::io::Result<()> {
     // The file the configuration actually lives in. A symlink is a deliberate arrangement of the
     // user's, and renaming over the link would replace it with a regular file and quietly cut the
     // startup entry off from the checkout it belongs to.
