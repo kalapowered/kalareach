@@ -702,7 +702,7 @@ impl Settings {
         self.get(self.application.list_schema, self.application.default_key)
     }
 
-    fn set_default(&self, uuid: &str) {
+    fn write_default(&self, uuid: &str) {
         self.set(
             self.application.list_schema,
             self.application.default_key,
@@ -719,7 +719,7 @@ impl Settings {
             application.list_key,
             &format!("['{}', '{}']", application.theirs[0], application.theirs[1]),
         );
-        self.set_default(application.theirs[0]);
+        self.write_default(application.theirs[0]);
         for (index, uuid) in application.theirs.iter().enumerate() {
             self.set(
                 &self.target(uuid),

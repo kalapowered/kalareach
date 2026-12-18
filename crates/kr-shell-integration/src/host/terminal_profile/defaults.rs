@@ -418,7 +418,7 @@ fn write_key(
             gsettings::write_default(&home.settings, settings_spec(terminal)?, value)
         }
         ProfileTerminal::Konsole => {
-            edit_konsolerc(place, |text| konsole::with_default(text, value))
+            edit_konsolerc(place, |text| konsole::with_default_profile(text, value))
         }
         ProfileTerminal::WindowsTerminal => Err(ProfileError::NotOnThisPlatform(terminal)),
     }
