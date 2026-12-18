@@ -4489,13 +4489,18 @@ jobs:
   # the one worker are the whole run's, so a case still runs alone on its machine, and a case that
   # fails fails its shard. The job after this one holds the four shards to the whole list.
   #
-  # A Linux leg has 100 minutes and a macOS leg 150. Playwright divides the cases by their number
-  # and not by their time, and the cases take unequal times: a leg took from 46 to 80 minutes on
-  # Linux and from 64 to about 107 on macOS, where the slowest shard was stopped by an earlier
-  # limit of 100 minutes with 87 of its 1,894 cases left. Each limit is a quarter or more above
-  # the slowest leg of its system. The browser run has a limit of its own, shorter than the leg's:
-  # a shard that reaches it fails that step and not the job, so the step that keeps the evidence
-  # still runs. The legs do not stop one another: a run shows every shard that fails.
+  # A leg has 165 minutes on both systems, because the check on the steps' limits reads one number
+  # for a job. Playwright divides the cases by their number and not by their time, and the cases
+  # take unequal times: a leg took from 46 to 80 minutes on Linux and from 64 to about 111 on
+  # macOS, where the slowest shard was stopped by an earlier limit of 100 minutes with 87 of its
+  # 1,894 cases left. The leg's limit is a quarter or more above the slowest leg of macOS, and
+  # twice the slowest leg of Linux, where a slow download of the system packages can take an hour
+  # before the browsers run. The browser run has two limits of its own, both under the leg's.
+  # Playwright's own limit of 135 minutes, a quarter above the longest run seen, ends the run in
+  # order: the cases left are not run, and the record, the report and the failure text are still
+  # written. The step's limit of 145 minutes is the back-stop if Playwright does not end: the limit
+  # stops that step and not the job, so the step that keeps the evidence still runs, and the leg
+  # fails. The legs do not stop one another: a run shows every shard that fails.
   companion-e2e:
     name: companion-e2e
     strategy:
@@ -4507,7 +4512,7 @@ jobs:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && !inputs.macos && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
         shard: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-15' && 150 || 100 }}
+    timeout-minutes: 165
     steps:
       - name: Check out
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -4596,7 +4601,7 @@ jobs:
       # them, and the HTML report stays where the configuration puts it. Both paths come from the
       # evidence directory that the shell reader returns, as the evidence check below takes it.
       - name: Drive the built interface
-        timeout-minutes: ${{ matrix.os == 'macos-15' && 135 || 90 }}
+        timeout-minutes: 145
         env:
           KR_TEST_ARTIFACTS_DIR: /tmp/kr-test-artifacts
           PLAYWRIGHT_HTML_OPEN: never
@@ -4605,7 +4610,7 @@ jobs:
           kr_artifacts_dir
           export PLAYWRIGHT_JSON_OUTPUT_FILE="$kr_artifacts/companion-e2e-record.json"
           export PLAYWRIGHT_HTML_OUTPUT_DIR="$kr_artifacts/companion-e2e-report"
-          pnpm -C apps/companion run e2e --shard=${{ matrix.shard }}/4 --reporter=list,html,json
+          pnpm -C apps/companion run e2e --shard=${{ matrix.shard }}/4 --reporter=list,html,json --global-timeout=8100000
 
       # Section 21 collects the tests' screenshots into the run's evidence. A run that drove the
       # interface and kept no picture of it, or whose pictures went to the runner's temporary
