@@ -499,7 +499,8 @@ async fn run(cli: Cli) -> Result<Completion> {
                 kr_cli::session::UndeliveredTyping::new(typed_while_asking.len()),
                 typed_while_asking,
             )
-            .await;
+            .await
+            .map_err(CliError::from);
             Ok(creation_report(
                 &created,
                 presentation,
@@ -2079,7 +2080,8 @@ async fn close_unattached(environment: &kr_cli::resolve::KnownEnvironment, sessi
 /// for the answer ends at Ctrl-C and at the window's end, caught as signals from the moment the
 /// create goes out, and leaves the terminal and what was typed as they are. Once the create is
 /// answered the command is `kr new --attach --hold-on-failure`, except that an attach that fails
-/// before its first frame closes the session it made and falls back to the shell. A window that
+/// before it forwards closes the session it made and falls back to the shell, and that a window's
+/// end or any other signal ends the process by that signal and leaves the session. A window that
 /// works prints nothing before the first prompt.
 #[cfg(unix)]
 async fn new_or_shell(
@@ -2225,22 +2227,38 @@ async fn new_or_shell(
     or_shell::spend();
     or_shell::disarm_panic_hook();
     undelivered.delivered();
-    let presented = present(
-        paths,
-        &created,
-        presentation,
-        kr_cli::session::UndeliveredTyping::new(typed_while_asking.len()),
-        typed_while_asking,
-    )
-    .await;
-    if let Err(error) = &presented {
-        // The attach failed before its first frame: the session it made is closed, by identifier,
-        // or each failed attach would leave one live session and a broken path would fill the limit.
-        close_unattached(&environment, created.session.session_id).await;
-        return Err(or_shell::into_the_shell(Some(&fallback_of(error))));
-    }
-    Ok(match presented {
-        Ok(Some(outcome)) => {
+    let presented = tokio::select! {
+        presented = present(
+            paths,
+            &created,
+            presentation,
+            kr_cli::session::UndeliveredTyping::new(typed_while_asking.len()),
+            typed_while_asking,
+        ) => presented,
+        // A signal that comes after the create is answered is the window's end or a person's
+        // signal, and the session is not this command's to close: the process ends by the signal
+        // and the session stays for whatever attaches next. `ending` caught the signal at the
+        // start of the wait, so without this arm the signal would be taken and nothing would end.
+        signal = ending.arrived() => kr_cli::hold::end_by(signal),
+    };
+    let outcome = match presented {
+        Ok(outcome) => outcome,
+        Err(failure) if failure.forwarded => {
+            // The attachment ran and its terminal could not be put back afterwards: the session has
+            // been attached to and is left as it is, and the window is held for the failure.
+            output::say(&shown!("kr: {}", failure.error.machine_message()));
+            return Ok(Completion::Reported(failure.error));
+        }
+        Err(failure) => {
+            // The attach failed before it forwarded: the session it made is closed, by identifier,
+            // or each failed attach would leave one live session and a broken path would fill the
+            // limit.
+            close_unattached(&environment, created.session.session_id).await;
+            return Err(or_shell::into_the_shell(Some(&fallback_of(&failure.error))));
+        }
+    };
+    Ok(match outcome {
+        Some(outcome) => {
             let holds = outcome.holds_the_window();
             if holds || outcome.is_failure() {
                 output::say(&outcome.detail());
@@ -2253,7 +2271,7 @@ async fn new_or_shell(
                 }
             })
         }
-        Ok(None) | Err(_) => Completion::Done,
+        None => Completion::Done,
     })
 }
 
@@ -2261,14 +2279,14 @@ async fn new_or_shell(
 ///
 /// A failure here never creates a second session: the session exists, and what could not be done
 /// is opening a window on it. An attachment that began returns how it ended, which is not a failure
-/// to present even when it is a failure of its own.
+/// to present even when it is a failure of its own. The failure says whether forwarding had begun.
 async fn present(
     paths: &HostPaths,
     created: &SessionCreateResult,
     presentation: Presentation,
     owed: kr_cli::session::UndeliveredTyping,
     typed_before: Vec<u8>,
-) -> Result<Option<kr_cli::session::AttachOutcome>> {
+) -> std::result::Result<Option<kr_cli::session::AttachOutcome>, kr_cli::session::AttachFailure> {
     match presentation {
         Presentation::Invisible => Ok(None),
         Presentation::Attach => {
@@ -2308,7 +2326,7 @@ async fn present(
                 .presentation_error
                 .as_ref()
                 .map_or(Ok(None), |error| {
-                    Err(CliError::TerminalUnavailable(Shown::protocol(error)))
+                    Err(CliError::TerminalUnavailable(Shown::protocol(error)).into())
                 })
         }
     }
