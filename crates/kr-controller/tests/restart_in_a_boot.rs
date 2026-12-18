@@ -362,6 +362,7 @@ fn listed(session_id: SessionId, order: u64) -> kr_controller::restore::Entry {
         session_id,
         order,
         folder: None,
+        last_folder: None,
         closed_at_ms: None,
         state: kr_controller::restore::State::Listed,
         offered_at_ms: None,
@@ -399,7 +400,7 @@ async fn a_start_in_a_new_boot_freezes_the_list_once_and_after_the_closures() {
         recorded_worker_with_a_record(&environment, &ended_earlier, &earlier_boot);
     let without_a_worker = SessionId::new(Uuid::from_bytes([0x61; 16]));
     let mut list = kr_controller::restore::List {
-        version: 1,
+        version: kr_controller::restore::RECORD_VERSION,
         boot: Some(earlier_boot),
         next_order: 2,
         entries: vec![listed(with_a_worker, 0), listed(without_a_worker, 1)],
@@ -553,7 +554,7 @@ async fn start_with_no_usable_boot_record(
     write_restore_list(
         &environment,
         &kr_controller::restore::List {
-            version: 1,
+            version: kr_controller::restore::RECORD_VERSION,
             boot: Some(earlier_boot),
             next_order: 2,
             entries: vec![listed(gone, 0), listed(worker.session_id, 1)],
@@ -671,7 +672,7 @@ async fn a_closure_that_the_registry_holds_and_the_list_lacks_is_applied_before_
     write_restore_list(
         &environment,
         &kr_controller::restore::List {
-            version: 1,
+            version: kr_controller::restore::RECORD_VERSION,
             boot: Some(earlier_boot),
             next_order: 3,
             entries: vec![listed(asked, 0), listed(crashed, 1), listed(unrecorded, 2)],

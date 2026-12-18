@@ -1393,6 +1393,32 @@ pub fn table() -> Vec<Store> {
                 ),
             ],
         },
+        // The list of sessions a restore can start again, with the folder each started in and the
+        // folder its shell was last read in. A file of a higher version, or one with a member this
+        // release does not know at its own version, is left as it is, with nothing written while
+        // it stands; a lower version that this release does not read, a damaged file of version 1
+        // and bytes that are no list are replaced by the first write of the start. Its file limit
+        // is the one of version 1, so a list that would not fit leaves last folders out.
+        Store {
+            levels: None,
+            writers: Writers::Daemon,
+            entry: entry(
+                "restore",
+                StoreScope::Environment,
+                "restore",
+                member("version", 0),
+                kr_controller::restore::RECORD_VERSION,
+                kr_controller::restore::OLDEST_RECORD_VERSION,
+            ),
+            owned: Vec::new(),
+            kept: vec![
+                Kept::Source(
+                    "crates/kr-controller/src/restore/record.rs",
+                    &["List", "Entry", "Folder", "State"],
+                ),
+                protocol::<identity::BootIdentity>("BootIdentity"),
+            ],
+        },
         Store {
             levels: None,
             writers: Writers::Daemon,
@@ -1777,11 +1803,6 @@ pub fn named() -> Vec<Named> {
             StoreScope::Environment,
             "boot",
             "the boot the environment last ran in; a record that does not decode is read as none and written again, which costs one pass over sessions of an earlier boot",
-        ),
-        leaf(
-            StoreScope::Environment,
-            "restore",
-            "the list of sessions a restore can start again, with the folder each started in; only a file whose version or member this release does not know, which a newer release may have written, is left as it is (nothing is written while it stands, and a restore is offered nothing); any other file that cannot be used (a read that fails, a size over the limit, a list of this version that fails a limit, bytes that are no list) is read as an empty list and replaced by the first write of the start, so the sessions of the boot before are not offered, once",
         ),
         leaf(
             StoreScope::Environment,

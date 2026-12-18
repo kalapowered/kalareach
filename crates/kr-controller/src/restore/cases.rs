@@ -16,6 +16,8 @@ use super::folder::mounted_answer;
 use super::record::FILE_LIMIT;
 use super::*;
 
+mod last_record;
+
 // The volumes the cases stand on, named as a volume names itself: hexadecimal digits and hyphens.
 // The list refuses any other text as a volume's identity when it reads a file back.
 const VOLUME_A: &str = "5c1f0a52-9b1e-4a77-8d2f-0c3d5e6f7a81";
@@ -356,6 +358,7 @@ fn entry(id: u8, order: u64, state: State) -> Entry {
         session_id: session(id),
         order,
         folder: Some(saved("/work", VOLUME_A, 7)),
+        last_folder: None,
         closed_at_ms: None,
         state,
         offered_at_ms: None,
@@ -752,17 +755,17 @@ fn a_list_of_a_newer_release_is_never_written_over() {
     let path = directory.path().join(RESTORE_FILE);
     let good = list_of(Some(boot(1)), vec![entry(1, 0, State::Offered)]);
 
-    // A newer release's file: one has a version that this release does not know, one a member at
-    // the top, and one a member in an entry.
+    // A newer release's file: one has a higher version than this release's, one a member at the
+    // top, and one a member in an entry.
     let mut other_version = serde_json::to_value(&good).expect("a value");
-    other_version["version"] = serde_json::json!(2);
+    other_version["version"] = serde_json::json!(record::VERSION + 1);
     let mut top_member = serde_json::to_value(&good).expect("a value");
     top_member["attempts"] = serde_json::json!(3);
     let mut entry_member = serde_json::to_value(&good).expect("a value");
     entry_member["entries"][0]["attempts"] = serde_json::json!(3);
 
     for (what, value) in [
-        ("a version this release does not know", other_version),
+        ("a version higher than this release's", other_version),
         ("a member at the top", top_member),
         ("a member in an entry", entry_member),
     ] {

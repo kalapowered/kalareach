@@ -28,8 +28,9 @@
 //!   A second start in the same boot freezes nothing. An offered entry stays until it is marked
 //!   restored or dismissed, and goes after seven days either way.
 //!
-//! An entry holds the session's identity, its order, its folder, its state, and the time of its
-//! close and the time of its offer where it has them, and nothing else.
+//! An entry holds the session's identity, its order, its folder, its last folder where it has one,
+//! its state, and the time of its close and the time of its offer where it has them, and nothing
+//! else.
 //! How the session was launched is read from the registry's record of its create when a restore
 //! needs it, so that a forged list cannot widen it. This module starts no process and answers no
 //! request: the later parts of a restore read the offer, check entries and mark them through the
@@ -38,14 +39,17 @@
 //! A host that runs as the superuser writes no list. The file is read with the owner-checked
 //! reader, with every field named, and written by a durable replacement. A file that fails the
 //! reader or the layout is not used: the daemon starts with an empty list and keeps the reason in
-//! [`Restore::notice`]. One refusal keeps the file: where its version or a member is unknown to
-//! this release (a newer release wrote it) the file stays as it is. Nothing is written while it
-//! stands, the list takes nothing from it, a session made meanwhile is listed in memory only, a
-//! restore is offered nothing, and the notice says why. Every other file that cannot be used (a read
-//! that fails, a size over the limit, a list of this version that fails a limit, bytes that are no
-//! list) is replaced by the first write of the start. A person then loses the offer of the sessions
-//! of the boot before, once. The list is written whole through the shared writer's temporary name,
-//! so a stop in the middle of a write leaves the old list or the new one.
+//! [`Restore::notice`], in fixed words that never quote the file. One refusal keeps the file: where
+//! its version is higher than this release's, or a member is unknown at this release's version (a
+//! newer release wrote it), the file stays as it is. Nothing is written while it stands, the list
+//! takes nothing from it, a session made meanwhile is listed in memory only, a restore is offered
+//! nothing, and the notice says why. Every other file that cannot be used (a read that fails, a
+//! size over the limit, a version lower than this release reads, a damaged list of version 1, a
+//! list of this version that fails a limit, bytes that are no list) is replaced by the first write
+//! of the start. A person then loses the offer of the sessions of the boot before, once. A list of
+//! version 1 is read as it is (it has no last folders) and written again as version 2 at the start.
+//! The list is written whole through the shared writer's temporary name, so a stop in the middle
+//! of a write leaves the old list or the new one.
 //!
 //! **No call that changes the list waits for the disk.** A change is made in memory, and a snapshot
 //! of the whole list goes to one writer thread that the list owns (see the outbox): the snapshot is
@@ -79,7 +83,10 @@ use kr_worker::privacy::KeptExplicitly;
 
 pub use folder::{Answer, Asked, Look, Probe, SystemProbe, Threads};
 pub use outbox::{Store, SystemStore};
-pub use record::{Entry, Folder, List, MAX_ENTRIES, MAX_PATH_BYTES, Refused, State};
+pub use record::{
+    Entry, Folder, List, MAX_ENTRIES, MAX_PATH_BYTES, OLDEST_VERSION as OLDEST_RECORD_VERSION,
+    Refused, State, VERSION as RECORD_VERSION,
+};
 
 use outbox::Outbox;
 
@@ -293,7 +300,7 @@ impl Restore {
     pub fn open(path: PathBuf, seams: Seams) -> Self {
         // `stands`: a file that a newer release may have written is left as it is, and nothing is
         // written while it stands.
-        let (list, refused, stands) = if seams.root {
+        let (mut list, refused, stands) = if seams.root {
             (List::empty(), None, false)
         } else {
             match kr_ipc::paths::read_owner_only_file(&path, record::FILE_LIMIT) {
@@ -323,6 +330,11 @@ impl Restore {
             }
         };
         let writes = !seams.root && !stands;
+        // A list of version 1 is read as it is, and is written again as the current version once,
+        // at this start: a start in the same boot freezes and writes nothing, so the file would
+        // stay at version 1 until something changed. The migration goes with `parse`'s arm of it.
+        let migrated = list.version != record::VERSION;
+        list.version = record::VERSION;
         // An entry that closed before this daemon started has its ten minutes counted from here:
         // what fell due while no daemon ran is due now, and the first sweep takes it.
         let grace_ends = list
@@ -343,7 +355,7 @@ impl Restore {
         // The superuser's host writes no list, and neither does a host that keeps a newer
         // release's file as it is, so neither has a writer.
         let writer = if writes { start_writer(&outbox) } else { None };
-        Self {
+        let restore = Self {
             probe: seams.probe,
             threads: Threads::new(seams.most_threads),
             read_bound_ms: seams.read_bound_ms,
@@ -362,7 +374,12 @@ impl Restore {
                 outbox,
             }),
             writer,
+        };
+        if migrated && writes {
+            let mut inner = restore.shared.lock();
+            restore.shared.snapshot(&mut inner);
         }
+        restore
     }
 
     /// Why the list is empty or stale, where it is: a file that could not be used at the start, a
@@ -495,6 +512,7 @@ impl Restore {
                 session_id,
                 order,
                 folder: asked,
+                last_folder: None,
                 closed_at_ms: early.map(|(_, closed_at_ms)| closed_at_ms),
                 state: State::Listed,
                 offered_at_ms: None,
@@ -670,6 +688,9 @@ impl Restore {
             Mark::Restored => State::Restored,
             Mark::Dismissed => State::Dismissed,
         };
+        // A marked entry is not restored from again, so its last folder has no use: it does not
+        // stay for the seven days that the entry does.
+        entry.last_folder = None;
         self.shared.snapshot(&mut inner);
         true
     }
