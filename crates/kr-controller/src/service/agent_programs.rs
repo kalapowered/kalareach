@@ -65,8 +65,8 @@ fn matching_snapshot(snapshot: Option<Snapshot>, revision: u64) -> Option<Snapsh
 
 impl Controller {
     /// Answers `host.search_path.report`: keeps the directories of the request in place of the
-    /// record the daemon held, under the registration the request was admitted under. Nothing is
-    /// written to disk.
+    /// record the daemon held, under the registration the request was admitted under, and in the
+    /// file of the state directory that a restart reads it back from.
     ///
     /// # Errors
     ///

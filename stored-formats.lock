@@ -880,6 +880,24 @@
     },
     {
       "entry": {
+        "store": "search-path",
+        "scope": "environment",
+        "path": "search-path.json",
+        "recording": {
+          "kind": "json_member",
+          "member": "version",
+          "absent": 0
+        },
+        "version": 1,
+        "migrates_from": 1
+      },
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "kept": [
+        "Stored (crates/kr-controller/src/search_path.rs)"
+      ]
+    },
+    {
+      "entry": {
         "store": "shell-entries",
         "scope": "state_root",
         "path": "shell-entries.json",

@@ -126,7 +126,8 @@ pub struct BridgeHost {
 
 impl BridgeHost {
     /// This host's own: journals in the environment's state directory, the account's home that
-    /// each application's directory is under, the daemon's search path, and the `kr-hook` an update
+    /// each application's directory is under, the daemon's search path (the last report kept in the
+    /// state directory, so that a restart keeps it), and the `kr-hook` an update
     /// replaces: through the store's `current` for a daemon of an installed release, so a
     /// registration keeps naming the forwarder across updates, and beside the daemon otherwise,
     /// where every packaged installation puts it.
@@ -135,7 +136,7 @@ impl BridgeHost {
         Self {
             journals: state_dir.join("native-bridges"),
             home: files::home_directory(),
-            search_path: SearchPath::new(),
+            search_path: SearchPath::kept_in(state_dir),
             forwarder: kr_ipc::install::registered_forwarder(),
             #[cfg(feature = "testing")]
             signed_records: Vec::new(),
