@@ -148,11 +148,26 @@ function rectangleOf(page: Page, selector: string): Promise<Box> {
   })
 }
 
+/**
+ * Resolves once the face that the words of the switch row use is loaded and drawn. The page's font is swapped in where it has
+ * loaded, and a row that is as wide as its words changes width by a fraction of a pixel when it is: a rectangle read before
+ * that is the fallback font's, and no later rectangle of the same row equals it.
+ */
+async function rowFontDrawn(page: Page): Promise<void> {
+  const loaded = await page.evaluate(async () => {
+    await document.fonts.load('400 14px Lexend')
+    return document.fonts.check('400 14px Lexend')
+  })
+  expect(loaded, 'the font of the switch row’s words is loaded').toBe(true)
+  await framesDrawn(page, 2)
+}
+
 for (const surface of ['ios', 'android'] as const) {
   test(`the switch is one node with one rectangle in both views, on ${surface}`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto(`/harness.html?surface=${surface}&session=${SESSION}`)
     await expect(page.getByRole('tab', { name: 'Chat' })).toHaveAttribute('aria-selected', 'true')
+    await rowFontDrawn(page)
     await page.locator('.ms-body > .ms-switch').evaluate((slot) => {
       ;(window as unknown as { krSwitch?: Element }).krSwitch = slot.firstElementChild ?? undefined
     })
