@@ -20,6 +20,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import to.kala.reach.companion.mobile.OwnerAsk
 import to.kala.reach.platform.OwnerPrompt
+import to.kala.reach.platform.PlatformPlugin
 
 @RunWith(AndroidJUnit4::class)
 class PlatformLifecycleTest {
@@ -110,6 +111,18 @@ class PlatformLifecycleTest {
                 assertEquals("No paused owner prompt", "not_confirmed", replies[2].getString("outcome"))
             }
         }
+    }
+
+    @Test
+    fun aLinkHandOffWithNoScreenIsRefused() {
+        val replies = mutableListOf<JSONObject>()
+        var plugin: PlatformPlugin? = null
+        ActivityScenario.launch(PlatformTestActivity::class.java).use { scenario ->
+            scenario.onActivity { plugin = it.platform }
+        }
+        checkNotNull(plugin).openLink(request(replies, """{"href":"https://example.org/"}"""))
+        assertEquals("Answer once", 1, replies.size)
+        assertEquals("Refuse with no screen", "refused", replies.single().getString("result"))
     }
 
     @Test
