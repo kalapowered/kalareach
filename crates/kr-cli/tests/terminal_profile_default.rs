@@ -12,8 +12,9 @@
 //!
 //! On Linux the cases of `printed` run the real `kr host terminal-profile status` over a profile
 //! whose change waits for its program and read the lines it prints, where no host runs and where a
-//! host runs on roots of its own. A host there is a copy of `sleep` called `kr-controller` that the
-//! environment's lock file names, which is what `kr` reads to tell that one runs.
+//! host runs, on roots set by variables and on the account's own, which the command finds below the
+//! case's home. A host there is a copy of `sleep` called `kr-controller` that the environment's lock
+//! file names, which is what `kr` reads to tell that one runs.
 
 #![cfg(unix)]
 
@@ -55,6 +56,9 @@ struct Person {
     table: program_table::Hold<'static>,
     home: PathBuf,
     programs: PathBuf,
+    /// The roots the person's record and host are in. They are the tree's own, which a command is
+    /// given by variables, until [`Person::on_own_roots`] moves them to the ones a command finds.
+    roots: kr_ipc::paths::HostPaths,
     // Declared last: the directory is removed after every field above has let go of its files.
     tree: kr_ipc::testing::TempHost,
 }
@@ -82,8 +86,30 @@ impl Person {
             table,
             home,
             programs,
+            roots: tree.paths().clone(),
             tree,
         }
+    }
+
+    /// The person's roots become the ones a command finds below the home when no root variable is
+    /// set, which are the account's own on Linux: a record, and a host that runs, are then the ones
+    /// such a command reads. The tree's own roots are left where they are.
+    #[cfg(target_os = "linux")]
+    fn on_own_roots(mut self) -> Self {
+        let roots = kr_ipc::paths::HostPaths::new(
+            self.home.join(".cache/kalareach/run"),
+            self.home.join(".local/state/kalareach"),
+        )
+        .expect("absolute roots");
+        let id = roots
+            .open_environment_id()
+            .expect("an environment identity");
+        roots
+            .environment(id)
+            .create()
+            .expect("environment directories");
+        self.roots = roots;
+        self
     }
 
     fn places(&self) -> ProfileHome {
@@ -108,9 +134,9 @@ impl Person {
 
     /// Runs `work` with the record held, as a command does.
     fn held<T>(&self, work: impl FnOnce(&HeldProfiles<'_>) -> T) -> T {
-        let writers = kr_cli::barrier::hold(self.tree.paths()).expect("the writers' lock");
+        let writers = kr_cli::barrier::hold(&self.roots).expect("the writers' lock");
         let permit = kr_cli::barrier::permit(&writers, &PROFILE_WRITTEN).expect("a permit");
-        let record = ProfileRecord::in_state_directory(self.tree.paths().state_root());
+        let record = ProfileRecord::in_state_directory(self.roots.state_root());
         let held = record.hold(&permit).expect("holds the record");
         work(&held)
     }
@@ -136,7 +162,7 @@ impl Person {
     }
 
     fn recorded(&self, terminal: ProfileTerminal) -> Option<RecordedProfile> {
-        ProfileRecord::in_state_directory(self.tree.paths().state_root())
+        ProfileRecord::in_state_directory(self.roots.state_root())
             .profiles()
             .expect("the record reads")
             .into_iter()
@@ -894,11 +920,13 @@ fn a_default_is_never_written_on_a_trial_left_for_later() {
 /// What the real `kr host terminal-profile status` prints of a profile whose change waits for its
 /// program. Konsole is listed on Linux alone, so these cases run there.
 ///
-/// The command runs with roots that the case sets, as every command case of the suite does, so the
-/// roots are never the account's own: the three states of the host that a case can reach are no host
-/// running and a host running on roots of its own. A host on the account's own roots would be the
-/// person's real one: no case runs there, and the words of that state are read by the unit cases of
-/// `crates/kr-cli/src/terminal_profile.rs` alone (`watcher_of`, `pending_line`, `Made::line`).
+/// The command runs with the roots of the person's tree, which it is given by variables, or on the
+/// roots it finds by itself. On Linux those derive from `HOME`, `XDG_RUNTIME_DIR` and
+/// `XDG_STATE_HOME` alone, so a command run with an empty environment, `HOME` the case's home and no
+/// root variable has the account's own roots below that home, and no case reaches the person's real
+/// ones. The states of the host that the cases read are no host running and a host running on roots
+/// of its own, each on roots set by variables, and no host running and a host that makes the change
+/// on the account's own roots.
 #[cfg(target_os = "linux")]
 mod printed {
     use super::*;
@@ -921,24 +949,34 @@ mod printed {
     /// Makes the lock file of the person's environment name `running`, as a daemon that holds the
     /// environment does: the process `kr` takes for the host of these roots.
     fn name_as_holder(person: &Person, running: &Running) {
+        let id = person
+            .roots
+            .open_environment_id()
+            .expect("an environment identity");
         std::fs::write(
-            person.tree.environment().singleton_lock(),
+            person.roots.environment(id).singleton_lock(),
             format!("{}\n", running.0.id()),
         )
         .expect("the lock file");
     }
 
-    /// What the real `kr host terminal-profile status` prints for the person, with the roots of the
-    /// person's own tree and the person's programs alone on the search path.
+    /// What the real `kr host terminal-profile status` prints for the person, with the person's
+    /// programs alone on the search path. The person's roots are given to the command by variables,
+    /// unless the person is on the roots a command finds by itself: then it gets none.
     fn status(person: &Person) -> String {
-        let output = Command::new(support::kr())
+        let mut command = Command::new(support::kr());
+        command
             .args(["host", "terminal-profile", "status"])
             .env_clear()
             .env("PATH", &person.programs)
             .env("HOME", &person.home)
-            .env("SHELL", "/bin/sh")
-            .env("KR_RUNTIME_DIR", person.tree.paths().runtime_root())
-            .env("KR_STATE_DIR", person.tree.paths().state_root())
+            .env("SHELL", "/bin/sh");
+        if person.roots == *person.tree.paths() {
+            command
+                .env("KR_RUNTIME_DIR", person.roots.runtime_root())
+                .env("KR_STATE_DIR", person.roots.state_root());
+        }
+        let output = command
             .current_dir(&person.home)
             .stdin(Stdio::null())
             .output()
@@ -1028,6 +1066,53 @@ mod printed {
                     && !line.contains("applies when you quit"),
                 "{what}: {said}"
             );
+        }
+    }
+
+    /// On the account's own roots, which `status` finds below the home with no variable set, a host
+    /// that runs makes the change when the program quits: the line says so and says nothing of roots
+    /// of its own. With no host the line names `kr host restart`, which makes the change there. A
+    /// command that did not find these roots to be the account's own, as `are_the_defaults` does,
+    /// would print the words of another state, and this case would fail.
+    #[test]
+    fn a_change_that_waits_is_made_by_the_host_where_the_roots_are_the_accounts_own() {
+        let person = konsole_person(Some(RC)).on_own_roots();
+        person.install(KONSOLE);
+        let daemon = Running::named(&person, "kr-controller");
+        for host_runs in [false, true] {
+            if host_runs {
+                name_as_holder(&person, &daemon);
+            }
+            for (pending, what) in [(Pending::Install, "install"), (Pending::Remove, "removal")] {
+                waits_for_the_program(&person, pending);
+                let said = status(&person);
+                let line = pending_line(&said);
+                let own = format!("Konsole ({what})");
+                if host_runs {
+                    assert!(
+                        line.contains(&format!("pending: applies when you quit {own}")),
+                        "a host runs {what}: {said}"
+                    );
+                    assert!(
+                        !line.contains("no KalaReach host runs")
+                            && !line.contains("roots of its own")
+                            && !line.contains("kr host restart"),
+                        "a host runs {what}: {said}"
+                    );
+                } else {
+                    assert!(
+                        line.contains(&format!("{own} is not made, for no KalaReach host runs"))
+                            && line.contains("kr host restart")
+                            && line.contains("kr host terminal-profile apply"),
+                        "no host {what}: {said}"
+                    );
+                    assert!(
+                        !line.contains("roots of its own")
+                            && !line.contains("applies when you quit"),
+                        "no host {what}: {said}"
+                    );
+                }
+            }
         }
     }
 
