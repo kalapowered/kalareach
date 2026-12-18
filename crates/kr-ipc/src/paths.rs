@@ -4231,23 +4231,6 @@ mod tests {
         (refusals, hook)
     }
 
-    /// The names a directory holds, sorted.
-    #[cfg(windows)]
-    fn names_in(directory: &Path) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(directory)
-            .expect("the directory is read")
-            .map(|entry| {
-                entry
-                    .expect("an entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        names.sort();
-        names
-    }
-
     /// On Windows a new file that another program holds without sharing its deletion as it is
     /// published, as a scanner holds a file it has just seen written, is given its name once that
     /// program lets go, and ends with that one name. No second name is left that would keep the
