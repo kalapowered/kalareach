@@ -69,6 +69,11 @@ export interface Submission {
   /** The revision of the newest receipt this has taken, so that an older one never replaces it. */
   readonly revision?: string
   /**
+   * Set when this row took its action from the draft's marker, before Remove from phone deleted the marker, and
+   * not from the host's answer: a receipt settles it only if it names the method that this row's press sent.
+   */
+  readonly fromMarker?: true
+  /**
    * The stored draft the prompt was sent from, when the device kept one for it. A phone keeps its
    * unresolved submissions across a restart, and this is how a prompt that is then said to have been
    * applied finds the draft that holds its text: the draft, and not any draft with the same words.

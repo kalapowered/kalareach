@@ -1014,6 +1014,41 @@ it('keeps the marker when no row of the phone can hold its action', async () => 
   expect(controls.submissions).toBe(0)
 }, 20000)
 
+// A row takes the marker's action before the marker goes only under the checks that name it as the marker's press.
+// A row that fails one of them is not given the action, and the press stops with the marker in place.
+for (const mismatch of ['press', 'ambiguous press', 'revision', 'file', 'target', 'method'] as const) {
+  it('keeps the marker when Remove from phone finds a row that is not its press: ' + mismatch, async () => {
+    const { controls, port, mount, id } = await interrupt('after write', false)
+    const store = deviceStore(localStorage)
+    const row = saved()
+    if (!row.pairedDraft || !row.sentTo || !row.shown) throw new Error('Missing original prompt')
+    const other = '8a7b6c50-22bb-4c3d-8e4f-000000000998'
+    const changed = mismatch === 'press' ? { ...row, localId: 'local:' + SESSION + ':' + other }
+      : mismatch === 'revision' ? { ...row, pairedDraft: { ...row.pairedDraft, revision: '99' } }
+      : mismatch === 'file' ? { ...row, pairedDraft: { ...row.pairedDraft, transferIds: [other] } }
+      : mismatch === 'target' ? { ...row, sentTo: { ...row.sentTo, applicationInstanceId: other } }
+      : mismatch === 'method' ? { ...row, shown: { ...row.shown, queued: true } }
+      : row
+    writeRecord(store, SUBMISSIONS_KEY, mismatch === 'ambiguous press' ? [row, row] : [changed])
+    const retained = restore(store).submissions
+    const files = controls.pairedUploads
+    const marker = structuredClone(files.kept(SESSION))
+    // A read that the host answers as unknown names the method of the marker's action.
+    controls.readReceiptsAs('unknown')
+    const removeLocal = vi.spyOn(port, 'draftRemoveLocal')
+    const person = await mount(false)
+    await waitFor(() => expect(controls.readActions).toContain(id))
+    if (mismatch === 'method') await waitFor(() => expect(screen.getAllByText(WARNING).length).toBeGreaterThan(0))
+    await person.click(await screen.findByRole('button', { name: 'Remove from phone' }))
+    await waitFor(() => expect(screen.getAllByText(UNCONFIRMED_WORDS).length).toBeGreaterThan(0))
+    expect(removeLocal).not.toHaveBeenCalled()
+    expect(files.kept(SESSION)).toEqual(marker)
+    expect(restore(store).submissions).toEqual(retained)
+    expect(field()).toHaveValue(NOTE)
+    expect(controls.submissions).toBe(1)
+  }, 20000)
+}
+
 // The row that holds the action must survive a restart before the marker goes: a save the device refused
 // leaves the marker where it is.
 it('keeps the marker when the device does not keep the row that holds its action', async () => {

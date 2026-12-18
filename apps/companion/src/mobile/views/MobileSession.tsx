@@ -121,7 +121,7 @@ import {
   type Submission
 } from '../../model/receipts'
 import { PROMPT_METHOD, STEER_METHOD, type Supersession } from '../../model/receipt-reads'
-import { claimOf, type Claim, type Hold, type MarkedPress } from '../model/press-claim'
+import { claimOf, methodOf, rowOfPress, type Claim, type Hold, type MarkedPress } from '../model/press-claim'
 import { draftMark, mayHaveFiles, readBeforeQuoting, useReceiptReads } from '../../app/receipts'
 import { useLinkFit } from '../../markdown/link-fit'
 import { useLinkPress } from '../../markdown/link-press'
@@ -904,20 +904,21 @@ export function MobileSession({
   // settled the action. Anything else leaves the marker where it is.
   const { keepSubmissions } = lifecycle
   const holdAction = useCallback((actionId: string, original: MarkedPress | null): Hold => {
+    const live = { applicationInstanceId: liveInstance, agentBindingRevision: liveBinding?.binding_revision ?? null }
     const claimed: { current: Claim } = { current: { kind: 'open' } }
     const kept = keepSubmissions((all) => {
       claimed.current = claimOf(
-        all.filter((row) => isForSession(row.localId, sessionId)), actionId, original, receiptReads.read(actionId)
+        all.filter((row) => isForSession(row.localId, sessionId)), actionId, original, live, receiptReads.read(actionId)
       )
       const { current } = claimed
       return current.kind === 'link'
-        ? all.map((row) => row.localId === current.row.localId ? { ...row, actionId } : row)
+        ? all.map((row) => row.localId === current.row.localId ? { ...row, actionId, fromMarker: true as const } : row)
         : all
     })
     const { kind } = claimed.current
     if (kind === 'open') return 'open'
     return kind === 'settled' || kept ? 'kept' : 'unsaved'
-  }, [keepSubmissions, receiptReads, sessionId])
+  }, [keepSubmissions, liveBinding, liveInstance, receiptReads, sessionId])
 
   // Over a host this phone is paired with the application owns each upload, and the composer shows
   // where it stands and what the person can do about it.
@@ -1000,14 +1001,10 @@ export function MobileSession({
   const original = pairedFiles.original
   const matches = original ? mine.filter(row => row.localId === original.localId) : []
   const candidate = matches.length === 1 ? matches[0] : undefined
-  const copy = candidate && submittedDraft(candidate)
-  const correlated = !tracked && original && candidate && candidate.state === 'unknown' &&
-    candidate.actionId === null && candidate.grantId === null && copy &&
-    candidate.sentTo?.applicationInstanceId && candidate.sentTo.agentBindingRevision &&
-    candidate.sentTo.applicationInstanceId === liveInstance && candidate.sentTo.agentBindingRevision === liveBinding?.binding_revision &&
-    copy.draftId === original.draftId && copy.revision === original.revision &&
-    copy.transferIds.length === original.transferIds.length &&
-    copy.transferIds.every((id, i) => id === original.transferIds[i]) ? candidate : null
+  // The same checks let Remove from phone give the row the action before the marker goes (`holdAction`).
+  const correlated = tracked ? null : rowOfPress(mine, original, {
+    applicationInstanceId: liveInstance, agentBindingRevision: liveBinding?.binding_revision ?? null
+  })
   const authorised = paired && connected === true && standing?.state === 'open' && standing.via === 'pairing' &&
     rights?.includes('session.view') === true && rights.includes('files.upload') && rights.includes('agent.prompt') &&
     grantId === null
@@ -1022,7 +1019,7 @@ export function MobileSession({
       if (tracked && awaitsHost(tracked)) {
         onTrackedReceipt.current?.(tracked.localId, receipt, statusOnly)
       } else if (correlated && !statusOnly && (receipt.state === 'applied' || receipt.state === 'refused' ||
-        receipt.state === 'rejected') && receipt.method === (correlated.shown?.queued ? 'agent.prompt.queue' : 'agent.prompt.submit')) {
+        receipt.state === 'rejected') && receipt.method === methodOf(correlated)) {
         onTrackedReceipt.current?.(correlated.localId, receipt, false, correlated)
       } else if (receipt.state === 'applied' && !statusOnly) {
         settleApplied(receipt.action_id, tracked, (pairedRemoved) => {
@@ -2238,6 +2235,8 @@ export function MobileSession({
       if (latest && latest.revision !== receipt.revision) return
       const before = submissionsNow.current.find((each) => each.localId === localId)
       if (!before || (identified ? identified !== before : before.actionId !== receipt.action_id)) return
+      // A row that took its action from the marker is settled only by the method that its press sent.
+      if (before.fromMarker && receipt.method !== methodOf(before)) return
       const resolve = (entry: Submission) => applyReceipt(
         entry === identified ? { ...entry, actionId: receipt.action_id } : entry, receipt
       )
