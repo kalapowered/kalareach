@@ -7685,8 +7685,10 @@ fn kr_host_stop_is_refused_inside_a_session_and_goes_on_where_a_worker_cannot_sa
     assert!(host.running().is_empty());
 }
 
-/// What the guard says to do, which the restart's refusal repeats.
-const WHERE_TO_RUN: &str = "Run it in a terminal of this account that is not a KalaReach session, such as a terminal window that was not opened through the KalaReach profile, or an SSH login.";
+/// What the guard says to do where no terminal profile is recorded, which the restart's refusal
+/// repeats: the general words that end the way out in every refusal that has one.
+const WHERE_TO_RUN: &str =
+    "Run it in a terminal of this account that is not a KalaReach session, such as an SSH login.";
 
 /// KR-REQ-07.58 (the guard, for `kr host restart`): the command refuses where the session variables
 /// are set, and where a live session's worker says the process is its own, with nothing asked of

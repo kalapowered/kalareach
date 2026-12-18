@@ -233,7 +233,7 @@ impl Person {
                 .expect("text"),
             "new",
             "--attach",
-            "--hold-on-failure",
+            "--or-shell",
         ]
         .map(str::to_owned)
         .to_vec()
@@ -343,10 +343,7 @@ fn an_install_adds_a_profile_and_a_place_in_the_list_and_a_removal_takes_them_ou
         );
         assert_eq!(person.get(&target, "use-custom-command"), "true");
         let command = person.get(&target, "custom-command");
-        assert!(
-            command.contains("new --attach --hold-on-failure"),
-            "{command}"
-        );
+        assert!(command.contains("new --attach --or-shell"), "{command}");
         assert!(command.contains("kr dir"), "{command}");
 
         assert_eq!(person.remove(&places).expect("removes"), Removed::Removed);

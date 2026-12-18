@@ -1,6 +1,7 @@
 //! The optional terminal profile: one profile named `KalaReach` in one terminal emulator's own
-//! profile mechanism, whose command is `kr new --attach --hold-on-failure`, so that each window or
-//! tab opened through it is a session of its own.
+//! profile mechanism, whose command is `kr new --attach --or-shell` (Windows Terminal's keeps
+//! `--hold-on-failure`), so that each window or tab opened through it is a session of its own, and
+//! a window where none can be made is the person's own shell.
 //!
 //! The profile is available and is never made the emulator's default, and nothing here writes a
 //! shell startup file. What an install wrote is kept in a record of its own ([`record`]) that is
