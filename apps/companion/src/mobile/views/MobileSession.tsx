@@ -3307,7 +3307,9 @@ export function MobileSession({
   // caret after each change of its form or its height. While it shows fewer lines than the draft
   // holds, a mark says how many. While the program's field has the keyboard the composer is not drawn and
   // the field has no box to measure; the field is fitted again in the commit that draws it (`typingIn`), so
-  // that it is never drawn at a height, or with a mark, taken while it had none.
+  // that it is never drawn at a height, or with a mark, taken while it had none. In the conversation the field is drawn
+  // only once an agent is read (`showsComposer`), which can come after the view's first commit: it is fitted and watched
+  // from the commit that draws it. Each run's clean-up ends the earlier watch before the next run starts one.
   useLayoutEffect(() => {
     const area = fieldRef.current
     const session = sessionRef.current
@@ -3333,7 +3335,7 @@ export function MobileSession({
       refit.current = null
       watch?.disconnect()
     }
-  }, [keyboardUp, lowRoom, pane, composerOpen, typingIn, draft.text, draftsStatus])
+  }, [keyboardUp, lowRoom, pane, composerOpen, typingIn, draft.text, draftsStatus, showsComposer])
 
   // The mark of more lines stands beside the field's text, inside the field's frame, never over it: while it
   // shows, the text's end padding is the mark's own measured width (and its place from the edge) and a gap, so
