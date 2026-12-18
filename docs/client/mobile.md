@@ -259,11 +259,15 @@ guarantee the agent received it.
 
 Before removing the files from the composer, the phone will re-verify the file order and the
 draft revision. **Remove from phone** is offered while a prompt that used the draft waits or was
-refused, and while a Clear is pending or unconfirmed. It needs the phone to be in contact with the
-computer: out of contact it asks you to reconnect and changes nothing. After it removes the files,
-the phone says that the computer keeps its copy and, while a prompt waits, that the prompt can still
-run. If an older version of the app leaves the files in place and offers no way to remove them, you
-can update it or start a different session without files.
+refused, and while a Clear is pending or unconfirmed. It is not offered for a prompt that the host
+performed. After the app restarts, a refused prompt no longer offers it; it returns when the host
+refuses a Clear. It needs the phone to be in contact with the computer: out of contact it asks you
+to reconnect and changes nothing, and it may not be offered at all until contact returns. After it
+removes the files, the phone says that the computer keeps its copy and, while a prompt waits, that
+the prompt can still run. While a Clear is pending or unconfirmed, the computer may already have
+ended its draft, and those words can be wrong. If an older version of the app leaves the files in
+place and offers no way to remove them, you can update it or start a different session without
+files.
 
 If you do not receive a response to **Send** or **Queue**, you can reopen the session with
 the same pairing as long as you still have permission to view the session, upload files and

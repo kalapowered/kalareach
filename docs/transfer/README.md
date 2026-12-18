@@ -1016,18 +1016,25 @@ keeps the draft as it is and shows the host's list for another Clear. No answer 
 host removes the draft from the phone.
 
 **Remove from phone** is a separate press that the person can make on a draft that a prompt
-named, whatever the host said of that prompt, on a draft whose send is unconfirmed, on a draft
-held after a send, on a draft whose Clear is pending or unconfirmed, and on a draft whose Clear
-the host refused. It needs no host answer, no review and no confirmed revision. The phone
+named, whatever the host said of that prompt except that it performed it, on a draft whose send
+is unconfirmed, on a draft held after a send, on a draft whose Clear is pending or unconfirmed,
+and on a draft whose Clear the host refused. A restart forgets a prompt that the host refused,
+so after one the offer for that draft returns only when the host refuses a Clear. The press
+needs no host answer, no review and no confirmed revision. The phone
 compares the draft the person saw (the draft ID, the revision, which may be unknown, and the
 transfer IDs in binding order) with the saved entry for the same account and session. It
 removes that entry only if they still match, and keeps a draft that changed since. The press
 sends no discard request, no read and no prompt. The phone reads the draft while it is in
 contact with the host, so out of contact the press changes nothing and says to reconnect. The
 device does not remove the note. Before it removes the entry, the phone gives a prompt that
-stopped before it learned its action ID the ID that the entry holds, so that a later check can
-still read that prompt's receipt. The host keeps its record of the prompt and its draft and
-files unchanged. The phone says so, and says that a waiting prompt can still run.
+stopped before it learned its action ID the ID that its last read of the entry holds, so that a
+later check can still read that prompt's receipt. A row of the phone takes the ID only if it
+holds that prompt. When the last read is older than the entry's marker (the web view started
+again while the app kept running), or no row holds the prompt, the removal can end the only copy
+of the ID: the phone then cannot check that prompt and no longer holds Send for it. The press
+sends the host nothing and changes none of its records. The phone says that the host keeps its
+draft and files, and that a waiting prompt can still run. It cannot tell whether a Clear that is
+pending or unconfirmed has since ended the host's draft, so those words can be wrong then.
 
 If a send is refused while the phone has no confirmed revision of the draft (a bind or a text
 edit was stopped or its answer was lost), the refusal ends only the link between the prompt
