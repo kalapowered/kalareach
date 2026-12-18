@@ -737,6 +737,7 @@ fn the_readme_lists_setup_steps_as_the_plan_runs_them() {
         Step::Boot => "On Linux, start at boot",
         Step::Linger => "On Linux, the lingering setting",
         Step::Power => "On every computer, keeping the computer awake",
+        Step::Terminals => "On macOS and Linux, new terminal windows as sessions",
         Step::Agents => {
             "Supports Claude Code and Codex. Looks on your path and can add hooks in your settings. Honors recorded removals."
         }

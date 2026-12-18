@@ -63,6 +63,53 @@ pub enum NoDefault {
 }
 
 impl NoDefault {
+    /// Every reason, for the readers of [`Self::id`].
+    pub const ALL: [Self; 15] = [
+        Self::SignInStart,
+        Self::ShellEntry,
+        Self::ShellNotQualified,
+        Self::StateRoots,
+        Self::TrialFailed,
+        Self::TrialNotRun,
+        Self::EarlierDefaultStarts(Start::Command),
+        Self::EarlierDefaultStarts(Start::Container),
+        Self::EarlierDefaultStarts(Start::LoginShell),
+        Self::EarlierDefaultUnread,
+        Self::Snap,
+        Self::KeyUnreadable,
+        Self::NotRecorded,
+        Self::NotAsWritten,
+        Self::NotWritten,
+    ];
+
+    /// The word a script is given for the reason.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::SignInStart => "sign_in_start",
+            Self::ShellEntry => "shell_entry",
+            Self::ShellNotQualified => "shell_not_qualified",
+            Self::StateRoots => "state_roots",
+            Self::TrialFailed => "trial_failed",
+            Self::TrialNotRun => "trial_not_run",
+            Self::EarlierDefaultStarts(Start::Command) => "earlier_default_command",
+            Self::EarlierDefaultStarts(Start::Container) => "earlier_default_container",
+            Self::EarlierDefaultStarts(Start::LoginShell) => "earlier_default_login_shell",
+            Self::EarlierDefaultUnread => "earlier_default_unread",
+            Self::Snap => "snap",
+            Self::KeyUnreadable => "key_unreadable",
+            Self::NotRecorded => "not_recorded",
+            Self::NotAsWritten => "not_as_written",
+            Self::NotWritten => "not_written",
+        }
+    }
+
+    /// The reason a script's word names, or `None` for a word this build does not know.
+    #[must_use]
+    pub fn from_id(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.id() == word)
+    }
+
     /// What a person is told.
     #[must_use]
     pub const fn said(self) -> &'static str {

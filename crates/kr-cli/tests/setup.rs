@@ -34,6 +34,7 @@ use kr_client::shown::Shown;
 use kr_controller::agent_tools::Installer;
 use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::startup::HomeLayout;
+use kr_shell_integration::host::terminal_profile::ProfileTerminal;
 
 /// What the stand-in saw, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -435,6 +436,7 @@ impl Stand {
                         | Call::PowerShow
                         | Call::LoginItemStatus
                         | Call::LingerStatus
+                        | Call::TerminalProfileStatus
                         | Call::AccountShow
                         | Call::NetworkShow
                         | Call::DeviceList
@@ -522,6 +524,7 @@ impl Surface for Stand {
                 | Call::LoginItemStatus
                 | Call::PowerShow
                 | Call::LingerStatus
+                | Call::TerminalProfileStatus
         );
         if *call == Call::LingerStatus && self.linger_unread_after_the_first {
             let read = self.linger_reads.get();
@@ -758,6 +761,76 @@ impl Surface for Stand {
                     }
                 }
             },
+            // The shape of `kr host terminal-profile status --json`: the programs of the platform,
+            // each with the state of its profile, and what a window needs. The facts:
+            // `terminal-present` (the program is found), `terminal-profile` (its profile is
+            // written), `terminal-default` (the profile is its default), `terminal-made` (the
+            // record holds a default that this installation made), `terminal-pending` (a change
+            // waits for the program to quit). The start and the shell entry follow the facts of
+            // the steps that make them.
+            Call::TerminalProfileStatus => {
+                let profile = if done("terminal-default") {
+                    "default"
+                } else if done("terminal-profile") {
+                    "matches"
+                } else {
+                    "none"
+                };
+                let pending = if done("terminal-pending") {
+                    r#","pending":"install""#
+                } else {
+                    ""
+                };
+                let made = if done("terminal-made") {
+                    r#","default_made":true"#
+                } else {
+                    ""
+                };
+                let start = if done("login") || done("boot") {
+                    r#""service""#
+                } else if done("startup") {
+                    r#""standalone""#
+                } else {
+                    "null"
+                };
+                let entry = if done("shell") {
+                    r#""installed""#
+                } else {
+                    r#""not_installed""#
+                };
+                self.answer(format!(
+                    r#"{{"ok":true,"terminals":[{{"terminal":"konsole","name":"Konsole","installed":{},"profile":"{profile}"{pending}{made}}}],"no_profile_to_add_to":[],"readiness":{{"shell":"zsh","shell_entry":{entry},"daemon_start":{start}}}}}"#,
+                    done("terminal-present")
+                ))
+            }
+            // The document `kr host terminal-profile install --json` writes: whether the default
+            // was made, whether it waits for the program (`terminal-running`), and the gate that
+            // held it back (`terminal-gate`).
+            Call::TerminalProfileInstall(_) => {
+                if self.failing.contains(call.retry()) {
+                    Ran::default()
+                } else {
+                    let (default, pending, no_default) = if done("terminal-running") {
+                        self.world
+                            .borrow_mut()
+                            .insert("terminal-pending".to_owned());
+                        (false, true, "null")
+                    } else if done("terminal-gate") {
+                        (false, false, r#""trial_failed""#)
+                    } else {
+                        let mut world = self.world.borrow_mut();
+                        world.insert("terminal-default".to_owned());
+                        world.insert("terminal-made".to_owned());
+                        (true, false, "null")
+                    };
+                    self.world
+                        .borrow_mut()
+                        .insert("terminal-profile".to_owned());
+                    self.answer(format!(
+                        r#"{{"ok":true,"terminal":"konsole","default":{default},"pending":{pending},"no_default":{no_default}}}"#
+                    ))
+                }
+            }
         }
     }
 
@@ -789,7 +862,10 @@ impl Surface for Stand {
                 )
                 .into_bytes(),
             }
-        } else if matches!(call, Call::LingerEnable | Call::SkillInstall(_)) {
+        } else if matches!(
+            call,
+            Call::LingerEnable | Call::SkillInstall(_) | Call::TerminalProfileInstall(_)
+        ) {
             ran.output.clone()
         } else {
             summary_of(call).into_bytes()
@@ -1394,6 +1470,18 @@ fn call_argument_lists_are_fixed() {
         (Call::StartupBoot, "host startup --set service --boot"),
         (Call::LingerStatus, "host linger --json"),
         (Call::LingerEnable, "host linger --enable --json"),
+        (
+            Call::TerminalProfileStatus,
+            "host terminal-profile status --json",
+        ),
+        (
+            Call::TerminalProfileInstall(ProfileTerminal::Iterm2),
+            "host terminal-profile install iterm2 --json",
+        ),
+        (
+            Call::TerminalProfileInstall(ProfileTerminal::GnomeTerminal),
+            "host terminal-profile install gnome-terminal --json",
+        ),
     ];
     for (call, words) in table {
         assert_eq!(call.arguments().join(" "), words, "{call:?}");
@@ -1428,6 +1516,8 @@ fn each_step_runs_the_fixed_list_of_its_step() {
             // The power step reads the setting at its own time, after the host runs, then sets it.
             "host power --json",
             "host power --set mains_only",
+            // The terminals step reads what the programs and the host hold; no program is found.
+            "host terminal-profile status --json",
             "skill status --agent claude-code --scope user --json",
             "skill install --from-setup --agent claude-code --scope user --json",
             "skill status --agent codex --scope user --json",
@@ -1513,6 +1603,9 @@ fn a_skipped_step_changes_nothing() {
             Call::LoginItemStatus | Call::LoginItemInstall => step == Step::Login,
             Call::StartupBoot => step == Step::Boot,
             Call::LingerStatus | Call::LingerEnable => step == Step::Linger,
+            Call::TerminalProfileStatus | Call::TerminalProfileInstall(_) => {
+                step == Step::Terminals
+            }
             // Read by more than one step.
             Call::StartupShow | Call::PowerShow => false,
         };
@@ -1550,7 +1643,7 @@ fn a_skipped_step_changes_nothing() {
 fn a_name_that_is_not_a_step_is_refused() {
     let names = vec!["pathh".to_owned()];
     assert!(Plan::new(&names, false).is_err());
-    // The terminal profile is no step of setup, and its command stays for a person.
+    // The step is `terminals`; the singular, which is the profile's own command, is no step.
     let names = vec!["terminal".to_owned()];
     assert!(Plan::new(&names, false).is_err());
 }
@@ -2992,15 +3085,19 @@ const SIGN_IN_COMMAND: &str = "kr account sign-in";
 #[test]
 fn the_account_step_comes_after_the_start_and_right_before_the_pairing() {
     let ids: Vec<&str> = Step::ALL.iter().map(|step| step.id()).collect();
-    assert_eq!(ids.len(), 13);
+    assert_eq!(ids.len(), 14);
     assert_eq!(ids[ids.len() - 2..], ["account", "pair"]);
     let place = |step: Step| ids.iter().position(|id| *id == step.id()).expect("a step");
     assert!(place(Step::Start) < place(Step::Account));
     assert_eq!(Step::from_id("account"), Some(Step::Account));
     // The start at login keeps its own name.
     assert_eq!(Step::from_id("login"), Some(Step::Login));
-    // The terminal profile is no step of setup, so `--skip terminal` names no step.
+    // The step that makes each window a session is `terminals`, after the power step and before
+    // the agents; the singular names no step.
+    assert_eq!(Step::from_id("terminals"), Some(Step::Terminals));
     assert_eq!(Step::from_id("terminal"), None);
+    assert_eq!(place(Step::Terminals), place(Step::Power) + 1);
+    assert_eq!(place(Step::Agents), place(Step::Terminals) + 1);
 }
 
 #[test]
@@ -5136,6 +5233,7 @@ fn a_record_that_equals_the_one_read_is_not_written_again() {
 /// The line that heads the opening's list and the line under it.
 const OPENING_HEADING: &str = "Where it can, KalaReach setup will:";
 const OPENING_SKIPS: &str = "It skips what is done already, and what was turned off.";
+const TERMINALS_LINE: &str = "  - new terminal windows open as sessions; output is kept up to 7 days and your phone can open them";
 const AGENTS_LINE: &str = "  - connect Claude Code and Codex where they are installed (adds KalaReach's hooks to their settings)";
 
 /// The line of the opening for the step that joins the network.
@@ -5192,6 +5290,7 @@ fn the_opening_of_a_mac_with_a_battery_and_both_agents() {
             NETWORK_LINE,
             "  - start KalaReach now, and each time you sign in",
             "  - keep this computer awake while an agent works (mains power only)",
+            TERMINALS_LINE,
             AGENTS_LINE,
             "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
             OPENING_SKIPS,
@@ -5214,6 +5313,7 @@ fn the_opening_of_a_linux_desktop_with_no_battery_and_one_agent() {
             NETWORK_LINE,
             "  - start KalaReach now, each time you sign in, and each time this computer starts (your user services then start at boot)",
             "  - keep this computer awake while an agent works",
+            TERMINALS_LINE,
             AGENTS_LINE,
             "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
             OPENING_SKIPS,
@@ -5235,6 +5335,7 @@ fn the_opening_of_a_linux_server_where_the_boot_start_applies() {
             NETWORK_LINE,
             "  - start KalaReach now, and each time this computer starts (your user services then start at boot)",
             "  - keep this computer awake while an agent works",
+            TERMINALS_LINE,
             AGENTS_LINE,
             "  - sign this computer in, then pair your phone (it can then control this computer's terminals)",
             OPENING_SKIPS,
@@ -5255,6 +5356,7 @@ fn a_step_that_is_skipped_has_no_line_in_the_opening() {
             NETWORK_LINE,
             "  - start KalaReach now, and each time this computer starts (your user services then start at boot)",
             "  - keep this computer awake while an agent works",
+            TERMINALS_LINE,
             "  - pair your phone (it can then control this computer's terminals)",
             OPENING_SKIPS,
         ]
@@ -5522,21 +5624,34 @@ fn a_run_with_yes_says_no_opening_and_waits_for_nothing() {
     );
 }
 
-/// The calls that make the host start by itself or change the computer's power policy.
+/// The calls that make the host start by itself, change the computer's power policy or make a
+/// terminal program's windows sessions.
 fn is_start_by_itself_or_power(call: &Call) -> bool {
     matches!(
         call,
-        Call::LoginItemInstall | Call::StartupBoot | Call::LingerEnable | Call::PowerMains
+        Call::LoginItemInstall
+            | Call::StartupBoot
+            | Call::LingerEnable
+            | Call::PowerMains
+            | Call::TerminalProfileInstall(_)
     )
 }
 
 #[test]
 fn under_yes_and_json_the_four_steps_that_start_by_themselves_or_change_power_answer_no() {
-    for step in [Step::Login, Step::Boot, Step::Linger, Step::Power] {
+    for step in [
+        Step::Login,
+        Step::Boot,
+        Step::Linger,
+        Step::Power,
+        Step::Terminals,
+    ] {
         let world = World::new();
         world.program("git");
         let host = linux(&world, true, true);
-        let stand = Stand::new().holding("keys-directory");
+        let stand = Stand::new()
+            .holding("keys-directory")
+            .holding("terminal-present");
         let results = execute(&host, &yes(), &stand, &mut Record::default());
         assert!(
             matches!(outcome(&results, step), Outcome::Declined),
@@ -9983,4 +10098,230 @@ fn an_unconfirmed_install_names_both_choices_after_status() {
         ),
         "missing choices after status"
     );
+}
+
+/// The sentence the terminals step says once it has made each new window a session.
+const WINDOWS_ARE_SESSIONS: &str = "New terminal windows open as sessions; output is kept up to 7 days and your phone can open them.";
+
+/// The command that installs Konsole's profile, which the stand-in's one program is.
+const INSTALL_KONSOLE: &str = "kr host terminal-profile install konsole";
+
+/// A stand-in whose host starts at sign-in, whose shell has its entry and where one terminal
+/// program is found: what the terminals step reads before it installs anything.
+fn terminals_ready() -> Stand {
+    Stand::new()
+        .holding("terminal-present")
+        .holding("login")
+        .holding("shell")
+}
+
+/// Runs the terminals step alone at the keyboard, on a Linux desktop with no battery.
+fn terminals_run(stand: &Stand, record: &mut Record) -> Vec<(Step, Outcome)> {
+    let world = World::new();
+    let host = linux(&world, true, false);
+    execute(&host, &only(&[Step::Terminals], false), stand, record)
+}
+
+#[test]
+fn the_terminals_step_installs_the_profile_makes_the_default_and_says_so_once() {
+    let stand = terminals_ready();
+    let mut record = Record::default();
+    let results = terminals_run(&stand, &mut record);
+    assert!(
+        matches!(outcome(&results, Step::Terminals), Outcome::Done),
+        "{:?}",
+        outcome(&results, Step::Terminals)
+    );
+    assert_eq!(
+        stand.calls(),
+        [
+            Call::TerminalProfileStatus,
+            Call::TerminalProfileInstall(ProfileTerminal::Konsole)
+        ]
+    );
+    assert!(
+        stand.said().iter().any(|line| line == WINDOWS_ARE_SESSIONS),
+        "{:?}",
+        stand.said()
+    );
+    assert!(record.holds(Step::Terminals));
+    // A second run finds the default and installs nothing.
+    let again = terminals_run(&stand, &mut record);
+    assert!(
+        matches!(outcome(&again, Step::Terminals), Outcome::AlreadyDone),
+        "{:?}",
+        outcome(&again, Step::Terminals)
+    );
+    assert_eq!(stand.actions().len(), 1, "no second install");
+}
+
+#[test]
+fn a_host_that_cannot_meet_a_gate_before_the_install_gets_one_line_and_no_install() {
+    for (facts, words) in [
+        (
+            &["terminal-present", "shell"][..],
+            "needs the start at sign-in or at boot",
+        ),
+        (
+            &["terminal-present", "login"][..],
+            "needs the startup entry of your shell: run `kr shell install`",
+        ),
+    ] {
+        let stand = facts
+            .iter()
+            .fold(Stand::new(), |stand, fact| stand.holding(fact));
+        let mut record = Record::default();
+        let results = terminals_run(&stand, &mut record);
+        assert!(
+            matches!(outcome(&results, Step::Terminals), Outcome::NotNeeded),
+            "{facts:?}: {:?}",
+            outcome(&results, Step::Terminals)
+        );
+        assert_eq!(stand.calls(), [Call::TerminalProfileStatus], "{facts:?}");
+        let said = stand.said();
+        assert!(
+            said.iter().any(|line| line.contains(words)),
+            "{facts:?}: {said:?}"
+        );
+        assert!(
+            !record.holds(Step::Terminals),
+            "nothing was done: {facts:?}"
+        );
+    }
+}
+
+#[test]
+fn the_terminals_step_with_no_program_found_does_nothing_and_says_nothing() {
+    let stand = Stand::new().holding("login").holding("shell");
+    let mut record = Record::default();
+    let results = terminals_run(&stand, &mut record);
+    assert!(matches!(
+        outcome(&results, Step::Terminals),
+        Outcome::NotNeeded
+    ));
+    assert_eq!(stand.calls(), [Call::TerminalProfileStatus]);
+    assert!(stand.said().is_empty(), "{:?}", stand.said());
+}
+
+#[test]
+fn a_program_that_runs_leaves_the_change_pending_and_the_step_by_hand_with_the_changed_flag() {
+    let stand = terminals_ready().holding("terminal-running");
+    let mut record = Record::default();
+    let results = terminals_run(&stand, &mut record);
+    let came = outcome(&results, Step::Terminals);
+    let Outcome::ByHand(words) = came else {
+        panic!("{came:?}");
+    };
+    assert!(
+        words
+            .said()
+            .contains("Konsole is running, so the change is made when you quit it"),
+        "{}",
+        words.said()
+    );
+    assert!(came.changed(), "the profile is recorded as waiting");
+    assert!(!came.unfinished(), "the closing keeps the ready line");
+    assert!(record.holds(Step::Terminals), "recorded as done");
+    // The next run finds the change waiting and installs nothing again.
+    let again = terminals_run(&stand, &mut record);
+    assert!(matches!(
+        outcome(&again, Step::Terminals),
+        Outcome::ByHand(_)
+    ));
+    assert!(!outcome(&again, Step::Terminals).changed());
+    assert_eq!(stand.actions().len(), 1, "no second install");
+}
+
+#[test]
+fn a_default_that_the_person_moved_away_is_kept() {
+    let stand = terminals_ready()
+        .holding("terminal-profile")
+        .holding("terminal-made");
+    let mut record = Record::default();
+    let results = terminals_run(&stand, &mut record);
+    assert!(
+        matches!(outcome(&results, Step::Terminals), Outcome::Kept),
+        "{:?}",
+        outcome(&results, Step::Terminals)
+    );
+    assert_eq!(stand.calls(), [Call::TerminalProfileStatus]);
+}
+
+#[test]
+fn a_gate_that_the_install_names_leaves_the_profile_written_with_no_default_and_says_which() {
+    let stand = terminals_ready().holding("terminal-gate");
+    let mut record = Record::default();
+    let results = terminals_run(&stand, &mut record);
+    let came = outcome(&results, Step::Terminals);
+    let Outcome::ByHand(words) = came else {
+        panic!("{came:?}");
+    };
+    let said = words.said();
+    assert!(
+        said.contains("Konsole: a trial session of your shell did not start"),
+        "{said}"
+    );
+    assert!(said.contains(INSTALL_KONSOLE), "{said}");
+    assert!(came.changed(), "the profile was written");
+}
+
+#[test]
+fn a_step_that_an_earlier_setup_took_and_whose_profile_is_gone_is_left_off() {
+    let stand = terminals_ready();
+    let mut record = Record::default();
+    record
+        .steps
+        .insert("terminals".to_owned(), "done".to_owned());
+    let results = terminals_run(&stand, &mut record);
+    let came = outcome(&results, Step::Terminals);
+    let Outcome::LeftOff(words) = came else {
+        panic!("{came:?}");
+    };
+    assert!(words.said().contains(INSTALL_KONSOLE), "{}", words.said());
+    assert_eq!(stand.calls(), [Call::TerminalProfileStatus]);
+}
+
+#[test]
+fn an_install_that_fails_fails_the_step_and_names_the_command() {
+    let stand = terminals_ready().failing(INSTALL_KONSOLE);
+    let mut record = Record::default();
+    let results = terminals_run(&stand, &mut record);
+    let came = outcome(&results, Step::Terminals);
+    let Outcome::Failed(words) = came else {
+        panic!("{came:?}");
+    };
+    assert!(words.said().contains(INSTALL_KONSOLE), "{}", words.said());
+    assert!(came.fails());
+}
+
+#[test]
+fn a_status_that_cannot_be_read_changes_nothing_and_names_the_status_command() {
+    let stand = terminals_ready().unreadable("kr host terminal-profile status");
+    let mut record = Record::default();
+    let results = terminals_run(&stand, &mut record);
+    assert!(
+        matches!(outcome(&results, Step::Terminals), Outcome::CouldNotRead(_)),
+        "{:?}",
+        outcome(&results, Step::Terminals)
+    );
+    assert_eq!(stand.calls(), [Call::TerminalProfileStatus]);
+}
+
+#[test]
+fn the_terminals_step_is_in_the_no_list_under_yes_and_json() {
+    assert!(!Step::Terminals.default_yes());
+    let stand = terminals_ready();
+    let world = World::new();
+    let host = linux(&world, true, false);
+    let results = execute(
+        &host,
+        &only(&[Step::Terminals], true),
+        &stand,
+        &mut Record::default(),
+    );
+    assert!(matches!(
+        outcome(&results, Step::Terminals),
+        Outcome::Declined
+    ));
+    assert!(stand.calls().is_empty(), "{:?}", stand.calls());
 }
