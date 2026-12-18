@@ -65,6 +65,19 @@ impl Surroundings {
     }
 }
 
+/// What this process stands in, as a window's command `kr new --or-shell` reads it.
+#[must_use]
+pub fn window_surroundings() -> crate::or_shell::Here {
+    let here = Surroundings::of_this_process();
+    crate::or_shell::Here {
+        at_a_terminal: here.at_a_terminal,
+        in_the_background: here.in_the_background,
+        as_root: here.as_root,
+        attachment_variable: std::env::var_os(crate::resolve::ATTACHMENT_VARIABLE).is_some(),
+        session_variable: std::env::var_os(crate::resolve::SESSION_VARIABLE).is_some(),
+    }
+}
+
 /// Whether the terminal's answer to which process group holds its foreground names another group
 /// than `own`. Where the question itself fails, because the terminal is not this process's
 /// controlling terminal, job control cannot stop an attachment there, and the answer is no.
@@ -2618,6 +2631,17 @@ pub struct NewArguments {
     /// once, because the command cannot tell where a detach came from.
     #[arg(long)]
     pub hold_on_failure: bool,
+    /// End in this account's own shell where no session can be made, after one line that says why.
+    ///
+    /// For a window whose command is this one alone (a terminal profile's): where this command
+    /// cannot make or attach a session, the window is still a terminal. Every ending before the
+    /// session exists is the shell, and so is a window that is already inside a session, in the
+    /// background or run by root; a window that works says nothing before its first prompt. A
+    /// failure after the session was made holds the window for a key as `--hold-on-failure`
+    /// does. It takes the place of `--hold-on-failure` and works with `--attach` at a terminal on
+    /// macOS and Linux; `--json` refuses it.
+    #[arg(long, conflicts_with_all = ["terminal", "invisible"])]
+    pub or_shell: bool,
 }
 
 impl NewArguments {

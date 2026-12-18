@@ -263,6 +263,71 @@ pub fn into_a_shell(shells: &[PathBuf], login: bool) -> std::io::Error {
     last
 }
 
+/// How long a window waits to reach the daemon, hear its hello and read what it creates by default.
+pub const LOOK_DEADLINE: Duration = Duration::from_secs(3);
+
+/// How long the close of a session that was made and could not be attached is given.
+pub const CLOSE_BOUND: Duration = Duration::from_secs(3);
+
+/// Whether the way to the shell is closed: the host answered the create, so what follows is the
+/// command's own failure and holds the window for a key, or a shell was asked for and could not be
+/// run, which a second ask would not change.
+static SPENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Closes the way to the shell.
+pub fn spend() {
+    SPENT.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the way to the shell is closed.
+#[must_use]
+pub fn is_spent() -> bool {
+    SPENT.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Ends the command in the shell, after `fallback`'s line where there is one, and returns only the
+/// failure to run any shell, which closes the way to a second try.
+#[must_use]
+pub fn into_the_shell(fallback: Option<&Fallback>) -> crate::error::CliError {
+    if let Some(fallback) = fallback {
+        crate::report::say(&fallback.line());
+    }
+    spend();
+    #[cfg(unix)]
+    {
+        let error = into_a_shell(&shells_of_this_process(), LOGIN);
+        crate::error::CliError::Other(shown!("no shell could be run: {}", Shown::io(&error)))
+    }
+    #[cfg(not(unix))]
+    {
+        crate::error::CliError::Other(Shown::said(
+            "this system has no shell for a window to end in",
+        ))
+    }
+}
+
+/// Makes a panic before the create is answered end in the shell, after a line.
+///
+/// A terminal that this command has put in a mode of its own is put back first by the code that
+/// put it there; until the create is answered this command changes none, so there is nothing
+/// to put back here.
+#[cfg(unix)]
+pub fn arm_panic_hook() {
+    std::panic::set_hook(Box::new(|_| {
+        if !is_spent() {
+            let _ = into_the_shell(Some(&Fallback::Refused(Shown::said(
+                "kr stopped unexpectedly",
+            ))));
+        }
+    }));
+}
+
+/// Takes the hook of [`arm_panic_hook`] off, as the host's answer to the create makes a panic
+/// the command's own failure.
+pub fn disarm_panic_hook() {
+    let _ = std::panic::take_hook();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
