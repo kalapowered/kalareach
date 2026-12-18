@@ -68,8 +68,8 @@ export const INSTALLABLES: readonly Installable[] = [
     purpose:
       "This adds only a profile, called 'KalaReach', to a terminal application you already use. " +
       "Whenever you open a new window or tab with the 'KalaReach' profile, it will be a session " +
-      'of its own. If the command fails, the window will wait for you to press a key so that you ' +
-      'can read why before it closes.',
+      'of its own. If no session can be made, the window will be your own shell, after one line ' +
+      'that says why.',
     installs:
       "It will add one profile to that application's own list of profiles. It will not affect " +
       'your other profiles, the default profile, or the startup files of your shell.',

@@ -160,7 +160,7 @@ pass() {
     fi
     # The leaves that read or write the real preferences and the real host are not under test here.
     entry() { echo '<dict/>'; }
-    command_of() { echo "'$store/current/bin/kr' new --attach --hold-on-failure"; }
+    command_of() { echo "'$store/current/bin/kr' new --attach --or-shell"; }
     entry_gone() { true; }
     install_ok() { true; }
     status_matches() { true; }
