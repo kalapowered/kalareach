@@ -406,6 +406,7 @@ pub async fn attach(
         options,
     )
     .await
+    .map_err(CliError::from)
 }
 
 /// Reads what the destination answered as the type it should be.

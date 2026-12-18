@@ -83,10 +83,12 @@ pub async fn for_a_key() {
     }
 }
 
-/// Ends this process by `signal`, after the terminal is back.
+/// Ends this process by `signal`, the way that signal would have ended it had [`Ending`] not
+/// caught it. Whatever the caller owes the terminal is put back before this is called, or is held
+/// by a guard that outlives this process.
 #[cfg(unix)]
-fn end_by(signal: std::os::raw::c_int) {
-    crate::platform::end_by_signal(signal);
+pub fn end_by(signal: std::os::raw::c_int) -> ! {
+    crate::platform::end_by_signal(signal)
 }
 
 /// Windows has no such signals, so none arrives to end the process by.
