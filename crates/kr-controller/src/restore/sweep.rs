@@ -23,8 +23,9 @@
 //!   folder.
 //! * **Agreement.** The path that the system gives can name another folder than the one it holds
 //!   (a folder removed under the shell, a path cut short, a mount that was detached). The list
-//!   keeps a folder only where the look at that path found the same real path, the same device
-//!   (compared as [`kr_ipc::working_directory::same_device`] says) and the same file number. A
+//!   keeps a folder only where the look at that path found the same device (compared as
+//!   [`kr_ipc::working_directory::same_device`] says) and the same file number: the numbers
+//!   decide, and the spelling of the two paths does not. The list keeps the look's real path. A
 //!   folder that disagrees, or that the list cannot keep, is not read, and the entry keeps its
 //!   earlier last folder.
 //! * **The entry.** A look that agrees sets the last folder, and sets none where the folder is the
@@ -97,8 +98,13 @@ struct Looked {
     found: Found,
 }
 
-/// The folder that a look at the system's path found, where it is the folder the system names:
-/// the same real path, the same device and the same file number, and a path the list keeps.
+/// The folder that a look at the system's path found, where it is the folder the system names: the
+/// same device and the same file number, and a path the list keeps.
+///
+/// The numbers decide. The look was made at the path the system gave, so where its numbers are the
+/// system's own the folder is the one the shell is in, whatever the two paths are spelt as (a link
+/// in the system's path, a form of the path that the system spells another way). The list keeps the
+/// look's real path.
 pub(super) fn agreed(read: &WorkingDirectory, look: &Look) -> Option<Folder> {
     let Look::Present {
         real,
@@ -109,10 +115,7 @@ pub(super) fn agreed(read: &WorkingDirectory, look: &Look) -> Option<Folder> {
     else {
         return None;
     };
-    if read.path.as_deref() != Some(real.as_path())
-        || !same_device(*device, read.device)
-        || *file_id != Some(read.file_id)
-    {
+    if !same_device(*device, read.device) || *file_id != Some(read.file_id) {
         return None;
     }
     let path = real.to_str().filter(|path| record::path_is_kept(path))?;

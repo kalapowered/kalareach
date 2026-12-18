@@ -157,10 +157,11 @@ share that has stopped answering holds one place and cannot starve the look at a
 folder. The results of a sweep are applied under the list's lock and make one write, and none where
 nothing moved.
 
-The list keeps a folder only where the look found the folder that the system names: the same real
-path, the same device and the same number, and a path that the list keeps. A path that the system
-gives can name another folder than the one it holds (a folder removed under the shell, a path cut
-short, a detached mount), so a folder that disagrees is not read. A look that agrees sets the last
+The list keeps a folder only where the look found the folder that the system names: the same device
+and the same number, and a path that the list keeps. The numbers decide, not the spelling of the
+paths, and the list keeps the real path that the look found. A path that the system gives can name
+another folder than the one it holds (a folder removed under the shell, a path cut short, a
+detached mount), so a folder that disagrees is not read. A look that agrees sets the last
 folder, and sets none where the folder is the one the session started in. A missing or unreadable
 folder and a disagreement leave the earlier last folder, and no sweep changes the folder itself. A
 mark clears the last folder.

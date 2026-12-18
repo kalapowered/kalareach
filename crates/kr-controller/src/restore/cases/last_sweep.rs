@@ -241,14 +241,9 @@ fn a_look_that_disagrees_with_the_systems_folder_keeps_the_earlier_last_folder()
     assert_eq!(
         last_after_moving_to("/work/src", present("/work/src", DEVICE, VOLUME_A, 8)),
         Some(saved("/work/src", VOLUME_A, 8)),
-        "control: the path, the device and the number all agree"
+        "control: the device and the number agree"
     );
-    // Each condition alone: the other two hold and the folder is not read.
-    assert_eq!(
-        last_after_moving_to("/work/src", present("/work/other", DEVICE, VOLUME_A, 8)),
-        None,
-        "another real path alone disagrees"
-    );
+    // Each number alone: the other holds and the folder is not read.
     assert_eq!(
         last_after_moving_to("/work/src", present("/work/src", DEVICE + 1, VOLUME_A, 8)),
         None,
@@ -281,6 +276,48 @@ fn a_look_that_disagrees_with_the_systems_folder_keeps_the_earlier_last_folder()
         world.last(1),
         Some(saved("/work/src", VOLUME_A, 8)),
         "the earlier last folder stays"
+    );
+}
+
+#[test]
+fn the_device_and_the_number_decide_and_the_spelling_of_the_paths_does_not() {
+    // The system names the folder by a link, and the look resolves it: the numbers are the system's
+    // own, so the folder is kept under the real path the look found.
+    assert_eq!(
+        last_after_moving_to("/work/link", present("/work/src", DEVICE, VOLUME_A, 8)),
+        Some(saved("/work/src", VOLUME_A, 8)),
+        "a real path that differs from the system's spelling is kept where the numbers agree"
+    );
+    // The twins: the same spelling difference with a number that disagrees is not read.
+    assert_eq!(
+        last_after_moving_to("/work/link", present("/work/src", DEVICE, VOLUME_A, 9)),
+        None,
+        "another number alone disagrees, whatever the spelling"
+    );
+    assert_eq!(
+        last_after_moving_to("/work/link", present("/work/src", DEVICE + 1, VOLUME_A, 8)),
+        None,
+        "another device alone disagrees, whatever the spelling"
+    );
+    // As a pure rule: the system's path is not read by it, so a reading that gave none agrees by
+    // its numbers too, and the real path the look found is what the list keeps.
+    let read = |path: Option<&str>| WorkingDirectory {
+        device: DEVICE,
+        file_id: 8,
+        path: path.map(PathBuf::from),
+    };
+    let look = present("/work/src", DEVICE, VOLUME_A, 8);
+    let expected = Some(saved("/work/src", VOLUME_A, 8));
+    assert_eq!(agreed(&read(Some("/work/src")), &look), expected);
+    assert_eq!(agreed(&read(Some("/private/work/src")), &look), expected);
+    assert_eq!(agreed(&read(None), &look), expected);
+    assert_eq!(
+        agreed(
+            &read(Some("/work/src")),
+            &present("/work/src", DEVICE, VOLUME_A, 9)
+        ),
+        None,
+        "control: a number that differs agrees with no spelling"
     );
 }
 
