@@ -672,6 +672,19 @@ fn settlement_at(journal: &std::path::Path, version: i64) -> Vec<rusqlite::types
     values
 }
 
+// Make the journal one that a build of the version before the offered files wrote: the only
+// version the step back for the paste settlements serves. A journal that this build made records
+// the current version, and no step goes back from it.
+fn made_a_journal_of_the_version_before_offers(journal: &std::path::Path) {
+    rusqlite::Connection::open(journal)
+        .expect("opens the test journal")
+        .execute(
+            "UPDATE schema_version SET version = ?1",
+            rusqlite::params![kr_transfer::store::BEFORE_OFFERS_VERSION],
+        )
+        .expect("moves the journal to the version before the offered files");
+}
+
 fn replay_after_rollback(withheld: bool) {
     let mut harness = Harness::create();
     let (bound, handle) = a_draft_with_a_file(&harness);
@@ -686,7 +699,10 @@ fn replay_after_rollback(withheld: bool) {
     drop(harness.service);
 
     // Keep the clock fixed so the settlement stays inside its retention period.
-    let original = settlement_at(&journal, 7);
+    let current = kr_transfer::store::SCHEMA_VERSION;
+    let original = settlement_at(&journal, current);
+    made_a_journal_of_the_version_before_offers(&journal);
+    assert_eq!(settlement_at(&journal, 7), original);
     assert!(kr_transfer::Store::bring_back_from_the_paste_version(&journal).expect("rolls back"));
     assert_eq!(settlement_at(&journal, 5), original);
     harness.service = kr_transfer::TransferService::with_clock(
@@ -694,7 +710,7 @@ fn replay_after_rollback(withheld: bool) {
         std::sync::Arc::clone(&harness.clock) as std::sync::Arc<_>,
     )
     .expect("reopens the journal");
-    assert_eq!(settlement_at(&journal, 7), original);
+    assert_eq!(settlement_at(&journal, current), original);
 
     // Turning privacy off cannot recover a result that was withheld.
     let replay = settle(&harness, &report, false);
@@ -710,7 +726,7 @@ fn replay_after_rollback(withheld: bool) {
     let conflict = settle(&harness, &report, false).expect_err("the action already has a payload");
     assert_eq!(conflict.code(), ErrorCode::IdConflict);
     assert_eq!(read(&harness, bound.draft_id), draft);
-    assert_eq!(settlement_at(&journal, 7), original);
+    assert_eq!(settlement_at(&journal, current), original);
 }
 
 #[test]
@@ -1219,6 +1235,7 @@ fn rollback_preserves_untouched_occurrences_and_an_earlier_writer_cannot_copy_on
     let held = begin_of(&h, two.draft_id, tail.transfer_id, 69, 1);
     let file = kr_transfer::StagingArea::store_path(&h.host.environment());
     drop(h.service);
+    made_a_journal_of_the_version_before_offers(&file);
     assert!(kr_transfer::Store::bring_back_from_the_paste_version(&file).unwrap());
     {
         let db = rusqlite::Connection::open(&file).unwrap();
