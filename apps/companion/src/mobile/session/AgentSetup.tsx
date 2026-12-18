@@ -82,7 +82,7 @@ function enter(
   { port, session, opening, openings }: Visit,
   show: (view: Display) => void,
   accepts: (list: SetupList) => boolean,
-  notFound: (ids: readonly string[]) => void,
+  notFound: (ids: readonly string[] | null) => void,
   restart: () => void,
   history: { latest?: Attempt }
 ): () => void {
@@ -116,12 +116,17 @@ function enter(
     const latest = history.latest
     const prior = latest ? receipt(latest.row.label, latest.outcome) : ''
     const error = prior ? `${prior}. Could not refresh setup` : 'Could not check agent setup'
-    timer = setTimeout(() => stop(error), 30_000)
+    // A look that gives no answer is told to the palette, which then draws every offer.
+    const unanswered = (status: string) => {
+      if (visible()) notFound(null)
+      stop(status)
+    }
+    timer = setTimeout(() => unanswered(error), 30_000)
     let list: SetupList
     try {
       list = await port.setupList(session, opening)
     } catch {
-      return stop(error)
+      return unanswered(error)
     }
     if (!visible()) {
       cancel(list.visit)
@@ -129,7 +134,7 @@ function enter(
     }
     clearTimeout(timer)
     visit = list.visit
-    if (!accepts(list)) return stop('Computer or environment changed')
+    if (!accepts(list)) return unanswered('Computer or environment changed')
     // What this look found of the programs is told to the palette whatever else the visit comes to.
     notFound(list.not_found)
     const remaining = deadline - Date.now()
@@ -270,8 +275,8 @@ function TimeLeft({ expiry }: { readonly expiry: number }): ReactNode {
 export function AgentSetup({ port, session, opening, openings, prompt, activePlugins, onNotFound }: Visit & {
   readonly activePlugins: readonly string[]
   readonly prompt: string | null | undefined
-  /** Told the plugins whose program the host looked for and did not find, at each look of this visit. */
-  readonly onNotFound: (ids: readonly string[]) => void
+  /** Told the plugins whose program the host looked for and did not find, at each look of this visit, or null where a look gave no answer. */
+  readonly onNotFound: (ids: readonly string[] | null) => void
 }): ReactNode {
   const [view, show] = useState<Display>({})
   // A failed palette read says nothing about a review already in progress.

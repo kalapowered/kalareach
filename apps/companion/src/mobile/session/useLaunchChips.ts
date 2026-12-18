@@ -25,6 +25,9 @@ import { pressRefusal, type LaunchOffer, type LaunchOffers } from '../../model/l
 import { leavesOutcomeUnknown } from '../../model/receipts'
 import { chipsDrawing, chipsPlace, type ChipsDrawing } from './launch-chips'
 
+/** What the row draws while the visit's look is due and has not answered or failed. */
+const LOOKING: ChipsDrawing = { kind: 'absent', because: 'look' }
+
 // Both phone rows draw from this sequence. A later press cannot reuse a cancelled number.
 let lastShortcut = 0
 export function newShortcut(reading: LaunchSurfaceReading | null): PhoneShortcut | null {
@@ -62,6 +65,8 @@ export interface LaunchChipsInput {
   readonly connected: boolean
   /** The plugins whose program the host looked for and did not find, as this visit's setup read says: the row draws no control for them. */
   readonly notFound: readonly string[]
+  /** Whether the visit's look is due and has not answered or failed: no control is drawn, so none moves when it does. */
+  readonly waiting: boolean
 }
 
 /** What the row draws and does. */
@@ -85,7 +90,8 @@ export interface LaunchChipsState {
  * said in a message in passing, since the row it would be said under is not drawn then.
  */
 export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
-  const { launch, claim, inputs, stamp, controlState, controlNumber, holdsRight, typing, terminal, connected, notFound } = input
+  const { launch, claim, inputs, stamp, controlState, controlNumber, holdsRight, typing, terminal, connected, notFound, waiting } =
+    input
   const { port, say } = useApp()
   const reads = useLaunchSurface(port, launch?.read ?? null, 0, { wake: stamp, inputs })
   const { reading, number, newest, again, dark, unread } = reads
@@ -115,15 +121,21 @@ export function useLaunchChips(input: LaunchChipsInput): LaunchChipsState {
   const [settledAfter, setSettledAfter] = useState<number | null>(null)
   const readSince = settledAfter === null || number > settledAfter
 
-  const drawn = chipsDrawing({
-    reading: readSince ? reading : null,
-    holdsRight,
-    typing,
-    inFlight,
-    notFound
-  })
+  // Until the visit's look has answered or failed, neither the row nor its place is drawn: the agents that the look
+  // takes out would leave the others to move.
+  const drawn: ChipsDrawing = waiting
+    ? LOOKING
+    : chipsDrawing({
+        reading: readSince ? reading : null,
+        holdsRight,
+        typing,
+        inFlight,
+        notFound
+      })
   const place =
-    drawn.kind === 'row' ? null : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal, notFound })
+    drawn.kind === 'row' || waiting
+      ? null
+      : chipsPlace({ reading: readSince ? reading : null, holdsRight, inFlight, terminal, notFound })
 
   const lit = connected && !dark && reading?.state === 'served' && Boolean(reading.contact)
   const start = useCallback(

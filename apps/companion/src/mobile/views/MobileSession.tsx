@@ -1501,18 +1501,21 @@ export function MobileSession({
     grantId === null && showsLiveScreen && rights?.includes('host.manage') === true
   // One look for each visit, shared by both views: the conversation's sheet makes it as part of its read, and where the
   // terminal view stands with no answer for the visit, the view makes it, so its row hides the agents whose program
-  // was not found without the conversation having been shown.
-  const { notFound, report: reportNotFound } = useSetupLook({
+  // was not found without the conversation having been shown. Until the look answers or fails, a visit draws from the
+  // opening's last answer, and from none where the opening has none: then no start is drawn at all.
+  const terminalLook = mayLook && pane === 'terminal' && !viewEnded && !over
+  const { notFound, looked, report: reportNotFound } = useSetupLook({
     port,
     session: sessionId,
     opening: token,
     openings: setupOpenings,
     key: setupKey,
-    makes: mayLook && pane === 'terminal' && !viewEnded && !over
+    makes: terminalLook,
+    wanted: mayLook && (paletteWanted || terminalLook)
   })
 
   // The row of agent starts in the terminal's foot, read on the terminal view's own link. It draws the offers that the
-  // palette draws: the ones whose program the setup's look did not find missing are left out of both.
+  // palette draws: the ones whose program the setup's look did not find are left out of both.
   const chips = useLaunchChips({
     claim,
     launch,
@@ -1524,7 +1527,8 @@ export function MobileSession({
     typing: typingToProgram,
     terminal: pane === 'terminal' && !viewEnded && !over,
     connected: connected === true,
-    notFound
+    notFound,
+    waiting: terminalLook && !looked
   })
   useEffect(() => {
     if (!programFocusOwed.current || chips.drawing.kind === 'row') return
@@ -1661,7 +1665,7 @@ export function MobileSession({
     notFound
   })
 
-  const palette = stale && offeredPalette.kind === 'starts'
+  const checked = stale && offeredPalette.kind === 'starts'
     ? { ...offeredPalette, lit: false, words: 'Checking the terminal.', act: false }
     : offeredPalette
 
@@ -1673,10 +1677,17 @@ export function MobileSession({
       // A credential prompt can pause Android without taking it out of the foreground.
       ? stale || (paletteReads.reading === null && paletteReads.unread !== null)
         ? undefined
-        : (palette.kind === 'no-offer' || (palette.kind === 'starts' && palette.lit))
+        : (checked.kind === 'no-offer' || (checked.kind === 'starts' && checked.lit))
           ? setupPrompt(paletteReads.reading)
           : null
       : null
+
+  // Where the setup sheet is to make the visit's look, no start is drawn before the look has answered or failed: the
+  // agents that it takes out would leave the others to move under the finger. The sheet mounts under `checked`, so
+  // its look comes whatever is drawn here.
+  const palette = mayLook && paletteWanted && setup !== null && !looked && checked.kind === 'starts'
+    ? ({ kind: 'waiting' } as const)
+    : checked
 
   const send = useCallback(
     (

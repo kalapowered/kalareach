@@ -164,7 +164,8 @@ const HELD: LaunchChipsInput = {
   typing: true,
   terminal: true,
   connected: true,
-  notFound: []
+  notFound: [],
+  waiting: false
 }
 
 /** What a drawing of the row may change: its input, whether a keyboard stands over the page, and whether the session is low on room. */
@@ -282,6 +283,16 @@ describe('the row of agent controls', () => {
   it('draws no control for an agent whose program the host did not find, and the others as they were', async () => {
     const host = scripted()
     draw(host.link, { notFound: ['kalareach/codex'] })
+    const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
+    expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Claude Code'])
+  })
+
+  it('draws no control while the visit’s look has not answered, and the others where it has', async () => {
+    const host = scripted()
+    const page = draw(host.link, { waiting: true })
+    await surfaceRead(host)
+    expect(row()).toBeNull()
+    page.redraw({ waiting: false, notFound: ['kalareach/codex'] })
     const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
     expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Claude Code'])
   })
@@ -787,6 +798,24 @@ describe('a press on a control of the row', () => {
     expect(host.pressed).toEqual([])
     settle()
     tap(back)
+    expect(host.pressed).toEqual(SHOWN)
+  })
+
+  it('takes no press within the settle time after the agents drawn change, though the control it aims at stays', async () => {
+    const host = scripted()
+    const view = draw(host.link)
+    await screen.findByRole('button', { name: 'Try Claude Code' })
+    settle()
+    // The look answers and takes Codex out: the control that stays is not where the finger aimed.
+    view.redraw({ notFound: ['kalareach/codex'] })
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Try Codex CLI' })).toBeNull()
+    })
+    const stayed = screen.getByRole('button', { name: 'Try Claude Code' })
+    tap(stayed)
+    expect(host.pressed).toEqual([])
+    settle()
+    tap(stayed)
     expect(host.pressed).toEqual(SHOWN)
   })
 
