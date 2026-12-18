@@ -464,8 +464,9 @@ impl Restore {
     }
 
     /// Reads the folders of the listed shells once, as the daemon's sweep does at each period, for
-    /// the cases that need the read at a moment of their own. The daemon never calls it.
-    #[cfg(test)]
+    /// the cases that need the read at a moment of their own (unix only, as those cases are). The
+    /// daemon never calls it.
+    #[cfg(all(test, unix))]
     pub(crate) async fn read_folders_once(&self) {
         self.shared.read_folders().await;
     }
