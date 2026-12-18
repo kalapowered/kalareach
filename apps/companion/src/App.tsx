@@ -215,9 +215,12 @@ interface HeldAtChange {
  * and then it has the new form when it is told: what it reads as the form is already that, and the
  * telling alone does not draw it again. The count moves with each telling that changes the form, so
  * the page is drawn again and what reads the record runs, whichever came first, the drawing or the
- * telling. A telling of the form that the page was last told of changes nothing and moves no count.
- * One schedule has no case: a record that is never told of, which stays until a change to its form
- * finds the focus on the body, and the record then moves the focus.
+ * telling. A telling of the form that the page was last told of draws nothing again and moves no
+ * count. Three schedules have no case. A record that is never told of stays until a change to its
+ * form finds the focus on the body, and the record then moves the focus. A page drawn narrow before
+ * it is told reads the record that the engine's blur wrote, and moves the focus to "Menu" though the
+ * person put it on the page since, where a telling that came first leaves it there. A page drawn
+ * wide before it is told has lost "Menu" before a record can name it, and the focus stays on the body.
  */
 function useNarrow(held: { current: HeldAtChange | null }): { narrow: boolean; told: number } {
   const [told, tell] = useReducer((count: number) => count + 1, 0)
@@ -440,7 +443,8 @@ export function App(): ReactNode {
   // "Menu" and "Close menu" go, and when one of them had the focus it goes to the item of the
   // destination that is shown, where the sidebar now stands. The record is read against the form
   // that is drawn, and it is read again when the page is told of a change: a page that was drawn in
-  // the new form before it was told has no record to read when it is drawn, and has one when told.
+  // the new form before it was told has a record to read at the draw only if the focus had left a
+  // control for no other by then, and has one when told.
   useLayoutEffect(() => {
     const record = heldAtChange.current
     heldAtChange.current = null

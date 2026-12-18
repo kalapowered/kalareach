@@ -1279,7 +1279,7 @@ interface NarrowControl {
   release(): void
   force(value: boolean | null): void
   tell(): void
-  /** How many changes the engine has told the page's listener of since `hold`, held back or not. */
+  /** How many changes the engine has told the page's listener of since `hold` or `holdTelling`, held back or not. */
   reported(): number
 }
 
@@ -1415,9 +1415,10 @@ async function expectNarrowFormDrawn(page: Page): Promise<void> {
 }
 
 /**
- * The engine has told the narrow query's listener of `count` changes since `hold`. An engine tells of
- * a change when it next updates the window, and a read of the style does not bring that update: a
- * window changed again before it is, for the engine, a window that did not change, and tells nothing.
+ * The engine has told the narrow query's listener of `count` changes since `hold` or `holdTelling`.
+ * An engine tells of a change when it next updates the window, and a read of the style does not bring
+ * that update: a window changed again before it is, for the engine, a window that did not change, and
+ * tells nothing.
  */
 async function expectEngineToldOf(page: Page, count: number, what: string): Promise<void> {
   await expect
@@ -1431,7 +1432,9 @@ async function expectEngineToldOf(page: Page, count: number, what: string): Prom
  * is no "Menu" yet); an engine of this order has already taken the focus off the control that the
  * new form hides. Told first: the page has its narrow form and the window has not. Drawn again in
  * between: the engine has answered and not yet told, and the page, drawn again for a reason of its
- * own, reads the new form and has "Menu" before it is told.
+ * own, reads the new form and has "Menu" before it is told. Drawn again with the window unchanged:
+ * the query answers the new form and no style hides a control, so no engine has taken the focus off
+ * one and no record is there at the draw; the telling alone has to bring the focus to "Menu".
  */
 test.describe('the focus when the window narrows, whichever of the drawing and the telling comes first', () => {
   for (const [width, ratio] of [
@@ -1503,6 +1506,30 @@ test.describe('the focus when the window narrows, whichever of the drawing and t
       })
     }
   }
+
+  for (const [what, control] of [
+    ['the item of the destination that is shown', '.sidebar [aria-current="page"]'],
+    ['the Account item', '.sidebar .nav-item-account']
+  ] as const) {
+    test(`the page is drawn again in its narrow form while the window has not changed, and ${what} had the focus: "Menu" has it once the page is told`, async ({
+      page
+    }) => {
+      await controlNarrowQuery(page)
+      await openWindow(page, 800)
+      await page.locator(control).focus()
+      await expect(page.locator(control)).toBeFocused()
+      await forceNarrow(page, true)
+      // A change to what the account shows draws the page again, and the page reads the new form
+      // from the query, though the window is as it was and the page has not been told.
+      await page.evaluate((view) => {
+        window.krTestHost?.account.set(view)
+      }, { ...SIGNED_IN, email: 'lee@example.com', generation: 'bbbb' })
+      await expect(menuOf(page), 'the page has its narrow form before it is told').toHaveCount(1)
+      await narrowQuery(page, 'tell')
+      await expect(menuOf(page), 'the focus is on "Menu" once the page is told').toBeFocused()
+      await expect(menuOf(page), 'the drawer did not open').toHaveAttribute('aria-expanded', 'false')
+    })
+  }
 })
 
 /**
@@ -1512,8 +1539,11 @@ test.describe('the focus when the window narrows, whichever of the drawing and t
  * change made without changing the page's form, which the next change does not use because the focus
  * is on the page's `main` by then: that case is held by the test of where the focus is alone. No
  * case kills the form test of the layout effect that reads the record, the test of the focus that
- * left for no control, or the form test of the keeping. One schedule has no case: a record that is
- * never told of.
+ * left for no control, or the form test of the keeping. Three schedules have no case: a record that
+ * is never told of; a page drawn narrow before it is told, which reads the record that the engine's
+ * blur wrote and moves the focus to "Menu" though the person put it on the page since, where a
+ * telling that came first leaves it there; and a page drawn wide before it is told, which has lost
+ * "Menu" before a record can name it, so that the focus stays on the body.
  */
 test.describe('the focus that the person moved while the window changed form stays where it is', () => {
   for (const [width, ratio] of [
