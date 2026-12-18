@@ -43,7 +43,9 @@ struct TerminalOne {
 #[derive(Deserialize)]
 struct ReadinessOne {
     shell_entry: Option<String>,
-    daemon_start: Option<String>,
+    /// What starts the host with no command typed: `login_item` or `boot`, and null where nothing
+    /// does. The choice of `kr host startup` is not this: a `service` start waits for a command.
+    sign_in_start: Option<String>,
 }
 
 /// The `terminal-profile install` answer, where it is a success.
@@ -90,7 +92,10 @@ fn judge(one: &TerminalOne) -> Found {
 
 /// The words of a gate that fails before anything is written, where one does.
 fn gate(readiness: &ReadinessOne) -> Option<&'static str> {
-    if readiness.daemon_start.as_deref() != Some("service") {
+    if !matches!(
+        readiness.sign_in_start.as_deref(),
+        Some("login_item" | "boot")
+    ) {
         return Some("needs the start at sign-in or at boot");
     }
     if readiness.shell_entry.as_deref() != Some("installed") {
