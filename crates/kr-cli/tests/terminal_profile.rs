@@ -1618,6 +1618,21 @@ mod command {
         let installed = document(&output);
         assert_eq!(installed["default"], false, "{installed}");
         assert_eq!(installed["no_default"], "sign_in_start", "{installed}");
+
+        // The profile is written and no default is made: `status` says why now, in both forms, as
+        // the install did.
+        let (output, said) = run(&person, &["status", "--json"]);
+        assert!(output.status.success(), "{said}");
+        assert_eq!(
+            listed(&document(&output), id)["no_default"],
+            "sign_in_start"
+        );
+        let (output, said) = run(&person, &["status"]);
+        assert!(output.status.success(), "{said}");
+        assert!(
+            said.contains("not the default: the host does not start at sign-in"),
+            "{said}"
+        );
     }
 
     /// KR-REQ-07.42, the part about no shell-wide replacement: the command installs the profile and
@@ -1639,6 +1654,11 @@ mod command {
         let status = document(&output);
         assert_eq!(listed(&status, id)["installed"], true);
         assert_eq!(listed(&status, id)["profile"], "none");
+        assert_eq!(
+            listed(&status, id)["no_default"],
+            serde_json::Value::Null,
+            "no profile is recorded, so no default is wanted"
+        );
         assert_eq!(person.everything(), before, "status writes nothing");
 
         let (output, said) = run(&person, &["install", id, "--dry-run", "--json"]);
@@ -1717,6 +1737,11 @@ mod command {
         // The two members setup reads: nothing waits and no default was made.
         assert_eq!(listed(&status, id)["pending"], serde_json::Value::Null);
         assert_eq!(listed(&status, id)["default_made"], false);
+        assert_eq!(
+            listed(&status, id)["no_default"],
+            installed["no_default"],
+            "status gives the reason the install gave"
+        );
 
         let (output, said) = run(&person, &["remove", "--json"]);
         assert!(output.status.success(), "{said}");
