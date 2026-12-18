@@ -234,8 +234,13 @@ function heldBy(record: HeldAtChange | null, narrow: boolean): Element | null {
  * gone to a control since the engine took it off one is where the person is, and stays. A page drawn
  * wide before it is told has removed "Menu" or "Close menu" before the telling can name it, and an
  * engine may say nothing as a control that has the focus goes, so each of the two writes itself into
- * the record as it goes. One schedule has no case: a record that is never told of stays until a
- * change to its form finds the focus on the body, and the record then moves the focus.
+ * the record as it goes. The schedules in which the engine never tells of a change have no case; two
+ * are these. In the first, a record is never told of: it stays until a change to its form finds the
+ * focus on the body, and the record then moves the focus. In the second, the window widens and
+ * narrows again before the engine tells of the widening: the page drew its wide form first and gave
+ * the focus to the item, the engine then hides the sidebar and takes the focus off the item, and
+ * `blurred` writes nothing, for the query answers the form that the page was last told of; the next
+ * draw finds no record, and the focus stays on the body.
  */
 function useNarrow(held: { current: HeldAtChange | null }): { narrow: boolean; told: number } {
   const [told, tell] = useReducer((count: number) => count + 1, 0)

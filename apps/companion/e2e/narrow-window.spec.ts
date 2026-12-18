@@ -1596,8 +1596,13 @@ test.describe('the focus when the window widens, whichever of the drawing and th
  * not moved to "Menu". The third shows a record that a change made without changing the page's form,
  * which the next change does not use because the focus is on the page's `main` by then: that case is
  * held by the test of where the focus is alone. No case kills the form test of the record or the test
- * of the focus that left for no control. One schedule has no case: a record that is never told of
- * stays until a change to its form finds the focus on the body, and the record then moves the focus.
+ * of the focus that left for no control. The schedules in which the engine never tells of a change
+ * have no case; two are these. In the first, a record is never told of: it stays until a change to
+ * its form finds the focus on the body, and the record then moves the focus. In the second, the
+ * window widens and narrows again before the engine tells of the widening: the page drew its wide
+ * form first and gave the focus to the item, the engine then hides the sidebar and takes the focus
+ * off the item, and nothing is written, for the query answers the form that the page was last told
+ * of; the next draw finds no record, and the focus stays on the body.
  */
 test.describe('the focus that the person moved while the window changed form stays where it is', () => {
   for (const [width, ratio] of [
