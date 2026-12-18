@@ -241,6 +241,32 @@ fn a_default_the_person_moved_is_left_theirs() {
     assert_eq!(konsolerc(&person), moved, "their choice stands");
 }
 
+/// An install again withdraws a removal that waited: the profile is wanted, so nothing waits for the
+/// program, and the host does not take the profile out at the program's next exit.
+#[test]
+fn an_install_withdraws_a_removal_that_waited() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    person.held(|held| {
+        let recorded = held.profile(KONSOLE).expect("reads").expect("recorded");
+        held.put(RecordedProfile {
+            pending: Some(Pending::Remove),
+            ..recorded
+        })
+        .expect("records");
+    });
+    person.install(KONSOLE);
+    assert_eq!(person.recorded(KONSOLE).expect("recorded").pending, None);
+    let places = person.places();
+    let applied = person.held(|held| profile::apply(held, KONSOLE, &places, &gates_hold()));
+    assert_eq!(
+        applied.expect("applies"),
+        Applied::NothingPending,
+        "nothing waits, so the host takes nothing out"
+    );
+    assert!(!konsole_profile(&person).is_empty(), "the profile stands");
+}
+
 /// A profile that the person made the default by hand stays when a removal that waited is made:
 /// the removal is over, the profile stays recorded and nothing waits for the program any more, or
 /// the host would try the same removal at each exit of the program with the same result.
