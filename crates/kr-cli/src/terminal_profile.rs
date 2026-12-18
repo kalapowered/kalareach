@@ -713,20 +713,7 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
                 Pending::Install => "install",
                 Pending::Remove => "removal",
             });
-            output::say(&if host_makes_the_change(paths) {
-                shown!(
-                    "  pending: applies when you quit {} ({})",
-                    Shown::said(status.terminal.name()),
-                    what
-                )
-            } else {
-                shown!(
-                    "  pending: {} ({}) is not made by the host, which runs with roots of its own; \
-                     once it has quit, run kr host terminal-profile apply",
-                    Shown::said(status.terminal.name()),
-                    what
-                )
-            });
+            output::say(&pending_line(watcher(paths), status.terminal, what));
         }
         if let Some(reason) = reason {
             output::say(&shown!("  not the default: {}", Shown::said(reason.said())));
@@ -960,32 +947,49 @@ impl Made {
         }
     }
 
-    /// The line a person is shown, where there is one. `host_makes_it` says whether the host makes a
-    /// change that waits for the program.
-    fn say(self, terminal: ProfileTerminal, host_makes_it: bool) {
+    /// The line a person is shown, where there is one. A change that waits for the program says what
+    /// the host of this account, `watcher`, does about it.
+    fn line(self, terminal: ProfileTerminal, watcher: Watcher) -> Option<Shown> {
         let name = Shown::said(terminal.name());
         if self.default {
-            output::say(&shown!(
+            Some(shown!(
                 "  default: {} opens the KalaReach profile in each new window; kr host \
                  terminal-profile remove puts the earlier default back",
                 name
-            ));
-        } else if self.pending && !host_makes_it {
-            output::say(&shown!(
-                "  default: {} is running, and the host runs with roots of its own, so it makes no \
-                 change when {} quits; once it has quit, run kr host terminal-profile apply",
-                name,
-                name
-            ));
+            ))
         } else if self.pending {
-            output::say(&shown!(
-                "  default: {} is running, so the change is made when it quits; kr host \
-                 terminal-profile status shows it, or run kr host terminal-profile apply once it \
-                 has quit",
-                name
-            ));
-        } else if let Some(gate) = self.no_default {
-            output::say(&shown!("  default: not made: {}", Shown::said(gate.said())));
+            Some(match watcher {
+                Watcher::Makes => shown!(
+                    "  default: {} is running, so the change is made when it quits; kr host \
+                     terminal-profile status shows it, or run kr host terminal-profile apply once \
+                     it has quit",
+                    name
+                ),
+                Watcher::OwnRoots => shown!(
+                    "  default: {} is running, and the host runs with roots of its own, so it \
+                     makes no change when {} quits; once it has quit, run kr host \
+                     terminal-profile apply",
+                    name,
+                    name
+                ),
+                Watcher::NoHost => shown!(
+                    "  default: {} is running, and no KalaReach host runs to make the change when \
+                     it quits: run kr host restart, and the host makes it when {} quits; or once \
+                     it has quit run kr host terminal-profile apply",
+                    name,
+                    name
+                ),
+            })
+        } else {
+            self.no_default
+                .map(|gate| shown!("  default: not made: {}", Shown::said(gate.said())))
+        }
+    }
+
+    /// Says [`Self::line`].
+    fn say(self, terminal: ProfileTerminal, watcher: Watcher) {
+        if let Some(line) = self.line(terminal, watcher) {
+            output::say(&line);
         }
     }
 }
@@ -1150,7 +1154,7 @@ fn install_profile(
         "  choose it: {}",
         Shown::said(how_to_choose(terminal))
     ));
-    made.say(terminal, host_makes_the_change(paths));
+    made.say(terminal, watcher(paths));
     say_undo(&undo);
     if terminal != ProfileTerminal::WindowsTerminal {
         output::say(&Shown::said(
@@ -1494,20 +1498,44 @@ enum Watcher {
     OwnRoots,
 }
 
-/// Whether the host makes a change that waits for a program to quit: its watch runs the change only
-/// where the roots are the account's own, the roots this command is run with.
-fn host_makes_the_change(paths: &HostPaths) -> bool {
-    paths.are_the_defaults()
+/// What a change that waits can count on from a host, given whether one runs and whether the roots
+/// this command is run with are the account's own: the host's watch runs the change only on those.
+/// Where no host runs, nothing makes the change, whatever the roots are.
+const fn watcher_of(host_runs: bool, own_roots: bool) -> Watcher {
+    if !host_runs {
+        Watcher::NoHost
+    } else if !own_roots {
+        Watcher::OwnRoots
+    } else {
+        Watcher::Makes
+    }
 }
 
 /// What a change that waits can count on from the host of `paths`.
 fn watcher(paths: &HostPaths) -> Watcher {
-    if !host_runs(paths) {
-        Watcher::NoHost
-    } else if !host_makes_the_change(paths) {
-        Watcher::OwnRoots
-    } else {
-        Watcher::Makes
+    watcher_of(host_runs(paths), paths.are_the_defaults())
+}
+
+/// The line `status` gives under a profile whose `what` (an install or a removal) waits for its
+/// program to quit, by what the host of this account does about it.
+fn pending_line(watcher: Watcher, terminal: ProfileTerminal, what: Shown) -> Shown {
+    let name = Shown::said(terminal.name());
+    match watcher {
+        Watcher::Makes => shown!("  pending: applies when you quit {} ({})", name, what),
+        Watcher::OwnRoots => shown!(
+            "  pending: {} ({}) is not made by the host, which runs with roots of its own; once it \
+             has quit, run kr host terminal-profile apply",
+            name,
+            what
+        ),
+        Watcher::NoHost => shown!(
+            "  pending: {} ({}) is not made, for no KalaReach host runs; run kr host restart, and \
+             the host makes it when {} quits, or once it has quit run kr host terminal-profile \
+             apply",
+            name,
+            what,
+            name
+        ),
     }
 }
 
