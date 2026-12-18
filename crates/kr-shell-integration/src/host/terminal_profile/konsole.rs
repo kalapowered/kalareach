@@ -144,7 +144,7 @@ fn lines_and_section(text: &str) -> (Vec<String>, Option<(usize, usize)>) {
 /// The text with the section's `DefaultProfile` set to `value`, every other line as it was. A
 /// text with no such section gets one at its end.
 #[must_use]
-pub(super) fn with_default(text: &str, value: &str) -> String {
+pub(super) fn with_default_profile(text: &str, value: &str) -> String {
     let (mut lines, span) = lines_and_section(text);
     let entry = format!("{DEFAULT_KEY}={value}");
     match span {
@@ -279,27 +279,27 @@ mod tests {
     fn the_default_is_set_in_its_section_and_nothing_else_moves() {
         let text = "[Desktop Entry]\nDefaultProfile=Mine.profile\n\n[Other]\nKey=Value\n";
         assert_eq!(
-            with_default(text, "KalaReach.profile"),
+            with_default_profile(text, "KalaReach.profile"),
             "[Desktop Entry]\nDefaultProfile=KalaReach.profile\n\n[Other]\nKey=Value\n"
         );
         assert_eq!(
-            with_default(
+            with_default_profile(
                 "[Desktop Entry]\nA=1\n\n[Other]\nB=2\n",
                 "KalaReach.profile"
             ),
             "[Desktop Entry]\nA=1\nDefaultProfile=KalaReach.profile\n\n[Other]\nB=2\n"
         );
         assert_eq!(
-            with_default("[General]\nX=1\n", "KalaReach.profile"),
+            with_default_profile("[General]\nX=1\n", "KalaReach.profile"),
             "[General]\nX=1\n\n[Desktop Entry]\nDefaultProfile=KalaReach.profile\n"
         );
         assert_eq!(
-            with_default("", "KalaReach.profile"),
+            with_default_profile("", "KalaReach.profile"),
             "[Desktop Entry]\nDefaultProfile=KalaReach.profile\n"
         );
         // A key of the same name in another section is not the default.
         assert_eq!(
-            with_default("[Other]\nDefaultProfile=Z\n", "K"),
+            with_default_profile("[Other]\nDefaultProfile=Z\n", "K"),
             "[Other]\nDefaultProfile=Z\n\n[Desktop Entry]\nDefaultProfile=K\n"
         );
     }
