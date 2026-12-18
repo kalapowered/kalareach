@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
   type ReactNode,
   type RefObject
 } from 'react'
@@ -202,6 +203,19 @@ interface HeldAtChange {
 }
 
 /**
+ * The element that held the focus as the window changed form to `narrow`, read now. A record of the
+ * other form names none. While the focus is on no control the record's element holds it; when the
+ * focus is on a control, the person put it there since, that control is where they are, and the
+ * record is let go. The telling and the drawing of the new form both read the record by this rule,
+ * so that whichever comes first leaves the focus where the person is.
+ */
+function heldBy(record: HeldAtChange | null, narrow: boolean): Element | null {
+  if (record === null || record.narrow !== narrow) return null
+  const active = document.activeElement
+  return active === null || active === document.body ? record.control : active
+}
+
+/**
  * Whether the window is narrow now, and again each time it becomes or stops being so, and how many
  * times the page has been told of a change of form. The element that has the focus when the window
  * changes form is kept in `held`, with the form that the change leads to: the change is told before
@@ -216,11 +230,12 @@ interface HeldAtChange {
  * telling alone does not draw it again. The count moves with each telling that changes the form, so
  * the page is drawn again and what reads the record runs, whichever came first, the drawing or the
  * telling. A telling of the form that the page was last told of draws nothing again and moves no
- * count. Three schedules have no case. A record that is never told of stays until a change to its
- * form finds the focus on the body, and the record then moves the focus. A page drawn narrow before
- * it is told reads the record that the engine's blur wrote, and moves the focus to "Menu" though the
- * person put it on the page since, where a telling that came first leaves it there. A page drawn
- * wide before it is told has lost "Menu" before a record can name it, and the focus stays on the body.
+ * count. The record is read by one rule at the draw and at the telling (`heldBy`): a focus that has
+ * gone to a control since the engine took it off one is where the person is, and stays. A page drawn
+ * wide before it is told has removed "Menu" or "Close menu" before the telling can name it, and an
+ * engine may say nothing as a control that has the focus goes, so each of the two writes itself into
+ * the record as it goes. One schedule has no case: a record that is never told of stays until a
+ * change to its form finds the focus on the body, and the record then moves the focus.
  */
 function useNarrow(held: { current: HeldAtChange | null }): { narrow: boolean; told: number } {
   const [told, tell] = useReducer((count: number) => count + 1, 0)
@@ -241,10 +256,7 @@ function useNarrow(held: { current: HeldAtChange | null }): { narrow: boolean; t
       const changed = (): void => {
         const turned = query.matches !== form
         form = query.matches
-        const active = document.activeElement
-        const lost = active === null || active === document.body
-        const kept = held.current
-        held.current = kept !== null && kept.narrow === form && lost ? kept : { control: active, narrow: form }
+        held.current = { control: heldBy(held.current, form) ?? document.activeElement, narrow: form }
         if (turned) tell()
         notify()
       }
@@ -259,6 +271,31 @@ function useNarrow(held: { current: HeldAtChange | null }): { narrow: boolean; t
   )
   const narrow = useSyncExternalStore(subscribe, isNarrow, () => false)
   return { narrow, told }
+}
+
+/**
+ * "Menu" and "Close menu", the controls that only the narrow form has. A page drawn wide before it is
+ * told of the change removes the one that has the focus before the telling can name it, and an engine
+ * may say nothing as a control that has the focus goes. So the control says, as it goes and while it
+ * is still in the page, that it had the focus, and the page hands the focus on from there. It speaks
+ * only when the window is wide: no other form takes it away.
+ */
+function MenuControl({
+  kind,
+  wentWithFocus,
+  ...rest
+}: {
+  readonly kind: 'open' | 'close'
+  readonly wentWithFocus: (control: HTMLElement) => void
+} & ComponentProps<typeof Button>): ReactNode {
+  useLayoutEffect(
+    () => () => {
+      const active = document.activeElement
+      if (!isNarrow() && active instanceof HTMLElement && active.dataset.menuControl === kind) wentWithFocus(active)
+    },
+    [kind, wentWithFocus]
+  )
+  return <Button data-menu-control={kind} {...rest} />
 }
 
 /**
@@ -391,6 +428,10 @@ export function App(): ReactNode {
   const { clipped, more } = useClipped(words, connectionWords)
   const heldAtChange = useRef<HeldAtChange | null>(null)
   const { narrow, told } = useNarrow(heldAtChange)
+  // The wide form is the one that a control of the narrow form goes with.
+  const wentWithFocus = useCallback((control: HTMLElement) => {
+    heldAtChange.current = { control, narrow: false }
+  }, [])
   const topBar = useRef<HTMLElement | null>(null)
   useRoomUnderTopBar(topBar, narrow)
   useTextFieldInRoom(topBar)
@@ -442,13 +483,15 @@ export function App(): ReactNode {
   // the sidebar; the drawer does not open, for a resize is not an act that it answers. Widened,
   // "Menu" and "Close menu" go, and when one of them had the focus it goes to the item of the
   // destination that is shown, where the sidebar now stands. The record is read against the form
-  // that is drawn, and it is read again when the page is told of a change: a page that was drawn in
-  // the new form before it was told has a record to read at the draw only if the focus had left a
-  // control for no other by then, and has one when told.
+  // that is drawn, by the rule that the telling reads it by, and it is read again when the page is
+  // told of a change: a page that was drawn in the new form before it was told has a record to read
+  // at the draw only if the focus had left a control for no other by then, or if "Menu" or "Close
+  // menu" had it as it went, and has one when told. A focus that the person put on a control since
+  // the record was written is where they are, and is not moved.
   useLayoutEffect(() => {
     const record = heldAtChange.current
     heldAtChange.current = null
-    const held = record !== null && record.narrow === narrow ? record.control : null
+    const held = heldBy(record, narrow)
     if (!(held instanceof HTMLElement)) return
     if (narrow) {
       if (sidebar.current?.contains(held) === true) menu.current?.focus()
@@ -497,9 +540,9 @@ export function App(): ReactNode {
       >
         {narrow ? (
           <div className="drawer-head">
-            <Button data-menu-control="close" onClick={closeToMenu}>
+            <MenuControl kind="close" wentWithFocus={wentWithFocus} onClick={closeToMenu}>
               Close menu
-            </Button>
+            </MenuControl>
             <Brand />
           </div>
         ) : (
@@ -582,15 +625,16 @@ export function App(): ReactNode {
         <header className="topbar" ref={topBar}>
           <span className="row">
             {narrow ? (
-              <Button
+              <MenuControl
                 ref={menu}
-                data-menu-control="open"
+                kind="open"
+                wentWithFocus={wentWithFocus}
                 aria-expanded={open}
                 aria-controls="workspace-navigation"
                 onClick={openNavigation}
               >
                 Menu
-              </Button>
+              </MenuControl>
             ) : null}
             <span
               className="connection"

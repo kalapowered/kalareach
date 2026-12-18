@@ -1414,6 +1414,13 @@ async function expectNarrowFormDrawn(page: Page): Promise<void> {
     .toBe('hidden')
 }
 
+/** The window has been drawn in its wide form: the sidebar stands beside the page, not over it. */
+async function expectWideFormDrawn(page: Page): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.querySelector('aside.sidebar') as Element).position), 'the window is drawn wide')
+    .toBe('sticky')
+}
+
 /**
  * The engine has told the narrow query's listener of `count` changes since `hold` or `holdTelling`.
  * An engine tells of a change when it next updates the window, and a read of the style does not bring
@@ -1533,17 +1540,64 @@ test.describe('the focus when the window narrows, whichever of the drawing and t
 })
 
 /**
+ * The wide form takes "Menu" and "Close menu" away. A window that widens is drawn wide by the engine,
+ * and the page may be drawn again for a reason of its own before it is told of the change: it reads
+ * the new form, removes the control that had the focus, and an engine may say nothing as that control
+ * goes. The focus goes to the item of the destination that is shown, when the page is drawn and not
+ * only when it is told, and stays there as it is told.
+ */
+test.describe('the focus when the window widens, whichever of the drawing and the telling comes first', () => {
+  const currentItem = (page: Page): Locator => page.locator('.sidebar [aria-current="page"]')
+
+  for (const [width, ratio] of [
+    [600, 1],
+    [480, LARGEST]
+  ] as const) {
+    for (const [what, opensDrawer, control] of [
+      ['"Menu"', false, menuOf],
+      ['"Close menu"', true, closeOf]
+    ] as const) {
+      test(`${width} points: the page is drawn again after the window is drawn wide and before the page is told, and ${what} had the focus: the item of the destination that is shown has it`, async ({
+        page
+      }) => {
+        await controlNarrowQuery(page)
+        await openWindow(page, width, ratio)
+        if (opensDrawer) {
+          await menuOf(page).click()
+          await expect(drawerOf(page)).toBeVisible()
+        }
+        await control(page).focus()
+        await expect(control(page)).toBeFocused()
+        await narrowQuery(page, 'holdTelling')
+        await page.setViewportSize({ width: 800, height: HEIGHT })
+        await expectWideFormDrawn(page)
+        // A change to what the account shows draws the page again, and the page reads the window's
+        // new form, though it has not been told of the change.
+        await page.evaluate((view) => {
+          window.krTestHost?.account.set(view)
+        }, { ...SIGNED_IN, email: 'lee@example.com', generation: 'bbbb' })
+        await expect(menuOf(page), 'the page has its wide form before it is told').toHaveCount(0)
+        await expect(currentItem(page), 'the focus is on the item as the page is drawn').toBeFocused()
+        await expectEngineToldOf(page, 1, 'the engine tells of the widening, and the telling is held')
+        await narrowQuery(page, 'release')
+        await expect(currentItem(page), 'the focus stays on the item once the page is told').toBeFocused()
+        await expect(currentItem(page)).toHaveText(/^Attention/)
+      })
+    }
+  }
+})
+
+/**
  * What had the focus as the window changed form is kept for the form that the change leads to, not
- * for the change: the record holds a form. The two cases show a person who put the focus on the page
- * after the new form was drawn, and before the page was told, keeping it there; and a record that a
- * change made without changing the page's form, which the next change does not use because the focus
- * is on the page's `main` by then: that case is held by the test of where the focus is alone. No
- * case kills the form test of the layout effect that reads the record, the test of the focus that
- * left for no control, or the form test of the keeping. Three schedules have no case: a record that
- * is never told of; a page drawn narrow before it is told, which reads the record that the engine's
- * blur wrote and moves the focus to "Menu" though the person put it on the page since, where a
- * telling that came first leaves it there; and a page drawn wide before it is told, which has lost
- * "Menu" before a record can name it, so that the focus stays on the body.
+ * for the change: the record holds a form. The first case shows a person who put the focus on the
+ * page after the new form was drawn, and before the page was told, keeping it there. The second
+ * shows the same person when the page is drawn again, for a reason of its own, before it is told: the
+ * draw reads the record by the rule of the telling, and the focus that the person put on the page is
+ * not moved to "Menu". The third shows a record that a change made without changing the page's form,
+ * which the next change does not use because the focus is on the page's `main` by then: that case is
+ * held by the test of where the focus is alone. No case kills the form test of the record or the test
+ * of the focus that left for no control. One schedule has no case: a record that is never told of
+ * stays until a change to its form finds the focus on the body, and the record then moves the focus.
  */
 test.describe('the focus that the person moved while the window changed form stays where it is', () => {
   for (const [width, ratio] of [
@@ -1564,6 +1618,33 @@ test.describe('the focus that the person moved while the window changed form sta
       await narrowQuery(page, 'release')
       await expect(menuOf(page), 'the page is told and has its narrow form').toBeVisible()
       await expect(page.locator('main'), 'the focus stays where the person put it').toBeFocused()
+    })
+
+    test(`${width} points: the person put the focus on the page after the window was drawn narrow, and the page is drawn again before it is told`, async ({
+      page
+    }) => {
+      await controlNarrowQuery(page)
+      await openWindow(page, 800, ratio)
+      await page.locator('.sidebar [aria-current="page"]').focus()
+      await narrowQuery(page, 'holdTelling')
+      await page.setViewportSize({ width, height: HEIGHT })
+      await expectNarrowFormDrawn(page)
+      // Whichever engine drew the form, the focus is off the control that the form hides.
+      await page.evaluate(() => {
+        ;(document.activeElement as HTMLElement | null)?.blur()
+      })
+      await page.locator('main').focus()
+      await expect(page.locator('main')).toBeFocused()
+      // A change to what the account shows draws the page again, and the page reads the window's
+      // new form, though it has not been told of the change.
+      await page.evaluate((view) => {
+        window.krTestHost?.account.set(view)
+      }, { ...SIGNED_IN, email: 'lee@example.com', generation: 'bbbb' })
+      await expect(menuOf(page), 'the page has its narrow form before it is told').toBeVisible()
+      await expect(page.locator('main'), 'the focus stays where the person put it as the page is drawn').toBeFocused()
+      await expectEngineToldOf(page, 1, 'the engine tells of the narrowing, and the telling is held')
+      await narrowQuery(page, 'release')
+      await expect(page.locator('main'), 'the focus stays where the person put it once the page is told').toBeFocused()
     })
 
     test(`${width} points: a change that left the page's form as it was leaves nothing for the next one to use`, async ({ page }) => {

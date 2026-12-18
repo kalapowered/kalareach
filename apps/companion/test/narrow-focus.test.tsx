@@ -1,11 +1,14 @@
 /**
- * The focus when the window narrows, whichever of the drawing and the telling comes first.
+ * The focus when the window changes form, whichever of the drawing and the telling comes first.
  *
  * An engine decides by itself whether it draws a window's new form before it tells the page of the
  * change or after, and the page may be drawn again for a reason of its own between the engine's
  * answer and the telling. A control of the sidebar that had the focus as the window narrowed hands it
- * to "Menu" in every one of those orders. The test holds the answer and the telling apart: `resize`
- * changes what the narrow query answers and tells nobody, `tell` sends the change to those that listen.
+ * to "Menu" in every one of those orders, unless the person has put the focus on another control since;
+ * "Menu" or "Close menu", which has it as the window widens, hands it to the item of the destination
+ * that is shown, whether the page is drawn wide before it is told or after. The test holds the answer
+ * and the telling apart: `resize` changes what the narrow query answers and tells nobody, `tell`
+ * sends the change to those that listen.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -154,6 +157,27 @@ describe('the focus when the window narrows, whichever of the drawing and the te
         query.tell()
         expectMenuHasTheFocus()
       })
+
+      it('is drawn narrow by the engine, which took the focus off the control, and the person put the focus on the page before the page is drawn again: the focus stays there', async () => {
+        const { query, drawAgain } = await start()
+        const control = controlOf()
+        act(() => {
+          control.focus()
+        })
+        query.resize(true)
+        act(() => {
+          control.blur()
+        })
+        const main = screen.getByRole('main')
+        act(() => {
+          main.focus()
+        })
+        drawAgain()
+        expect(menu(), 'the page drew its narrow form before it was told').not.toBeNull()
+        expect(main, 'the focus stays where the person put it as the page is drawn').toHaveFocus()
+        query.tell()
+        expect(main, 'the focus stays where the person put it once the page is told').toHaveFocus()
+      })
     })
   }
 
@@ -200,4 +224,55 @@ describe('the focus when the window narrows, whichever of the drawing and the te
     query.tell()
     expect(main).toHaveFocus()
   })
+})
+
+const menuButton = (): HTMLElement => screen.getByRole('button', { name: 'Menu' })
+const closeButton = (): HTMLElement => screen.getByRole('button', { name: 'Close menu' })
+
+/** The page in its narrow form, with the drawer open if `opensDrawer`, and the control that `controlOf` finds holding the focus. */
+async function startNarrowWithFocus(
+  opensDrawer: boolean,
+  controlOf: () => HTMLElement
+): Promise<{ drawAgain: () => void; query: NarrowQuery }> {
+  const { drawAgain, query } = await start()
+  query.resize(true)
+  query.tell()
+  if (opensDrawer) {
+    act(() => {
+      menuButton().click()
+    })
+  }
+  const control = controlOf()
+  act(() => {
+    control.focus()
+  })
+  expect(control).toHaveFocus()
+  return { drawAgain, query }
+}
+
+describe('the focus when the window widens, whichever of the drawing and the telling comes first', () => {
+  for (const [what, opensDrawer, controlOf] of [
+    ['"Menu"', false, menuButton],
+    ['"Close menu"', true, closeButton]
+  ] as const) {
+    describe(`${what} had the focus`, () => {
+      it('is told as the window changes, and the page is drawn wide after: the item of the destination that is shown has the focus', async () => {
+        const { query } = await startNarrowWithFocus(opensDrawer, controlOf)
+        query.resize(false)
+        query.tell()
+        expect(menu(), 'the page has its wide form').toBeNull()
+        expect(shownItem()).toHaveFocus()
+      })
+
+      it('is drawn wide by the page before it is told, which removed the control that had the focus: the item of the destination that is shown has the focus', async () => {
+        const { query, drawAgain } = await startNarrowWithFocus(opensDrawer, controlOf)
+        query.resize(false)
+        drawAgain()
+        expect(menu(), 'the page drew its wide form before it was told').toBeNull()
+        expect(shownItem(), 'the focus is on the item as the page is drawn').toHaveFocus()
+        query.tell()
+        expect(shownItem(), 'the focus stays on the item once the page is told').toHaveFocus()
+      })
+    })
+  }
 })
