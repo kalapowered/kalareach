@@ -954,7 +954,9 @@ is gone is replaced by another profile the application has, where it keeps a lis
 what became of each key once, and `--json` lists those as `defaults` (`restored`, `cleared`,
 `theirs_kept`, `earlier_gone`, `not_restorable`) where a key was put back. A profile that the person
 made the default by hand, or that an earlier release's record names with no default, is not put
-back by `remove`: it is left until another profile is the default.
+back by `remove`: it is left until another profile is the default. Where the profile is the default,
+`install` and `status` print the command, for each key, that puts the earlier default back with no
+`kr`, for a person who has no `kr` left to run `remove` with.
 
 A profile that is the default starts a session for every window and tab, including the ones the
 person meant as plain shells, and closing such a window leaves its session running. The application
@@ -1158,15 +1160,17 @@ status, with nothing printed after the document. `status` has `terminals` (for e
 `name`, `installed`, `profile` with one of the states above, `pending` as `install`, `remove` or
 `null`, `default_made` as whether an install made the profile the default and recorded what it
 replaced, `no_default` as the word of the gate that holds the default back now, read again at each
-`status` and `null` where the profile is the default, none is recorded or every gate holds, and where
-the profile is and its `command` when one is recorded), `no_profile_to_add_to`
+`status` and `null` where the profile is the default, none is recorded or every gate holds, `undo` as
+the commands that put the earlier default back with no `kr` (none where no default was made), and
+where the profile is and its `command` when one is recorded), `no_profile_to_add_to`
 (each with `terminal` and `why`) and `readiness` (`shell`, `shell_entry` as `installed`,
 `not_installed` or `unknown`, and `sign_in_start` as `login_item`, `boot` or `null`: what starts the
 host with no typed `kr`). `install` has `ok`, `terminal`, `dry_run`, where
 the profile is (`file`, `settings` or `preferences`), `command` as the program and its options,
 `default` as whether the profile is now the default, `pending` as whether a change waits for the
 application to quit, `no_default` as the word of the gate that held the default back (or `null`),
-`roots_from_environment` and `readiness`; a dry run gives `false`, `false` and `null`. `remove` has
+`undo` as the commands that put the earlier default back with no `kr`, `roots_from_environment` and
+`readiness`; a dry run gives `false`, `false` and `null`. `remove` has
 `ok`, `dry_run` and `profiles`, each with `terminal` and a `result` of `removed`, `already_gone`,
 `left_changed` (with `left`, the place it was left), `left_default`, `pending`, `not_recorded` or
 `failed`, and `defaults` where a key of the default was put back; a dry run gives the profile's state

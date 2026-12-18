@@ -621,6 +621,85 @@ pub const fn writes_a_default(terminal: ProfileTerminal) -> bool {
     !matches!(terminal, ProfileTerminal::WindowsTerminal)
 }
 
+/// `text` as one word of a POSIX shell, in single quotes where it holds more than plain characters.
+fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./:@%+=,-".contains(c));
+    if plain {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// One line that puts one key of the default back as the record holds it, for a person who runs it
+/// with no `kr`: the program's own command, or for Konsole the line to set in its settings file.
+/// `None` where the record does not know what the key held, where there is nothing to put back, and
+/// where kr writes no default.
+fn undo_line(terminal: ProfileTerminal, write: &DefaultWrite) -> Option<String> {
+    let place = &write.place;
+    match (terminal, &write.was) {
+        (_, EarlierDefault::Unknown) | (ProfileTerminal::WindowsTerminal, _) => None,
+        (
+            ProfileTerminal::AppleTerminal | ProfileTerminal::Iterm2,
+            EarlierDefault::Value(value),
+        ) => Some(format!(
+            "defaults write {} {} -string {}",
+            shell_word(&place.holder),
+            shell_word(&place.key),
+            shell_word(value)
+        )),
+        (ProfileTerminal::AppleTerminal | ProfileTerminal::Iterm2, EarlierDefault::Absent) => {
+            Some(format!(
+                "defaults delete {} {}",
+                shell_word(&place.holder),
+                shell_word(&place.key)
+            ))
+        }
+        (
+            ProfileTerminal::GnomeTerminal | ProfileTerminal::Ptyxis,
+            EarlierDefault::Value(value),
+        ) => Some(format!(
+            "gsettings set {} {} {}",
+            shell_word(&place.holder),
+            shell_word(&place.key),
+            shell_word(value)
+        )),
+        // The settings database always holds a default: it is never recorded as absent.
+        (ProfileTerminal::GnomeTerminal | ProfileTerminal::Ptyxis, EarlierDefault::Absent) => None,
+        (ProfileTerminal::Konsole, was) => {
+            let file = decoded(&place.holder)?;
+            let section = place.section.as_deref().unwrap_or("Desktop Entry");
+            Some(match was {
+                EarlierDefault::Value(value) => format!(
+                    "in the [{section}] section of {} set the line {}={value}",
+                    file.display(),
+                    place.key
+                ),
+                _ => format!(
+                    "in the [{section}] section of {} remove the line {}=...",
+                    file.display(),
+                    place.key
+                ),
+            })
+        }
+    }
+}
+
+/// The lines, one for each key of the default that the record holds, that put the earlier default
+/// back without `kr`: the commands a person runs from an SSH login or a text console where the
+/// profile is broken and `kr` is gone. Nothing for a profile that was never made the default.
+#[must_use]
+pub fn undo_commands(profile: &RecordedProfile) -> Vec<String> {
+    profile
+        .defaults
+        .iter()
+        .filter_map(|write| undo_line(profile.terminal, write))
+        .collect()
+}
+
 /// The gates that are read before the program or its keys are: the program writes a default, the
 /// gates that need nothing of it, the record, the profile as kr wrote it and the program not being a
 /// Snap package. Returns the recorded profile where every one holds.
@@ -989,6 +1068,103 @@ mod tests {
             roots_from_environment: false,
             trial: Trial::Qualified,
         }
+    }
+
+    fn default_write(
+        holder: &str,
+        section: Option<&str>,
+        key: &str,
+        was: EarlierDefault,
+    ) -> DefaultWrite {
+        DefaultWrite {
+            place: DefaultPlace {
+                holder: holder.to_owned(),
+                section: section.map(str::to_owned),
+                key: key.to_owned(),
+            },
+            was,
+            wrote: "KalaReach".to_owned(),
+            name: None,
+        }
+    }
+
+    /// The line that puts a key back without `kr` is the program's own command for each program, a
+    /// word with a space or a quote in it is quoted, and a key that is not known gives none.
+    #[test]
+    fn each_program_has_a_line_that_puts_its_earlier_default_back_without_kr() {
+        let line = |terminal, write: &DefaultWrite| undo_line(terminal, write);
+        assert_eq!(
+            line(
+                ProfileTerminal::AppleTerminal,
+                &default_write(
+                    "com.apple.Terminal",
+                    None,
+                    "Default Window Settings",
+                    EarlierDefault::Value("Pro".to_owned())
+                )
+            )
+            .as_deref(),
+            Some("defaults write com.apple.Terminal 'Default Window Settings' -string Pro")
+        );
+        assert_eq!(
+            line(
+                ProfileTerminal::Iterm2,
+                &default_write(
+                    "com.googlecode.iterm2",
+                    None,
+                    "Default Bookmark Guid",
+                    EarlierDefault::Absent
+                )
+            )
+            .as_deref(),
+            Some("defaults delete com.googlecode.iterm2 'Default Bookmark Guid'")
+        );
+        assert_eq!(
+            line(
+                ProfileTerminal::GnomeTerminal,
+                &default_write(
+                    "org.gnome.Terminal.ProfilesList",
+                    None,
+                    "default",
+                    EarlierDefault::Value("b1dcc9dd-5262".to_owned())
+                )
+            )
+            .as_deref(),
+            Some("gsettings set org.gnome.Terminal.ProfilesList default b1dcc9dd-5262")
+        );
+        let konsole = line(
+            ProfileTerminal::Konsole,
+            &default_write(
+                &encoded(Path::new("/home/a/.config/konsolerc")),
+                Some("Desktop Entry"),
+                "DefaultProfile",
+                EarlierDefault::Value("Mine.profile".to_owned()),
+            ),
+        )
+        .expect("a line");
+        assert!(
+            konsole.contains("[Desktop Entry] section of /home/a/.config/konsolerc")
+                && konsole.ends_with("set the line DefaultProfile=Mine.profile"),
+            "{konsole}"
+        );
+        assert_eq!(
+            line(
+                ProfileTerminal::AppleTerminal,
+                &default_write(
+                    "com.apple.Terminal",
+                    None,
+                    "Default Window Settings",
+                    EarlierDefault::Unknown
+                )
+            ),
+            None,
+            "a key the record did not read is not put back"
+        );
+        assert_eq!(
+            shell_word("it's"),
+            "'it'\\''s'",
+            "a quote inside a word is closed, escaped and opened again"
+        );
     }
 
     /// Each gate has its own word, and the first that fails in the order a person cures them is
