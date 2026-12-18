@@ -373,6 +373,90 @@ fn a_pending_install_is_applied_from_the_record_alone() {
     assert_eq!(person.recorded(KONSOLE).expect("recorded").pending, None);
 }
 
+/// A change that waited ends once its default is made or is refused for a reason that lasts (the
+/// host's start, the shell's entry), and stays pending where the next exit of the program may find
+/// otherwise: a trial session that failed or was not made, and a key that cannot be read. A
+/// pending change that was cleared before its default was made would be lost on such a failure.
+#[test]
+fn a_pending_install_stays_pending_until_its_default_is_made_or_refused_for_good() {
+    let waiting = |person: &Person| {
+        person.held(|held| {
+            let recorded = held.profile(KONSOLE).expect("reads").expect("recorded");
+            held.put(RecordedProfile {
+                pending: Some(Pending::Install),
+                ..recorded
+            })
+            .expect("records");
+        });
+    };
+    for (outside, gate, over) in [
+        (
+            Outside {
+                trial: Trial::Failed,
+                ..gates_hold()
+            },
+            NoDefault::TrialFailed,
+            false,
+        ),
+        (
+            Outside {
+                trial: Trial::NotRun,
+                ..gates_hold()
+            },
+            NoDefault::TrialNotRun,
+            false,
+        ),
+        (
+            Outside {
+                starts_at_sign_in: false,
+                ..gates_hold()
+            },
+            NoDefault::SignInStart,
+            true,
+        ),
+        (
+            Outside {
+                shell_entry: ShellEntry::NotInPlace,
+                ..gates_hold()
+            },
+            NoDefault::ShellEntry,
+            true,
+        ),
+    ] {
+        let person = konsole_person(Some(RC));
+        person.install(KONSOLE);
+        waiting(&person);
+        let places = person.places();
+        let applied = person.held(|held| profile::apply(held, KONSOLE, &places, &outside));
+        assert_eq!(
+            applied.expect("applies"),
+            Applied::Installed(Defaulting::Not(gate)),
+            "{gate:?}"
+        );
+        assert_eq!(
+            person.recorded(KONSOLE).expect("recorded").pending,
+            (!over).then_some(Pending::Install),
+            "{gate:?}: the change is over only where the reason lasts"
+        );
+    }
+
+    // A key that cannot be read is a reason the next exit may not find again.
+    let person = konsole_person(None);
+    std::fs::create_dir(person.home.join(".config/konsolerc")).expect("a directory");
+    person.install(KONSOLE);
+    waiting(&person);
+    let places = person.places();
+    let applied = person.held(|held| profile::apply(held, KONSOLE, &places, &gates_hold()));
+    assert_eq!(
+        applied.expect("applies"),
+        Applied::Installed(Defaulting::Not(NoDefault::KeyUnreadable))
+    );
+    assert_eq!(
+        person.recorded(KONSOLE).expect("recorded").pending,
+        Some(Pending::Install)
+    );
+}
+
 /// A removal that waited is made from the record alone: the default goes back and the entry goes.
 #[test]
 fn a_pending_removal_puts_the_default_back_and_forgets_the_entry() {
