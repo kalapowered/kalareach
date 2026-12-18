@@ -110,6 +110,22 @@ impl NoDefault {
         Self::ALL.into_iter().find(|reason| reason.id() == word)
     }
 
+    /// Whether the next exit of the program may find this reason gone with no act of the person's:
+    /// a trial session that failed or was not made, a key or a profile that could not be read. A
+    /// change that waited for the program keeps waiting on such a reason. Every other reason lasts
+    /// until the person changes something (the host's start, the shell's entry, the profile, the
+    /// program), so the change is over once it is said.
+    #[must_use]
+    pub const fn may_pass(self) -> bool {
+        matches!(
+            self,
+            Self::TrialFailed
+                | Self::TrialNotRun
+                | Self::KeyUnreadable
+                | Self::EarlierDefaultUnread
+        )
+    }
+
     /// What a person is told.
     #[must_use]
     pub const fn said(self) -> &'static str {

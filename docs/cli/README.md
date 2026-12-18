@@ -967,9 +967,12 @@ would be lost. While the application runs, `install` records the change as pendi
 does too where the profile is the default or is Terminal's entry; a profile that is a file and no
 default is taken out at once. The host looks for the program's exit and runs `kr host
 terminal-profile apply`, which makes each pending change whose application has quit, from the record
-alone, with the gates read again and a trial session made first for a default; one try is made for
-each exit, and a change that fails stays pending and is tried at the next exit and at the host's next
-start. `status` shows a pending change under the application's line. Run `apply` yourself once the
+(Konsole's key and earlier profile are read from the environment of the run), with the gates read
+again and a trial session made first for a default; one try is made for each exit. A change that
+fails, whose trial session did not qualify or whose key could not be read stays pending and is tried
+at the next exit and at the host's next start; a default that is made, or is refused for a reason
+that lasts (the host's start, the shell's entry), ends the change, and `apply` says which. `status`
+shows a pending change under the application's line. Run `apply` yourself once the
 application has quit where no host runs. A `remove` that comes to waiting while no host runs is
 refused, with the change recorded: quit the application, then run `kr host terminal-profile apply`.
 `kr host stop` and `kr host restart` say when a change is pending, and `kr` is not removed until
