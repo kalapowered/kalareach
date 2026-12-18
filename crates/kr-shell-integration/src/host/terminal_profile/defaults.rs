@@ -620,17 +620,20 @@ pub const fn writes_a_default(terminal: ProfileTerminal) -> bool {
     !matches!(terminal, ProfileTerminal::WindowsTerminal)
 }
 
-fn make(
-    held: &HeldProfiles<'_>,
+/// The gates that are read before the program or its keys are: the program writes a default, the
+/// gates that need nothing of it, the record, the profile as kr wrote it and the program not being a
+/// Snap package. Returns the recorded profile where every one holds.
+fn first_gates(
+    recorded: Option<RecordedProfile>,
     terminal: ProfileTerminal,
     home: &ProfileHome,
     outside: &Outside,
-) -> Result<Defaulting, Refused> {
+) -> Result<RecordedProfile, Refused> {
     if !writes_a_default(terminal) {
         return Err(NoDefault::NotWritten.into());
     }
     outside_gate(outside)?;
-    let profile = held.profile(terminal)?.ok_or(NoDefault::NotRecorded)?;
+    let profile = recorded.ok_or(NoDefault::NotRecorded)?;
     if !home.confines(&profile) {
         return Err(ProfileError::Outside(terminal).into());
     }
@@ -646,6 +649,37 @@ fn make(
     if program.is_some_and(|name| is_snap(home, name)) {
         return Err(NoDefault::Snap.into());
     }
+    Ok(profile)
+}
+
+/// Why no default would be made for `terminal` now, read from the gates a make reads, with nothing
+/// written and no trial: the first that does not hold, or `None` where every one does or where a
+/// failure of the reading stops it. A trial that was not made is not read here.
+#[must_use]
+pub fn why_no_default(
+    terminal: ProfileTerminal,
+    home: &ProfileHome,
+    recorded: Option<RecordedProfile>,
+    outside: &Outside,
+) -> Option<NoDefault> {
+    let profile = match first_gates(recorded, terminal, home, outside) {
+        Ok(profile) => profile,
+        Err(Refused::Gate(gate)) => return Some(gate),
+        Err(Refused::Failed(_)) => return None,
+    };
+    match read_keys(terminal, home, &profile) {
+        Err(Refused::Gate(gate)) => Some(gate),
+        Ok(_) | Err(Refused::Failed(_)) => None,
+    }
+}
+
+fn make(
+    held: &HeldProfiles<'_>,
+    terminal: ProfileTerminal,
+    home: &ProfileHome,
+    outside: &Outside,
+) -> Result<Defaulting, Refused> {
+    let profile = first_gates(held.profile(terminal)?, terminal, home, outside)?;
     if waits_for_the_program(terminal) {
         held.put(RecordedProfile {
             pending: Some(Pending::Install),
@@ -660,18 +694,26 @@ fn make(
     write_defaults(held, terminal, home, profile)
 }
 
-fn write_defaults(
-    held: &HeldProfiles<'_>,
+/// What the keys of the default hold now and the earlier default profile they name.
+struct Reading {
+    keys: Vec<Key>,
+    now: Vec<Option<String>>,
+    earlier: Earlier,
+}
+
+/// Reads the keys of the default and the earlier default profile, where a key does not name the
+/// profile already: a key that cannot be read, and an earlier default that starts something other
+/// than the account's shell, are gates.
+fn read_keys(
     terminal: ProfileTerminal,
     home: &ProfileHome,
-    profile: RecordedProfile,
-) -> Result<Defaulting, Refused> {
+    profile: &RecordedProfile,
+) -> Result<Reading, Refused> {
     let keys = keys_of(terminal, home, &profile.wrote)?;
     let mut now = Vec::new();
     for key in &keys {
         now.push(read_key(terminal, home, &key.place).map_err(|_| NoDefault::KeyUnreadable)?);
     }
-    let first_time = profile.defaults.is_empty();
     // A key that already names the profile is not read for an earlier default: its gate was met
     // when it was made.
     let every_key_names_it = keys
@@ -681,8 +723,19 @@ fn write_defaults(
     let earlier = if every_key_names_it {
         Earlier::default()
     } else {
-        earlier_of(terminal, home, &profile, &now)?
+        earlier_of(terminal, home, profile, &now)?
     };
+    Ok(Reading { keys, now, earlier })
+}
+
+fn write_defaults(
+    held: &HeldProfiles<'_>,
+    terminal: ProfileTerminal,
+    home: &ProfileHome,
+    profile: RecordedProfile,
+) -> Result<Defaulting, Refused> {
+    let Reading { keys, now, earlier } = read_keys(terminal, home, &profile)?;
+    let first_time = profile.defaults.is_empty();
     let mut writes = Vec::new();
     let mut to_write = Vec::new();
     for (key, value) in keys.iter().zip(&now) {

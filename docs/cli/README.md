@@ -972,7 +972,11 @@ again and a trial session made first for a default; one try is made for each exi
 fails, whose trial session did not qualify or whose key could not be read stays pending and is tried
 at the next exit and at the host's next start; a default that is made, or is refused for a reason
 that lasts (the host's start, the shell's entry), ends the change, and `apply` says which. `status`
-shows a pending change under the application's line. Run `apply` yourself once the
+shows a pending change under the application's line, and under the line of a profile that is not the
+default it gives `not the default:` and the first gate that holds the default back now, read again
+at each `status` (the trial session is not one of them). The host runs `apply` only where its roots
+are the person's own, the default roots; a host that runs with a state folder of its own makes no
+change and no default, and says so in its log. Run `apply` yourself once the
 application has quit where no host runs. A `remove` that comes to waiting while no host runs is
 refused, with the change recorded: quit the application, then run `kr host terminal-profile apply`.
 `kr host stop` and `kr host restart` say when a change is pending, and `kr` is not removed until
@@ -1151,7 +1155,9 @@ With `--json`, each subcommand prints one document, and a failure of the command
 status, with nothing printed after the document. `status` has `terminals` (for each, `terminal`,
 `name`, `installed`, `profile` with one of the states above, `pending` as `install`, `remove` or
 `null`, `default_made` as whether an install made the profile the default and recorded what it
-replaced, and where the profile is and its `command` when one is recorded), `no_profile_to_add_to`
+replaced, `no_default` as the word of the gate that holds the default back now, read again at each
+`status` and `null` where the profile is the default, none is recorded or every gate holds, and where
+the profile is and its `command` when one is recorded), `no_profile_to_add_to`
 (each with `terminal` and `why`) and `readiness` (`shell`, `shell_entry` as `installed`,
 `not_installed` or `unknown`, and `sign_in_start` as `login_item`, `boot` or `null`: what starts the
 host with no typed `kr`). `install` has `ok`, `terminal`, `dry_run`, where

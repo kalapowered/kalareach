@@ -20,7 +20,7 @@ use kr_shell_integration::host::startup::{EntryInPlace, EntryRecord};
 use kr_shell_integration::host::terminal_profile;
 use kr_shell_integration::host::terminal_profile::defaults::{
     Defaulting, KeyEnd, NoDefault, Outside, ShellEntry, Trial, make_default, outside_gate,
-    writes_a_default,
+    why_no_default, writes_a_default,
 };
 use kr_shell_integration::host::terminal_profile::record::{
     PROFILE_WRITTEN, Pending, ProfileRecord, RecordError, RecordedProfile, Wrote,
@@ -113,10 +113,14 @@ pub fn run(
 /// person's shell and its startup entry, and the roots. `trial` is what the trial session came
 /// to, where the caller made one.
 fn outside_facts(paths: &HostPaths, trial: Trial) -> Outside {
-    let readiness = readiness(paths);
+    outside_from(&readiness(paths), trial)
+}
+
+/// [`outside_facts`] from what was read already.
+fn outside_from(readiness: &Readiness, trial: Trial) -> Outside {
     Outside {
         starts_at_sign_in: readiness.sign_in.is_some(),
-        shell_entry: match readiness.shell {
+        shell_entry: match &readiness.shell {
             Some((_, EntryInPlace::Yes)) => ShellEntry::InPlace,
             Some(_) => ShellEntry::NotInPlace,
             None => ShellEntry::NoShell,
@@ -663,13 +667,22 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
         })
         .collect();
     let readiness = readiness(paths);
+    let outside = outside_from(&readiness, Trial::Later);
+    let no_default: Vec<Option<NoDefault>> = statuses
+        .iter()
+        .map(|status| no_default_of(status, home, &outside))
+        .collect();
     if json {
         output::document(
             &Document::new()
                 .with("ok", true)
                 .with(
                     "terminals",
-                    statuses.iter().map(status_json).collect::<Vec<_>>(),
+                    statuses
+                        .iter()
+                        .zip(&no_default)
+                        .map(|(status, reason)| status_json(status, *reason))
+                        .collect::<Vec<_>>(),
                 )
                 .with(
                     "no_profile_to_add_to",
@@ -689,7 +702,7 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
             "this platform has no terminal application kr writes a profile for yet",
         ));
     }
-    for status in &statuses {
+    for (status, reason) in statuses.iter().zip(&no_default) {
         output::say(&status_line(status));
         if let Some(pending) = status
             .recorded
@@ -704,6 +717,9 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
                     Pending::Remove => "removal",
                 })
             ));
+        }
+        if let Some(reason) = reason {
+            output::say(&shown!("  not the default: {}", Shown::said(reason.said())));
         }
         match status.recorded.as_ref().map(|recorded| &recorded.wrote) {
             Some(Wrote::File(wrote)) => {
@@ -771,8 +787,23 @@ fn status_line(status: &terminal_profile::Status) -> Shown {
     shown!("{}: {}; {}", name, installed, state)
 }
 
+/// Why a profile that is not its program's default is not made one now, as far as the gates read
+/// with no trial and no program say: nothing where it is the default, where a removal waits, where
+/// no profile is recorded, or where every gate holds.
+fn no_default_of(
+    status: &terminal_profile::Status,
+    home: &ProfileHome,
+    outside: &Outside,
+) -> Option<NoDefault> {
+    let recorded = status.recorded.as_ref()?;
+    if status.default || recorded.pending == Some(Pending::Remove) {
+        return None;
+    }
+    why_no_default(status.terminal, home, Some(recorded.clone()), outside)
+}
+
 /// One terminal application's state, for a script.
-fn status_json(status: &terminal_profile::Status) -> Document {
+fn status_json(status: &terminal_profile::Status, no_default: Option<NoDefault>) -> Document {
     let pending = status
         .recorded
         .as_ref()
@@ -787,6 +818,7 @@ fn status_json(status: &terminal_profile::Status) -> Document {
         .with("installed", status.present)
         .with("profile", state_word(status))
         .with("pending", pending)
+        .with("no_default", no_default.map(NoDefault::id))
         .with(
             "default_made",
             status

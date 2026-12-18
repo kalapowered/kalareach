@@ -126,6 +126,17 @@ pub(crate) fn start(paths: HostPaths) {
     });
 }
 
+/// The line the host's log keeps of one run of the command: how it ended and what it said on each
+/// output. A run that is refused before it says a line leaves its reason on the error output.
+fn apply_said(output: &std::process::Output) -> String {
+    format!(
+        "kr-controller: kr host terminal-profile apply ended ({}); it said: {}; it reported: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout).trim(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    )
+}
+
 /// Runs `kr host terminal-profile apply`, and keeps what it said in the host's log: nobody else
 /// reads it.
 async fn apply(program: &std::path::Path) {
@@ -135,11 +146,7 @@ async fn apply(program: &std::path::Path) {
         .kill_on_drop(true)
         .output();
     match tokio::time::timeout(APPLY_LIMIT, run).await {
-        Ok(Ok(output)) => eprintln!(
-            "kr-controller: a terminal profile change was applied ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout).trim()
-        ),
+        Ok(Ok(output)) => eprintln!("{}", apply_said(&output)),
         Ok(Err(error)) => {
             eprintln!("kr-controller: a terminal profile change could not be applied: {error}");
         }
@@ -208,6 +215,27 @@ mod tests {
         let record = ProfileRecord::in_state_directory(&directory);
         assert!(waiting_changes(&record).is_empty());
         std::fs::remove_dir_all(&directory).expect("removed");
+    }
+
+    /// A run that failed is kept in the log with its exit status and both outputs, whatever it said
+    /// on either.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_fails_is_logged_with_its_status_and_both_outputs() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(1 << 8),
+            stdout: b"Terminal: nothing is waiting\n".to_vec(),
+            stderr: b"the state folder could not be read\n".to_vec(),
+        };
+        let said = apply_said(&output);
+        assert!(said.contains("exit status: 1"), "{said}");
+        assert!(said.contains("Terminal: nothing is waiting"), "{said}");
+        assert!(
+            said.contains("the state folder could not be read"),
+            "{said}"
+        );
     }
 
     /// Where the host's roots are the person's own, the command is run: it finds the same roots by
