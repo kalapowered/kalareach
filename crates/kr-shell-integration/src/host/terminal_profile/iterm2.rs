@@ -231,6 +231,11 @@ mod tests {
             "11111111-2222-4333-8444-555555555555"
         );
         assert_eq!(with_parent("not json", "x"), None);
+        // The parent that was given is the parent that is read back, and a profile with none, or a
+        // text that is not a profile file, names none.
+        assert_eq!(parent_in(&with).as_deref(), Some("My Profile"));
+        assert_eq!(parent_in(&text), None);
+        assert_eq!(parent_in("not json"), None);
     }
 
     /// The profile file: a Dynamic Profiles document with one profile, a custom command quoted for
