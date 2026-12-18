@@ -14,14 +14,10 @@
 //! keys are kr's own and survive both, and a removal takes the keys of an unlisted profile out.
 
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 use super::record::{RecordedKey, RecordedList, SettingsWrote};
+use super::tool::{Call, Ended};
 use super::{PROFILE_NAME, ProfileError, ProfileTerminal};
-
-/// How long one `gsettings` call may take. A host with no settings service can wait for one.
-const CALL_LIMIT: Duration = Duration::from_secs(15);
 
 /// How many times a write of the shared list starts over before it gives up.
 const ATTEMPTS: usize = 5;
@@ -48,46 +44,19 @@ impl Gsettings {
     /// Runs the program with `arguments`, and returns what it printed on success, or why it did
     /// not.
     fn run(&self, arguments: &[&str]) -> Result<String, ToolFailure> {
-        let mut command = Command::new(&self.program);
-        command
-            .args(arguments)
-            .envs(self.environment.iter().map(|(name, value)| (name, value)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = command.spawn().map_err(|_| ToolFailure::Missing)?;
-        // What the program prints is read as it runs: one that prints more than a pipe holds would
-        // otherwise wait for a reader until its limit.
-        let reader = child.stdout.take().map(|mut stdout| {
-            std::thread::spawn(move || {
-                use std::io::Read as _;
-                let mut printed = Vec::new();
-                let _ = stdout.read_to_end(&mut printed);
-                printed
-            })
-        });
-        let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() < CALL_LIMIT => {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Ok(None) | Err(_) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(ToolFailure::Failed(None));
-                }
-            }
-        };
-        let printed = reader
-            .and_then(|reader| reader.join().ok())
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
-        if status.success() {
-            Ok(printed.trim().to_owned())
-        } else {
-            Err(ToolFailure::Failed(status.code()))
+        match super::tool::run(&Call {
+            program: self.program.as_os_str(),
+            environment: &self.environment,
+            arguments,
+            input: b"",
+        }) {
+            Ended::NotStarted(_) => Err(ToolFailure::Missing),
+            Ended::Unanswered => Err(ToolFailure::Failed(None)),
+            Ended::Finished {
+                code: Some(0),
+                printed,
+            } => Ok(String::from_utf8_lossy(&printed).trim().to_owned()),
+            Ended::Finished { code, .. } => Err(ToolFailure::Failed(code)),
         }
     }
 
@@ -991,6 +960,15 @@ pub(super) fn foreign(gsettings: &Gsettings, spec: Spec) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::process::Command;
+    #[cfg(unix)]
+    use std::time::{Duration, Instant};
+
+    #[cfg(unix)]
+    use super::super::tool::standing_in::{CEILING, finishes_within, program};
+    #[cfg(unix)]
+    use super::super::tool::within;
     use super::*;
 
     /// GVariant text of strings: written with a quote and a backslash escaped, and read back from
@@ -1087,6 +1065,37 @@ mod tests {
         assert!(
             calls.lines().next().is_some() && calls.lines().all(|call| call == "get"),
             "gsettings was run, and only reads reached it: {calls}"
+        );
+    }
+
+    /// A settings service that never answers ends the reading of an install at the budget the reading
+    /// was given, as a tool that did not answer, and not at the call's own limit of fifteen seconds.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_service_that_never_answers_ends_the_reading_at_its_budget() {
+        let directory = kr_ipc::testing::PrivateTempDir::create();
+        let stand_in = program(directory.path(), "gsettings", "#!/bin/sh\nexec sleep 600\n");
+        let gsettings = Gsettings {
+            program: stand_in,
+            environment: Vec::new(),
+        };
+        let started = Instant::now();
+        let unanswered = finishes_within(CEILING, move || {
+            within(Duration::from_millis(500), || {
+                matches!(
+                    plan(&gsettings, GNOME, "kr new", None),
+                    Err(ProfileError::ToolFailed {
+                        terminal: ProfileTerminal::GnomeTerminal,
+                        status: None,
+                    })
+                )
+            })
+        });
+        assert!(unanswered, "the plan failed as a tool that did not answer");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the reading ended at its budget: {:?}",
+            started.elapsed()
         );
     }
 
