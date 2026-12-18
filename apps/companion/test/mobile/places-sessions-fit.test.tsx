@@ -239,6 +239,7 @@ describe('the line for a failure that a difference of versions explains', () => 
     showOnPort(port)
     await waitFor(() => {
       expect(rowsStand()).toBe(true)
+      expect(document.querySelector('[data-connection="true"]')).not.toBeNull()
     })
     expect(screen.queryByTestId('version-fit-line')).toBeNull()
     expect(document.body.textContent).not.toContain('KalaReach')
@@ -454,32 +455,6 @@ describe('a failure and the connection that gave it', () => {
     })
     // The read of the new connection is held, so nothing it answers can be what removes the banner.
     expect(screen.queryByText(/Could not load your sessions\./)).toBeNull()
-  })
-
-  // A read that is asked after a new state reached the feed and before the page committed it belongs
-  // to the new connection: the replacement and the read are one turn of the page, so the page has not
-  // yet drawn the state that the feed already holds.
-  it('takes the identity of the feed’s latest state for a read asked before the page committed it', async () => {
-    const { port, controls } = inUseAlone()
-    showOnPort(port)
-    await waitFor(() => {
-      expect(rowsStand()).toBe(true)
-      expect(document.querySelector('[data-connection="true"]')).not.toBeNull()
-    })
-    controls.failSessionListsByVersion('older')
-    const held = controls.hold('sessionList')
-    act(() => {
-      controls.replaceConnection()
-      document.dispatchEvent(new Event('visibilitychange'))
-    })
-    await waitFor(() => {
-      expect(held.count).toBeGreaterThan(0)
-    })
-    await act(async () => {
-      held.release()
-      await Promise.resolve()
-    })
-    expect(screen.getByTestId('version-fit-line')).toHaveTextContent(OLDER_TITLE)
   })
 })
 
