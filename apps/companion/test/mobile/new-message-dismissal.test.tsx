@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { RECEIPT_READ_FIRST_MS } from '../../src/app/receipts'
 import { AppProvider } from '../../src/app/state'
 import { BackStackProvider } from '../../src/components/back-stack'
 import { fakeHost } from '../../src/host/fake'
@@ -18,6 +19,15 @@ const touch = { pointerId: 7, button: 0, pointerType: 'touch', isPrimary: true, 
 // so a check made the moment the sheet is gone can come first on a loaded machine.
 const composerLineHasFocus = () =>
   waitFor(() => expect(document.querySelector('.ms-composer-line')).toHaveFocus(), { timeout: 3000 })
+
+// The receipt reader reads again RECEIPT_READ_FIRST_MS after a read has answered. A case that runs
+// longer than that on a loaded machine would count one read more than its presses and the page's
+// returns to view made, so the cases hold that one timer off. Every other timer runs as it does.
+function holdReceiptReader() {
+  const real = globalThis.setTimeout.bind(globalThis)
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler: TimerHandler, delay?: number, ...rest: unknown[]) =>
+    delay === RECEIPT_READ_FIRST_MS ? 0 : real(handler, delay, ...rest))
+}
 
 afterEach(() => {
   cleanup()
@@ -48,6 +58,7 @@ async function writing(value = NEW, surface: 'android' | 'ios' = 'android') {
   const send = vi.spyOn(port, 'composerSubmit')
   const queue = vi.spyOn(port, 'composerQueue')
   const read = vi.spyOn(port, 'actionRead')
+  holdReceiptReader()
   controls.leaveNextSendUnconfirmed()
   await mount()
   await waitFor(() => expect(screen.getByTestId('upload-line')).toHaveTextContent('Added to this draft'))
