@@ -8,7 +8,7 @@
 
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import type { ShellLaunchResult } from '@kalareach/protocol'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
@@ -285,6 +285,23 @@ describe('the row of agent controls', () => {
     draw(host.link, { notFound: ['kalareach/codex'] })
     const group = await screen.findByRole('group', { name: 'Terminal shortcuts' })
     expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual(['Try Claude Code'])
+  })
+
+  it('gives each render the same drawing while the reading and what the look found stay the same', async () => {
+    const host = scripted()
+    const { port } = fakeHost()
+    // Where the look hides an agent the offers left are a new list at each call: the row must not be given a new one.
+    const input: LaunchChipsInput = { ...HELD, launch: host.link, notFound: ['kalareach/codex'] }
+    const view = renderHook(useLaunchChips, {
+      initialProps: input,
+      wrapper: ({ children }: { readonly children: ReactNode }) => <AppProvider port={port}>{children}</AppProvider>
+    })
+    await waitFor(() => {
+      expect(view.result.current.drawing.kind).toBe('row')
+    })
+    const drawn = view.result.current.drawing
+    view.rerender({ ...input })
+    expect(view.result.current.drawing).toBe(drawn)
   })
 
   it('draws no control while the visit’s look has not answered, and the others where it has', async () => {
