@@ -92,6 +92,9 @@ pub use shown::{IoFault, Plain, Said, Shown};
 // transport's.
 pub use kr_transport::config::ProxyUrl;
 pub use kr_transport::proxy::{ProxyCredential, ProxyLoginKind, proxy_login_kind};
+// The clock that counts a computer's sleep, which the command line reads the one deadline of a wait
+// on, named through this crate and not through the transport's.
+pub use kr_transport::clock::{ContinuousClock, ContinuousInstant, SystemContinuousClock};
 
 #[cfg(test)]
 mod tests {

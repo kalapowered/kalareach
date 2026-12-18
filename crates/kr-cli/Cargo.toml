@@ -76,8 +76,6 @@ kr-protocol.workspace = true
 kr-release.workspace = true
 kr-shell-integration.workspace = true
 kr-term.workspace = true
-# The clock that counts a computer's sleep, which the one deadline of a wait is read on.
-kr-transport.workspace = true
 # The sign-in address, opened in the default browser.
 open.workspace = true
 qrcodegen.workspace = true

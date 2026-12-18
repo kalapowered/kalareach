@@ -30,6 +30,7 @@
 use std::time::Duration;
 
 use kr_client::shown::Shown;
+use kr_client::{ContinuousClock, ContinuousInstant, SystemContinuousClock};
 use kr_ipc::client::LocalClient;
 use kr_ipc::paths::HostPaths;
 use kr_protocol::error::{ErrorCode, ProtocolError};
@@ -40,7 +41,6 @@ use kr_protocol::session_command_result::{
     CommandResultState, SessionCommandResultParams, SessionCommandResultResult,
 };
 use kr_protocol::worker::WorkerDescriptor;
-use kr_transport::clock::{ContinuousClock, ContinuousInstant, SystemContinuousClock};
 
 use crate::bind::{self, Membership};
 use crate::error::{CliError, Result};
