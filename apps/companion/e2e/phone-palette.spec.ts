@@ -866,6 +866,38 @@ test('an empty setup read leaves the shortcuts usable until the owner asks again
   expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
 })
 
+test('a host whose look reads one agent not found draws no start for it in the palette and none in the terminal view row', async ({ page, browserName }) => {
+  const surface = browserName === 'webkit' ? 'ios' : 'android'
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/harness.html?surface=${surface}&tab=attention`)
+  const session = await page.evaluate(() => {
+    const host = window.krTestHost
+    if (!host) throw new Error('Missing host')
+    host.reachAsPhone({ rights: ['session.view', 'terminal.input', 'host.manage'] })
+    host.offerAgents(2)
+    host.setSetup({ visit: 'empty', host_device_id: 'studio', environment_id: 'local', rows: [], not_found: ['kalareach/codex'] },
+      { hosts_known: false, ceremony: 'none', requests: [] }, 'refused')
+    const id = host.addShellSession()
+    document.dispatchEvent(new Event('visibilitychange'))
+    return id
+  })
+  await page.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: /^Sessions/ }).click()
+  await page.locator(`.pl-row[data-session="${session}"]`).click()
+  const starts = page.getByRole('group', { name: 'Terminal shortcuts' }).getByRole('button')
+  // The conversation's palette: the setup's look has been made, and the start of the agent it did not find is not drawn.
+  await expect(page.getByRole('button', { name: 'Refresh setup' })).toBeVisible()
+  await expect(starts).toHaveText(['Try Claude Code'])
+  await expect(page.getByRole('button', { name: 'Try Codex CLI' })).toHaveCount(0)
+  // One start is left, so the palette says nothing of the one that is not.
+  await expect(page.getByTestId('palette-missing')).toHaveCount(0)
+  // The terminal view's row draws the same offers: the same look hides the same agent.
+  await page.getByRole('tab', { name: 'Terminal', exact: true }).click()
+  await expect(page.locator('.m-session')).toHaveAttribute('data-pane', 'terminal')
+  await expect(starts).toHaveText(['Try Claude Code'])
+  await expect(page.getByRole('button', { name: 'Try Codex CLI' })).toHaveCount(0)
+  expect(await page.evaluate(() => window.krTestHost?.launches)).toEqual([])
+})
+
 test.describe('focus after a Chat shortcut tap', () => {
   test.use({ hasTouch: true })
 
