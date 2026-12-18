@@ -2029,6 +2029,10 @@ export function MobileSession({
                 })
               }
               void uploads.reconcile(sessionId)
+            } else if (!performed && current()) {
+              // The device's record of the draft now names the action of a prompt that the host holds without
+              // performing. Read it, so that the first press of Remove from phone names the marker that it sees.
+              void uploads.reconcile(sessionId)
             }
             return
           }
