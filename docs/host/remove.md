@@ -69,7 +69,9 @@ Where `kr host restart` says that no start is chosen, run `kr host startup --set
 the number that `kr list` shows for it. A close can answer before the session has ended, so run
 `kr list` again. Do this up to three times; if a session is still listed after the third run, stop
 and report what `kr list` printed. A window that a terminal profile opened is a session too: `kr
-close --idle` closes every idle one at once, so run it before the list.
+close --idle` closes each one that has no window attached, sits at its shell's prompt with nothing
+running under it, and is at least a minute old, so run it before the list. A session it leaves, such
+as one still attached to a window, is closed with `kr close` and its number.
 
 ```
 kr close --idle
@@ -137,7 +139,8 @@ kr host terminal-profile status
 
 Repeat it until no program shows a `pending:` line. A program whose profile is still its default
 after the keys were put back (a default that you made yourself) keeps the profile and shows no
-`pending:` line, and the removal said so: choose another default in the program, then run `kr host
+`pending:` line. A removal that you ran and that was not made later said so; one that the host made
+after a wait wrote that to the host's log. Choose another default in the program, then run `kr host
 terminal-profile remove` again. Where `remove` refused because no host runs, it
 recorded the removal: run `kr host restart`, and the host makes it when the program quits, or quit
 the program and run `kr host terminal-profile apply` in another terminal application or an SSH
@@ -145,7 +148,7 @@ login, and check again.
 Do not go on while a change is pending, because a default that names a deleted `kr` breaks every
 new window. `remove` takes `--dry-run`, which shows what would change and writes nothing. A window of the profile
 that you opened after step 3 is a session that step did not close: run `kr close --idle` again once
-the profile is out.
+the profile is out, and close a session it leaves with `kr close` and its number.
 
 A person whose profile is broken and who has no `kr` left has another way back. `kr host
 terminal-profile install` and `kr host terminal-profile status` print, for each program whose
