@@ -12,7 +12,9 @@ twice also stops you: report what it printed and go no further.
 Before you start:
 
 - Run every step in a terminal that is not a KalaReach session, as the user that set the host up,
-  not as root. The entries are in that user's home folder and service manager.
+  not as root. The entries are in that user's home folder and service manager. Where the KalaReach
+  profile is your terminal program's default, each new window is a session: use a window of another
+  profile of the program, or an SSH login.
 - The page gives no command that removes a folder. Steps 11 and 12 name the two folders and say
   how to know each one; you remove them with your own tools.
 - A variable can move a folder from its default place. The state folder follows `KR_STATE_DIR` and,
@@ -109,16 +111,38 @@ told, the computer can stay on the list until the daemon tells the service at a 
 the computer in an app. Where you also signed in at a storage service that you run,
 `kr account sign-out --storage` ends that sign-in; only the managed account lists computers.
 
-## 6. Stop the host
+## 6. Take the terminal profile out, then stop the host
+
+```
+kr host terminal-profile remove
+```
+
+It puts each terminal program's earlier default back first, then takes out the profiles that `kr`
+wrote, and only those. It leaves a profile that was changed and a profile that you made the default
+yourself, and says so. A program that rewrites its settings when it quits (Terminal, iTerm2 and
+Konsole) makes the removal wait while it runs: quit it, and the host, which still runs, makes the
+change. Then check that it did:
+
+```
+kr host terminal-profile status
+```
+
+Repeat it until no program shows a `pending:` line. Where `remove` refused because no host runs, it
+recorded the removal: quit the program, then run `kr host terminal-profile apply`, and check again.
+Do not go on while a change is pending, because a default that names a deleted `kr` breaks every
+new window. `remove` takes `--dry-run`, which shows what would change and writes nothing.
+
+Then stop the host:
 
 ```
 kr host stop
 ```
 
 It refuses inside a KalaReach session; this is why you run these steps outside one. It stops the
-host's control daemon. It does not end sessions, so step 3 comes first. A stop can report a
-successor daemon: run it again, up to three times; if the third run still reports one, stop and
-report what it printed. Then run `kr list` once more: it must say that no host is running.
+host's control daemon, and says when a terminal profile change is still pending. It does not end
+sessions, so step 3 comes first. A stop can report a successor daemon: run it again, up to three
+times; if the third run still reports one, stop and report what it printed. Then run `kr list` once
+more: it must say that no host is running.
 
 ## 7. Take the start at login or at boot out
 
@@ -149,20 +173,15 @@ answer for step 9.
 
 Read the last lines of each command and resolve what they name before the next step.
 
-## 8. Take the shell entries and the terminal profile out
+## 8. Take the shell entries out
 
 ```
 kr shell remove
-kr host terminal-profile remove
 ```
 
-`kr shell remove` deletes the marked entry from each shell's startup file, and nothing else. It
-leaves an entry that it has no record of, and says so. `kr host terminal-profile remove` takes out
-the profiles that `kr` wrote, and only those. It leaves a profile that was changed and a profile
-that is the terminal's default, and says so. On macOS it refuses while Terminal runs: quit Terminal
-and run it from another terminal program or an SSH login. Both take `--dry-run`, which shows what
-would change and writes nothing. Read the last lines of each and resolve what they name before the
-next step.
+It deletes the marked entry from each shell's startup file, and nothing else. It leaves an entry
+that it has no record of, and says so. It takes `--dry-run`, which shows what would change and
+writes nothing. Read its last lines and resolve what they name before the next step.
 
 ## 9. Restart, then check that nothing runs
 
@@ -228,6 +247,17 @@ between the marks stays.
 
 Before this step, quit the KalaReach desktop application and stop every agent that still runs a
 KalaReach helper. Each makes the state folder again, with a new identity, if it runs after step 12.
+
+While `kr` is still there, check once more that no terminal profile change is pending, because a
+default that names a deleted `kr` breaks every new window:
+
+```
+kr host terminal-profile status
+```
+
+No program may show a `pending:` line or a profile that `kr` wrote. Where one does, run
+`kr host terminal-profile remove` again and, once the program has quit,
+`kr host terminal-profile apply`, then check again.
 
 Where you installed `kr` with a package manager, remove the package first, with the manager's own
 command. A package manager's `kr` also made your own store at its first command, so the store goes
@@ -309,6 +339,7 @@ secrets themselves, so this page gives no command for it.
 - After steps 1 to 3 nothing is removed. A host runs, perhaps one that step 2 started, and the
   sessions that you closed are closed. Nothing needs to be put back.
 - When you have performed steps 4 through 6, the host is signed out and the daemon is stopped.
+  The terminal profile is out, and each terminal program's earlier default is back.
   Setup respects a recorded user removal. If you want to reconnect, start the host and [install
   the tools explicitly](setup.md#agent-connections) for each agent that you want to use. Then,
   sign in again. If you have not done step 7, the login item or service starts the host at the

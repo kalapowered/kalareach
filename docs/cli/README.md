@@ -28,7 +28,7 @@ worker directly for what a session owns.
 | `kr host shell-mode` | — | Show or choose the shell mode a new session is created in when none is named |
 | `kr host push-gateways` | — | Show or choose the push gateways, besides the official one, that a paired device's notification credential may name |
 | `kr host terminal` | — | Show the terminal applications this host has, and which one a new window opens in |
-| `kr host terminal-profile` | — | Show, add or take out the optional `KalaReach` profile in one terminal application, so each window or tab opened through it is a session of its own |
+| `kr host terminal-profile` | — | Show, add, make the default, take out or finish a waiting change to the `KalaReach` profile in one terminal application, so each window or tab opened through it is a session of its own |
 | `kr host startup` | — | Show or choose how `kr new` starts this environment's control daemon when none is running |
 | `kr host stop` | — | Ask this installation's control daemon to stop, wait until it has ended, and say what that left |
 | `kr host restart` | — | Stop this installation's control daemon as `kr host stop` does, start one the way `kr new` does, and say which daemon answers |
@@ -883,6 +883,7 @@ names something no longer installed is not an error, because nobody asked for it
 kr host terminal-profile status
 kr host terminal-profile install <terminal> [--dry-run]
 kr host terminal-profile remove [<terminal>] [--dry-run]
+kr host terminal-profile apply
 ```
 
 A terminal profile is a profile named `KalaReach` in one terminal application's own list of
@@ -917,13 +918,58 @@ reports it as written and unchanged: quit Terminal and run `kr host terminal-pro
 apple-terminal` again to write the new one. The same holds for every other application's profile
 that an earlier release wrote.
 
-The profile is an offer. The application's other profiles and its default stay as they were, and the
-profile is not made the default: the person chooses it in the application's menus, and the install
-output says where. A profile that is the default starts a session for every window and tab,
-including the ones the person meant as plain shells, and closing such a window leaves its session
-running. The application also decides what its window does when the command ends; `kr` changes
-none of that. A window that cannot make a session is the person's shell, and a failure after the
-session exists holds the window for a key, so an error stays readable whichever way the window ends.
+`install` makes the profile the application's default where every gate holds, so that each new window
+or tab the application opens is a session. The gates are these, read in this order, and the first
+that fails is named in the output and in `no_default` of the JSON document, with the profile written
+and the default left as it was:
+
+- The host starts through the service manager, which `kr host startup` shows as `service`, so that
+  it runs without a typed `kr`: a window never starts a host, so each window would be a plain shell
+  until a `kr` was typed (`sign_in_start`).
+- The shell the person has is one KalaReach qualifies and has its startup entry, which a session
+  needs (`shell_not_qualified`, `shell_entry`).
+- Neither `KR_STATE_DIR` nor `KR_RUNTIME_DIR` is set in the environment of the command, because a
+  window the application opens does not have it (`state_roots`).
+- A trial session of the person's shell qualified: `install` runs this installation's own `kr new
+  --invisible --json` as a child, bounded at 90 seconds, then closes the session it made, bounded
+  at 20, before it takes the writers' lock; a session that cannot be closed is one idle session,
+  which `kr close --idle` closes (`trial_failed`, `trial_not_run`).
+- The application's earlier default profile starts the person's own shell, not a command of its own,
+  a container or a login shell, and can be read (`earlier_default_command`,
+  `earlier_default_container`, `earlier_default_login_shell`, `earlier_default_unread`); the
+  setting that names the default can be read (`key_unreadable`); the application is not a Snap
+  package, which does not read the profile (`snap`); and the profile is as `kr` wrote it
+  (`not_as_written`). Windows Terminal gets no default (`not_written`): its profile keeps
+  `--hold-on-failure`, and the person chooses it.
+
+Where the default is made, the profile takes the look of the earlier default (GNOME Terminal and
+Ptyxis copy its keys, Konsole and iTerm2 name it as the parent, and Terminal's entry was copied from
+it when it was written), and the record keeps what each key held before. `remove` puts the earlier default back first: a key
+the person changed since stays theirs, a key that was not set is deleted, and an earlier default that
+is gone is replaced by another profile the application has, where it keeps a list. `remove` says
+what became of each key once, and `--json` lists those as `defaults` (`restored`, `cleared`,
+`theirs_kept`, `earlier_gone`, `not_restorable`) where a key was put back. A profile that the person
+made the default by hand, or that an earlier release's record names with no default, is not put
+back by `remove`: it is left until another profile is the default.
+
+A profile that is the default starts a session for every window and tab, including the ones the
+person meant as plain shells, and closing such a window leaves its session running. The application
+also decides what its window does when the command ends; `kr` changes none of that. A window that
+cannot make a session is the person's shell, and a failure after the session exists holds the window
+for a key, so an error stays readable whichever way the window ends.
+
+Terminal, iTerm2 and Konsole rewrite their settings when they quit, so a change made while one runs
+would be lost. While the application runs, `install` records the change as pending, and `remove`
+does too where the profile is the default or is Terminal's entry; a profile that is a file and no
+default is taken out at once. The host looks for the program's exit and runs `kr host
+terminal-profile apply`, which makes each pending change whose application has quit, from the record
+alone, with the gates read again and a trial session made first for a default; one try is made for
+each exit, and a change that fails stays pending and is tried at the next exit and at the host's next
+start. `status` shows a pending change under the application's line. Run `apply` yourself once the
+application has quit where no host runs. A `remove` that comes to waiting while no host runs is
+refused, with the change recorded: quit the application, then run `kr host terminal-profile apply`.
+`kr host stop` and `kr host restart` say when a change is pending, and `kr` is not removed until
+`status` shows none, because a default that names a deleted `kr` breaks every new window.
 
 The way to a plain terminal needs no `kr`: a window of another profile of the same application, or
 an SSH login. A refusal that sends the person to another terminal says it in one form: for each
@@ -998,12 +1044,12 @@ of the person's shell is installed, and how `kr new` starts the control daemon.
   become the default; another profile named `KalaReach` is there that `kr` did not write; or the
   settings backend does not keep what was written, as the `memory` backend does not. In that last
   case what the install wrote is taken back.
-- For Terminal: Terminal is running, because it rewrites its preferences when it ends and what an
-  outside write does to them is not known. Quit it and run the command from another application
-  or over SSH. Terminal's preferences must also hold a profile to copy.
+- For Terminal: its preferences must hold a profile to copy. A Terminal that is running does not
+  refuse the install: the whole entry waits for it to quit, as described above.
 
 These are usage failures (exit 2). A failure of `gsettings`, `defaults` or `plutil`, of the record or
-of a file exits 1. `--dry-run` skips the check for a running Terminal.
+of a file exits 1. A failure while the default is made leaves the profile written, says so, and
+exits 1.
 
 An install that fails after it began writing takes back what it wrote. For GNOME Terminal and
 Ptyxis the keys go back to what they held when the write began, which for an install again is the
@@ -1042,7 +1088,8 @@ that a font or colour kept as data is compared too. `remove` works from that rec
 nothing else, and takes out only what still matches it. A profile changed after `kr` wrote it is
 left where it is, named in the output, and forgotten by the record; so is one that an install cut
 short left with only some of its settings, while it is in the application's list. A profile that
-is already gone is forgotten. A profile that is the application's default is left, and stays in the
+is already gone is forgotten. A profile that is still the application's default after the earlier
+default was put back, which is one the person made the default by hand, is left, and stays in the
 record until another default is chosen. None of these is an error. A profile that cannot be read
 is none of them: if `gsettings`, `defaults` or `plutil` does not answer, or a Windows Terminal
 settings file is there and does not read, so that it is not known whether the profile is the
@@ -1095,18 +1142,24 @@ identifier returns to the list after its settings were reset.
 
 With `--json`, each subcommand prints one document, and a failure of the command is its exit
 status, with nothing printed after the document. `status` has `terminals` (for each, `terminal`,
-`name`, `installed`, `profile` with one of the states above, and where the profile is and its
-`command` when one is recorded), `no_profile_to_add_to` (each with `terminal` and `why`) and
-`readiness` (`shell`, `shell_entry` as `installed`, `not_installed` or `unknown`, and
-`daemon_start`). `install` has `ok`, `terminal`, `dry_run`, where the profile is (`file`,
-`settings` or `preferences`), `command` as the program and its options, `default` as `false`,
-`roots_from_environment` and `readiness`. `remove` has `ok`, `dry_run` and `profiles`, each with
-`terminal` and a `result` of `removed`, `already_gone`, `left_changed` (with `left`, the place it was
-left), `left_default`, `not_recorded` or `failed`; a dry run gives the profile's state in place of
-those. The `failed` entry of a profile that could not be taken out carries `code`, `message` and
+`name`, `installed`, `profile` with one of the states above, `pending` as `install`, `remove` or
+`null`, `default_made` as whether an install made the profile the default and recorded what it
+replaced, and where the profile is and its `command` when one is recorded), `no_profile_to_add_to`
+(each with `terminal` and `why`) and `readiness` (`shell`, `shell_entry` as `installed`,
+`not_installed` or `unknown`, and `daemon_start`). `install` has `ok`, `terminal`, `dry_run`, where
+the profile is (`file`, `settings` or `preferences`), `command` as the program and its options,
+`default` as whether the profile is now the default, `pending` as whether a change waits for the
+application to quit, `no_default` as the word of the gate that held the default back (or `null`),
+`roots_from_environment` and `readiness`; a dry run gives `false`, `false` and `null`. `remove` has
+`ok`, `dry_run` and `profiles`, each with `terminal` and a `result` of `removed`, `already_gone`,
+`left_changed` (with `left`, the place it was left), `left_default`, `pending`, `not_recorded` or
+`failed`, and `defaults` where a key of the default was put back; a dry run gives the profile's state
+in place of those. `apply` has `ok` and `applied`, each with `terminal` and a `result` of
+`nothing_pending`, `waiting`, `made_default`, `already_default`, `no_default`, `removed` or `failed`. The `failed` entry of a profile that could not be taken out carries `code`, `message` and
 `exit_code`. A removal that cannot take out one of its profiles takes out the others, says which it
 could not, and exits with the status of the first it could not take out: 1 for a failure of a tool,
-the record or a file, 2 for a running Terminal, a missing `gsettings` or a missing schema.
+the record or a file, 2 for a missing `gsettings` or a missing schema, or for a removal that waits
+for a running application while no host runs.
 
 ## `kr host descriptions`
 
