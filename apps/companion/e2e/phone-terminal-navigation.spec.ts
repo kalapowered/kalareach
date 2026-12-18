@@ -160,8 +160,11 @@ async function zoomTerminal(page: Page, surface: 'ios' | 'android', height: numb
 // Compare the paint from this browser at each height. A DOM box can extend below the
 // terminal, and a text run can clip its own descenders even when the entire box fits.
 // The clip is cut to whole CSS pixels, so where the surface sits on a fraction it takes in
-// a row of the surface's border, or of whatever the page draws over it. Only the device rows
-// inside the surface's padding box, which the page snaps to whole device pixels, count.
+// a row of the surface's border, and the sticky switch can draw the page's colour over the
+// first css pixel of the row's empty top. Neither is the row's ink: the device rows outside
+// the surface's padding box, which the page snaps to whole device pixels, are dropped, and
+// a pixel counts as ink only if it is the text colour over the surface colour (one brighter
+// than the text colour is the page).
 async function ink(item: Locator, name: string) {
   const { clip, inside, font, content, foreground, background, pitch } = await item.evaluate(async (node) => {
     await document.fonts.ready
@@ -205,12 +208,16 @@ async function ink(item: Locator, name: string) {
     image.close()
     const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data
     const distance = (at: number, rgb: number[]) => rgb.reduce((sum, c, i) => sum + (rgba[at + i] - c) ** 2, 0)
+    // How far along the way from the surface colour to the text colour a pixel lies: 1 is the text colour.
+    const span = foreground.reduce((sum, c, i) => sum + (c - background[i]) ** 2, 0)
+    const along = (at: number) =>
+      foreground.reduce((sum, c, i) => sum + (rgba[at + i] - background[i]) * (c - background[i]), 0) / span
     const rows: string[] = []
     for (let y = 0; y < canvas.height; y++) {
       let row = ''
       for (let x = 0; x < canvas.width; x++) {
         const at = 4 * (y * canvas.width + x)
-        row += distance(at, foreground) < distance(at, background) ? '#' : ' '
+        row += distance(at, foreground) < distance(at, background) && along(at) <= 1.1 ? '#' : ' '
       }
       rows.push(row)
     }
@@ -259,15 +266,19 @@ function fullyExposed(element: Element): boolean {
 }
 
 // With little room the row's cell is one em tall and cuts what it holds at its edges. A font
-// can draw a few rows beyond its em: at 52 px SF Mono's j dot starts above the cell, and the
-// foot of its pipe ends below it, under the surface's focus ring as well. Those tips may go,
-// from the two ends only and no more than the font draws beyond the em. Every other row stays
-// exact, the descenders of g, j, p, q, y and _ with them, so a font whose ink fits the em
-// keeps all of its rows. Returns the rows of `whole` that `rows` must equal.
+// can draw a few rows beyond its em: at 52 px SF Mono's j dot starts above the cell, the foot
+// of its pipe ends below it (under the surface's focus ring as well), and in Chromium the
+// pipe's top starts above it. Those tips may go, from the two ends only, by two rules. The
+// bottom end, where the descenders are, loses at most what the font draws beyond the em. The
+// top end may lose one row more, because the cell's edge snaps to the device grid. In all, no
+// more than that beyond plus one. Every other row stays exact, the descenders of g, j, p, q, y
+// and _ with them, and a font whose ink fits the em keeps all of its rows. Returns the rows of
+// `whole` that `rows` must equal.
 function withoutTips(whole: string[], rows: string[], em: number): string[] {
+  const beyond = whole.length - em
   const lost = whole.length - rows.length
-  if (lost <= 0 || lost > whole.length - em) return whole
-  for (let top = 0; top <= lost; top++) {
+  if (beyond <= 0 || lost <= 0 || lost > beyond + 1) return whole
+  for (let top = Math.max(0, lost - beyond); top <= lost; top++) {
     const kept = whole.slice(top, whole.length - (lost - top))
     if (kept.every((row, index) => row === rows[index])) return kept
   }
