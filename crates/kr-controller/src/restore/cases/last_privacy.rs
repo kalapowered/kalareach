@@ -392,7 +392,51 @@ fn what_the_hook_keeps_says_that_privacy_mode_clears_the_last_folder() {
 }
 
 #[test]
-fn a_list_that_a_crash_left_with_last_folders_is_cleared_by_the_hook_at_the_next_start() {
+fn a_file_that_was_refused_and_not_replaced_yet_is_replaced_by_the_clear() {
+    let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join(RESTORE_FILE);
+    let damaged = b"a damaged list that still names a last_folder: /work/src";
+    kr_ipc::paths::write_owner_only_file(&path, damaged).expect("write");
+    assert!(
+        holds_last_folder(&std::fs::read(&path).expect("the file")),
+        "control: the bytes on disk hold a last folder"
+    );
+
+    let store = RecordingStore::open();
+    let restore = Restore::open(path, seams_on(&store, &probe, &clock));
+    assert!(
+        restore
+            .notice()
+            .is_some_and(|said| said.contains("not used")),
+        "control: the file is refused and the list starts empty"
+    );
+    assert_eq!(store.started(), 0, "control: the start wrote nothing");
+
+    // The list has nothing to clear, and the file still holds the bytes: the clear is not done
+    // until a write has replaced them.
+    let mut hook = restore.privacy().with_wait(Duration::from_secs(20));
+    let first = round(&mut hook);
+    assert!(
+        first.unfinished("restore").is_none(),
+        "the clear ended: {:?}",
+        first.unfinished("restore")
+    );
+    let lists = store.lists();
+    assert_eq!(lists.len(), 1, "a write replaced the file that was refused");
+    assert!(lists[0].entries.is_empty(), "with the list as it stands");
+
+    let again = round(&mut hook);
+    assert!(again.unfinished("restore").is_none());
+    assert_eq!(
+        store.started(),
+        1,
+        "a second round asks for no write of its own"
+    );
+}
+
+#[test]
+fn a_list_that_a_crash_left_with_last_folders_is_cleared_when_the_hook_is_driven_after_the_open() {
     let (probe, clock) = (Arc::new(FakeProbe::default()), TestClock::at(1_000));
     let directory = tempfile::tempdir().expect("a directory");
     let path = directory.path().join(RESTORE_FILE);

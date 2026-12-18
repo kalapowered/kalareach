@@ -6181,7 +6181,7 @@ The write happens inside the backup store's own hold together with the backup fe
 decision falls between the two, and no exchange with a delivery destination falls between the record
 and the moment the new state is published, because the send gate below is held shut across both.
 Only then are the daemon's own subsystems taken through the four steps: the backup service, the
-delivery outbox and the stored descriptions.
+delivery outbox, the stored descriptions and the restore list (whose last folders go).
 
 Each session is told the generation by the daemon, on a tick once a second, over the connection the
 daemon holds to its worker. The worker raises its attention transition, applies the generation to

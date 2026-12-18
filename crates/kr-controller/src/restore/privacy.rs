@@ -6,12 +6,15 @@
 //!
 //! The clear has to end and has to be true. It is taken in two steps that privacy mode calls back
 //! to back: the fence clears the last folders in memory and puts one snapshot in the outbox, and
-//! the removal answers "unavailable" until the writer has written that snapshot well. The first
-//! answer is therefore nearly always "unavailable", and the host's own schedule asks again. A fence
-//! that finds nothing to clear puts no snapshot, so the second round waits for the snapshot the
-//! first one made and a retry never asks for a write that it then waits for in vain. The number
-//! that the removal waits for is the newest write that ended well: a write that the disk refused
-//! has ended too, and does not say that the file is clear.
+//! the removal waits a short while for the writer to have written that snapshot well. Where the
+//! disk takes the write in that time the removal answers "done"; where it does not (a disk that is
+//! slow, held or refusing) the removal answers "unavailable" with the store's reason, and the host's
+//! own schedule asks again. A fence that finds nothing to clear puts no snapshot, so the second
+//! round waits for the snapshot the first one made and a retry never asks for a write that it then
+//! waits for in vain. The one exception is a file that was refused at the start and that no write
+//! has replaced yet: it still holds whatever it held, last folders among it, so the fence puts a
+//! snapshot for it. The number that the removal waits for is the newest write that ended well: a
+//! write that the disk refused has ended too, and does not say that the file is clear.
 //!
 //! A list that writes no file (the superuser's, or one that stands on a file of a newer release)
 //! has nothing on disk that this host may change. Its removal answers done, and the file keeps
@@ -85,8 +88,12 @@ impl PrivacySubsystem for RestorePrivacy {
             }
         }
         // A fence that clears nothing asks for no write: the host's retry takes the whole of
-        // privacy mode's steps again, and a snapshot for each would never be waited out.
-        if cleared > 0 {
+        // privacy mode's steps again, and a snapshot for each would never be waited out. A file
+        // that was refused at the start and that no write has replaced yet is the exception: it
+        // holds what it held, so the clear is not true until a write replaces it.
+        let unreplaced =
+            inner.refused.is_some() && self.shared.writes && self.shared.outbox.made() == 0;
+        if cleared > 0 || unreplaced {
             self.shared.snapshot(&mut inner);
         }
         Ok(Fenced {

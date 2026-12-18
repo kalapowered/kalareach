@@ -51,8 +51,11 @@ fn a_version_1_entry_restores_from_its_start_folder_and_an_absent_home_leaves_tw
         ["/work/src", "/work"],
         "absent home: two at most"
     );
-    // Control: with a home the third is there.
-    assert_eq!(paths(&candidates(&old, Some(HOME))).len(), 2);
+    // Control: with a home, an entry that has a last folder has all three.
+    assert_eq!(
+        paths(&candidates(&with_last(Some("/work/src")), Some(HOME))).len(),
+        3
+    );
 
     // A home that the list cannot keep, and a home that an earlier candidate already is, are left out.
     assert_eq!(paths(&candidates(&old, Some("relative/home"))), ["/work"]);

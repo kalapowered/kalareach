@@ -54,8 +54,8 @@ fn folder(directory: &kr_ipc::testing::PrivateTempDir, name: &str) -> PathBuf {
 }
 
 /// Whether a look at the path that was read finds the folder that was read: the path names itself,
-/// and its device and file number are the read's. This is the agreement that a caller which keeps a
-/// path asks for.
+/// and its device and file number are the read's. The restore list asks only for the numbers; this
+/// case asks for the path to name itself as well, because the folders it makes are real paths.
 fn the_look_agrees(read: &WorkingDirectory) -> bool {
     let Some(path) = read.path.as_ref() else {
         return false;

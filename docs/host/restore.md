@@ -182,6 +182,9 @@ These limits stay:
   wait before a sweep begins after the one before it ends, and the writer may lag.
 - After a host restart in the same boot, a session whose worker gave no description is not read, and
   neither is a worker that the host describes only after its start.
+- The sweep takes a place only while fewer than half of the places are held, so four reads that a
+  silent mount holds (of eight places) stop the reads of every session until one of them returns;
+  the host gives no notice of it, and the last folders of all sessions stay as they were.
 
 ## What a restore tries, and what it says
 
@@ -192,10 +195,12 @@ names it (the worker's own: the shell's environment first, then the account data
 folder), and where that gives none there are two candidates at most. An entry written before last
 folders existed restores from its folder. A restore that starts somewhere else says one sentence, for
 any reason: "Started in `proj`, not `src`." It names the two folders by their last component and
-says no path, volume or number. The home folder is "the home folder" and the root "the root folder",
-so the account's name is never said. Where the two last components are equal, each is given with
-the components above it until they differ ("Started in `a/src`, not `b/src`."). A component over 40
-characters is cut there and ends in an ellipsis.
+says no path, volume or number. A folder whose path is the home folder's path is "the home folder"
+and the root "the root folder", so the account's name is not said there; the list keeps real paths,
+so a home folder that the host reaches by a link is named by its last component. Where the two last
+components are equal, each is given with the components above it until they differ ("Started in
+`a/src`, not `b/src`."). A component over 40 characters is cut there and ends in an ellipsis; two
+paths that differ only after the cut give "Started in another folder of the same name."
 
 ## The start
 
@@ -234,12 +239,15 @@ The reason a file was refused is kept apart from the error of a write. It stays 
 the host stops, whatever the first write after the start does to the file, and the host's log says
 it once, at the start.
 
-A file with a version or a member that this release does not know may come from a newer release, and
-it is the one refusal that keeps the file. The host leaves such a file as it is: it takes nothing from
-it, writes nothing while it stands, offers a restore nothing, and gives the reason as the notice. A
-session made meanwhile is listed in memory only. Every other file that cannot be used (a read that
-fails, a size over the limit, a list of this version that fails a limit, bytes that are no list) is
-replaced by the first write of the start. A person then loses the offer of the sessions of the boot
+A file with a version higher than this release's, or with a member that this release does not know
+at its own version, may come from a newer release, and it is the one refusal that keeps the file.
+The host leaves such a file as it is: it takes nothing from it, writes nothing while it stands,
+offers a restore nothing, and gives the reason as the notice. A session made meanwhile is listed in
+memory only. Every other file that cannot be used (a read that fails, a size over the limit, a
+version lower than this release reads, a list of version 1 that is damaged or has a member that
+version never had, a list of this version that fails a limit, bytes that are no list) is replaced by
+the first write of the start; while privacy mode is on, the clear of the last folders writes that
+replacement at once, so that the file does not keep them. A person then loses the offer of the sessions of the boot
 before, once. The list is written whole through the shared writer's temporary name, so a stop in the
 middle of a write leaves the old list or the new one, and a list that still cannot be read is damage
 from outside that the next write mends. A release that raises a limit of the list raises its
