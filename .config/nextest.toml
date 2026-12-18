@@ -96,7 +96,9 @@ threads-required = 'num-test-threads'
 # A case of the terminal profile suites that starts a copy of `sleep` under a program's name (`konsole`, or
 # `Terminal` through the real `kr`) puts a process in the table that the library's look at the programs that
 # rewrite their settings when they quit reads for every other case: one that expects its change to be made
-# would find it waiting. These cases run alone, as the other that reads the process table does.
+# would find it waiting. These cases run alone, as the other that reads the process table does. Under
+# cargo test, which runs the cases of a test program on threads of one process, each of them holds the
+# table alone instead: crates/kr-cli/tests/support/program_table.rs.
 [[profile.default.overrides]]
 filter = '''
   package(kr-cli) & (

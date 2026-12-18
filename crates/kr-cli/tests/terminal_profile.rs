@@ -25,6 +25,8 @@ use kr_shell_integration::host::terminal_profile::{
     self as profile, Place, ProfileError, ProfileHome, ProfileTerminal, Removed,
 };
 
+#[path = "support/program_table.rs"]
+mod program_table;
 mod support;
 
 /// A terminal application whose profile is a file, and what a test does to its places.
@@ -425,7 +427,13 @@ fn kconfig_text(value: &str) -> String {
 
 /// What a person has on their machine: a home, the directories programs are found in, and the
 /// installation's own directories.
+///
+/// Every person looks at the machine's table of processes for as long as the case lives; a person
+/// made for a case that starts a program holds it alone.
 struct Person {
+    /// The case's hold on the machine's table of processes. A program that a case starts is ended
+    /// before its person is dropped, so the table is let go of only when the program is gone from it.
+    _table: program_table::Hold<'static>,
     /// The home directory.
     home: PathBuf,
     /// A directory a stand-in for a program is put in.
@@ -438,6 +446,17 @@ struct Person {
 impl Person {
     /// A person with a home of their own and no terminal application installed.
     fn new() -> Self {
+        Self::holding(program_table::MACHINE.look())
+    }
+
+    /// A person for a case that starts a program under a terminal application's name: the case runs
+    /// with no other case looking at the table of processes.
+    #[cfg(target_os = "macos")]
+    fn alone() -> Self {
+        Self::holding(program_table::MACHINE.alone())
+    }
+
+    fn holding(table: program_table::Hold<'static>) -> Self {
         let tree = kr_ipc::testing::TempHost::create();
         let home = tree.root().join("home");
         let programs = tree.root().join("programs");
@@ -458,6 +477,7 @@ impl Person {
             }
         }
         Self {
+            _table: table,
             tree,
             home,
             programs,
@@ -1998,7 +2018,15 @@ mod terminal_app {
 
     /// A person who has Terminal and preferences of their own.
     fn person() -> (Person, PathBuf) {
-        let person = Person::new();
+        with_terminal(Person::new())
+    }
+
+    /// [`person`] for a case that starts a program under Terminal's name.
+    fn person_alone() -> (Person, PathBuf) {
+        with_terminal(Person::alone())
+    }
+
+    fn with_terminal(person: Person) -> (Person, PathBuf) {
         std::fs::create_dir_all(person.home.join("Applications/Terminal.app"))
             .expect("the application");
         let domain = person.home.join("domains/com.apple.Terminal");
@@ -2499,10 +2527,12 @@ mod terminal_app {
     /// A process called `Terminal` is the person's own Terminal running. A removal then waits for
     /// it: Terminal's preferences are not written, and the record holds the removal as pending, which
     /// `status` shows. With no host to make it when Terminal quits, the command refuses and names
-    /// `apply`; once Terminal has quit, `apply` makes the removal.
+    /// `apply`; once Terminal has quit, `apply` makes the removal. The process table is the
+    /// machine's, so the case holds it alone (`support/program_table.rs`): no other case of this
+    /// test program finds a Terminal running while this one's stand-in does.
     #[test]
     fn the_command_waits_for_a_running_terminal_and_apply_finishes_the_removal() {
-        let (person, domain) = person();
+        let (person, domain) = person_alone();
         person
             .install(
                 ProfileTerminal::AppleTerminal,
