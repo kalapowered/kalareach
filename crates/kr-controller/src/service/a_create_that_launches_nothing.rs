@@ -4639,6 +4639,7 @@ mod reported_start_folder {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use kr_ipc::working_directory::WorkingDirectory;
     use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
     use kr_protocol::ids::{ActorId, EnvironmentId, SessionId};
     use kr_protocol::scalars::{Digest256, Nullable, TimestampMs, Uuid};
@@ -4648,6 +4649,7 @@ mod reported_start_folder {
     use super::super::a_close_a_worker_never_answers::read_result;
     use super::super::create::{list_a_reported_session, recorded_create};
     use super::create_params;
+    use crate::privacy::PrivacyState;
     use crate::registry::{LaunchPhase, Reservation};
     use crate::restore::{Folder, Look, MAX_PATH_BYTES, Probe, Restore, Seams};
 
@@ -4678,6 +4680,10 @@ mod reported_start_folder {
 
         fn mounted(&self, _: &str) -> Option<bool> {
             panic!("no mount check during a create")
+        }
+
+        fn working_directory(&self, _: &ProcessStartIdentity) -> Option<WorkingDirectory> {
+            panic!("no read of a shell's folder during a create")
         }
     }
 
@@ -4743,7 +4749,7 @@ mod reported_start_folder {
                 Seams {
                     root: false,
                     probe: folders.clone(),
-                    ..Seams::system()
+                    ..Seams::system(PrivacyState::default())
                 },
             )
         };
