@@ -1233,6 +1233,10 @@ that the environment's registry keeps as the one it accepted: a daemon that cann
 does not start, and says which environment's registry holds it, because starting without the copy
 would lift the rights ceiling, the enrolment budgets and the disable policy it records.
 
+A terminal window that opens its session with `kr new --or-shell` and ends while the host has not
+yet answered the create can leave one session that nobody is attached to. It counts against
+`session_limit` until it is closed, and `kr close --idle` closes it.
+
 Whatever the number, a create is also refused when this host has no room for one more session, and
 the refusal comes before a reservation is recorded and before a worker is started. The host reads
 three resources at that moment, and a create finds the first that is short:
