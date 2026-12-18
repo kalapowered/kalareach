@@ -10,7 +10,7 @@
 import { expect, test, type Page } from './page-errors'
 
 import { PRESENTATION_DEADLINE } from './bounds'
-import { bringIntoView } from './answer-press'
+import { bringIntoView, showAnswer } from './answer-press'
 import { defineSeenRoom, type SeenRoom } from './seen-room'
 import { press, TAP } from './tap'
 import type { LinkFacts } from '../src/host/port'
@@ -236,8 +236,14 @@ for (const surface of ['ios', 'android'] as const) {
   test.describe(`a held Open on ${surface}`, () => {
     test.beforeEach(async ({ page }) => {
       await openLinkSheet(page, { width: 390, height: 844 }, {}, surface)
-      await expect(page.getByTestId('needs-you-sheet')).toHaveAttribute('data-settled', 'true')
       const open = page.getByTestId('link-open')
+      // The sheet's fonts are fetched where it first draws its text, and a late swap moves Open and the line of
+      // the host with no change that `data-settled` counts. The guard takes a press only once both have stood
+      // still for the settle time, so the press waits for that as a person's does, and arms Open.
+      await page.evaluate(async () => {
+        await document.fonts.ready
+      })
+      await showAnswer(page, open, { 'the line of the host': page.getByTestId('link-host') })
       await open.hover()
       await page.mouse.down()
       await expect(open).toHaveAttribute('data-pressed', 'true')
