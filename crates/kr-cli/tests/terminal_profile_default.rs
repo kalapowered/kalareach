@@ -9,6 +9,11 @@
 //! running is one that no change waits for, and a case that needs one running starts a copy of
 //! `sleep` under the program's name, in a folder of its own, and holds the machine's table of
 //! processes alone while it runs.
+//!
+//! On Linux the cases of `printed` run the real `kr host terminal-profile status` over a profile
+//! whose change waits for its program and read the lines it prints, where no host runs and where a
+//! host runs on roots of its own. A host there is a copy of `sleep` called `kr-controller` that the
+//! environment's lock file names, which is what `kr` reads to tell that one runs.
 
 #![cfg(unix)]
 
@@ -17,6 +22,7 @@ use std::process::{Child, Command, Stdio};
 
 #[path = "support/program_table.rs"]
 mod program_table;
+mod support;
 
 use kr_shell_integration::host::terminal_profile::defaults::{
     Defaulting, KeyEnd, NoDefault, Outside, ShellEntry, Start, Trial, make_default,
@@ -727,9 +733,15 @@ impl Running {
             person.table.is_alone(),
             "a program under a terminal program's name is started by a case that runs alone"
         );
+        Self::named(person, "konsole")
+    }
+
+    /// A copy of `sleep` called `name`, in the case's own folder. Only a program that is called
+    /// after a terminal program is the table's to hold alone: [`Self::as_konsole`] asks for that.
+    fn named(person: &Person, name: &str) -> Self {
         let folder = person.tree.root().join("running");
         std::fs::create_dir_all(&folder).expect("a folder");
-        let copy = folder.join("konsole");
+        let copy = folder.join(name);
         let sleep = ["/bin/sleep", "/usr/bin/sleep"]
             .into_iter()
             .map(PathBuf::from)
@@ -877,6 +889,182 @@ fn a_default_is_never_written_on_a_trial_left_for_later() {
         RC,
         "the change waits and writes nothing"
     );
+}
+
+/// What the real `kr host terminal-profile status` prints of a profile whose change waits for its
+/// program. Konsole is listed on Linux alone, so these cases run there.
+///
+/// The command runs with roots that the case sets, as every command case of the suite does, so the
+/// roots are never the account's own: the three states of the host that a case can reach are no host
+/// running and a host running on roots of its own. A host on the account's own roots would be the
+/// person's real one: no case runs there, and the words of that state are read by the unit cases of
+/// `crates/kr-cli/src/terminal_profile.rs` alone (`watcher_of`, `pending_line`, `Made::line`).
+#[cfg(target_os = "linux")]
+mod printed {
+    use super::*;
+
+    /// The sentence above the commands that put the earlier default back with no `kr`.
+    const LEAD_IN: &str = "with no kr, from an SSH login or a text console, with the program quit first, this puts the earlier default back:";
+
+    /// Records that the profile's install or removal waits for its program.
+    fn waits_for_the_program(person: &Person, pending: Pending) {
+        person.held(|held| {
+            let recorded = held.profile(KONSOLE).expect("reads").expect("recorded");
+            held.put(RecordedProfile {
+                pending: Some(pending),
+                ..recorded
+            })
+            .expect("records");
+        });
+    }
+
+    /// Makes the lock file of the person's environment name `running`, as a daemon that holds the
+    /// environment does: the process `kr` takes for the host of these roots.
+    fn name_as_holder(person: &Person, running: &Running) {
+        std::fs::write(
+            person.tree.environment().singleton_lock(),
+            format!("{}\n", running.0.id()),
+        )
+        .expect("the lock file");
+    }
+
+    /// What the real `kr host terminal-profile status` prints for the person, with the roots of the
+    /// person's own tree and the person's programs alone on the search path.
+    fn status(person: &Person) -> String {
+        let output = Command::new(support::kr())
+            .args(["host", "terminal-profile", "status"])
+            .env_clear()
+            .env("PATH", &person.programs)
+            .env("HOME", &person.home)
+            .env("SHELL", "/bin/sh")
+            .env("KR_RUNTIME_DIR", person.tree.paths().runtime_root())
+            .env("KR_STATE_DIR", person.tree.paths().state_root())
+            .current_dir(&person.home)
+            .stdin(Stdio::null())
+            .output()
+            .expect("kr runs");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{said}");
+        said
+    }
+
+    /// The one line `status` prints about a change that waits.
+    fn pending_line(said: &str) -> &str {
+        let mut lines = said
+            .lines()
+            .filter(|line| line.trim_start().starts_with("pending:"));
+        let line = lines
+            .next()
+            .unwrap_or_else(|| panic!("a line about a change that waits: {said}"));
+        assert!(lines.next().is_none(), "one line about the change: {said}");
+        line
+    }
+
+    /// Where the roots are set and no host runs, nothing makes a change that waits: the line says
+    /// so, names `kr host restart` and `apply`, and says nothing of a host with roots of its own. A
+    /// lock file that names a process which is not the control daemon is no host either.
+    #[test]
+    fn a_change_that_waits_says_no_host_runs_where_the_roots_are_set_and_none_has_started() {
+        let person = konsole_person(Some(RC));
+        person.install(KONSOLE);
+        let not_a_daemon = Running::named(&person, "kr-not-the-daemon");
+        for named in [false, true] {
+            if named {
+                name_as_holder(&person, &not_a_daemon);
+            }
+            for (pending, what) in [(Pending::Install, "install"), (Pending::Remove, "removal")] {
+                waits_for_the_program(&person, pending);
+                let said = status(&person);
+                let line = pending_line(&said);
+                assert!(
+                    line.contains(&format!(
+                        "Konsole ({what}) is not made, for no KalaReach host runs"
+                    )),
+                    "{named} {what}: {said}"
+                );
+                assert!(line.contains("kr host restart"), "{named} {what}: {said}");
+                assert!(
+                    line.contains("kr host terminal-profile apply"),
+                    "{named} {what}: {said}"
+                );
+                assert!(
+                    !line.contains("roots of its own") && !line.contains("applies when you quit"),
+                    "{named} {what}: {said}"
+                );
+            }
+        }
+    }
+
+    /// Where the roots are set and a host runs, the host's watch makes no change that waits: the
+    /// line says that the host runs with roots of its own, names `apply`, and does not promise that
+    /// the host makes the change or name a restart.
+    #[test]
+    fn a_change_that_waits_says_the_host_has_roots_of_its_own_where_a_host_runs_on_set_roots() {
+        let person = konsole_person(Some(RC));
+        person.install(KONSOLE);
+        let daemon = Running::named(&person, "kr-controller");
+        name_as_holder(&person, &daemon);
+        for (pending, what) in [(Pending::Install, "install"), (Pending::Remove, "removal")] {
+            waits_for_the_program(&person, pending);
+            let said = status(&person);
+            let line = pending_line(&said);
+            assert!(
+                line.contains(&format!(
+                    "Konsole ({what}) is not made by the host, which runs with roots of its own"
+                )),
+                "{what}: {said}"
+            );
+            assert!(
+                line.contains("kr host terminal-profile apply"),
+                "{what}: {said}"
+            );
+            assert!(
+                !line.contains("no KalaReach host runs")
+                    && !line.contains("kr host restart")
+                    && !line.contains("applies when you quit"),
+                "{what}: {said}"
+            );
+        }
+    }
+
+    /// A profile that is the program's default gets, in `status`, the sentence that says to quit the
+    /// program first above the commands that put the earlier default back; a profile that never was
+    /// the default gets neither.
+    #[test]
+    fn status_says_to_quit_the_program_first_above_the_commands_that_put_the_default_back() {
+        let person = konsole_person(Some(RC));
+        person.install(KONSOLE);
+        let before = status(&person);
+        assert!(
+            !before.contains(LEAD_IN),
+            "no default was made, so nothing is to be put back: {before}"
+        );
+
+        assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
+        waits_for_the_program(&person, Pending::Remove);
+        let said = status(&person);
+        let lines: Vec<&str> = said.lines().collect();
+        let at = lines
+            .iter()
+            .position(|line| line.contains(LEAD_IN))
+            .unwrap_or_else(|| panic!("the sentence above the commands: {said}"));
+        assert!(
+            lines
+                .get(at + 1)
+                .is_some_and(|line| line.contains("set the line DefaultProfile=Mine.profile")),
+            "the command is the line below the sentence: {said}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.trim_start().starts_with("pending:")),
+            "the removal that waits is shown too: {said}"
+        );
+    }
 }
 
 /// No default is written for Windows Terminal, whatever the gates say and whether or not the record
