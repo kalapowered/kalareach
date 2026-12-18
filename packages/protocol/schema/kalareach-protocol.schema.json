@@ -25199,7 +25199,7 @@
         },
         {
           "const": "host.search_path.report",
-          "description": "Tell the daemon the search path of a `kr` command that the user ran, at the host itself, so that it looks for agent programs where that command does. The request holds the directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or relative entry is dropped, and a report over either bound is refused whole. The daemon keeps the report in its memory alone, replaces the earlier one with it, and writes nothing to disk.",
+          "description": "Tell the daemon the search path of a `kr` command that the user ran, at the host itself, so that it looks for agent programs where that command does. The request holds the directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or relative entry is dropped, and a report over either bound is refused whole. The daemon keeps the report in its memory and in a file of its state directory, and replaces the earlier one with it, so a restart keeps it.",
           "type": "string"
         },
         {
