@@ -2757,7 +2757,7 @@ pub async fn draft_remove_local(
         .parse()
         .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
     let shown: crate::paired_drafts::ShownDraft = decode(expected)?;
-    // A change of account or pairing after this point ends the press.
+    // The press ends if the paired links' generation moves after this point.
     let generation = state.paired_links().generation();
     let who = state.paired_who_for(mark.as_deref()).await?;
     state

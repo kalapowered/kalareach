@@ -14,7 +14,8 @@
 //!   that uses the draft take a turn for the host, principal and session until their last write.
 //! * **The revision is known or it is not.** It is written as unknown before a bind goes out and as
 //!   the host's answer after it. After a stop a new bind can end an empty entry, but only
-//!   an explicit Clear can release confirmed files. The host compares every binding.
+//!   an explicit Clear or the person's own Remove from phone can release confirmed files. The
+//!   host compares every binding.
 //! * **Another layout is left alone.** An entry of another version is never read or overwritten; the
 //!   operations that would need it say so.
 
@@ -269,7 +270,7 @@ struct DraftFile {
     last_unknown_discard: Option<DraftReadCondition>,
     // A test build of this change set wrote this flag for a draft that the host listed with
     // other files. Such a draft is now plainly unconfirmed (no revision, files kept), so the flag
-    // is read and dropped at the next write and never written. Remove this field one store
+    // is dropped when the record is read and never written. Remove this field one store
     // release after the first one that ships this change: no earlier release wrote it.
     #[serde(default, skip_serializing)]
     other_files: bool,
@@ -581,8 +582,8 @@ fn key_from(
 /// What the host's answer to a `draft.discard` means for the entry kept for the draft.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Ended {
-    /// The host holds no such draft or session. After absence only unused empty entries are
-    /// released; the host's own answer to a read of the draft also ends an entry that holds files.
+    /// The host holds no such draft or session. A step that no person's Clear made ends the
+    /// entry; a person's Clear reports the refusal.
     Gone,
     /// An explicit mismatch always needs another review.
     Conflict,
@@ -713,7 +714,7 @@ impl Drafts {
                 return Read::Other;
             }
         };
-        let Ok(file) = serde_json::from_slice::<DraftFile>(&bytes) else {
+        let Ok(mut file) = serde_json::from_slice::<DraftFile>(&bytes) else {
             if let Ok(retired) = serde_json::from_slice::<Retired>(&bytes)
                 && let Some(key) = retired.key()
                 && path.file_stem().and_then(|s| s.to_str()) == Some(key.to_string().as_str())
@@ -722,6 +723,8 @@ impl Drafts {
             }
             return Read::Other;
         };
+        // The flag is never written again, so a record read back after a write must not carry it either.
+        file.other_files = false;
         if !file.consistent()
             || path
                 .file_stem()
@@ -2153,6 +2156,48 @@ mod stored_environments {
             "G71_RECORD layout={layout} index={index} rejected={rejected} reads=2 valid=3 unchanged=both"
         );
         assert_eq!(rejected, 2, "G71_RECORD inconsistent environment accepted");
+    }
+
+    // A test build wrote `otherFiles`. A record read back after a write must not carry it, or the
+    // record in memory that the write came from would differ from the one on disk.
+    #[test]
+    fn an_older_record_with_the_removed_flag_is_read_without_it() {
+        let (connection, _, _) = crate::contact::tests::connection_of_an_account(14);
+        let paired = Paired {
+            device_id: DeviceId::new(Uuid::from_bytes([2; 16])),
+            environment_id: connection.environment_id(),
+            account: None,
+            session: connection.session(),
+            link: 1,
+        };
+        let session = SessionId::new(Uuid::from_bytes([3; 16]));
+        let target = ActionTarget {
+            session_id: Nullable::some(session),
+            session_epoch: Nullable::some(SessionEpoch::V1),
+            ..ActionTarget::environment(paired.environment_id)
+        };
+        let root = tempfile::tempdir().expect("private fixture");
+        let drafts = Drafts::default();
+        drafts.keep_at(root.path().join("original"));
+        drafts.admit_fixture(&paired);
+        drafts.keep_for_test(
+            &paired,
+            session,
+            &target,
+            Some(DraftId::new(Uuid::from_bytes([4; 16]))),
+            Some(DraftRevision::new(2)),
+        );
+        let path = drafts.path(key_of(&paired, session)).unwrap();
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(stored.get("otherFiles").is_none());
+        stored["otherFiles"] = serde_json::json!(true);
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let Read::Entry(file) = Drafts::read_file(&path) else {
+            panic!("the older record is read");
+        };
+        assert!(!file.other_files);
+        assert!(drafts.kept(&paired, session).unwrap().made);
     }
 
     #[tokio::test]
