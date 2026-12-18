@@ -7,6 +7,7 @@
 //! shell startup file. What an install wrote is kept in a record of its own ([`record`]) that is
 //! written before the profile, and removal works from that record alone.
 
+pub mod defaults;
 pub mod record;
 pub mod words;
 
@@ -23,7 +24,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use record::{FileWrote, HeldProfiles, RecordError, RecordedProfile, Wrote};
+use record::{FileWrote, HeldProfiles, Pending, RecordError, RecordedProfile, Wrote};
 
 /// The name every profile is given.
 pub const PROFILE_NAME: &str = "KalaReach";
@@ -540,6 +541,14 @@ pub fn is_running(terminal: ProfileTerminal) -> bool {
     terminal == ProfileTerminal::AppleTerminal && apple::is_running()
 }
 
+/// Whether a write to `terminal`'s settings must wait: the program rewrites its settings when it
+/// quits, and it is running. The default and its removal wait for it; so does Terminal's whole
+/// install. A program that keeps its settings in a service never waits.
+#[must_use]
+pub fn must_wait(terminal: ProfileTerminal) -> bool {
+    defaults::process_name(terminal).is_some_and(tool::is_running)
+}
+
 /// What an install of one profile would write, worked out before anything is written.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -884,6 +893,91 @@ pub fn install(held: &HeldProfiles<'_>, plan: &Plan) -> Result<(), ProfileError>
     Ok(())
 }
 
+/// Records an install of Terminal's profile that waits for Terminal to quit: the entry is recorded
+/// as it will be written, with the change pending, and nothing is written. [`apply`] writes it from
+/// the record alone. Only a profile that is an entry of the program's own preferences waits whole;
+/// a profile that is a file is written at once and only its default waits.
+///
+/// # Errors
+///
+/// Returns the failure of the record.
+pub fn install_waiting(held: &HeldProfiles<'_>, plan: &Plan) -> Result<(), ProfileError> {
+    let before = held.profile(plan.terminal)?;
+    let (defaults, _) = before.map_or((Vec::new(), None), |profile| {
+        (profile.defaults, profile.pending)
+    });
+    held.put(RecordedProfile {
+        terminal: plan.terminal,
+        command: plan.command.clone(),
+        wrote: plan.wrote.clone(),
+        defaults,
+        pending: Some(Pending::Install),
+    })?;
+    Ok(())
+}
+
+/// What applying a pending change came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// The record holds no change that waits for the program.
+    NothingPending,
+    /// The program runs: the change waits, and the next exit of the program tries again.
+    Waiting,
+    /// The install was made and the default was tried, with this result.
+    Installed(defaults::Defaulting),
+    /// The removal was made, with this result.
+    Removed(Removed),
+}
+
+/// Makes the change that waits for `terminal` to quit, working from the record alone: what the
+/// entry's keys and the profile hold is read from the record's own places, and the gates are read
+/// again now. A program that runs again leaves the change pending, and so does a failure.
+///
+/// # Errors
+///
+/// Returns the failure of the record or of a write; the entry stays pending then.
+pub fn apply(
+    held: &HeldProfiles<'_>,
+    terminal: ProfileTerminal,
+    home: &ProfileHome,
+    outside: &defaults::Outside,
+) -> Result<Applied, ProfileError> {
+    let Some(profile) = held.profile(terminal)? else {
+        return Ok(Applied::NothingPending);
+    };
+    let Some(pending) = profile.pending else {
+        return Ok(Applied::NothingPending);
+    };
+    if must_wait(terminal) {
+        return Ok(Applied::Waiting);
+    }
+    if !home.confines(&profile) {
+        return Err(ProfileError::Outside(terminal));
+    }
+    match pending {
+        Pending::Remove => remove(held, terminal, home).map(Applied::Removed),
+        Pending::Install => {
+            // Terminal's entry waited too: it is written from the text the record holds.
+            if let (Wrote::Preferences(wrote), Standing::Missing) =
+                (&profile.wrote, standing(&profile, home))
+            {
+                let plan = apple::PreferencesPlan {
+                    domain: wrote.domain.clone(),
+                    wrote: wrote.clone(),
+                    previous: Some(wrote.clone()),
+                    entry: wrote.canonical.clone(),
+                };
+                apple::write(&plan).map_err(|(error, _)| error)?;
+            }
+            held.put(RecordedProfile {
+                pending: None,
+                ..profile
+            })?;
+            defaults::make_default(held, terminal, home, outside).map(Applied::Installed)
+        }
+    }
+}
+
 /// Carries out a plan. A failure says whether anything may be left that the write could not take
 /// back.
 fn write(plan: &Plan) -> Result<(), (ProfileError, bool)> {
@@ -1083,6 +1177,8 @@ pub enum Removed {
     },
     /// The profile is the emulator's default. It is left and the record keeps it.
     Default,
+    /// The removal waits for the program to quit: the record holds it as pending.
+    Waiting,
 }
 
 /// Takes `terminal`'s profile out, working from the record alone.
@@ -1100,6 +1196,19 @@ pub fn remove(
     };
     if !home.confines(&profile) {
         return Err(ProfileError::Outside(terminal));
+    }
+    if profile.made_the_default() {
+        // The default goes back first, and where the program runs the whole removal waits for it
+        // to quit: it rewrites its settings then, and a profile that is still its default must not
+        // be taken out from under it.
+        if must_wait(terminal) {
+            held.put(RecordedProfile {
+                pending: Some(Pending::Remove),
+                ..profile
+            })?;
+            return Ok(Removed::Waiting);
+        }
+        defaults::restore(terminal, home, &profile)?;
     }
     let removed = match &profile.wrote {
         Wrote::File(wrote) => {

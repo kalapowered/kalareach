@@ -15,6 +15,7 @@
 
 use std::path::PathBuf;
 
+use super::defaults::Start;
 use super::record::{RecordedKey, RecordedList, SettingsWrote};
 use super::tool::{Call, Ended};
 use super::{PROFILE_NAME, ProfileError, ProfileTerminal};
@@ -135,6 +136,10 @@ pub(super) struct Spec {
     pub command_key: &'static str,
     /// An identifier of the kind the application makes.
     pub new_identifier: fn() -> String,
+    /// The key that makes a profile start a login shell, where the application has one.
+    pub login_shell_key: Option<&'static str>,
+    /// The key that names the container a profile opens in, where the application has one.
+    pub container_key: Option<&'static str>,
 }
 
 /// GNOME Terminal.
@@ -149,6 +154,8 @@ pub(super) const GNOME: Spec = Spec {
     custom_flag_key: "use-custom-command",
     command_key: "custom-command",
     new_identifier: || kr_ipc::new_uuid().to_string(),
+    login_shell_key: Some("login-shell"),
+    container_key: None,
 };
 
 /// Ptyxis.
@@ -163,6 +170,8 @@ pub(super) const PTYXIS: Spec = Spec {
     custom_flag_key: "use-custom-command",
     command_key: "custom-command",
     new_identifier: || kr_ipc::new_uuid().to_string().replace('-', ""),
+    login_shell_key: None,
+    container_key: Some("default-container"),
 };
 
 /// A path no profile is at, whose keys all read their defaults.
@@ -317,6 +326,156 @@ fn name_of(gsettings: &Gsettings, spec: &Spec, uuid: &str) -> Option<String> {
         .get(&target, spec.name_key)
         .ok()
         .and_then(|text| parse_string(&text))
+}
+
+/// The identifier the application's default key holds now.
+///
+/// # Errors
+///
+/// Returns why it cannot be read: a key that cannot be read is not one that is unset.
+pub(super) fn read_default(gsettings: &Gsettings, spec: Spec) -> Result<String, ProfileError> {
+    default_profile(gsettings, &spec)
+}
+
+/// Makes `uuid` the application's default.
+///
+/// # Errors
+///
+/// Returns why the write did not happen.
+pub(super) fn write_default(
+    gsettings: &Gsettings,
+    spec: Spec,
+    uuid: &str,
+) -> Result<(), ProfileError> {
+    gsettings
+        .set(spec.list_schema, spec.default_key, &variant_string(uuid))
+        .map_err(|failure| tool(failure, &spec))
+}
+
+/// The name of the profile `uuid` and the first profile of the list that is not `not`, for a
+/// default that is gone.
+///
+/// # Errors
+///
+/// Returns why the list cannot be read.
+pub(super) fn another_profile(
+    gsettings: &Gsettings,
+    spec: Spec,
+    not: &str,
+) -> Result<Option<String>, ProfileError> {
+    Ok(profiles(gsettings, &spec)?
+        .into_iter()
+        .find(|member| member != not))
+}
+
+/// Whether `uuid` is in the application's list of profiles.
+///
+/// # Errors
+///
+/// Returns why the list cannot be read.
+pub(super) fn is_listed(
+    gsettings: &Gsettings,
+    spec: Spec,
+    uuid: &str,
+) -> Result<bool, ProfileError> {
+    Ok(profiles(gsettings, &spec)?
+        .iter()
+        .any(|member| member == uuid))
+}
+
+/// What the earlier default profile `uuid` makes a new window start: a command, a container or a
+/// login shell. `None` where it starts the account's own shell. A key the application's schema
+/// does not list is read as unset.
+///
+/// # Errors
+///
+/// Returns why the profile's keys cannot be read.
+pub(super) fn starts_in(
+    gsettings: &Gsettings,
+    spec: Spec,
+    uuid: &str,
+) -> Result<Option<Start>, ProfileError> {
+    let held = Held::of(
+        gsettings,
+        &spec,
+        spec.profile_schema,
+        &(spec.profile_path)(uuid),
+    )?;
+    let is_true = |key: &str| held.value(key).is_some_and(|value| value.trim() == "true");
+    if is_true(spec.custom_flag_key) {
+        return Ok(Some(Start::Command));
+    }
+    if spec
+        .container_key
+        .and_then(|key| held.value(key))
+        .and_then(parse_string)
+        .is_some_and(|name| !name.is_empty())
+    {
+        return Ok(Some(Start::Container));
+    }
+    if spec.login_shell_key.is_some_and(is_true) {
+        return Ok(Some(Start::LoginShell));
+    }
+    Ok(None)
+}
+
+/// The keys of profile `uuid` that are set to something other than the schema's default, as the
+/// text `gsettings` prints them in: the look to copy. The keys a profile's own identity and
+/// command are made of are left out.
+///
+/// # Errors
+///
+/// Returns why the profile's keys cannot be read.
+pub(super) fn look_of(
+    gsettings: &Gsettings,
+    spec: Spec,
+    uuid: &str,
+) -> Result<Vec<RecordedKey>, ProfileError> {
+    let held = Held::of(
+        gsettings,
+        &spec,
+        spec.profile_schema,
+        &(spec.profile_path)(uuid),
+    )?;
+    let own = [spec.name_key, spec.custom_flag_key, spec.command_key];
+    Ok(held
+        .values
+        .iter()
+        .filter(|(key, value)| !own.contains(&key.as_str()) && !held.is_unset(key, value))
+        .map(|(key, value)| RecordedKey {
+            key: key.clone(),
+            value: value.clone(),
+        })
+        .collect())
+}
+
+/// Sets the keys of a look on the recorded profile. A key that cannot be set puts back the keys
+/// set so far, by resetting them, which is where they were: the profile has none of its own set.
+///
+/// # Errors
+///
+/// Returns why a key could not be set.
+pub(super) fn write_look(
+    gsettings: &Gsettings,
+    spec: Spec,
+    wrote: &SettingsWrote,
+    keys: &[RecordedKey],
+) -> Result<(), ProfileError> {
+    let target = format!("{}:{}", wrote.schema, wrote.path);
+    for (index, key) in keys.iter().enumerate() {
+        if let Err(failure) = gsettings.set(&target, &key.key, &key.value) {
+            for set in &keys[..=index] {
+                let _ = gsettings.reset(&target, &set.key);
+            }
+            return Err(tool(failure, &spec));
+        }
+    }
+    Ok(())
+}
+
+/// What the profile `uuid` is named, where it can be read.
+pub(super) fn name_of_profile(gsettings: &Gsettings, spec: Spec, uuid: &str) -> Option<String> {
+    name_of(gsettings, &spec, uuid)
 }
 
 /// What installing a profile into settings would write, worked out before anything is.

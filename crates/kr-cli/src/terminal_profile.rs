@@ -12,14 +12,18 @@ use std::path::{Path, PathBuf};
 use kr_client::shown;
 use kr_client::shown::Shown;
 use kr_ipc::paths::HostPaths;
+use kr_protocol::hostinfo::configuration::ControllerStartup;
 use kr_shell_integration::contract::qualification::ShellKind;
 use kr_shell_integration::host::startup::{EntryInPlace, EntryRecord};
 use kr_shell_integration::host::terminal_profile;
+use kr_shell_integration::host::terminal_profile::defaults::{
+    Defaulting, Outside, ShellEntry, Trial,
+};
 use kr_shell_integration::host::terminal_profile::record::{
     PROFILE_WRITTEN, ProfileRecord, RecordError, RecordedProfile, Wrote,
 };
 use kr_shell_integration::host::terminal_profile::{
-    Place, ProfileError, ProfileHome, ProfileTerminal, Removed, Standing,
+    Applied, Place, ProfileError, ProfileHome, ProfileTerminal, Removed, Standing,
 };
 
 use crate::cli::{
@@ -97,6 +101,130 @@ pub fn run(
             install_profile(paths, &record, install, json).map(|()| Completion::Done)
         }
         TerminalProfileCommand::Remove(remove) => remove_profiles(paths, &record, remove, json),
+        TerminalProfileCommand::Apply => apply_pending(paths, &record, json),
+    }
+}
+
+/// What the gates that need nothing of a terminal application read now: the host's start, the
+/// person's shell and its startup entry, and the roots. `trial` is what the trial session came
+/// to, where the caller made one.
+fn outside_facts(paths: &HostPaths, trial: Trial) -> Outside {
+    let readiness = readiness(paths);
+    Outside {
+        starts_at_sign_in: readiness.start == Some(ControllerStartup::Service.as_str()),
+        shell_entry: match readiness.shell {
+            Some((_, EntryInPlace::Yes)) => ShellEntry::InPlace,
+            Some(_) => ShellEntry::NotInPlace,
+            None => ShellEntry::NoShell,
+        },
+        roots_from_environment: roots_from_environment(),
+        trial,
+    }
+}
+
+/// Makes the changes that wait for a terminal application to quit, for each one that has quit.
+/// The host runs this when an application ends, and the record is all it needs: a change that
+/// cannot be made yet stays pending, and the next exit tries again. The trial session of the
+/// install that recorded the change is not made again.
+fn apply_pending(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<Completion> {
+    let writers = crate::barrier::hold(paths)?;
+    let permit = crate::barrier::permit(&writers, &PROFILE_WRITTEN)?;
+    let home = &this_user()?;
+    let held = record
+        .hold(&permit)
+        .map_err(|error| record_failure(record, &error))?;
+    let waiting: Vec<ProfileTerminal> = held
+        .profiles()
+        .map_err(|error| record_failure(record, &error))?
+        .iter()
+        .filter(|profile| profile.pending.is_some())
+        .map(|profile| profile.terminal)
+        .collect();
+    let outside = outside_facts(paths, Trial::EarlierRun);
+    let results: Vec<(ProfileTerminal, std::result::Result<Applied, ProfileError>)> = waiting
+        .into_iter()
+        .map(|terminal| {
+            (
+                terminal,
+                terminal_profile::apply(&held, terminal, home, &outside),
+            )
+        })
+        .collect();
+    let mut failed = None;
+    let mut documents = Vec::new();
+    for (terminal, result) in &results {
+        let name = Shown::said(terminal.name());
+        let document = Document::new().with("terminal", terminal.id());
+        match result {
+            Ok(applied) => {
+                let (line, word) = applied_words(*terminal, applied);
+                if !json {
+                    output::say(&line);
+                }
+                documents.push(document.with("result", word));
+            }
+            Err(error) => {
+                let error = failure(error, home);
+                if !json {
+                    output::say(&shown!(
+                        "{}: the change is still pending: {}",
+                        name,
+                        error.machine_message()
+                    ));
+                }
+                documents.push(
+                    document
+                        .with("result", "failed")
+                        .with("message", error.machine_message()),
+                );
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    if json {
+        output::document(
+            &Document::new()
+                .with("ok", failed.is_none())
+                .with("applied", documents),
+        );
+        return Ok(failed.map_or(Completion::Done, Completion::Reported));
+    }
+    if results.is_empty() {
+        output::say(&Shown::said("no terminal profile change is waiting"));
+    }
+    Ok(failed.map_or(Completion::Done, Completion::Reported))
+}
+
+/// A sentence for a person and a word for a script, for one change that was applied.
+fn applied_words(terminal: ProfileTerminal, applied: &Applied) -> (Shown, &'static str) {
+    let name = Shown::said(terminal.name());
+    match applied {
+        Applied::NothingPending => (shown!("{}: nothing is waiting", name), "nothing_pending"),
+        Applied::Waiting => (
+            shown!("{} is still running; the change waits for it to quit", name),
+            "waiting",
+        ),
+        Applied::Installed(Defaulting::Made) => (
+            shown!("{}: the KalaReach profile is now its default", name),
+            "made_default",
+        ),
+        Applied::Installed(Defaulting::Already) => (
+            shown!("{}: the KalaReach profile already was its default", name),
+            "already_default",
+        ),
+        Applied::Installed(Defaulting::Waits) => (
+            shown!("{} started again; the change waits for it to quit", name),
+            "waiting",
+        ),
+        Applied::Installed(Defaulting::Not(gate)) => (
+            shown!(
+                "{}: the profile is not made the default: {}",
+                name,
+                Shown::said(gate.said())
+            ),
+            "no_default",
+        ),
+        Applied::Removed(removed) => (RemovalReport::Did(removed.clone()).say(terminal), "removed"),
     }
 }
 
@@ -866,6 +994,10 @@ impl RemovalReport {
                  then run this command again.",
                 name
             ),
+            Self::Did(Removed::Waiting) => shown!(
+                "{} is running: the removal is recorded and is made when it quits",
+                name
+            ),
         }
     }
 
@@ -880,6 +1012,7 @@ impl RemovalReport {
                 .with("result", "left_changed")
                 .with("left", Asked::text(Request::TerminalProfile, left_at)),
             Self::Did(Removed::Default) => document.with("result", "left_default"),
+            Self::Did(Removed::Waiting) => document.with("result", "pending"),
         }
     }
 }

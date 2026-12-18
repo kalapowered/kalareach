@@ -27,6 +27,30 @@ pub(super) const PLUTIL: &str = "/usr/bin/plutil";
 #[cfg(unix)]
 pub(super) const PGREP: &str = "/usr/bin/pgrep";
 
+/// Whether a process of this user is running under `name`. A `pgrep` that does not answer in time
+/// says nothing of the sort, and the process is then taken to be running: a write over a running
+/// program is lost when it ends, and a refusal is the safe mistake.
+#[cfg(unix)]
+pub(super) fn is_running(name: &str) -> bool {
+    let uid = rustix::process::getuid().as_raw().to_string();
+    match run(&Call {
+        program: OsStr::new(PGREP),
+        environment: &[],
+        arguments: &["-x", "-u", &uid, name],
+        input: b"",
+    }) {
+        Ended::Finished { code, .. } => code == Some(0),
+        Ended::NotStarted(_) => false,
+        Ended::Unanswered => true,
+    }
+}
+
+/// Whether a process of this user is running under `name`: no program here runs.
+#[cfg(not(unix))]
+pub(super) const fn is_running(_name: &str) -> bool {
+    false
+}
+
 /// How long one call may take. A host with no settings service can wait for one.
 pub(super) const CALL_LIMIT: Duration = Duration::from_secs(15);
 
