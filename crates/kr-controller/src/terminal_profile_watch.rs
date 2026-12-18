@@ -6,6 +6,10 @@
 //! terminal-profile apply` once for that exit. The record is a store that commands write: the host
 //! only reads it, and the command takes the writers' lock and the permit as every command does.
 //!
+//! The command finds its roots by itself, as a window does, and the watch gives it none. It runs
+//! only where this host's roots are the person's own: a host that runs with a state folder of its
+//! own would have the command work on another record, so there nothing is run and the log says why.
+//!
 //! One try is made for each exit. A program seen running again is forgotten, so a change that
 //! failed is tried again at the next exit, and at the host's next start.
 
@@ -13,6 +17,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use kr_ipc::paths::HostPaths;
 use kr_shell_integration::host::terminal_profile::record::ProfileRecord;
 use kr_shell_integration::host::terminal_profile::{self as profile, ProfileTerminal};
 
@@ -75,10 +80,27 @@ fn own_kr() -> PathBuf {
     )
 }
 
+/// Why nothing is run where this host's roots are not the person's own.
+const NOT_OWN_ROOTS: &str = "no terminal profile change is made and no default is made, because \
+                             this host runs with its own state folder";
+
+/// Runs `apply`, which is the command that finds its roots by itself, where `paths` are the roots
+/// it finds. Where they are not, `apply` is dropped unrun and the reason is returned.
+async fn run_where_own(
+    paths: &HostPaths,
+    apply: impl std::future::Future<Output = ()>,
+) -> Result<(), &'static str> {
+    if !paths.are_the_defaults() {
+        return Err(NOT_OWN_ROOTS);
+    }
+    apply.await;
+    Ok(())
+}
+
 /// Starts the watch, which runs until the host goes.
-pub(crate) fn start(state_root: PathBuf) {
+pub(crate) fn start(paths: HostPaths) {
     tokio::spawn(async move {
-        let record = ProfileRecord::in_state_directory(&state_root);
+        let record = ProfileRecord::in_state_directory(paths.state_root());
         let mut watch = Watch::default();
         loop {
             tokio::time::sleep(LOOK_EVERY).await;
@@ -96,8 +118,9 @@ pub(crate) fn start(state_root: PathBuf) {
             watch = returned;
             if !ready.is_empty()
                 && let Ok(program) = tokio::task::spawn_blocking(own_kr).await
+                && let Err(why) = run_where_own(&paths, apply(&program)).await
             {
-                apply(&program).await;
+                eprintln!("kr-controller: {why}");
             }
         }
     });
@@ -184,6 +207,37 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("a directory");
         let record = ProfileRecord::in_state_directory(&directory);
         assert!(waiting_changes(&record).is_empty());
+        std::fs::remove_dir_all(&directory).expect("removed");
+    }
+
+    /// Where the host's roots are the person's own, the command is run: it finds the same roots by
+    /// itself.
+    #[tokio::test]
+    async fn the_command_is_run_in_the_persons_own_roots() {
+        let own = HostPaths::defaults().expect("the default roots");
+        let ran = std::cell::Cell::new(false);
+        let said = run_where_own(&own, async { ran.set(true) }).await;
+        assert_eq!(said, Ok(()));
+        assert!(ran.get(), "the command ran");
+    }
+
+    /// Where the host runs with a state folder of its own, nothing is run and the reason is said.
+    #[tokio::test]
+    async fn the_command_is_not_run_where_the_host_has_roots_of_its_own() {
+        let directory = std::env::temp_dir().join(format!(
+            "kr-watch-own-roots-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_nanos())
+        ));
+        std::fs::create_dir_all(&directory).expect("a directory");
+        let paths = HostPaths::new(directory.join("run"), directory.join("state")).expect("roots");
+        let ran = std::cell::Cell::new(false);
+        let said = run_where_own(&paths, async { ran.set(true) }).await;
+        assert!(!ran.get(), "nothing is run");
+        assert_eq!(said, Err(NOT_OWN_ROOTS));
+        assert!(NOT_OWN_ROOTS.contains("its own state folder"));
         std::fs::remove_dir_all(&directory).expect("removed");
     }
 }

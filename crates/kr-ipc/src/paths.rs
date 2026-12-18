@@ -98,6 +98,23 @@ impl HostPaths {
         Self::new(runtime_root, state_root)
     }
 
+    /// Resolves the roots a program of this user finds when neither root variable is set: the
+    /// installation the person has, not one given a tree of its own.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::discover`].
+    pub fn defaults() -> Result<Self> {
+        Self::new(default_runtime_root()?, default_state_root()?)
+    }
+
+    /// Whether these are the roots of [`Self::defaults`]. Where those cannot be placed, they are
+    /// not.
+    #[must_use]
+    pub fn are_the_defaults(&self) -> bool {
+        Self::defaults().is_ok_and(|defaults| defaults == *self)
+    }
+
     /// Returns the runtime root.
     #[must_use]
     pub fn runtime_root(&self) -> &Path {
@@ -275,6 +292,15 @@ impl EnvironmentPaths {
     #[must_use]
     pub fn state_dir(&self) -> &Path {
         &self.state_dir
+    }
+
+    /// Returns the two roots these directories were derived from.
+    #[must_use]
+    pub fn host_paths(&self) -> HostPaths {
+        HostPaths {
+            runtime_root: self.runtime_root.clone(),
+            state_root: self.state_root.clone(),
+        }
     }
 
     /// Returns the runtime root these directories were derived from.
