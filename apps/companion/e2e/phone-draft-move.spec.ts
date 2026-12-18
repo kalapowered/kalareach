@@ -1,3 +1,5 @@
+import { platform } from 'node:os'
+
 import { expect, test, type Page } from './page-errors'
 import { screenshotPath } from './evidence'
 
@@ -103,8 +105,8 @@ for (const input of ['Space', 'touch', 'assistive click']) {
       await page.keyboard.press('Tab')
     }
     await expect(field).toBeFocused()
-    // End scrolls instead of moving the caret in both browsers on a Mac, so place the caret directly.
-    await field.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(area.value.length, area.value.length))
+    // End scrolls instead of moving the caret in both browsers on a Mac, whose key for a line's end is Command with Right Arrow.
+    await page.keyboard.press(platform() === 'darwin' ? 'Meta+ArrowRight' : 'End')
     await page.keyboard.type('!')
     await expect(field).toHaveValue(text + '!')
     await expect.poll(() => state(page)).toEqual({
