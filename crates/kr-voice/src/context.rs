@@ -113,6 +113,18 @@ struct SecretPrefix {
     least_tail: usize,
 }
 
+/// The issued-credential prefixes this host replaces by default, one to a line.
+///
+/// Held as ONE literal so that in the built program every prefix ends at its line break. Held as
+/// separate literals, a prefix sits wherever the linker puts it, and text that the linker happens
+/// to put after `AIza` reads to the release tree's key scan as a Google API key (the prefix and 35
+/// credential characters): that refused the Intel macOS tree of a release.
+const DEFAULT_PREFIXES: &str =
+    "sk-\nghp_\ngho_\ngithub_pat_\nxoxb-\nxoxp-\nAKIA\nASIA\nAIza\nBearer \n-----BEGIN \n";
+
+/// The least run of credential characters after each prefix of [`DEFAULT_PREFIXES`], in its order.
+const DEFAULT_LEAST_TAILS: [usize; 11] = [20, 20, 20, 20, 10, 10, 16, 16, 20, 16, 8];
+
 impl Default for SecretPatterns {
     /// The shapes this host replaces when an operator has configured nothing else.
     ///
@@ -121,25 +133,14 @@ impl Default for SecretPatterns {
     /// recognise every secret, which is why the note beside every selection says so.
     fn default() -> Self {
         Self {
-            prefixes: [
-                ("sk-", 20),
-                ("ghp_", 20),
-                ("gho_", 20),
-                ("github_pat_", 20),
-                ("xoxb-", 10),
-                ("xoxp-", 10),
-                ("AKIA", 16),
-                ("ASIA", 16),
-                ("AIza", 20),
-                ("Bearer ", 16),
-                ("-----BEGIN ", 8),
-            ]
-            .into_iter()
-            .map(|(prefix, least_tail)| SecretPrefix {
-                prefix: prefix.to_owned(),
-                least_tail,
-            })
-            .collect(),
+            prefixes: DEFAULT_PREFIXES
+                .lines()
+                .zip(DEFAULT_LEAST_TAILS)
+                .map(|(prefix, least_tail)| SecretPrefix {
+                    prefix: prefix.to_owned(),
+                    least_tail,
+                })
+                .collect(),
             assignment_names: [
                 "password",
                 "passwd",
@@ -575,6 +576,32 @@ mod tests {
     use kr_protocol::ids::{AuthorityRevision, DeviceId, EnvironmentId, GrantId};
     use kr_protocol::rights::ActionRight;
     use kr_protocol::scalars::{Nullable, Uuid};
+
+    #[test]
+    fn the_default_prefixes_are_the_eleven_issued_credential_starts_with_their_tails() {
+        let patterns = SecretPatterns::default();
+        let held: Vec<(&str, usize)> = patterns
+            .prefixes
+            .iter()
+            .map(|shape| (shape.prefix.as_str(), shape.least_tail))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                ("sk-", 20),
+                ("ghp_", 20),
+                ("gho_", 20),
+                ("github_pat_", 20),
+                ("xoxb-", 10),
+                ("xoxp-", 10),
+                ("AKIA", 16),
+                ("ASIA", 16),
+                ("AIza", 20),
+                ("Bearer ", 16),
+                ("-----BEGIN ", 8),
+            ]
+        );
+    }
 
     fn grant(lower_bound_ms: Option<u64>) -> Grant {
         Grant {
