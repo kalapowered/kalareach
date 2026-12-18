@@ -5,6 +5,7 @@ import { RECEIPT_READ_FIRST_MS } from '../../src/app/receipts'
 import { AppProvider } from '../../src/app/state'
 import { fakeHost } from '../../src/host/fake'
 import { MobileApp } from '../../src/mobile/MobileApp'
+import { removedWords } from '../../src/mobile/usePairedFiles'
 import { SETTLE_MS } from '../../src/mobile/session/settle'
 import { CHANGED_BEFORE_REMOVE } from '../../src/model/transfer-words'
 
@@ -32,6 +33,20 @@ afterEach(() => {
   localStorage.removeItem('kr.mobile.submissions')
   localStorage.removeItem('kr.mobile.processing')
   localStorage.removeItem('kr.mobile.run')
+})
+
+// The press sends nothing, so while a Clear that was sent earlier is pending or unconfirmed it cannot say that the
+// computer still has the draft: that Clear may have ended it.
+it('keeps the uncertainty of an earlier Clear in what a removal says', () => {
+  expect(removedWords(false, false)).toBe(REMOVED_WORDS)
+  expect(removedWords(false, true)).toBe(WAITING_WORDS)
+  for (const waits of [false, true]) {
+    const said = removedWords(true, waits)
+    expect(said).not.toMatch(/keeps its copy/)
+    expect(said).toContain('This sent nothing to the computer')
+    expect(said).toContain('the earlier Clear may have worked')
+    expect(said.includes('the prompt can still run')).toBe(waits)
+  }
 })
 
 async function advance(ms = 0) {

@@ -109,9 +109,21 @@ type Kept = Awaited<ReturnType<typeof readKeptDraft>>
 const APPLIED_WITHOUT_PROOF = 'The host applied the earlier prompt. Check the saved text before sending it again.'
 const REMOVED_FROM_PHONE = 'Removed from this phone. The computer keeps its copy.'
 const REMOVED_WITH_PROMPT = 'Removed from this phone. The computer keeps its copy, and the prompt can still run.'
+const REMOVED_CLEAR_OPEN = 'Removed from this phone. This sent nothing to the computer, and the earlier Clear may have worked.'
+const REMOVED_CLEAR_OPEN_WITH_PROMPT =
+  'Removed from this phone. This sent nothing to the computer. The earlier Clear may have worked, and the prompt can still run.'
 const RECONNECT_TO_REMOVE = 'Reconnect to the computer to remove this draft.'
 const PROMPT_UNCONFIRMED = 'The computer has not answered the earlier prompt. The draft stays on this phone.'
 const PROMPT_NOT_SAVED = 'This phone could not save the earlier prompt. The draft stays on this phone.'
+
+/**
+ * What a removal from the phone says. It sends nothing, so it cannot say that the computer still has the draft
+ * while a Clear that was sent earlier is pending or unconfirmed: that Clear may have ended it.
+ */
+export function removedWords(clearOpen: boolean, promptWaits: boolean): string {
+  if (clearOpen) return promptWaits ? REMOVED_CLEAR_OPEN_WITH_PROMPT : REMOVED_CLEAR_OPEN
+  return promptWaits ? REMOVED_WITH_PROMPT : REMOVED_FROM_PHONE
+}
 
 /** What an earlier prompt of the session says of its draft: the draft it names, if its row names one, and whether the host still owes it an outcome. */
 export interface PromptOfDraft {
@@ -858,7 +870,7 @@ export function usePairedFiles({
       if (current()) {
         setDecision(null)
         remember(null, null)
-        if (action === 'local') say(promptWaits ? REMOVED_WITH_PROMPT : REMOVED_FROM_PHONE)
+        if (action === 'local') say(removedWords(shown.discardPending || shown.discardUnknown, promptWaits))
       }
     }).catch((failure: unknown) => {
       if (key !== null) removed.current.delete(key)
