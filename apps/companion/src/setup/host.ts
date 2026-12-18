@@ -66,13 +66,14 @@ export const INSTALLABLES: readonly Installable[] = [
     id: 'terminal_profile',
     name: 'A terminal profile',
     purpose:
-      "This adds only a profile, called 'KalaReach', to a terminal application you already use. " +
-      "Whenever you open a new window or tab with the 'KalaReach' profile, it will be a session " +
-      'of its own. If no session can be made, the window will be your own shell, after one line ' +
-      'that says why.',
+      "This adds a profile, called 'KalaReach', to a terminal application you already use, and " +
+      "makes it that application's default where the host starts when you sign in. Each new " +
+      'window or tab will then be a session of its own. If no session can be made, the window ' +
+      'will be your own shell, after one line that says why.',
     installs:
-      "It will add one profile to that application's own list of profiles. It will not affect " +
-      'your other profiles, the default profile, or the startup files of your shell.',
+      "It will add one profile to that application's own list of profiles and make it the " +
+      'default. It keeps the default you had, and removing the profile puts it back. It will ' +
+      'not change your other profiles or the startup files of your shell.',
     command: 'kr host terminal-profile install <terminal>'
   }
 ]
