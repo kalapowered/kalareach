@@ -1163,7 +1163,8 @@ impl HostAccount {
     /// Sends again the ending of every sign-in the service has not acknowledged, and returns how
     /// many it still has not. The start's recovery sends them once, and a sign-out sends them once;
     /// this is the send that repeats them while the daemon runs. A grant this host holds is not
-    /// ended by it.
+    /// ended by it. It waits for a send that is under way, such as a sign-out's own, and sends what
+    /// that one left, so the service is told of an ending once.
     ///
     /// What an earlier run left is settled first, as for a token.
     ///

@@ -2524,6 +2524,68 @@ async fn a_sign_out_during_recovery_ends_both_grants_and_leaves_nothing_to_refre
     rewind();
 }
 
+/// Two sends at once end a queued token once: the service holds the first revocation while the
+/// second send is made, which waits for the first and then finds the queue empty. Each send ends,
+/// within a bound, and the service took the token one time.
+#[tokio::test]
+async fn two_sends_at_once_end_a_queued_token_once() {
+    let _clock = CLOCK.lock().await;
+    rewind();
+    let stub = Arc::new(Stub::holding_revocations());
+    let store = Arc::new(MemoryStore::new());
+    let signed_in = account(&stub, &store);
+    signed_in
+        .commit(
+            issued_for("account-1", "grant-a", &["openid", "voice"]),
+            "a-nonce",
+            || Some(()),
+        )
+        .await
+        .expect("a sign-in");
+    // The service cannot be reached for the sign-out, so the token is queued and stays there.
+    stub.revoke_works.store(false, Ordering::SeqCst);
+    signed_in
+        .sign_out(|| Ok::<(), ()>(()))
+        .await
+        .expect("a sign-out")
+        .expect("nothing refuses it");
+    assert_eq!(queue_entries(&store).len(), 1, "the token is queued");
+    stub.revoke_works.store(true, Ordering::SeqCst);
+
+    let first = {
+        let signed_in = Arc::clone(&signed_in);
+        tokio::spawn(async move { signed_in.send_pending().await })
+    };
+    until("the first send's revocation begins at the service", || {
+        stub.revokes_started.load(Ordering::SeqCst) > 0
+    })
+    .await;
+    let second = {
+        let signed_in = Arc::clone(&signed_in);
+        tokio::spawn(async move { signed_in.send_pending().await })
+    };
+    settle().await;
+    stub.release_revocations(8);
+    assert_eq!(
+        ends(first, "the first send").await.expect("a send"),
+        0,
+        "the service took the token"
+    );
+    assert_eq!(
+        ends(second, "the second send").await.expect("a send"),
+        0,
+        "nothing is left to wait for"
+    );
+    assert_eq!(stub.revoked(), ["grant-a"], "the service took it once");
+    assert_eq!(
+        stub.revokes_started.load(Ordering::SeqCst),
+        1,
+        "the second send made no request"
+    );
+    assert!(queue_entries(&store).is_empty(), "the queue is empty");
+    rewind();
+}
+
 /// One lock: a sign-in committed during a refresh of an older grant leaves the new grant, and the
 /// older one's rotated token is revoked.
 #[tokio::test]

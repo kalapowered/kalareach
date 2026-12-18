@@ -2202,6 +2202,9 @@ pub struct SignedInAccount {
     /// can queue them or the service acknowledges them: a sign-in token whose grant the store holds
     /// is the sign-in and is let go of, and any other is ended at the service.
     unsettled: Mutex<Vec<(String, RefreshToken, Client)>>,
+    /// Held for the whole of a send of the queue, so that two sends never work through the same
+    /// entry at once: the second waits and then reads what the first left.
+    sending: tokio::sync::Mutex<()>,
     /// How many sign-outs have asked for the lock and not yet let go of it. While it is above zero
     /// a caller that would start a token refresh is refused instead. It is a count because two
     /// sign-outs can overlap, and the first to finish must not clear the signal of the second.
@@ -2309,6 +2312,7 @@ impl SignedInAccount {
             ended: AtomicBool::new(false),
             ended_subject: Mutex::new(None),
             unsettled: Mutex::new(Vec::new()),
+            sending: tokio::sync::Mutex::new(()),
             leaving: AtomicUsize::new(0),
             status,
         }
@@ -3124,10 +3128,17 @@ impl SignedInAccount {
     /// that nothing durable names from the service; it is counted as waiting until the service
     /// acknowledges it.
     ///
+    /// Sends run one at a time. The queue is read, and then each entry is sent with the account's
+    /// lock let go of, so a send that began while another was at work would send the same entries
+    /// again; it waits for the first instead and reads the queue the first left, and each token is
+    /// sent once however many callers ask. A caller that waits has no bound of its own: it waits as
+    /// long as the send before it.
+    ///
     /// # Errors
     ///
     /// Returns an error when the store cannot be read or changed.
     pub async fn send_pending(&self) -> Result<usize> {
+        let _sending = self.sending.lock().await;
         let (entries, kept, in_memory) = {
             let _held = self.hold().await?;
             let kept = self.read_grant()?.map(|grant| grant.grant_id);
