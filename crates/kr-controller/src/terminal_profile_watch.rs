@@ -255,7 +255,8 @@ mod tests {
     }
 
     /// Where the host's roots are the person's own, a program that is ready has the command run
-    /// for it, by the step the watch takes at each look: it finds the same roots by itself.
+    /// for it, by `act_on`, the function the watch calls at each look: it finds the same roots by
+    /// itself. The watch's loop is not run here.
     #[tokio::test]
     async fn the_command_is_run_in_the_persons_own_roots() {
         let own = HostPaths::defaults().expect("the default roots");
@@ -276,7 +277,7 @@ mod tests {
     }
 
     /// Where the host runs with a state folder of its own, a program that is ready has nothing run
-    /// for it, by the step the watch takes at each look, and the reason is said.
+    /// for it, by `act_on`, the function the watch calls at each look, and the reason is said.
     #[tokio::test]
     async fn the_command_is_not_run_where_the_host_has_roots_of_its_own() {
         let directory = std::env::temp_dir().join(format!(
