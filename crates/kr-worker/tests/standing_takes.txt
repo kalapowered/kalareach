@@ -290,6 +290,7 @@ caller admitted_open crates/kr-worker/src/broker/binder.rs close_ended 1
 # (a `get`, a `clone`, an `expect`) is allowed for a body only where the receiver is not a type of
 # this crate. The row counts for that body alone, and the scan does not follow a name it allows.
 allow crates/kr-worker/src/action/dedup.rs holds_back identity_of
+allow crates/kr-worker/src/action/dedup.rs retained_item_id get is_empty len trim
 allow crates/kr-worker/src/action/dedup.rs revision clone get
 allow crates/kr-worker/src/action/time.rs now_ms load new now_ms
 allow crates/kr-worker/src/action/time.rs read_unbracketed get
@@ -508,6 +509,7 @@ calls crates/kr-worker/src/service.rs params_attachment parse crates/kr-worker/s
 calls crates/kr-worker/src/service.rs sweep_questions sweep crates/kr-worker/src/questions/mod.rs
 calls crates/kr-worker/src/service.rs uncertain_with_identity holds_back crates/kr-worker/src/action/dedup.rs
 calls crates/kr-worker/src/service.rs validate parse crates/kr-worker/src/service.rs
+calls crates/kr-worker/src/service.rs validate privacy crates/kr-worker/src/session.rs
 calls crates/kr-worker/src/service/standing.rs authority check_validated_revision crates/kr-worker/src/service.rs
 calls crates/kr-worker/src/service/standing.rs subject validate crates/kr-worker/src/service.rs
 calls crates/kr-worker/src/session.rs attachment_capabilities capabilities crates/kr-worker/src/input_domain.rs
