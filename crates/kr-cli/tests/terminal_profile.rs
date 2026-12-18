@@ -1742,6 +1742,11 @@ mod command {
             installed["no_default"],
             "status gives the reason the install gave"
         );
+        assert_eq!(
+            listed(&status, id)["undo"],
+            serde_json::json!([]),
+            "no default was made, so no command puts one back"
+        );
 
         let (output, said) = run(&person, &["remove", "--json"]);
         assert!(output.status.success(), "{said}");
