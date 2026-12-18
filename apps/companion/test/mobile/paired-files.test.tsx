@@ -46,6 +46,11 @@ const RIGHTS = ['session.view', 'files.upload', 'agent.prompt', 'terminal.input'
 
 afterEach(cleanup)
 
+// The sheet hands the focus back in a clean-up that React runs after the sheet has left the page,
+// so a check made the moment the sheet is gone can come first on a loaded machine.
+const composerLineHasFocus = () =>
+  waitFor(() => expect(document.querySelector('.ms-composer-line')).toHaveFocus(), { timeout: 3000 })
+
 // The test environment's `File` does not read itself; a phone's web view does.
 if (typeof File.prototype.arrayBuffer !== 'function') {
   File.prototype.arrayBuffer = function arrayBuffer(this: File): Promise<ArrayBuffer> {
@@ -3727,7 +3732,7 @@ describe('a paired file bound while the phone replaces its window', () => {
         if (via === 'Escape') await person.keyboard('{Escape}')
         else await person.click(close)
         await waitFor(() => expect(close).not.toBeInTheDocument())
-        expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+        await composerLineHasFocus()
         clock.mockReturnValue(dismissed + SETTLE_MS - 1)
         await person.click(send())
         expect(screen.getByTestId('press-dropped')).toHaveTextContent('That press did nothing')
@@ -3817,7 +3822,7 @@ describe('a paired file bound while the phone replaces its window', () => {
     expect(controls.promptParams).toEqual([])
     await person.keyboard('{Escape}')
     await waitFor(() => expect(dismiss).not.toBeInTheDocument())
-    expect(document.querySelector('.ms-composer-line')).toHaveFocus()
+    await composerLineHasFocus()
     expect(controls.promptParams).toEqual([])
     await afterReview()
     controls.pairedUploads.kept(SESSION).attachments.reverse()
