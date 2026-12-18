@@ -97,6 +97,17 @@ async function composer(storage: Storage | null = null) {
   return { controls, files, draftId, field, end, read, removeLocal, submit }
 }
 
+// A press names the marker that the page has read, and the native record refuses a marker that the press did not see.
+// The page reads the marker of a prompt it has just sent at its next read of the kept draft, which the return of
+// contact makes. A press before that read stops and removes nothing.
+async function readMarker(controls: Awaited<ReturnType<typeof composer>>['controls']) {
+  act(() => { controls.setConnected(false) })
+  await advance(SETTLE_MS + 1)
+  act(() => { controls.setConnected(true) })
+  await advance(SETTLE_MS + 1)
+  await advance(SETTLE_MS + 1)
+}
+
 // The host's Clear is refused here because a prompt recorded the draft. The phone never settles that
 // by its own reads: Clear is its own request, and Remove from phone is a separate press that asks the
 // host for nothing.
@@ -209,6 +220,7 @@ it('offers Remove from phone while a submitted prompt is unconfirmed, and asks t
   await submit('Send')
   const before = structuredClone(files.kept(session))
   expect(before.submittedActionId).toBeTruthy()
+  await readMarker(controls)
   expect(local()).toBeEnabled()
   click(local())
   await advance()
@@ -238,6 +250,7 @@ it('stays offered and says nothing is refused when the receipt of an unconfirmed
   expect(screen.queryByText(/the host refused|refused by the host|^(one )?refused[.]/i)).toBeNull()
   expect(screen.queryByTestId('send-state')?.getAttribute('data-state')).not.toBe('refused')
   expect(field).toHaveValue(note)
+  await readMarker(controls)
   expect(local()).toBeEnabled()
   click(local())
   await advance()
