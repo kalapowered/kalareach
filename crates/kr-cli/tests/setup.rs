@@ -10293,6 +10293,16 @@ fn a_step_that_an_earlier_setup_took_and_whose_profile_is_gone_is_left_off() {
         panic!("{came:?}");
     };
     assert!(words.said().contains(INSTALL_KONSOLE), "{}", words.said());
+    // The step knows that an earlier setup made profiles and that this program has none now: not
+    // that this program was one of them, which a program installed after that setup was not.
+    assert!(
+        words
+            .said()
+            .contains("an earlier setup made profiles, and it has none now"),
+        "{}",
+        words.said()
+    );
+    assert!(!words.said().contains("set up before"), "{}", words.said());
     assert_eq!(stand.calls(), [Call::TerminalProfileStatus]);
 }
 

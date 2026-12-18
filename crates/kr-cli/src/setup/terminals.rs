@@ -268,7 +268,7 @@ pub(super) fn open_as_sessions(at: &Setting<'_>, go: Go) -> Outcome {
         if to_install.is_empty() {
             return Outcome::LeftOff(Words::naming(
                 shown!(
-                    "it was set up before and is off now. Run `{}` to set it up again",
+                    "an earlier setup made profiles, and it has none now. Run `{}` to set it up again",
                     Shown::joined(install_again(&left_off), "`, `")
                 ),
                 install_again(&left_off),
@@ -276,7 +276,7 @@ pub(super) fn open_as_sessions(at: &Setting<'_>, go: Go) -> Outcome {
         }
         if !left_off.is_empty() {
             surface.say(&shown!(
-                "{}: {} was set up before and is off now. Run `{}` to set it up again",
+                "{}: {} has no profile now, and an earlier setup made profiles. Run `{}` to set it up again",
                 Step::Terminals.title(),
                 names(&left_off),
                 Shown::joined(install_again(&left_off), "`, `")
