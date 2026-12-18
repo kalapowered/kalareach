@@ -592,11 +592,13 @@ mod tests {
     }
 
     // Call the job's synchronous open on this thread so the flag sees only this test's opens.
-    // The handle check alone would also refuse /dev/null, but only after the open.
+    // The handle check alone would also refuse /dev/null, but only after the open. The device is
+    // named below the refusal of the device folders, which answers first for any path under /dev,
+    // so that only the look at the last name can refuse it before the open.
     #[cfg(unix)]
     #[test]
     fn a_device_that_is_named_directly_is_refused_before_it_is_opened() {
-        use crate::authority::LEAF_OPEN_ATTEMPTED;
+        use crate::authority::{LEAF_OPEN_ATTEMPTED, open_below_the_device_folders};
 
         let (_held, base) = folder();
         let file = base.join("file.txt");
@@ -606,7 +608,7 @@ mod tests {
         assert!(LEAF_OPEN_ATTEMPTED.replace(false));
 
         assert!(matches!(
-            open_host_path(environment(), "/dev/null"),
+            open_below_the_device_folders(environment(), Path::new("/"), &["dev", "null"]),
             Err(OpenRefusal::Device)
         ));
         assert!(!LEAF_OPEN_ATTEMPTED.get(), "attempted to open a device");

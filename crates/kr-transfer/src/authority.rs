@@ -3113,10 +3113,21 @@ pub(crate) fn open_host_path(
     if lies_under_a_device_folder(&root, &names) {
         return Err(OpenRefusal::Device);
     }
+    open_below_the_device_folders(environment_id, &root, &names)
+}
+
+/// The descent and the open of [`open_host_path`] for a path that is split and has passed the
+/// refusal of the device folders. It stands apart so that a case reaches the look at the last name
+/// with a device that lies under `/dev`, which the refusal of the folders answers first.
+pub(crate) fn open_below_the_device_folders(
+    environment_id: EnvironmentId,
+    root: &Path,
+    names: &[&str],
+) -> Result<OpenedHostFile, OpenRefusal> {
     let Some((leaf, above)) = names.split_last() else {
         return Err(OpenRefusal::Directory);
     };
-    let mut here = open_host_root(&root)?;
+    let mut here = open_host_root(root)?;
     for component in above {
         here = open_step_noting(&here, component, "")
             .map_err(|(escape, kind)| refusal_of(&escape, kind, false))?;
