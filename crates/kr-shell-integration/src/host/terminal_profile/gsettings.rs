@@ -170,7 +170,7 @@ pub(super) const PTYXIS: Spec = Spec {
     custom_flag_key: "use-custom-command",
     command_key: "custom-command",
     new_identifier: || kr_ipc::new_uuid().to_string().replace('-', ""),
-    login_shell_key: None,
+    login_shell_key: Some("login-shell"),
     container_key: Some("default-container"),
 };
 
@@ -385,7 +385,8 @@ pub(super) fn is_listed(
 
 /// What the earlier default profile `uuid` makes a new window start: a command, a container or a
 /// login shell. `None` where it starts the account's own shell. A key the application's schema
-/// does not list is read as unset.
+/// does not list is read as unset. A container key reads the schema's own default when it is not
+/// set (Ptyxis's is the host's session, `'session'`), and only another name is a container.
 ///
 /// # Errors
 ///
@@ -407,8 +408,9 @@ pub(super) fn starts_in(
     }
     if spec
         .container_key
-        .and_then(|key| held.value(key))
-        .and_then(parse_string)
+        .and_then(|key| held.value(key).map(|value| (key, value)))
+        .filter(|(key, value)| !held.is_unset(key, value))
+        .and_then(|(_, value)| parse_string(value))
         .is_some_and(|name| !name.is_empty())
     {
         return Ok(Some(Start::Container));
@@ -1277,5 +1279,115 @@ mod tests {
         assert!(same_value("'/opt/it\\'s/kr'", "\"/opt/it's/kr\""));
         assert!(same_value("true", "true"));
         assert!(!same_value("'a'", "'b'"));
+    }
+
+    /// The earlier default profile of the Ptyxis cases below.
+    #[cfg(unix)]
+    const EARLIER: &str = "0123456789abcdef0123456789abcdef";
+
+    /// What a Ptyxis profile at no place reads: every key at the default its schema gives, the
+    /// container being the host's session.
+    #[cfg(unix)]
+    const PTYXIS_DEFAULTS: &str = "org.gnome.Ptyxis.Profile label ''\n\
+        org.gnome.Ptyxis.Profile login-shell false\n\
+        org.gnome.Ptyxis.Profile use-custom-command false\n\
+        org.gnome.Ptyxis.Profile custom-command ''\n\
+        org.gnome.Ptyxis.Profile default-container 'session'\n";
+
+    /// A `gsettings` that records each call (every word ends with a tab, one call a line, in the
+    /// file `calls`) and answers `list-recursively` for the profile that no place holds from the
+    /// file `defaults`, and for any other from the file `values`.
+    #[cfg(unix)]
+    const RECORDING_GSETTINGS: &str = r#"#!/bin/sh
+dir="${0%/*}"
+printf '%s\t' "$@" >> "$dir/calls"
+printf '\n' >> "$dir/calls"
+if [ "$1" = list-recursively ]; then
+    case "$2" in
+        *:/org/gnome/Ptyxis/Profiles/00000000-0000-0000-0000-000000000000/) cat "$dir/defaults" ;;
+        *) cat "$dir/values" ;;
+    esac
+fi
+"#;
+
+    /// What the earlier default profile makes a window start when its keys read `held`, and the
+    /// calls the question made to `gsettings`.
+    #[cfg(unix)]
+    fn what_the_earlier_ptyxis_default_starts(held: &str) -> (Option<Start>, Vec<String>) {
+        let directory = kr_ipc::testing::PrivateTempDir::create();
+        std::fs::write(directory.path().join("values"), held).expect("the profile's keys");
+        std::fs::write(directory.path().join("defaults"), PTYXIS_DEFAULTS)
+            .expect("the schema's defaults");
+        let gsettings = Gsettings {
+            program: program(directory.path(), "gsettings", RECORDING_GSETTINGS),
+            environment: Vec::new(),
+        };
+        let start = starts_in(&gsettings, PTYXIS, EARLIER).expect("the keys are read");
+        let calls = std::fs::read_to_string(directory.path().join("calls"))
+            .expect("gsettings was run, and recorded its calls");
+        (start, calls.lines().map(str::to_owned).collect())
+    }
+
+    /// KR-REQ-01.21: a Ptyxis profile whose container key reads the schema's own default (`session`,
+    /// which every profile has that never chose a container) and whose login shell is off starts
+    /// the account's shell. The two readings are each one call that names the profile by one
+    /// word, `schema:path`, and the schema's own defaults are read at the path no profile has.
+    #[cfg(unix)]
+    #[test]
+    fn a_ptyxis_profile_at_the_schemas_container_and_shell_starts_the_accounts_shell() {
+        let (start, calls) = what_the_earlier_ptyxis_default_starts(
+            "org.gnome.Ptyxis.Profile label 'Mine'\n\
+             org.gnome.Ptyxis.Profile login-shell false\n\
+             org.gnome.Ptyxis.Profile default-container 'session'\n",
+        );
+        assert_eq!(start, None);
+        assert_eq!(
+            calls,
+            vec![
+                format!(
+                    "list-recursively\torg.gnome.Ptyxis.Profile:/org/gnome/Ptyxis/Profiles/{EARLIER}/\t"
+                ),
+                "list-recursively\torg.gnome.Ptyxis.Profile:/org/gnome/Ptyxis/Profiles/00000000-0000-0000-0000-000000000000/\t"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    /// KR-REQ-01.21: a Ptyxis profile that names another container starts a container, whichever
+    /// quote `gsettings` prints the name in; a name that is empty names none.
+    #[cfg(unix)]
+    #[test]
+    fn a_ptyxis_profile_that_names_another_container_starts_a_container() {
+        for (held, expected) in [
+            ("default-container 'fedora-toolbox'", Some(Start::Container)),
+            (
+                "default-container \"fedora-toolbox\"",
+                Some(Start::Container),
+            ),
+            ("default-container ''", None),
+        ] {
+            let (start, _) = what_the_earlier_ptyxis_default_starts(&format!(
+                "org.gnome.Ptyxis.Profile login-shell false\norg.gnome.Ptyxis.Profile {held}\n"
+            ));
+            assert_eq!(start, expected, "{held}");
+        }
+    }
+
+    /// KR-REQ-01.21: a Ptyxis profile with a login shell starts a login shell, and a command of its
+    /// own is named before a container or a login shell.
+    #[cfg(unix)]
+    #[test]
+    fn a_ptyxis_profile_with_a_login_shell_starts_a_login_shell() {
+        let (start, _) = what_the_earlier_ptyxis_default_starts(
+            "org.gnome.Ptyxis.Profile login-shell true\n\
+             org.gnome.Ptyxis.Profile default-container 'session'\n",
+        );
+        assert_eq!(start, Some(Start::LoginShell));
+        let (start, _) = what_the_earlier_ptyxis_default_starts(
+            "org.gnome.Ptyxis.Profile login-shell true\n\
+             org.gnome.Ptyxis.Profile use-custom-command true\n\
+             org.gnome.Ptyxis.Profile default-container 'fedora-toolbox'\n",
+        );
+        assert_eq!(start, Some(Start::Command));
     }
 }
