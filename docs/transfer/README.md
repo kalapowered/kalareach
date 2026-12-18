@@ -1020,7 +1020,8 @@ named, whatever the host said of that prompt except that it performed it, on a d
 is unconfirmed, on a draft held after a send, on a draft whose Clear is pending or unconfirmed,
 and on a draft whose Clear the host refused. A restart forgets a prompt that the host refused,
 so after one the offer for that draft returns only when the host refuses a Clear. The press
-needs no host answer, no review and no confirmed revision. The phone
+asks the host nothing and needs no review and no confirmed revision, but it can stop until the
+host answers the earlier prompt (below). The phone
 compares the draft the person saw (the draft ID, the revision, which may be unknown, and the
 transfer IDs in binding order) with the saved entry for the same account and session. It
 removes that entry only if they still match, and keeps a draft that changed since. The press
@@ -1036,10 +1037,19 @@ share, its recorded draft, revision, ordered files and destination are the marke
 live conversation's, and, once the phone has read the action, the method (Send or Queue) is the
 one that press sent. The host's word that the action is settled also suffices. If no row can hold
 the ID and the host has not settled it, or the device could not save the rows, the press stops,
-removes nothing and says that the draft stays. A marker that a lost edit stripped of its proof
-holds an ID that no read of the draft shows, so a press cannot name it. The press sends the host
-nothing and changes none of its records. Afterwards the phone checks that prompt as before, by its
-action ID: that read asks for the prompt's record, not for the draft. The phone says that the host
+removes nothing and says that the draft stays. The phone reads the draft again after a prompt
+that the host holds without performing, so the first press names the marker. The host's answer
+that it holds no record of the action does not count as settled, because a request still in flight
+could arrive later: the press stops then too. The stop has no end of its own. It ends when a row
+of the phone names the action, or when the host says that it performed, refused or rejected the
+prompt; while the host leaves the prompt unknown, or the phone cannot read its record, the draft
+stays on the phone. Any bind or text edit after the prompt strips the marker of its proof, also
+when the edit succeeds. The phone allows such an edit only while a row names the action, and that
+row keeps the ID; an edit that is lost with no such row leaves a marker whose ID no read of the
+draft shows, so a press names none and the removal deletes that ID. The press sends the host
+nothing and changes none of its records. When the press gives a row the action, the phone's check
+of that prompt by its action ID starts again and reads at once: that read asks for the prompt's
+record, not for the draft, and the press does not wait for it. The phone says that the host
 keeps its draft and files, and that a waiting prompt can still run. While a Clear is pending or
 unconfirmed it says only that the press sent nothing and that the earlier Clear may have worked.
 
