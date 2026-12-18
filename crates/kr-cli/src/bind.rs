@@ -409,7 +409,7 @@ enum Slot {
 /// cleaned is still found inside. Whatever cannot be established refuses too.
 ///
 /// `because` says why this command stays outside a session. A refusal that finds this process
-/// inside one ends with where to run the command instead ([`where_to_run`]); one that cannot
+/// inside one ends with where to run the command instead (`where_to_run`); one that cannot
 /// establish it does not, since another terminal is no remedy for that. The guard is not
 /// isolation from other code running as the same user, which section 10 also says; it stops a
 /// command started by accident inside a session.
