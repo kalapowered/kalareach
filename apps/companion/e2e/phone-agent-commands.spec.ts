@@ -690,34 +690,8 @@ test.describe('reading the active command list', () => {
           await expect(latest).toBeInViewport({ ratio: 0.99 })
         }
 
-        // Measure the landing first. Then try a real scroll over the pane without focusing the reply.
-        if (!visible) {
-          const pane = page.locator('.m-pane')
-          for (let step = 0; step < 6; step++) {
-            const wheel = await latest.evaluate((row) => {
-              const pane = row.closest<HTMLElement>('.m-pane')!
-              const box = pane.getBoundingClientRect()
-              const target = row.getBoundingClientRect()
-              const y = box.top + pane.clientTop + pane.clientHeight / 2
-              return {
-                x: box.left + box.width / 2, y, start: pane.scrollTop,
-                delta: Math.round(target.top + target.height / 2 - y)
-              }
-            })
-            if (Math.abs(wheel.delta) <= 1) break
-            await page.mouse.move(wheel.x, wheel.y)
-            await page.mouse.wheel(0, wheel.delta)
-            await expect.poll(() => pane.evaluate((box) => box.scrollTop), { timeout: 2000 }).not.toBe(wheel.start)
-            expect(await standsStill(latest)).toBe(true)
-            const now = await stood(latest)
-            if (now.met === NOTHING_ELSE && Math.max(...Object.values(now.past)) <= 1) break
-          }
-          await expect(latest).toBeInViewport({ ratio: 0.99 })
-          expect((await stood(latest)).met, 'the reply can be reached by scrolling').toBe(NOTHING_ELSE)
-          await page.screenshot({ path: screenshotPath(`${scene}-manual`) })
-          await idle()
-        }
-        console.log('CHAT-REACHABLE', scene, visible ? 'direct' : 'wheel')
+        // The reply must stand in view where the page lands, with no scroll by the reader: a reply that
+        // only a scroll reaches fails here, so there is no scrolling step to decide anything.
         if (offered) {
           expect(visible, 'New messages must reveal the reply above the command list').toBe(true)
         } else if (route === 'Chat') {

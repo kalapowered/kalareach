@@ -26,6 +26,9 @@ const AFTER = 700
 /** The largest accessibility size's body text, 53 points, against 17 at the default setting. */
 const LARGEST = 53 / 17
 
+/** The frames the page has to stand still at a new window height: some ten seconds at sixty a second. */
+const FRAMES_TO_STAND = 600
+
 /** What of the address the facts hold. */
 const FACTS: Omit<LinkFacts, 'question_id'> = {
   session_id: SESSION_MAIN,
@@ -135,14 +138,17 @@ async function earlyPress(page: Page, holdThroughExpiry = false): Promise<void> 
  * and the form that the sheet has taken. The page takes a new height in the frames after the change (the
  * resize, the observers of the sheet's parts, the form decided again), so a read made after a fixed sleep may
  * be a read of the height before when the machine is loaded; a read made after the page has stood still is
- * of the height asked for.
+ * of the height asked for. It fails with the measures of the last frame when the page has not stood still
+ * within `FRAMES_TO_STAND` frames, so a height that is never taken says so and does not wait for the case's
+ * own time limit.
  */
 async function untilHeightTaken(page: Page, height: number): Promise<void> {
   await page.evaluate(
-    (target) =>
-      new Promise<void>((resolve) => {
+    ({ target, limit }) =>
+      new Promise<void>((resolve, reject) => {
         let last = ''
         let still = 0
+        let frames = 0
         const frame = () => {
           const sheet = document.querySelector('.sheet')
           const body = document.querySelector('[data-testid="needs-you-sheet"]')
@@ -156,12 +162,15 @@ async function untilHeightTaken(page: Page, height: number): Promise<void> {
           ])
           still = window.innerHeight === target && now === last ? still + 1 : 0
           last = now
+          frames += 1
           if (still >= 3) resolve()
-          else requestAnimationFrame(frame)
+          else if (frames >= limit) {
+            reject(new Error(`the window did not stand still at ${String(target)} px within ${String(limit)} frames: ${now}`))
+          } else requestAnimationFrame(frame)
         }
         requestAnimationFrame(frame)
       }),
-    height
+    { target: height, limit: FRAMES_TO_STAND }
   )
 }
 
