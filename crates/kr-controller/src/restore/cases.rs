@@ -9,7 +9,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
-use kr_protocol::identity::{BootIdentity, BootIdentitySource};
+use kr_ipc::working_directory::WorkingDirectory;
+use kr_protocol::identity::{BootIdentity, BootIdentitySource, ProcessStartIdentity};
 use kr_protocol::scalars::{Bytes, Uuid};
 
 use super::folder::mounted_answer;
@@ -18,6 +19,7 @@ use super::*;
 
 mod last_privacy;
 mod last_record;
+mod last_sweep;
 
 // The volumes the cases stand on, named as a volume names itself: hexadecimal digits and hyphens.
 // The list refuses any other text as a volume's identity when it reads a file back.
@@ -117,6 +119,11 @@ struct FakeProbe {
     gate: Mutex<Option<Arc<Gate>>>,
     /// How many looks have begun, whether or not they have returned.
     begun: AtomicUsize,
+    /// The folder that the system says each process works in, as the case sets it. A process that
+    /// is not here reads as ended, or as another process that took its identifier.
+    working: Mutex<BTreeMap<ProcessStartIdentity, WorkingDirectory>>,
+    /// The identities that were read, in the order they were read.
+    read: Mutex<Vec<ProcessStartIdentity>>,
 }
 
 impl FakeProbe {
@@ -149,6 +156,34 @@ impl FakeProbe {
     fn looks_begun(&self) -> usize {
         self.begun.load(Ordering::SeqCst)
     }
+
+    /// The system says that `process` works in the folder at `path`, which is on `device` and has
+    /// the number `file_id`.
+    fn stand_in(&self, process: &ProcessStartIdentity, path: &str, device: u64, file_id: u64) {
+        self.working.lock().expect("the processes").insert(
+            process.clone(),
+            WorkingDirectory {
+                device,
+                file_id,
+                path: Some(PathBuf::from(path)),
+            },
+        );
+    }
+
+    /// The system no longer holds `process`.
+    fn ended(&self, process: &ProcessStartIdentity) {
+        self.working.lock().expect("the processes").remove(process);
+    }
+
+    /// How many reads of a process's folder have been made.
+    fn reads_made(&self) -> usize {
+        self.read.lock().expect("the reads").len()
+    }
+
+    /// The identities that were read.
+    fn identities_read(&self) -> Vec<ProcessStartIdentity> {
+        self.read.lock().expect("the reads").clone()
+    }
 }
 
 impl Probe for FakeProbe {
@@ -169,6 +204,15 @@ impl Probe for FakeProbe {
     fn mounted(&self, volume: &str) -> Option<bool> {
         let table = self.mounted.lock().expect("the mounts");
         mounted_answer(table.as_ref()?, volume)
+    }
+
+    fn working_directory(&self, process: &ProcessStartIdentity) -> Option<WorkingDirectory> {
+        self.read.lock().expect("the reads").push(process.clone());
+        self.working
+            .lock()
+            .expect("the processes")
+            .get(process)
+            .cloned()
     }
 }
 
@@ -205,6 +249,8 @@ fn seams(probe: &Arc<FakeProbe>, clock: &Arc<TestClock>) -> Seams {
         clock: Arc::clone(clock) as Arc<dyn Clock>,
         most_threads: 4,
         read_bound_ms: READ_BOUND_MS,
+        sweep_bound_ms: SWEEP_BOUND_MS,
+        privacy: PrivacyState::default(),
         write_retry_ms: 5,
     }
 }

@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kr_ipc::client::BoundLink;
 use kr_ipc::paths::{Endpoint, EnvironmentPaths};
 use kr_ipc::verify::ControllerIdentity;
-use kr_protocol::identity::BootIdentity;
+use kr_protocol::identity::{BootIdentity, ProcessStartIdentity};
 use kr_protocol::ids::{BuildId, ControllerGeneration, SessionId};
 use kr_protocol::method::Method;
 use kr_protocol::retained::Level;
@@ -304,6 +304,19 @@ impl Directory {
         if let Some(described) = described {
             heard.keep(session_id, described);
         }
+    }
+
+    /// The identity of the root process of a session, as its worker last described the session,
+    /// where this daemon has a description of it that names one.
+    #[must_use]
+    pub fn root_process(&self, session_id: SessionId) -> Option<ProcessStartIdentity> {
+        self.heard
+            .get(&session_id)?
+            .session
+            .as_ref()?
+            .root_process
+            .as_ref()
+            .cloned()
     }
 
     /// Describes a session whose worker has stopped answering, where its end is under way.

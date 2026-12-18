@@ -34,7 +34,7 @@ use kr_client::session::Session as DeviceSession;
 use kr_controller::backup::BackupService;
 use kr_controller::backup::store::{Publication, Step};
 use kr_controller::describe::DescribeModule;
-use kr_controller::privacy::{EnvironmentPrivacy, PRIVACY_RECORD};
+use kr_controller::privacy::{EnvironmentPrivacy, PRIVACY_RECORD, PrivacyState};
 use kr_controller::push::DeliveryModule;
 use kr_controller::restore::{RESTORE_FILE, Restore, Seams};
 use kr_controller::service::Controller;
@@ -2762,7 +2762,7 @@ impl Subsystems {
             state.join(RESTORE_FILE),
             Seams {
                 root: false,
-                ..Seams::system()
+                ..Seams::system(PrivacyState::default())
             },
         );
         let privacy = Arc::new(

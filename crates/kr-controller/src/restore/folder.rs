@@ -7,12 +7,18 @@
 //! returned, so an entry is looked at whenever a thread is free to take it. The set is given one
 //! time limit as a whole: no look is given out after it, an answer that returned after it is not
 //! taken, and an entry that has no answer by then is "cannot check".
+//!
+//! The checks of the offer and the sweep of the shells' folders run their reads the same way, on
+//! the one runner that holds this bound ([`run_within`]); the sweep takes a place only while fewer
+//! than half of them are held.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use kr_ipc::working_directory::WorkingDirectory;
+use kr_protocol::identity::ProcessStartIdentity;
 use kr_protocol::ids::SessionId;
 
 use super::Clock;
@@ -48,6 +54,11 @@ pub trait Probe: Send + Sync + 'static {
     /// Whether a volume of this identity is mounted now, or nothing where that cannot be told: the
     /// table of mounts could not be read whole, or two mounted volumes show the identity.
     fn mounted(&self, volume: &str) -> Option<bool>;
+
+    /// The folder that the process of this identity works in, as the kernel keeps it, or nothing
+    /// where it is no longer that process or the platform keeps no such record. It waits for no
+    /// mount, but it is read on the thread of a look all the same.
+    fn working_directory(&self, process: &ProcessStartIdentity) -> Option<WorkingDirectory>;
 }
 
 /// The host's own file system.
@@ -89,6 +100,10 @@ impl Probe for SystemProbe {
     fn mounted(&self, volume: &str) -> Option<bool> {
         let mounted = kr_ipc::volume::mounted_volumes().ok()?;
         mounted_answer(&mounted, volume)
+    }
+
+    fn working_directory(&self, process: &ProcessStartIdentity) -> Option<WorkingDirectory> {
+        kr_ipc::working_directory::of_process(process)
     }
 }
 
@@ -236,13 +251,28 @@ impl Threads {
     /// Takes a place, or nothing where the bound is reached.
     #[must_use]
     pub fn take(&self) -> Option<Place> {
+        self.take_below(self.most)
+    }
+
+    /// Takes a place only while fewer than `held` places are taken, and never past the bound. The
+    /// sweep of the shells' folders takes its places this way, so that it leaves some for the look
+    /// at a new session's folder.
+    #[must_use]
+    pub fn take_below(&self, held: usize) -> Option<Place> {
+        let held = held.min(self.most);
         let taken = self
             .live
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |live| {
-                (live < self.most).then_some(live + 1)
+                (live < held).then_some(live + 1)
             })
             .is_ok();
         taken.then(|| Place(Arc::clone(&self.live)))
+    }
+
+    /// The most places there are.
+    #[must_use]
+    pub const fn most(&self) -> usize {
+        self.most
     }
 
     /// How many threads hold a place now.
@@ -258,17 +288,117 @@ impl Drop for Place {
     }
 }
 
-/// The entries that a set of looks takes from, one after another.
-struct Work {
-    /// Each entry's position in the question and the folder it saved.
-    entries: Vec<(usize, Folder)>,
-    /// The position in `entries` of the next one to look at.
+/// One piece of work for a thread of the looks: a read that may wait for a mount.
+pub trait Job: Send + Sync + 'static {
+    /// What the job gives back.
+    type Output: Send + 'static;
+
+    /// Does the job. It is called on a thread of its own, once.
+    fn run(&self) -> Self::Output;
+}
+
+/// The jobs that a set takes from, one after another.
+struct Work<J> {
+    /// The jobs, in the order they are given out.
+    jobs: Vec<J>,
+    /// The position in `jobs` of the next one to give out.
     next: AtomicUsize,
 }
 
-/// A look's answer on its way back: the entry's position in the question, the answer, and the
-/// reading of the boot's clock at which the look returned.
-type Arrival = (usize, Answer, u64);
+/// A job's output on its way back: the job's position, the output, and the reading of the boot's
+/// clock at which the job returned.
+type Arrival<O> = (usize, O, u64);
+
+/// Runs `jobs` on threads that nothing waits for, all under one time limit, and gives back the
+/// output of each job that returned in time, in the order of `jobs`.
+///
+/// At most as many threads are started as there are jobs and places, and a place is taken only
+/// while fewer than `held` places are taken (never past the bound on threads). Each thread takes
+/// the next job when its job returns. The limit is read when a job is given out and again at the
+/// time an output returned: a job is not given out after it, and an output that returned after it
+/// is not taken. No thread is started once every job is taken or the limit has passed. The wait for
+/// outputs runs on the runtime's clock, which may not count the time a machine is suspended, so a
+/// set can end late by that time; an output that returned after the limit is still refused. A job
+/// that has no output by the end of `budget`, and every job where no thread could be started (each
+/// place is held by a job that has not returned), gives none.
+pub async fn run_within<J: Job>(
+    threads: &Threads,
+    clock: &Arc<dyn Clock>,
+    name: &'static str,
+    jobs: Vec<J>,
+    held: usize,
+    budget: Duration,
+) -> Vec<Option<J::Output>> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let deadline_ms = clock
+        .boot_ms()
+        .saturating_add(u64::try_from(budget.as_millis()).unwrap_or(u64::MAX));
+    let mut outputs: Vec<Option<J::Output>> = jobs.iter().map(|_| None).collect();
+    let work = Arc::new(Work {
+        jobs,
+        next: AtomicUsize::new(0),
+    });
+    let (answers, mut arrivals) = tokio::sync::mpsc::unbounded_channel::<Arrival<J::Output>>();
+    // No more threads than jobs, and no more than the places that are free. No thread is started
+    // once the jobs are all taken or the boot's clock has passed the deadline: it could find
+    // nothing to do.
+    for _ in 0..work.jobs.len() {
+        if work.next.load(Ordering::Acquire) >= work.jobs.len() || clock.boot_ms() > deadline_ms {
+            break;
+        }
+        let Some(place) = threads.take_below(held) else {
+            break;
+        };
+        let clock = Arc::clone(clock);
+        let (work, answers) = (Arc::clone(&work), answers.clone());
+        let started = std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(move || {
+                let _place = place;
+                while clock.boot_ms() <= deadline_ms {
+                    let position = work.next.fetch_add(1, Ordering::AcqRel);
+                    let Some(job) = work.jobs.get(position) else {
+                        break;
+                    };
+                    let output = job.run();
+                    if answers.send((position, output, clock.boot_ms())).is_err() {
+                        break;
+                    }
+                }
+            });
+        if started.is_err() {
+            break;
+        }
+    }
+    drop(answers);
+    let mut arrived = 0_usize;
+    while arrived < work.jobs.len() {
+        match tokio::time::timeout_at(deadline, arrivals.recv()).await {
+            Ok(Some((position, output, returned_ms))) => {
+                arrived += 1;
+                if returned_ms <= deadline_ms {
+                    outputs[position] = Some(output);
+                }
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    outputs
+}
+
+/// One saved folder to look at again.
+struct Check {
+    probe: Arc<dyn Probe>,
+    folder: Folder,
+}
+
+impl Job for Check {
+    type Output = Answer;
+
+    fn run(&self) -> Answer {
+        answer_for(&*self.probe, &self.folder)
+    }
+}
 
 /// Checks `asked` against the file system, all under one time limit.
 ///
@@ -290,70 +420,35 @@ pub async fn check_within(
     host_has_desktop: bool,
     budget: Duration,
 ) -> Vec<(SessionId, Answer)> {
-    let deadline = tokio::time::Instant::now() + budget;
-    let deadline_ms = clock
-        .boot_ms()
-        .saturating_add(u64::try_from(budget.as_millis()).unwrap_or(u64::MAX));
     let mut results: Vec<(SessionId, Answer)> = asked
         .iter()
         .map(|entry| (entry.session_id, Answer::CannotCheck))
         .collect();
-    let mut entries = Vec::new();
+    let mut positions = Vec::new();
+    let mut jobs = Vec::new();
     for (index, entry) in asked.iter().enumerate() {
         if entry.needs_desktop && !host_has_desktop {
             results[index].1 = Answer::NotThereYet;
         } else if let Some(folder) = &entry.folder {
-            entries.push((index, folder.clone()));
-        }
-    }
-    let work = Arc::new(Work {
-        entries,
-        next: AtomicUsize::new(0),
-    });
-    let (answers, mut arrivals) = tokio::sync::mpsc::unbounded_channel::<Arrival>();
-    // No more threads than entries, and no more than the places that are free. No thread is started
-    // once the entries are all taken or the boot's clock has passed the deadline: it could find
-    // nothing to look at.
-    for _ in 0..work.entries.len() {
-        if work.next.load(Ordering::Acquire) >= work.entries.len() || clock.boot_ms() > deadline_ms
-        {
-            break;
-        }
-        let Some(place) = threads.take() else {
-            break;
-        };
-        let (probe, clock) = (Arc::clone(probe), Arc::clone(clock));
-        let (work, answers) = (Arc::clone(&work), answers.clone());
-        let started = std::thread::Builder::new()
-            .name("kr-restore-check".to_owned())
-            .spawn(move || {
-                let _place = place;
-                while clock.boot_ms() <= deadline_ms {
-                    let position = work.next.fetch_add(1, Ordering::AcqRel);
-                    let Some((index, folder)) = work.entries.get(position) else {
-                        break;
-                    };
-                    let answer = answer_for(&*probe, folder);
-                    if answers.send((*index, answer, clock.boot_ms())).is_err() {
-                        break;
-                    }
-                }
+            positions.push(index);
+            jobs.push(Check {
+                probe: Arc::clone(probe),
+                folder: folder.clone(),
             });
-        if started.is_err() {
-            break;
         }
     }
-    drop(answers);
-    let mut arrived = 0_usize;
-    while arrived < work.entries.len() {
-        match tokio::time::timeout_at(deadline, arrivals.recv()).await {
-            Ok(Some((index, answer, returned_ms))) => {
-                arrived += 1;
-                if returned_ms <= deadline_ms {
-                    results[index].1 = answer;
-                }
-            }
-            Ok(None) | Err(_) => break,
+    let answers = run_within(
+        threads,
+        clock,
+        "kr-restore-check",
+        jobs,
+        threads.most(),
+        budget,
+    )
+    .await;
+    for (index, answer) in positions.into_iter().zip(answers) {
+        if let Some(answer) = answer {
+            results[index].1 = answer;
         }
     }
     results

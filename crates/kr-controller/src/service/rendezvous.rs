@@ -644,6 +644,10 @@ impl Controller {
         registry.record_worker(reservation_id, &record, &ready.session.desktop)?;
         drop(registry);
         list_a_reported_session(&self.restore, &reservation, &create, ready);
+        // The root shell's identity is what the sweep of the shells' folders reads by. It is kept
+        // in memory only, and a session with no entry is not kept.
+        self.restore
+            .rooted(reservation.session_id, ready.root_process.clone());
 
         let descriptor = WorkerDescriptor {
             session_id: reservation.session_id,

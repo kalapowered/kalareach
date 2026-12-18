@@ -36,6 +36,15 @@
 //! request: the later parts of a restore read the offer, check entries and mark them through the
 //! methods of [`Restore`].
 //!
+//! **Where a shell was last.** The list also keeps, beside an entry's start folder and never in its
+//! place, the last folder that the session's root shell was read in. The one source is the
+//! system's own record of that process's working folder, which the host reads for each live listed
+//! session through the root process's identity (the pid with its start value, given at the
+//! session's create and, after a restart in the same boot, from the worker's kept description; the
+//! identity is kept in memory only, and a session with none is not read). The read is made by the
+//! daemon's sweep every thirty seconds and by no other call; nothing is read at the host's stop. See
+//! the sweep's own module.
+//!
 //! A host that runs as the superuser writes no list. The file is read with the owner-checked
 //! reader, with every field named, and written by a durable replacement. A file that fails the
 //! reader or the layout is not used: the daemon starts with an empty list and keeps the reason in
@@ -75,6 +84,7 @@ mod folder;
 mod outbox;
 mod privacy;
 mod record;
+mod sweep;
 
 #[cfg(test)]
 mod cases;
@@ -87,6 +97,8 @@ use std::time::Duration;
 use kr_protocol::identity::BootIdentity;
 use kr_protocol::ids::SessionId;
 use kr_protocol::session::ClosureReason;
+
+use crate::privacy::PrivacyState;
 
 pub use folder::{Answer, Asked, Look, Probe, SystemProbe, Threads};
 pub use outbox::{Store, SystemStore};
@@ -116,8 +128,15 @@ const SWEEP_PERIOD: Duration = Duration::from_secs(30);
 /// up a day later says nothing of the day before.
 const READ_BOUND_MS: u64 = 5_000;
 
-/// The most threads that looks at folders may hold at once, between the reads at creates and the
-/// checks of the offer.
+/// How long one sweep's reads of the shells' folders are taken to answer, as a whole, counted on
+/// the boot's continuous clock. It is a third of the sweep's period, so that a pass that ends at
+/// its bound ends well before the next begins; a read that returns later is dropped and read again
+/// at the next sweep.
+const SWEEP_BOUND_MS: u64 = 10_000;
+
+/// The most threads that looks at folders may hold at once, between the reads at creates, the
+/// checks of the offer and the sweep of the shells' folders (which takes a place only while fewer
+/// than half are held).
 const MOST_THREADS: usize = 8;
 
 /// The time the list reads, so that a case can move it.
@@ -173,6 +192,12 @@ pub struct Seams {
     pub most_threads: usize,
     /// How long a read at a create is taken to answer, in milliseconds.
     pub read_bound_ms: u64,
+    /// How long one sweep's reads of the shells' folders are taken to answer, as a whole, in
+    /// milliseconds.
+    pub sweep_bound_ms: u64,
+    /// Where privacy mode stands, as the delivery module publishes it. The sweep reads no folder
+    /// while it is on, and drops a result that began under another generation of it.
+    pub privacy: PrivacyState,
     /// How long the writer waits before it tries a write that failed again, in milliseconds. The
     /// host has no such seam: its wait is a second, and doubles to a minute at most.
     #[cfg(any(test, feature = "testing"))]
@@ -180,9 +205,9 @@ pub struct Seams {
 }
 
 impl Seams {
-    /// The host's own.
+    /// The host's own, with the published state of privacy mode that it reads.
     #[must_use]
-    pub fn system() -> Self {
+    pub fn system(privacy: PrivacyState) -> Self {
         Self {
             root: running_as_root(),
             probe: Arc::new(SystemProbe),
@@ -190,6 +215,8 @@ impl Seams {
             clock: Arc::new(HostClock),
             most_threads: MOST_THREADS,
             read_bound_ms: READ_BOUND_MS,
+            sweep_bound_ms: SWEEP_BOUND_MS,
+            privacy,
             #[cfg(any(test, feature = "testing"))]
             write_retry_ms: 1_000,
         }
@@ -223,27 +250,39 @@ pub enum Mark {
 /// dropped has written its last before its singleton lock goes; what a thread of a look still holds
 /// changes memory only.
 pub struct Restore {
-    probe: Arc<dyn Probe>,
-    threads: Threads,
-    read_bound_ms: u64,
     shared: Arc<Shared>,
     /// The writer's thread, which the drop ends.
     writer: Option<std::thread::JoinHandle<()>>,
 }
 
-/// What a thread that outlives a call holds: the list in memory and the way to the writer. It
-/// writes no file itself.
+/// What a thread that outlives a call holds: the list in memory, the way to the writer, and what
+/// the looks and the sweep read through. It writes no file itself.
 struct Shared {
     /// Whether this list writes its file: not the superuser's, and not one that stands on a file
     /// of a newer release.
     writes: bool,
     clock: Arc<dyn Clock>,
+    probe: Arc<dyn Probe>,
+    /// The places of the threads that look at folders, for the reads at creates, the checks of the
+    /// offer and the sweep.
+    threads: Threads,
+    read_bound_ms: u64,
+    sweep_bound: Duration,
+    privacy: PrivacyState,
     inner: Mutex<Inner>,
     outbox: Arc<Outbox>,
 }
 
 struct Inner {
     list: List,
+    /// The root process of each listed session whose identity is known, with what the sweep last
+    /// read of its folder. Kept in memory only.
+    roots: BTreeMap<SessionId, sweep::Rooted>,
+    /// The sessions whose read of their shell's folder has begun on a thread and has not returned:
+    /// each has one read at a time, however long a mount holds it.
+    reading: BTreeSet<SessionId>,
+    /// How many sweeps have given out their reads, which moves the one that a sweep begins with.
+    sweep_turn: usize,
     /// For each listed entry that has a close time, the reading of the boot's clock at which its
     /// ten minutes end. It is kept in memory only: the file keeps the wall clock's time of the
     /// close, and a daemon that starts again works the end out from it once, at `open`.
@@ -346,14 +385,19 @@ impl Restore {
         // release's file as it is, so neither has a writer.
         let writer = if writes { start_writer(&outbox) } else { None };
         let restore = Self {
-            probe: seams.probe,
-            threads: Threads::new(seams.most_threads),
-            read_bound_ms: seams.read_bound_ms,
             shared: Arc::new(Shared {
                 writes,
                 clock: seams.clock,
+                probe: seams.probe,
+                threads: Threads::new(seams.most_threads),
+                read_bound_ms: seams.read_bound_ms,
+                sweep_bound: Duration::from_millis(seams.sweep_bound_ms),
+                privacy: seams.privacy,
                 inner: Mutex::new(Inner {
                     list,
+                    roots: BTreeMap::new(),
+                    reading: BTreeSet::new(),
+                    sweep_turn: 0,
                     grace_ends,
                     refused,
                     full: false,
@@ -400,7 +444,7 @@ impl Restore {
     /// How many threads that look at folders are alive now.
     #[must_use]
     pub fn live_threads(&self) -> usize {
-        self.threads.live()
+        self.shared.threads.live()
     }
 
     /// The entries as they stand in memory, for the suites that read them. The daemon never calls
@@ -516,15 +560,15 @@ impl Restore {
         let Some(path) = start else {
             return;
         };
-        let Some(place) = self.threads.take() else {
+        let Some(place) = self.shared.threads.take() else {
             self.shared.lock().unread.insert(session_id);
             return;
         };
-        let (shared, probe) = (Arc::clone(&self.shared), Arc::clone(&self.probe));
+        let (shared, probe) = (Arc::clone(&self.shared), Arc::clone(&self.shared.probe));
         let (path, began, bound) = (
             path.to_owned(),
             self.shared.clock.boot_ms(),
-            self.read_bound_ms,
+            self.shared.read_bound_ms,
         );
         // The place goes into the thread and comes back when the look returns. A thread that
         // cannot be started drops the closure, and the place with it. The thread changes memory
@@ -603,7 +647,8 @@ impl Restore {
     }
 
     /// The daemon of boot `boot` has recorded the earlier boot's closures: freezes the list as the
-    /// offer, and from here on removes what falls due.
+    /// offer, and from here on removes what falls due and, every thirty seconds, reads the folders
+    /// that the shells of listed sessions stand in.
     pub fn begin(&self, boot: &BootIdentity, alive: &BTreeSet<SessionId>) {
         self.begin_boot(boot, alive);
         let weak = Arc::downgrade(&self.shared);
@@ -618,6 +663,7 @@ impl Restore {
                     return;
                 }
                 shared.sweep();
+                shared.read_folders().await;
             }
         });
     }
@@ -696,8 +742,8 @@ impl Restore {
         budget: Duration,
     ) -> Vec<(SessionId, Answer)> {
         folder::check_within(
-            &self.probe,
-            &self.threads,
+            &self.shared.probe,
+            &self.shared.threads,
             &self.shared.clock,
             asked,
             host_has_desktop,
@@ -776,6 +822,7 @@ impl Shared {
         inner
             .unread
             .retain(|session_id| entries.iter().any(|entry| entry.session_id == *session_id));
+        inner.forget_unlisted();
         if inner.list.entries.len() != before {
             self.snapshot(inner);
         }

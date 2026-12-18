@@ -588,15 +588,6 @@ impl Controller {
         let boot_clock = crate::boots::BootClock::new(Arc::clone(&shared_clock), boot_epoch);
         let boot = setup.boot_identity.clone();
         let paths = setup.paths.clone();
-        let restore = crate::restore::Restore::open(
-            paths.state_dir().join(crate::restore::RESTORE_FILE),
-            crate::restore::Seams::system(),
-        );
-        // Where the file could not be used, the notice stands until the daemon stops (a first
-        // write does not clear it), and the log says it once, here.
-        if let Some(notice) = restore.notice() {
-            eprintln!("kr-controller: {notice}");
-        }
         let recorded_revision = capability_revision(&paths);
         let started_at_ms = kr_ipc::now_ms();
         let authority_revision = registry.authority_revision()?;
@@ -1365,21 +1356,30 @@ impl Controller {
         // served. A record that cannot be read stops the start: a daemon that cannot say whether
         // privacy mode is on does not start as though it knew. The restore list is driven with
         // the rest, so a list that a crash left with last folders is cleared at this start when
-        // privacy mode is on.
-        let (privacy, descriptions) = {
+        // privacy mode is on. The list is opened here, with the delivery module's published state
+        // in its seams, because the sweep of the shells' folders reads that state.
+        let (privacy, descriptions, restore) = {
             let state_dir = setup.paths.state_dir().to_path_buf();
             let backup = Arc::clone(&backup);
             let delivery = Arc::clone(&delivery);
             let transfer = Arc::clone(&transfer);
-            let restore_privacy = restore.privacy();
             tokio::task::spawn_blocking(move || {
+                let restore = crate::restore::Restore::open(
+                    state_dir.join(crate::restore::RESTORE_FILE),
+                    crate::restore::Seams::system(delivery.privacy_state().clone()),
+                );
+                // Where the file could not be used, the notice stands until the daemon stops (a
+                // first write does not clear it), and the log says it once, here.
+                if let Some(notice) = restore.notice() {
+                    eprintln!("kr-controller: {notice}");
+                }
                 let descriptions = Arc::new(crate::describe::DescribeModule::open(&state_dir)?);
                 let privacy = crate::privacy::EnvironmentPrivacy::open(
                     &state_dir,
                     backup,
                     delivery,
                     Arc::clone(&descriptions),
-                    restore_privacy,
+                    restore.privacy(),
                 )?;
                 // The transfer service learns how this daemon started before any route is
                 // served: a restart-bound reading puts what the store of prompt markers holds
@@ -1387,7 +1387,7 @@ impl Controller {
                 transfer.note_restart(privacy.state().now())?;
                 // Whatever this reports is carried by the tick from here on.
                 let _ = privacy.resume(kr_ipc::now_ms());
-                Ok::<_, ControllerError>((Arc::new(privacy), descriptions))
+                Ok::<_, ControllerError>((Arc::new(privacy), descriptions, restore))
             })
             .await
             .map_err(|_| ControllerError::RegistryUnavailable {
@@ -2547,6 +2547,17 @@ impl Controller {
                 .map(|row| row.session_id)
                 .collect::<std::collections::BTreeSet<SessionId>>()
         };
+        // The sweep of the shells' folders reads each listed session's root process. The identity of
+        // a session that a worker of an earlier run of this boot still holds is in the description
+        // that the worker gave when this start reached it; a worker with none is not read.
+        {
+            let directory = self.directory.lock().await;
+            for session_id in self.restore.listed() {
+                if let Some(identity) = directory.root_process(session_id) {
+                    self.restore.rooted(session_id, identity);
+                }
+            }
+        }
         self.restore.begin(&self.boot_identity, &alive);
         // The boot this daemon runs in is recorded whatever was left, so that a start in this boot
         // never reads a session this boot made as one of an earlier boot.

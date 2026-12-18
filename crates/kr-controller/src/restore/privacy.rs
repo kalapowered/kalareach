@@ -75,6 +75,9 @@ impl PrivacySubsystem for RestorePrivacy {
 
     fn fence(&mut self, _generation: PrivacyGeneration) -> Result<Fenced, Unavailable> {
         let mut inner = self.shared.lock();
+        // What the sweep remembers of each shell's folder goes too: a shell that does not move
+        // while privacy mode stands gets its look at the first sweep after it goes off.
+        inner.forget_readings();
         let mut cleared = 0_u64;
         for entry in &mut inner.list.entries {
             if entry.last_folder.take().is_some() {

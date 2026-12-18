@@ -3075,7 +3075,7 @@ mod tests {
             state.join(crate::restore::RESTORE_FILE),
             Seams {
                 root: false,
-                ..Seams::system()
+                ..Seams::system(PrivacyState::default())
             },
         )
     }
