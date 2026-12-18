@@ -36,7 +36,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kr_controller::registry::{LaunchPhase, Registry};
 use kr_controller::service::{Controller, ControllerSetup};
-use kr_controller::supervision::{DetachedSupervisor, NoTerminal};
+use kr_controller::supervision::{
+    DetachedSupervisor, LaunchOutcome, NoTerminal, WorkerLaunch, WorkerSupervisor,
+};
 use kr_crypto::store::{StoreSelection, open_store_in};
 use kr_ipc::client::LocalClient;
 use kr_ipc::endpoint::Listener;
@@ -355,6 +357,11 @@ struct Host {
     /// person's own.
     home: PathBuf,
     daemon: Option<Daemon>,
+    /// How many workers the daemon has been asked to start, one for each create it took.
+    starts: Arc<std::sync::atomic::AtomicUsize>,
+    /// The file whose standing holds every start of a worker back: a case makes it to keep a create
+    /// unanswered, and removes it to let the create go on.
+    hold: PathBuf,
     /// Every process this test learned the identity of, so a test that fails part way can end the
     /// ones that are still running.
     started: Mutex<Vec<(ProcessStartIdentity, String)>>,
@@ -395,17 +402,26 @@ impl Host {
         for gate in ["go-on", "finish"] {
             make_fifo(&work.join(gate));
         }
+        let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hold = root.join("hold-creates");
         let daemon = Daemon::start(
             temp.root().to_path_buf(),
             temp.environment(),
             temp.environment_id(),
             worker.to_path_buf(),
+            Held {
+                inner: DetachedSupervisor::new(),
+                starts: Arc::clone(&starts),
+                hold: hold.clone(),
+            },
         );
         Self {
             temp: Some(temp),
             work,
             home,
             daemon: Some(daemon),
+            starts,
+            hold,
             started: Mutex::new(Vec::new()),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -524,6 +540,70 @@ impl Host {
                 quoted(&state),
                 quoted(&kr()),
             ),
+        )
+    }
+
+    /// How many workers the daemon has been asked to start: one for each create it took.
+    fn creates(&self) -> usize {
+        self.starts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Keeps every create the daemon takes from here on unanswered until the guard is dropped.
+    fn hold_creates(&self) -> HeldCreates {
+        std::fs::write(&self.hold, b"").expect("the file that holds a create");
+        HeldCreates(self.hold.clone())
+    }
+
+    /// How many sessions `kr list` reports as live.
+    fn live_sessions(&self) -> usize {
+        self.kr_json(&["list"])["sessions"]
+            .as_array()
+            .expect("a list of sessions")
+            .len()
+    }
+
+    /// Applies one change to the host's configuration document, as `kr host` does.
+    fn configure(&self, change: &kr_protocol::hostinfo::configuration::Change) {
+        let environment = self.environment();
+        let writers =
+            kr_cli::barrier::hold_for_configuration(&environment).expect("the writers' lock");
+        let permit = kr_cli::barrier::permit(&writers, &kr_cli::doctor::configuration::WRITTEN)
+            .expect("a permit");
+        kr_cli::doctor::configuration::apply(&environment, change, &permit)
+            .expect("the document takes the change");
+    }
+
+    /// A program of the person's shell's place that says it ran and ends with status 7, so that a
+    /// case sees which window ended in a shell without a shell that reads the terminal.
+    fn stand_in_shell(&self) -> PathBuf {
+        let path = self.work.join("stand-in-shell");
+        kr_ipc::testing::place_script(&path, STAND_IN_SHELL);
+        path
+    }
+
+    /// The options a window's `kr new` is given to make the same session every case of this file
+    /// makes: headless, a plain shell, the person's own start files not involved.
+    fn session_options(&self) -> String {
+        format!(
+            "--headless --shell /bin/sh --shell-mode native_compat --startup interactive --cwd {}",
+            quoted(&self.work)
+        )
+    }
+
+    /// The line a window runs: `kr new --attach --or-shell` with `variables` set for it and
+    /// `options` after it.
+    fn or_shell_command(&self, variables: &str, options: &str) -> String {
+        format!(
+            "env {variables} {} new --attach --or-shell {options}",
+            quoted(&kr())
+        )
+    }
+
+    /// A window whose shell runs `command`, prints how it ended and waits for a line.
+    fn window_ending(&self, command: &str) -> Window {
+        Window::open(
+            self,
+            &format!("{command}; printf '\\nnew-%s-%s\\n' finished \"$?\"; IFS= read -r _"),
         )
     }
 
@@ -1328,6 +1408,36 @@ enum Found {
     Silent,
 }
 
+/// The longest the detached supervisor holds a start back for a file that stands: a case that fails
+/// before it removes the file leaves nothing waiting for ever.
+const HOLD_BOUND: Duration = Duration::from_secs(150);
+
+/// The detached supervisor, counting every worker it is asked to start and holding each start back
+/// for as long as the file `hold` stands, up to [`HOLD_BOUND`]: a create whose worker is not yet
+/// started is a create the host has not answered, which is what a window's wait is for.
+#[derive(Debug)]
+struct Held {
+    inner: DetachedSupervisor,
+    starts: Arc<std::sync::atomic::AtomicUsize>,
+    hold: PathBuf,
+}
+
+impl WorkerSupervisor for Held {
+    fn start(&self, launch: &WorkerLaunch) -> LaunchOutcome {
+        self.starts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let began = Instant::now();
+        while self.hold.exists() && began.elapsed() < HOLD_BOUND {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.inner.start(launch)
+    }
+
+    fn describe(&self) -> &'static str {
+        self.inner.describe()
+    }
+}
+
 /// The control daemon, serving on a runtime of its own in a thread of its own.
 ///
 /// In an installation the daemon is a process of its own. Here it is a runtime of its own, so
@@ -1343,6 +1453,7 @@ impl Daemon {
         paths: EnvironmentPaths,
         environment_id: EnvironmentId,
         worker: PathBuf,
+        supervisor: Held,
     ) -> Self {
         let (ready, started) = std::sync::mpsc::channel::<Result<(), String>>();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -1360,7 +1471,15 @@ impl Daemon {
                         return;
                     }
                 };
-                runtime.block_on(serve(tree, paths, environment_id, worker, ready, stopped));
+                runtime.block_on(serve(
+                    tree,
+                    paths,
+                    environment_id,
+                    worker,
+                    supervisor,
+                    ready,
+                    stopped,
+                ));
                 // Whatever the daemon still had running is given a bounded moment, so a task that
                 // will not stop cannot keep this test from ending.
                 runtime.shutdown_timeout(DAEMON_SHUTDOWN);
@@ -1399,6 +1518,7 @@ async fn serve(
     paths: EnvironmentPaths,
     environment_id: EnvironmentId,
     worker: PathBuf,
+    supervisor: Held,
     ready: std::sync::mpsc::Sender<Result<(), String>>,
     stopped: tokio::sync::oneshot::Receiver<()>,
 ) {
@@ -1422,7 +1542,7 @@ async fn serve(
         }),
         secret_store: StoreSelection::File,
         boot_identity,
-        supervisor: Box::new(DetachedSupervisor::new()),
+        supervisor: Box::new(supervisor),
         worker_program: worker,
         build_id: build(),
         release: "0".to_owned(),
@@ -4834,6 +4954,676 @@ fn a_window_whose_shell_a_signal_ended_is_held_and_one_closed_on_request_is_not(
     );
     asked.wait_until_put_back("the terminal came back when the session closed");
     host.wait_until_closed(&requested.session_id.to_string());
+}
+
+/// What a shell that stands in for the person's own does: it says it ran, and ends with a status
+/// that no session's shell and no refusal of `kr` has, so a case reads which window ended in a
+/// shell, and with what, without a shell that reads the terminal.
+const STAND_IN_SHELL: &str = "#!/bin/sh\nprintf 'stand-in-shell-ran\\n'\nexit 7\n";
+
+/// What the stand-in shell prints, which no echo of a typed line holds.
+const STAND_IN_RAN: &[u8] = b"stand-in-shell-ran";
+
+/// The status the stand-in shell ends with, which the window's own shell prints for the `kr` it ran.
+const STAND_IN_STATUS: i32 = 7;
+
+/// What every line of a window's fallback begins with.
+const A_FALLBACK_LINE: &[u8] = b"plain shell:";
+
+/// What a window says once its create has gone unanswered for two seconds.
+const THE_WAIT_LINE: &[u8] = b"KalaReach is starting your shell; press Ctrl-C for a plain shell";
+
+/// The prompt of a plain shell a case asks for, which a session's own prompt is not.
+const PLAIN_PROMPT: &str = "plain$ ";
+
+/// A well-formed session identifier this host never had.
+const NEVER_HELD: &str = "0badc0de-0000-4000-8000-00000000c105";
+
+/// Keeps every create of a host unanswered while it stands.
+struct HeldCreates(PathBuf);
+
+impl Drop for HeldCreates {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A listener at an environment's control endpoint that takes every connection and never answers
+/// one, so that a window finds a host that is there and says nothing. It ends with the case.
+struct NoAnswer {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    serving: Option<std::thread::JoinHandle<()>>,
+}
+
+impl NoAnswer {
+    fn at(paths: &EnvironmentPaths) -> Self {
+        let endpoint = paths.controller_endpoint().expect("an endpoint");
+        let listener = Listener::bind(&endpoint).expect("binds the control endpoint");
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let serving = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            runtime.block_on(async {
+                let began = Instant::now();
+                let mut held = Vec::new();
+                while !stopped.load(std::sync::atomic::Ordering::SeqCst)
+                    && began.elapsed() < LIVENESS_DEADLINE
+                {
+                    if let Ok(Ok((connection, _))) =
+                        tokio::time::timeout(Duration::from_millis(50), listener.accept()).await
+                    {
+                        held.push(connection);
+                    }
+                }
+            });
+        });
+        Self {
+            stop,
+            serving: Some(serving),
+        }
+    }
+}
+
+impl Drop for NoAnswer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(serving) = self.serving.take() {
+            let _ = serving.join();
+        }
+    }
+}
+
+/// Sends `signal` to the process `identity` names.
+fn signal_to(identity: &ProcessStartIdentity, signal: rustix::process::Signal) {
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(i32::try_from(identity.pid.get()).expect("an identifier"))
+            .expect("an identifier"),
+        signal,
+    )
+    .expect("signals the kr that waits");
+}
+
+/// Requires that the window ended in the stand-in shell: it ran, and its status is the one the
+/// window's own shell printed for the `kr` it started.
+fn ends_in_the_stand_in(window: &Window, what: &str) {
+    let status = window.exit_status_after(0, "new-finished-", what);
+    let shown = window.screen.since(0);
+    assert_eq!(
+        status,
+        STAND_IN_STATUS,
+        "{what}: the window ended in the stand-in shell: {}",
+        String::from_utf8_lossy(&shown).escape_debug()
+    );
+    assert!(
+        contains(&shown, STAND_IN_RAN),
+        "{what}: the stand-in shell ran: {}",
+        String::from_utf8_lossy(&shown).escape_debug()
+    );
+}
+
+/// Requires that the window says nothing of KalaReach: a window that skips, or works, has no line.
+fn says_nothing(window: &Window, what: &str) {
+    let shown = window.screen.since(0);
+    for word in [&b"KalaReach"[..], A_FALLBACK_LINE] {
+        assert!(
+            !contains(&shown, word),
+            "{what}: the window says nothing of its own: {}",
+            String::from_utf8_lossy(&shown).escape_debug()
+        );
+    }
+}
+
+/// Requires that `line` is the one line the window said before its shell ran.
+fn says_one_line_before_the_shell(window: &Window, line: &str, what: &str) {
+    let shown = String::from_utf8_lossy(&window.screen.since(0)).into_owned();
+    let said = shown
+        .find(line)
+        .unwrap_or_else(|| panic!("{what}: the window said {line:?}: {}", shown.escape_debug()));
+    let ran = shown
+        .find(std::str::from_utf8(STAND_IN_RAN).expect("text"))
+        .expect("the stand-in shell ran");
+    assert!(said < ran, "{what}: the line comes before the shell");
+    assert_eq!(
+        shown.matches("plain shell:").count(),
+        1,
+        "{what}: one line and no more: {}",
+        shown.escape_debug()
+    );
+}
+
+/// KR-REQ-01.21, KR-REQ-07.42: a window whose `kr new --attach --or-shell` runs inside an attachment's
+/// process tree, away from a terminal, or in the background of its terminal, makes no session. The
+/// first and the third end in the shell and say nothing; the second has no terminal to give a
+/// shell, and ends with its refusal. A window inside a session is the same: the session's worker
+/// says this process is its own, so nothing is made and the shell is the person's.
+///
+/// Fails when the flag parses and does nothing: each window would make a session or fail with a
+/// refusal, and none would end in the stand-in shell. Root is not a case here: the build host runs
+/// the suite as an ordinary account, and the unit case of the first step holds it.
+#[test]
+fn a_window_inside_a_session_or_without_a_terminal_or_in_the_background_makes_no_session() {
+    let host = Host::start();
+    let shell = format!("SHELL={}", quoted(&host.stand_in_shell()));
+    let options = host.session_options();
+
+    // The variable of an attachment: the shell, no line, no create.
+    let attached =
+        host.window_ending(&host.or_shell_command(&format!("KR_ATTACHMENT=1 {shell}"), &options));
+    ends_in_the_stand_in(&attached, "a window with KR_ATTACHMENT set");
+    says_nothing(&attached, "a window with KR_ATTACHMENT set");
+    assert_eq!(host.creates(), 0, "an attachment's window made no session");
+
+    // No terminal: refused with no shell, and nothing made.
+    let piped = host.window_ending(&format!(
+        "{} </dev/null",
+        host.or_shell_command(&shell, &options)
+    ));
+    let status = piped.exit_status_after(0, "new-finished-", "a window with no terminal");
+    assert!(
+        status != 0 && status != STAND_IN_STATUS,
+        "a window with no terminal is refused and given no shell: status {status}"
+    );
+    assert!(
+        !contains(&piped.screen.since(0), STAND_IN_RAN),
+        "no shell is given where there is no terminal for it"
+    );
+    assert_eq!(
+        host.creates(),
+        0,
+        "a window with no terminal made no session"
+    );
+
+    // In the background of its terminal: the window's shell starts the command under job control.
+    let command = host.or_shell_command(&shell, &options);
+    let background = Window::open(
+        &host,
+        &format!(
+            "set -m; case $- in *m*) printf '\\njob-control-on\\n';; esac; {command} & wait $!; \
+             printf '\\nnew-%s-%s\\n' finished \"$?\"; IFS= read -r _"
+        ),
+    );
+    ends_in_the_stand_in(&background, "a window in the background of its terminal");
+    assert!(
+        contains(&background.screen.since(0), b"job-control-on"),
+        "the window's shell has job control, so its command runs in the background"
+    );
+    says_nothing(&background, "a window in the background of its terminal");
+    assert_eq!(
+        host.creates(),
+        0,
+        "a window in the background made no session"
+    );
+
+    // Inside a session: the variable names a session whose worker says this process is its own.
+    let (inside, _created) = host.create_in_window_with("", "IFS= read -r _");
+    let before = host.creates();
+    let nested = host.or_shell_command(
+        &format!(
+            "{shell} KR_RUNTIME_DIR={} KR_STATE_DIR={}",
+            quoted(host.tree().paths().runtime_root()),
+            quoted(host.tree().paths().state_root())
+        ),
+        &options,
+    );
+    let typed = inside.mark();
+    inside.type_text(format!("{nested}; printf '\\nnested-%s-%s\\n' finished \"$?\"\r").as_bytes());
+    assert_eq!(
+        inside.exit_status_after(typed, "nested-finished-", "a command inside a session"),
+        STAND_IN_STATUS,
+        "a command typed inside a session ended in the shell"
+    );
+    assert!(
+        contains(&inside.screen.since(typed), STAND_IN_RAN),
+        "the shell the command gave inside the session ran"
+    );
+    assert!(
+        !contains(&inside.screen.since(typed), A_FALLBACK_LINE),
+        "a window inside a session says nothing"
+    );
+    assert_eq!(
+        host.creates(),
+        before,
+        "inside a session no session is made"
+    );
+    assert_eq!(host.live_sessions(), 1, "the one session is the one inside");
+}
+
+/// KR-REQ-01.21, KR-REQ-07.42: a `KR_SESSION` that a window inherited and that is not true makes a
+/// session at once: a session the host never held, a session that has closed (its worker has
+/// ended), and a live session this process is not inside, each. No line is said.
+///
+/// Fails when the flag parses and does nothing: no session is made, and no prompt is reached.
+#[test]
+fn a_window_whose_session_variable_is_stale_or_names_another_session_makes_a_session() {
+    let host = Host::start();
+    let options = host.session_options();
+    let other = host.create_invisible();
+    let gone = host.create_invisible();
+    let closed = host.kr(&["close", &gone.session_id.to_string()]);
+    assert!(
+        closed.status.success(),
+        "kr close: {}",
+        String::from_utf8_lossy(&closed.stderr)
+    );
+    host.wait_until_closed(&gone.session_id.to_string());
+
+    for (variable, what) in [
+        (NEVER_HELD.to_owned(), "a session the host never held"),
+        (gone.session_id.to_string(), "a session that has closed"),
+        (
+            other.session_id.to_string(),
+            "a live session this window is not inside",
+        ),
+    ] {
+        let before = host.creates();
+        let command =
+            host.or_shell_command(&format!("'PS1={PROMPT}' KR_SESSION={variable}"), &options);
+        let (window, queries) = Window::open_answering(
+            &host,
+            &format!("{command}; printf '\\nnew-%s-%s\\n' finished \"$?\"; IFS= read -r _"),
+        );
+        window.answered(0, queries);
+        window.wait_for(0, PROMPT.as_bytes(), what);
+        says_nothing(&window, what);
+        assert_eq!(host.creates(), before + 1, "{what}: one session was made");
+    }
+}
+
+/// KR-REQ-01.21, KR-REQ-07.42: a window finds no host in four ways, and each ends in the shell
+/// after the one line of its own, with no daemon started. A host that was never set up, a start
+/// that is chosen and is not running, a configuration document that cannot be used, and a host
+/// that is there and never says hello (the look is bound at three seconds).
+///
+/// Fails when the flag parses and does nothing: the command would start a daemon or refuse, and
+/// the stand-in shell would not run.
+#[test]
+fn a_window_with_no_host_says_why_in_one_line_before_its_shell_and_starts_nothing() {
+    let host = Host::start();
+    let shell = format!("SHELL={}", quoted(&host.stand_in_shell()));
+    let options = host.session_options();
+    let in_world = |world: &kr_ipc::testing::TempHost| {
+        host.or_shell_command(
+            &format!(
+                "{shell} KR_RUNTIME_DIR={} KR_STATE_DIR={}",
+                quoted(world.paths().runtime_root()),
+                quoted(world.paths().state_root())
+            ),
+            &options,
+        )
+    };
+
+    let chosen: &[u8] =
+        br#"{"version": 1, "revision": 1, "startup": {"controller": "standalone"}}"#;
+    for (what, document, line) in [
+        (
+            "a host that was never set up",
+            None,
+            "plain shell: KalaReach is not set up; run kr setup",
+        ),
+        (
+            "a host with a start chosen that is not running",
+            Some(chosen),
+            "plain shell: KalaReach is not running; type kr to start it",
+        ),
+        (
+            "a configuration document that cannot be used",
+            Some(&b"this is not a document"[..]),
+            "plain shell: KalaReach cannot read its settings; run kr doctor",
+        ),
+    ] {
+        let world = kr_ipc::testing::TempHost::create();
+        if let Some(document) = document {
+            kr_ipc::paths::write_owner_only_file(
+                &kr_cli::doctor::configuration::document_path(&world.environment()),
+                document,
+            )
+            .expect("writes the configuration document");
+        }
+        let window = host.window_ending(&in_world(&world));
+        ends_in_the_stand_in(&window, what);
+        says_one_line_before_the_shell(&window, line, what);
+        assert!(
+            !world
+                .environment()
+                .controller_endpoint()
+                .expect("an endpoint")
+                .as_path()
+                .exists(),
+            "{what}: no daemon was started"
+        );
+    }
+
+    let world = kr_ipc::testing::TempHost::create();
+    let _silent = NoAnswer::at(&world.environment());
+    let began = Instant::now();
+    let window = host.window_ending(&in_world(&world));
+    ends_in_the_stand_in(&window, "a host that never says hello");
+    says_one_line_before_the_shell(
+        &window,
+        "plain shell: KalaReach made no session (",
+        "a host that never says hello",
+    );
+    assert!(
+        began.elapsed() < Duration::from_secs(30),
+        "the look at the host is bound at three seconds: it took {:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        host.creates(),
+        0,
+        "the host of the other cases was never asked"
+    );
+}
+
+/// KR-REQ-01.21, KR-REQ-07.42: a window whose create the host has not answered says so after two
+/// seconds and ends in the shell at once at an interrupt or at a hangup, with no fallback line;
+/// text typed in the wait is not lost and reaches the shell; a create that is answered before
+/// the interrupt gives the session, and what is typed after goes to the session.
+///
+/// The interrupt and the hangup are sent to the `kr` itself: the window's own shell is not an
+/// interactive one and would end with the signal. A create left in the wait leaves at most one idle
+/// session, for `kr close --idle` to close: the host closes none of its own accord.
+///
+/// Fails when the flag parses and does nothing: no line is said at two seconds, and a signal ends
+/// the command with the signal's status and no shell.
+#[test]
+fn a_window_that_waits_for_its_session_says_so_and_ends_in_the_shell_at_an_interrupt_or_a_hangup() {
+    let host = Host::start();
+    let shell = format!("SHELL={}", quoted(&host.stand_in_shell()));
+    let options = host.session_options();
+    let command = host.or_shell_command(&shell, &options);
+
+    for (signal, what) in [
+        (rustix::process::Signal::INT, "an interrupt"),
+        (rustix::process::Signal::HUP, "a hangup"),
+    ] {
+        let held = host.hold_creates();
+        let window = host.window_ending(&command);
+        window.wait_for(0, THE_WAIT_LINE, what);
+        assert!(
+            !contains(&window.screen.since(0), STAND_IN_RAN),
+            "{what}: no shell runs while the host has not answered"
+        );
+        signal_to(&window.kr_process(), signal);
+        ends_in_the_stand_in(&window, what);
+        let shown = window.screen.since(0);
+        assert!(
+            !contains(&shown, A_FALLBACK_LINE),
+            "{what}: a wait the person ended has no fallback line: {}",
+            String::from_utf8_lossy(&shown).escape_debug()
+        );
+        assert_eq!(
+            shown
+                .windows(THE_WAIT_LINE.len())
+                .filter(|window| *window == THE_WAIT_LINE)
+                .count(),
+            1,
+            "{what}: the wait line is said once"
+        );
+        drop(held);
+    }
+    // One session for each create left in the wait at most, and none of them attached.
+    let settled = Instant::now();
+    while host.creates() < 2 && settled.elapsed() < LIVENESS_DEADLINE {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        host.live_sessions() <= 2,
+        "a window left in the wait leaves one idle session at most"
+    );
+
+    // What was typed in the wait is not lost: it is in the terminal's queue for the shell.
+    let held = host.hold_creates();
+    let typing = host.window_ending(
+        &host.or_shell_command(&format!("'PS1={PLAIN_PROMPT}' SHELL=/bin/sh"), &options),
+    );
+    typing.wait_for(0, THE_WAIT_LINE, "the wait line, before the text is typed");
+    typing.type_text(b"printf 'typed-%s\\n' in-the-wait\r");
+    signal_to(&typing.kr_process(), rustix::process::Signal::INT);
+    typing.wait_for(
+        0,
+        b"typed-in-the-wait",
+        "the plain shell ran what was typed in the wait",
+    );
+    drop(held);
+
+    // A create answered before the interrupt gives the session, and the text typed after goes to it.
+    let held = host.hold_creates();
+    let command = host.or_shell_command(&format!("'PS1={PROMPT}' {shell}"), &options);
+    let (answered, queries) = Window::open_answering(
+        &host,
+        &format!("{command}; printf '\\nnew-%s-%s\\n' finished \"$?\"; IFS= read -r _"),
+    );
+    answered.wait_for(0, THE_WAIT_LINE, "the wait line, before the host answers");
+    drop(held);
+    answered.answered(0, queries);
+    answered.wait_for(0, PROMPT.as_bytes(), "the answered create is a session");
+    let typed = answered.mark();
+    answered.type_text(b"printf 'typed-%s\\n' after-the-answer\r");
+    answered.wait_for(
+        typed,
+        b"typed-after-the-answer",
+        "the session's shell ran it",
+    );
+    assert!(
+        !contains(&answered.screen.since(0), STAND_IN_RAN)
+            && !contains(&answered.screen.since(0), A_FALLBACK_LINE),
+        "an answered create is a session and not a fallback"
+    );
+}
+
+/// KR-REQ-01.21, KR-REQ-07.42: a create the host refuses ends in the shell after the one line that
+/// names what to do: the limit line names `kr close --idle` and no number; any other refusal is
+/// `made no session` with the reason's first line. A mistake of usage on the line is the same, and
+/// a line that asks for `--json` is a usage error with no shell.
+///
+/// Fails when the flag parses and does nothing: the refusal would end the command with its own
+/// words and no shell.
+#[test]
+fn a_window_whose_create_is_refused_says_why_in_one_line_and_ends_in_the_shell() {
+    let host = Host::start();
+    let shell = format!("SHELL={}", quoted(&host.stand_in_shell()));
+    let options = host.session_options();
+
+    host.configure(&kr_protocol::hostinfo::configuration::Change::SessionLimit(
+        Some(1),
+    ));
+    let _first = host.create_invisible();
+    let over = host.window_ending(&host.or_shell_command(&shell, &options));
+    ends_in_the_stand_in(&over, "a create over the limit");
+    says_one_line_before_the_shell(
+        &over,
+        "plain shell: KalaReach has no room for another session; kr close --idle frees room",
+        "a create over the limit",
+    );
+    assert_eq!(host.live_sessions(), 1, "the refused create left nothing");
+
+    let before = host.creates();
+    let mistaken =
+        host.window_ending(&host.or_shell_command(&shell, &format!("{options} --no-such-option")));
+    ends_in_the_stand_in(&mistaken, "a line with an option the command does not take");
+    says_one_line_before_the_shell(
+        &mistaken,
+        "plain shell: KalaReach made no session (",
+        "a line with an option the command does not take",
+    );
+    assert_eq!(host.creates(), before, "a usage mistake made no session");
+
+    let machine = host.window_ending(&host.or_shell_command(&shell, &format!("{options} --json")));
+    assert_eq!(
+        machine.exit_status_after(0, "new-finished-", "a line that asks for --json"),
+        2,
+        "a line that asks for --json is a usage error"
+    );
+    assert!(
+        !contains(&machine.screen.since(0), STAND_IN_RAN),
+        "no shell is given to a script that reads a document"
+    );
+    assert_eq!(host.creates(), before, "a usage error made no session");
+}
+
+/// KR-REQ-01.21, KR-REQ-07.42: an attach that fails before its first frame closes the session its
+/// create made, by identifier, and the window ends in the shell after the `made no session` line;
+/// no session is left. The terminal here answers nothing the attach asks of it, which fails the
+/// attach.
+///
+/// Fails when the flag parses and does nothing: the session stays live, and no shell runs.
+#[test]
+fn a_window_whose_attach_fails_before_its_first_frame_closes_its_session_and_ends_in_the_shell() {
+    let host = Host::start();
+    let shell = format!("SHELL={}", quoted(&host.stand_in_shell()));
+    let window = host.window_ending(&host.or_shell_command(&shell, &host.session_options()));
+    ends_in_the_stand_in(&window, "a window whose attach fails");
+    says_one_line_before_the_shell(
+        &window,
+        "plain shell: KalaReach made no session (",
+        "a window whose attach fails",
+    );
+    assert_eq!(host.creates(), 1, "the create was answered, once");
+    until("the session the window made is closed", || {
+        (host.live_sessions() == 0).then_some(())
+    });
+}
+
+/// KR-REQ-01.21, KR-REQ-07.42: a window that works prints nothing of its own before the session's
+/// first prompt, and nothing when its session ends cleanly; a failure after the create answered
+/// holds the window for a key as `--hold-on-failure` does, and never gives a shell.
+///
+/// Fails when the flag parses and does nothing: the host would be asked for no session, or the
+/// failure after the create would end in a shell.
+#[test]
+fn a_window_that_works_prints_nothing_and_a_failure_after_the_create_holds_it() {
+    let host = Host::start();
+
+    let (lost, created) = host.create_in_window_with("--or-shell", "IFS= read -r _");
+    says_nothing(&lost, "a window that works");
+    kill_own_child(&created.worker, "the worker");
+    lost.wait_until_single_key(0, "new-finished-", "kr waits for a key");
+    lost.wait_for(0, HELD, "the window says it is held");
+    lost.type_text(b"x");
+    lost.attachment_ended(
+        0,
+        "new-finished-",
+        CONNECTION_LOST,
+        CONNECTION_ENDED,
+        "the attachment whose connection was lost, ended by one key",
+    );
+    assert!(
+        !contains(&lost.screen.since(0), A_FALLBACK_LINE),
+        "a failure after the create never gives a shell"
+    );
+    lost.wait_until_put_back("the terminal came back when the key ended the wait");
+    worker_killed(&created.worker);
+    host.wait_until_closed(&created.session_id.to_string());
+
+    let (alone, exited) = host.create_in_window_with("--or-shell", "IFS= read -r _");
+    let exiting = alone.mark();
+    alone.type_text(b"exit 0\r");
+    assert_eq!(
+        alone.exit_status_after(exiting, "new-finished-", "a session whose shell exited"),
+        CLEAN,
+        "a shell's own exit ends the window with the shell's status"
+    );
+    assert!(
+        !contains(&alone.screen.since(exiting), &exited_with(0)),
+        "a session that ends cleanly leaves no closing report in a window"
+    );
+    alone.wait_until_put_back("the terminal came back when the session closed");
+    ended(&exited.root, "the shell that exited");
+}
+
+/// The 16 hexadecimal digits that follow `prefix` in `shown`, as a number.
+#[cfg(target_os = "linux")]
+fn hexadecimal_after(shown: &str, prefix: &str) -> Option<u64> {
+    shown.match_indices(prefix).find_map(|(at, _)| {
+        let digits = shown.get(at + prefix.len()..at + prefix.len() + 16)?;
+        u64::from_str_radix(digits, 16).ok()
+    })
+}
+
+/// KR-REQ-01.21, KR-REQ-07.42: the plain shell a window ends in is a shell as the person's terminal
+/// would have started it. `kr` is gone from the process (the shell's status is the window's), the
+/// shell has the default disposition of SIGPIPE, which the Rust runtime ignores and an `exec`
+/// would hand on, and blocks no signal; it holds no socket and no pipe it inherited; and the
+/// terminal is in line mode with echo. It is not a login shell, which only macOS asks for.
+///
+/// Linux only: the dispositions are read from `/proc`. Fails when the flag parses and does
+/// nothing: no shell runs.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_plain_shell_a_window_ends_in_has_default_signals_no_inherited_descriptor_and_a_cooked_terminal()
+ {
+    let host = Host::start();
+    // A copy of the system's shell under a name of its own, so that the case reads the name it was
+    // started under and runs a real shell that reads the terminal.
+    let copy = host.work.join("kr-test-sh");
+    std::fs::copy("/bin/sh", &copy).expect("a copy of the system's shell");
+    std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
+        .expect("makes it a program");
+    let command = host.or_shell_command(
+        &format!("'PS1={PLAIN_PROMPT}' SHELL={}", quoted(&copy)),
+        &host.session_options(),
+    );
+    let window = host.window_ending(&command);
+    window.wait_for(0, PLAIN_PROMPT.as_bytes(), "the plain shell is reading");
+    says_nothing(
+        &window,
+        "a window that ends in the shell with no fallback to say",
+    );
+
+    let mark = window.mark();
+    window.type_text(b"printf 'zero-%s\\n' \"$0\"\r");
+    window.wait_for(
+        mark,
+        b"zero-kr-test-sh",
+        "the shell was started under its own name: not as a login shell, which only macOS asks for",
+    );
+
+    let mark = window.mark();
+    window.type_text(
+        b"printf 'sigign-%s\\n' \"$(awk '/^SigIgn:/ {print $2}' /proc/$$/status)\"; \
+          printf 'sigblk-%s\\n' \"$(awk '/^SigBlk:/ {print $2}' /proc/$$/status)\"; \
+          ls -l /proc/$$/fd; printf 'descriptors-%s\\n' done\r",
+    );
+    window.wait_for(mark, b"descriptors-done", "the shell's state was read");
+    let shown = String::from_utf8_lossy(&window.screen.since(mark)).into_owned();
+    let ignored = hexadecimal_after(&shown, "sigign-").expect("the ignored signals");
+    let blocked = hexadecimal_after(&shown, "sigblk-").expect("the blocked signals");
+    assert_eq!(
+        ignored & (1 << (libc::SIGPIPE - 1)),
+        0,
+        "SIGPIPE has its default disposition in the shell: {shown}"
+    );
+    assert_eq!(blocked, 0, "no signal is blocked in the shell: {shown}");
+    assert!(
+        !shown.contains("socket:") && !shown.contains("pipe:"),
+        "the shell holds no socket and no pipe it inherited: {shown}"
+    );
+
+    let mark = window.mark();
+    window.type_text(b"stty -a; printf 'terminal-%s\\n' done\r");
+    window.wait_for(mark, b"terminal-done", "the terminal's modes were read");
+    let modes = String::from_utf8_lossy(&window.screen.since(mark)).into_owned();
+    let words: Vec<&str> = modes
+        .split(|character: char| character.is_whitespace() || character == ';')
+        .collect();
+    for mode in ["icanon", "echo"] {
+        assert!(
+            words.contains(&mode) && !words.contains(&format!("-{mode}").as_str()),
+            "the terminal is in line mode with echo ({mode}): {modes}"
+        );
+    }
+
+    let mark = window.mark();
+    window.type_text(b"exit 5\r");
+    assert_eq!(
+        window.exit_status_after(mark, "new-finished-", "the shell's own exit"),
+        5,
+        "kr is no longer between the shell and the window: its status is the shell's"
+    );
 }
 
 /// The value of a KDE configuration file's line as the file keeps it, back to the text it holds.
