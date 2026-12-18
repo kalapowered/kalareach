@@ -127,7 +127,10 @@ change. Then check that it did:
 kr host terminal-profile status
 ```
 
-Repeat it until no program shows a `pending:` line. Where `remove` refused because no host runs, it
+Repeat it until no program shows a `pending:` line. A program whose profile is still its default
+after the keys were put back (a default that you made yourself) keeps the profile and shows no
+`pending:` line, and the removal said so: choose another default in the program, then run `kr host
+terminal-profile remove` again. Where `remove` refused because no host runs, it
 recorded the removal: quit the program, then run `kr host terminal-profile apply`, and check again.
 Do not go on while a change is pending, because a default that names a deleted `kr` breaks every
 new window. `remove` takes `--dry-run`, which shows what would change and writes nothing.

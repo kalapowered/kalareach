@@ -1226,6 +1226,25 @@ pub fn remove(
     remove_reporting(held, terminal, home).map(|(removed, _)| removed)
 }
 
+/// A profile that is still the program's default is left and stays recorded, with no removal
+/// waiting for it: the keys were put back, the person chooses another default, and a removal that
+/// stayed pending would be tried at each exit of the program with the same result.
+fn left_as_default(
+    held: &HeldProfiles<'_>,
+    terminal: ProfileTerminal,
+    ends: Vec<defaults::KeyEnd>,
+) -> Result<(Removed, Vec<defaults::KeyEnd>), ProfileError> {
+    if let Some(profile) = held.profile(terminal)?
+        && profile.pending == Some(Pending::Remove)
+    {
+        held.put(RecordedProfile {
+            pending: None,
+            ..profile
+        })?;
+    }
+    Ok((Removed::Default, ends))
+}
+
 /// Takes `terminal`'s profile out, working from the record alone, and says what became of each key
 /// of the default it put back: none where the profile was never made the default, or where the
 /// removal waits.
@@ -1270,7 +1289,7 @@ pub fn remove_reporting(
             if standing(&profile, home) != Standing::Missing
                 && is_default(terminal, home, &profile)?
             {
-                return Ok((Removed::Default, ends));
+                return left_as_default(held, terminal, ends);
             }
             let staging = match terminal {
                 ProfileTerminal::Konsole => konsole::staging(&destination),
@@ -1298,7 +1317,7 @@ pub fn remove_reporting(
             let spec = settings_spec(terminal)?;
             let reading = gsettings::read(&home.settings, spec, wrote)?;
             if reading != gsettings::Reading::Gone && is_default(terminal, home, &profile)? {
-                return Ok((Removed::Default, ends));
+                return left_as_default(held, terminal, ends);
             }
             match reading {
                 gsettings::Reading::Gone => Removed::AlreadyGone,
@@ -1316,7 +1335,7 @@ pub fn remove_reporting(
             }
         }
         Wrote::Preferences(wrote) => match apple::take_out(&wrote.domain, wrote)? {
-            apple::TakenOut::Default => return Ok((Removed::Default, ends)),
+            apple::TakenOut::Default => return left_as_default(held, terminal, ends),
             apple::TakenOut::Removed => Removed::Removed,
             apple::TakenOut::AlreadyGone => Removed::AlreadyGone,
             apple::TakenOut::Changed => Removed::Changed {
