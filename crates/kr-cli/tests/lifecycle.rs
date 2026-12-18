@@ -5708,6 +5708,12 @@ fn hexadecimal_after(shown: &str, prefix: &str) -> Option<u64> {
 /// would hand on, and blocks no signal; it holds no socket and no pipe it inherited; and the
 /// terminal is in line mode with echo. It is not a login shell, which only macOS asks for.
 ///
+/// The window reaches the shell at the end of the longest road to it: `kr` connects to the host,
+/// asks for a session and is answered, catches the signals it holds for its life, puts the terminal
+/// in the mode of an attachment, is refused its first frame by a terminal that answers nothing, and
+/// goes back to the person's terminal; the session it made is closed. What the shell reads is what
+/// that work left, which a window that goes straight to the shell has not done.
+///
 /// Linux only: the dispositions are read from `/proc`. Fails when the flag parses and does
 /// nothing: no shell runs.
 #[cfg(target_os = "linux")]
@@ -5721,22 +5727,29 @@ fn the_plain_shell_a_window_ends_in_has_default_signals_no_inherited_descriptor_
     std::fs::copy("/bin/sh", &copy).expect("a copy of the system's shell");
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
         .expect("makes it a program");
-    // The variable of an attachment makes the window's first step the plain shell: no create, no
-    // line, and a terminal that answers nothing is not in the way. A window that reached its shell
-    // through a failed attach would have said the `made no session` line first.
+    // No variable of an attachment: the window asks the host for a session, and the terminal that
+    // answers nothing fails its attach, so the shell comes after the `made no session` line.
     let command = host.or_shell_command(
-        &format!(
-            "'PS1={PLAIN_PROMPT}' KR_ATTACHMENT=1 SHELL={}",
-            quoted(&copy)
-        ),
+        &format!("'PS1={PLAIN_PROMPT}' SHELL={}", quoted(&copy)),
         &host.session_options(),
     );
     let window = host.window_ending(&command);
     window.wait_for(0, PLAIN_PROMPT.as_bytes(), "the plain shell is reading");
-    says_nothing(
-        &window,
-        "a window that ends in the shell with no fallback to say",
+    assert_eq!(
+        host.creates(),
+        1,
+        "the window reached its shell after a create that was answered"
     );
+    let said = String::from_utf8_lossy(&window.screen.since(0)).into_owned();
+    assert!(
+        said.contains("plain shell: KalaReach made no session (")
+            && said.matches("plain shell:").count() == 1,
+        "the shell came after a failed attach, which said so in one line: {}",
+        said.escape_debug()
+    );
+    until("the session the failed attach made is closed", || {
+        (host.live_sessions() == 0).then_some(())
+    });
 
     let mark = window.mark();
     window.type_text(b"printf 'zero-%s\\n' \"$0\"\r");
