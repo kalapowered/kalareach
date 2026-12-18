@@ -665,8 +665,8 @@ methods! {
           itself, so that it looks for agent programs where that command does. The request holds the \
           directories and nothing else: at most 256 of them and 16,384 bytes in all, an empty or \
           relative entry is dropped, and a report over either bound is refused whole. The daemon \
-          keeps the report in its memory alone, replaces the earlier one with it, and writes \
-          nothing to disk.";
+          keeps the report in its memory and in a file of its state directory, and replaces the \
+          earlier one with it, so a restart keeps it.";
 
     HostAgentProgramsList = "host.agent_programs.list", HostAndEnvironment,
     effect: Read, ingress: [LocalIpc, PairedDevice], rights: [req(HostManage)], selectors: [Host],

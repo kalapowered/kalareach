@@ -8,8 +8,8 @@
 //!
 //! The look reads at most a file's metadata and starts no program. A program is `found` or `not
 //! found in the known search paths`; the words never say that a program is installed, because the
-//! host cannot tell. The answer holds no path of any file or directory. The report is kept in the
-//! daemon's memory only and is never written to disk.
+//! host cannot tell. The answer holds no path of any file or directory. The daemon keeps the report
+//! in its memory and in a file of the environment's state directory, so a restart keeps it.
 //!
 //! Only the list result carries the read-only metadata marker, so a later release may add an
 //! optional member to it. The request, the report result and the nested records are closed.
