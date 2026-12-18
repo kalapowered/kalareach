@@ -239,14 +239,16 @@ describe('the lines that stand for the palette', () => {
     expect(screen.getByText('No terminal shortcuts for this session.')).toBeTruthy()
     expect(screen.queryByRole('group', { name: 'Terminal shortcuts' })).toBeNull()
     expect(screen.queryByTestId('palette-missing')).toBeNull()
+    expect(screen.getByTestId('palette').querySelectorAll('p')).toHaveLength(1)
   })
 
-  it('says_that_no_agent_was_found_under_the_line_where_no_start_is_left_for_want_of_a_program', () => {
+  it('says_that_no_agent_was_found_in_place_of_the_one_line_where_no_start_is_left_for_want_of_a_program', () => {
     draw({ kind: 'no-offer', notFound: true })
-    expect(screen.getByText('No terminal shortcuts for this session.')).toBeTruthy()
     expect(screen.getByTestId('palette-missing').textContent).toBe(
       'No agent found. Installed one? Run kr in a terminal.'
     )
+    expect(screen.queryByText('No terminal shortcuts for this session.')).toBeNull()
+    expect(screen.getByTestId('palette').querySelectorAll('p')).toHaveLength(1)
   })
 
   it('says_nothing_of_a_program_under_the_starts_that_remain', () => {
