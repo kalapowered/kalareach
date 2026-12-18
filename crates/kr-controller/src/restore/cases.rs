@@ -16,6 +16,7 @@ use super::folder::mounted_answer;
 use super::record::FILE_LIMIT;
 use super::*;
 
+mod last_privacy;
 mod last_record;
 
 // The volumes the cases stand on, named as a volume names itself: hexadecimal digits and hyphens.

@@ -63,6 +63,10 @@ struct State {
     made: u64,
     /// The number of the newest snapshot whose write has ended, well or not.
     written: u64,
+    /// The number of the newest snapshot whose write ended well. A snapshot that a newer one
+    /// overtook before the writer took it is covered by the newer one, so this number is a floor:
+    /// the file holds everything up to it.
+    written_well: u64,
     /// Why the newest write failed, or why a snapshot could not be made.
     failure: Option<String>,
     /// No snapshot is accepted from now on.
@@ -174,6 +178,27 @@ impl Outbox {
         self.lock().failure.clone()
     }
 
+    /// The number of the newest snapshot accepted so far, which `wait_written_well` takes.
+    #[must_use]
+    pub fn made(&self) -> u64 {
+        self.lock().made
+    }
+
+    /// Waits, to a bound, until a write of snapshot `number` or a newer one has ended well, or the
+    /// outbox has stopped. Answers whether the file holds that snapshot. A write that failed does
+    /// not count: the writer's number of ended writes moves on a failure too, so it cannot say
+    /// that the disk took a change.
+    #[must_use]
+    pub fn wait_written_well(&self, number: u64, bound: Duration) -> bool {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), bound, |state| {
+                state.written_well < number && !state.stopped
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        state.written_well >= number
+    }
+
     /// The writer's loop: takes the newest snapshot and writes it, until the outbox is stopped and
     /// holds none. No lock is held while the store writes.
     ///
@@ -206,6 +231,9 @@ impl Outbox {
                 let try_again = {
                     let mut state = self.lock();
                     state.written = number;
+                    if result.is_ok() {
+                        state.written_well = state.written_well.max(number);
+                    }
                     state.failure = result
                         .as_ref()
                         .err()
@@ -221,6 +249,7 @@ impl Outbox {
                 }
                 failing = result.is_err();
                 self.ended.notify_waiters();
+                self.changed.notify_all();
                 if !try_again {
                     break;
                 }

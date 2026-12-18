@@ -1363,12 +1363,15 @@ impl Controller {
         // through the backup service, the delivery journal and the descriptions again, before the
         // backup service reconciles, before the delivery runtime starts and before any route is
         // served. A record that cannot be read stops the start: a daemon that cannot say whether
-        // privacy mode is on does not start as though it knew.
+        // privacy mode is on does not start as though it knew. The restore list is driven with
+        // the rest, so a list that a crash left with last folders is cleared at this start when
+        // privacy mode is on.
         let (privacy, descriptions) = {
             let state_dir = setup.paths.state_dir().to_path_buf();
             let backup = Arc::clone(&backup);
             let delivery = Arc::clone(&delivery);
             let transfer = Arc::clone(&transfer);
+            let restore_privacy = restore.privacy();
             tokio::task::spawn_blocking(move || {
                 let descriptions = Arc::new(crate::describe::DescribeModule::open(&state_dir)?);
                 let privacy = crate::privacy::EnvironmentPrivacy::open(
@@ -1376,6 +1379,7 @@ impl Controller {
                     backup,
                     delivery,
                     Arc::clone(&descriptions),
+                    restore_privacy,
                 )?;
                 // The transfer service learns how this daemon started before any route is
                 // served: a restart-bound reading puts what the store of prompt markers holds

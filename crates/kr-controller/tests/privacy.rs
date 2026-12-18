@@ -36,6 +36,7 @@ use kr_controller::backup::store::{Publication, Step};
 use kr_controller::describe::DescribeModule;
 use kr_controller::privacy::{EnvironmentPrivacy, PRIVACY_RECORD};
 use kr_controller::push::DeliveryModule;
+use kr_controller::restore::{RESTORE_FILE, Restore, Seams};
 use kr_controller::service::Controller;
 use kr_controller::service::net::devices::DeviceRecord;
 use kr_crypto::backup::{
@@ -2728,6 +2729,8 @@ const NOW: u64 = 1_700_000_000_000;
 /// The daemon subsystems of one environment and its privacy record, over a directory on the
 /// internal disk, with no daemon around them.
 struct Subsystems {
+    // The list ends its writer before the directory goes.
+    _restore: Restore,
     _root: tempfile::TempDir,
     delivery: Arc<DeliveryModule>,
     privacy: Arc<EnvironmentPrivacy>,
@@ -2755,12 +2758,26 @@ impl Subsystems {
             .expect("a delivery module"),
         );
         let descriptions = Arc::new(DescribeModule::open(state).expect("a metadata store"));
+        let restore = Restore::open(
+            state.join(RESTORE_FILE),
+            Seams {
+                root: false,
+                ..Seams::system()
+            },
+        );
         let privacy = Arc::new(
-            EnvironmentPrivacy::open(state, backup, Arc::clone(&delivery), descriptions)
-                .expect("the privacy record"),
+            EnvironmentPrivacy::open(
+                state,
+                backup,
+                Arc::clone(&delivery),
+                descriptions,
+                restore.privacy(),
+            )
+            .expect("the privacy record"),
         );
         Self {
             _root: root,
+            _restore: restore,
             delivery,
             privacy,
             device_preview: NotificationPreviewKeyPair::generate().expect("a keypair"),

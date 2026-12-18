@@ -63,9 +63,17 @@
 //! A write that fails is tried again by the writer, to a wait of a minute at most, until it
 //! succeeds, a newer snapshot replaces it, or the list is dropped, which gives it one last try. The
 //! log hears of a run of failed writes once when it begins and once when it ends.
+//!
+//! **Privacy mode.** The list is a subsystem that privacy mode drives, through the hook that
+//! [`Restore::privacy`] gives. Privacy mode clears every last folder and the start folders stay.
+//! The clear is owed until the writer has written a snapshot of the cleared list and the disk took
+//! it, so a refused write keeps it owed and the host's own schedule asks again; a list that writes
+//! no file has nothing on disk to clear, and the file of a newer release keeps its last folders.
+//! See the hook's own module.
 
 mod folder;
 mod outbox;
+mod privacy;
 mod record;
 
 #[cfg(test)]
@@ -79,10 +87,10 @@ use std::time::Duration;
 use kr_protocol::identity::BootIdentity;
 use kr_protocol::ids::SessionId;
 use kr_protocol::session::ClosureReason;
-use kr_worker::privacy::KeptExplicitly;
 
 pub use folder::{Answer, Asked, Look, Probe, SystemProbe, Threads};
 pub use outbox::{Store, SystemStore};
+pub use privacy::RestorePrivacy;
 pub use record::{
     Entry, Folder, List, MAX_ENTRIES, MAX_PATH_BYTES, OLDEST_VERSION as OLDEST_RECORD_VERSION,
     Refused, State, VERSION as RECORD_VERSION,
@@ -207,24 +215,6 @@ pub enum Mark {
     Restored,
     /// The person chose not to restore it.
     Dismissed,
-}
-
-/// What privacy mode leaves of this list.
-///
-/// For each session the list holds its identifier, its place in the order, where its entry stands,
-/// the times it closed and was offered, and its folder: the folder's real path (or the path the
-/// create asked for, where the host could not check it), the volume's identity and the folder's
-/// number on the volume. It holds nothing else of a session. The folder stays as a session's folder
-/// stays in the summary of the session.
-#[must_use]
-pub fn kept() -> Vec<KeptExplicitly> {
-    vec![KeptExplicitly {
-        what: "the folders sessions started in (the real path, the volume's identity and the \
-               folder's number), with each session's identifier, its place in the order, where \
-               its entry stands and the times it closed and was offered, for restoring them",
-        why: "a restore starts a session where the old one started, and a summary keeps that \
-              folder too; the list holds nothing else of a session",
-    }]
 }
 
 /// The restore list of one environment.

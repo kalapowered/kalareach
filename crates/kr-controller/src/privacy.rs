@@ -17,9 +17,10 @@
 //!   private. A fence a store refused therefore leaves nothing that privacy mode fences able to
 //!   leave this host while the fence is retried. The request that lists this computer in the
 //!   account is outside that fence: it carries no session content.
-//! * **Every daemon subsystem goes through the contract.** The backup service and the delivery
-//!   outbox are each fenced, then have their undispatched work taken back, then have their
-//!   retained content removed, in that order across all of them. A step a store refuses is owed,
+//! * **Every daemon subsystem goes through the contract.** The backup service, the delivery
+//!   outbox, the session descriptions and the restore list are each fenced, then have their
+//!   undispatched work taken back, then have their retained content removed (the restore list's
+//!   last folders), in that order across all of them. A step a store refuses is owed,
 //!   with the store's reason, and retried on a schedule until it succeeds; the backup service is
 //!   reconciled again after its retry succeeds, because a generation it accepted while it could not
 //!   take a step is finished only by reconciliation.
@@ -78,6 +79,7 @@ use crate::describe::DescribeModule;
 use crate::error::{ControllerError, Result};
 use crate::given::Given;
 use crate::push::DeliveryModule;
+use crate::restore::RestorePrivacy;
 
 /// The file the environment's privacy record lives in.
 pub const PRIVACY_RECORD: &str = "privacy.sqlite3";
@@ -493,16 +495,23 @@ enum Subsystem {
     Backup,
     Delivery,
     Descriptions,
+    Restore,
 }
 
 impl Subsystem {
-    const ALL: [Self; 3] = [Self::Backup, Self::Delivery, Self::Descriptions];
+    const ALL: [Self; 4] = [
+        Self::Backup,
+        Self::Delivery,
+        Self::Descriptions,
+        Self::Restore,
+    ];
 
     const fn name(self) -> &'static str {
         match self {
             Self::Backup => crate::backup::SUBSYSTEM_NAME,
             Self::Delivery => "delivery",
             Self::Descriptions => "descriptions",
+            Self::Restore => "restore",
         }
     }
 }
@@ -736,6 +745,8 @@ pub struct EnvironmentPrivacy {
     backup: Arc<BackupService>,
     delivery: Arc<DeliveryModule>,
     descriptions: Arc<DescribeModule>,
+    /// The restore list's hook: the last folder of each shell goes while privacy mode is on.
+    restore: RestorePrivacy,
     /// Whether the backup cleanup's schedule is to start again at the next tick. It is set without
     /// the record's mutex, which an enabling holds across work on the backup store.
     retry_cleanup: AtomicBool,
@@ -788,6 +799,7 @@ impl EnvironmentPrivacy {
         backup: Arc<BackupService>,
         delivery: Arc<DeliveryModule>,
         descriptions: Arc<DescribeModule>,
+        restore: RestorePrivacy,
     ) -> Result<Self> {
         let record = Record::open(state_dir)?;
         let stored = record.read()?;
@@ -816,6 +828,7 @@ impl EnvironmentPrivacy {
             backup,
             delivery,
             descriptions,
+            restore,
             retry_cleanup: AtomicBool::new(false),
             #[cfg(test)]
             after_record: crate::attention::Pause::default(),
@@ -1570,6 +1583,7 @@ impl EnvironmentPrivacy {
         let wants = |subsystem: Subsystem| which.contains(&subsystem);
         let mut backup = self.backup.privacy(now_ms);
         let mut descriptions = self.descriptions.privacy();
+        let mut restore = self.restore.clone();
         if !wants(Subsystem::Delivery) {
             let mut hooks: Vec<&mut dyn PrivacySubsystem> = Vec::new();
             if wants(Subsystem::Backup) {
@@ -1577,6 +1591,9 @@ impl EnvironmentPrivacy {
             }
             if wants(Subsystem::Descriptions) {
                 hooks.push(&mut descriptions);
+            }
+            if wants(Subsystem::Restore) {
+                hooks.push(&mut restore);
             }
             return Ok(mode.apply(&mut hooks, now_ms));
         }
@@ -1590,6 +1607,9 @@ impl EnvironmentPrivacy {
             hooks.push(&mut delivery);
             if wants(Subsystem::Descriptions) {
                 hooks.push(&mut descriptions);
+            }
+            if wants(Subsystem::Restore) {
+                hooks.push(&mut restore);
             }
             driven = Some(mode.apply(&mut hooks, now_ms));
             Ok(())
@@ -1609,6 +1629,9 @@ impl EnvironmentPrivacy {
         }
         if wants(Subsystem::Descriptions) {
             hooks.push(&mut descriptions);
+        }
+        if wants(Subsystem::Restore) {
+            hooks.push(&mut restore);
         }
         if hooks.is_empty() {
             return Err(unavailable);
@@ -1830,6 +1853,9 @@ impl EnvironmentPrivacy {
             if wants(Subsystem::Descriptions) {
                 hooks.push(&descriptions);
             }
+            if wants(Subsystem::Restore) {
+                hooks.push(&self.restore);
+            }
             hooks
         };
         if !wants(Subsystem::Delivery) {
@@ -1943,7 +1969,7 @@ impl EnvironmentPrivacy {
         let descriptions = self.descriptions.privacy();
         let mut kept = backup.kept();
         kept.extend(descriptions.kept());
-        kept.extend(crate::restore::kept());
+        kept.extend(self.restore.kept());
         let mut exported = Vec::new();
         let mut unlisted = Vec::new();
         for (name, listed) in [
@@ -2978,6 +3004,7 @@ mod tests {
     use kr_protocol::scalars::Uuid;
     use kr_voice::seams::ContextItem;
 
+    use crate::restore::{Restore, Seams};
     use crate::voice::WorkerHalf;
 
     /// Who these tests hand a dispatch attempt to.
@@ -3041,6 +3068,18 @@ mod tests {
         (backup, delivery, descriptions)
     }
 
+    /// The restore list of one environment, over `state`, as a daemon that is not the
+    /// superuser's opens it.
+    fn restore_list(state: &Path) -> Restore {
+        Restore::open(
+            state.join(crate::restore::RESTORE_FILE),
+            Seams {
+                root: false,
+                ..Seams::system()
+            },
+        )
+    }
+
     /// One environment's daemon subsystems and its privacy record, all on the internal disk.
     struct Host {
         root: tempfile::TempDir,
@@ -3050,6 +3089,7 @@ mod tests {
         backup: Arc<BackupService>,
         delivery: Arc<DeliveryModule>,
         descriptions: Arc<DescribeModule>,
+        restore: Restore,
         privacy: EnvironmentPrivacy,
     }
 
@@ -3083,11 +3123,13 @@ mod tests {
                     Ok(())
                 })
                 .expect("the delivery journal");
+            let restore = restore_list(root.path());
             let privacy = EnvironmentPrivacy::open(
                 root.path(),
                 Arc::clone(&backup),
                 Arc::clone(&delivery),
                 Arc::clone(&descriptions),
+                restore.privacy(),
             )
             .expect("the privacy record");
             Self {
@@ -3098,6 +3140,7 @@ mod tests {
                 backup,
                 delivery,
                 descriptions,
+                restore,
                 privacy,
             }
         }
@@ -3113,18 +3156,22 @@ mod tests {
                 backup,
                 delivery,
                 descriptions,
+                restore,
                 privacy,
             } = self;
             drop(privacy);
             drop(backup);
             drop(delivery);
             drop(descriptions);
+            drop(restore);
             let (backup, delivery, descriptions) = services(root.path());
+            let restore = restore_list(root.path());
             let privacy = EnvironmentPrivacy::open(
                 root.path(),
                 Arc::clone(&backup),
                 Arc::clone(&delivery),
                 Arc::clone(&descriptions),
+                restore.privacy(),
             )
             .expect("the privacy record");
             Self {
@@ -3135,6 +3182,7 @@ mod tests {
                 backup,
                 delivery,
                 descriptions,
+                restore,
                 privacy,
             }
         }
@@ -3304,6 +3352,7 @@ mod tests {
                 Arc::clone(&self.backup),
                 Arc::clone(&self.delivery),
                 Arc::clone(&self.descriptions),
+                self.restore.privacy(),
             )
             .expect("the privacy record");
         }
