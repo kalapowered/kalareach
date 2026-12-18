@@ -1,3 +1,5 @@
+import { platform } from 'node:os'
+
 import { expect, test, type Locator } from './page-errors'
 import { screenshotPath } from './evidence'
 import { androidWindow, keyboard, settled } from './keyboard'
@@ -47,7 +49,11 @@ async function caretX(field: Locator, name: string): Promise<number> {
 
 for (const surface of ['ios', 'android'] as const) {
   for (const mode of ['tap', 'end', 'start'] as const) {
-    test(`cursor ${surface} ${mode} at a soft wrap when the keyboard opens`, async ({ page }) => {
+    test(`cursor ${surface} ${mode} at a soft wrap when the keyboard opens`, async ({ page, browserName }) => {
+      // Home and End scroll the page in WebKit on a Mac. Its keys for a line's edges are Command with an arrow.
+      const mac = browserName === 'webkit' && platform() === 'darwin'
+      const lineStart = mac ? 'Meta+ArrowLeft' : 'Home'
+      const lineEnd = mac ? 'Meta+ArrowRight' : 'End'
       await page.setViewportSize({ width: 320, height: 568 })
       await withSystemTextScale(page, LARGEST)
       await page.goto(`/harness.html?surface=${surface}&session=8a7b6c50-22bb-4c3d-8e4f-000000000101`)
@@ -59,8 +65,8 @@ for (const surface of ['ios', 'android'] as const) {
       await settled(page)
       await field.evaluate((area) => { area.style.caretColor = '#ff00ff' })
       await field.tap({ position: { x: mode === 'tap' ? 181 : 22, y: mode === 'start' ? 112 : 36 } })
-      if (mode === 'end') await field.press('End')
-      if (mode === 'start') await field.press('Home')
+      if (mode === 'end') await field.press(lineEnd)
+      if (mode === 'start') await field.press(lineStart)
       const selection = () => field.evaluate((a: HTMLTextAreaElement) => [a.selectionStart, a.selectionEnd])
       expect(await selection()).toEqual([6, 6])
       const key = `${surface}-${mode}`

@@ -1,3 +1,5 @@
+import { platform } from 'node:os'
+
 import { expect, test, type Locator, type Page } from './page-errors'
 import { screenshotPath } from './evidence'
 import { androidWindow, caretLine, expectKeyboardDown, keyboard, settled } from './keyboard'
@@ -333,9 +335,11 @@ for (const path of paths) {
         await reach(explanation, key + '-explanation', android)
         await reach(kept, key + '-kept', android)
         await expect(back).toBeFocused()
-        await page.keyboard.press('Tab')
+        // Tab skips buttons in WebKit on a Mac; Option-Tab reaches every control.
+        const option = browserName === 'webkit' && platform() === 'darwin'
+        await page.keyboard.press(option ? 'Alt+Tab' : 'Tab')
         await expect(write).toBeFocused()
-        await page.keyboard.press('Shift+Tab')
+        await page.keyboard.press(option ? 'Alt+Shift+Tab' : 'Shift+Tab')
         await expect(back).toBeFocused()
         await press(write, key + '-write', android, false, 'write')
         await expect(blank).toBeFocused()
