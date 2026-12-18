@@ -979,6 +979,13 @@ impl Made {
                     name,
                     name
                 ),
+                Watcher::NoHostOnSetRoots => shown!(
+                    "  default: {} is running, and no KalaReach host runs; a host that runs with \
+                     these roots makes no change when {} quits, so once it has quit run kr host \
+                     terminal-profile apply",
+                    name,
+                    name
+                ),
             })
         } else {
             self.no_default
@@ -1492,22 +1499,24 @@ fn host_runs(paths: &HostPaths) -> bool {
 enum Watcher {
     /// A host runs on this account's own roots and makes the change when the program quits.
     Makes,
-    /// No host runs.
+    /// No host runs, and one started on this account's own roots makes the change.
     NoHost,
+    /// No host runs, and the roots of this command are not the account's own: a host started with
+    /// them makes no change either.
+    NoHostOnSetRoots,
     /// A host runs on roots of its own, and its watch makes no change.
     OwnRoots,
 }
 
 /// What a change that waits can count on from a host, given whether one runs and whether the roots
 /// this command is run with are the account's own: the host's watch runs the change only on those.
-/// Where no host runs, nothing makes the change, whatever the roots are.
+/// Where no host runs, nothing makes the change now, and a host started makes it only on those roots.
 const fn watcher_of(host_runs: bool, own_roots: bool) -> Watcher {
-    if !host_runs {
-        Watcher::NoHost
-    } else if !own_roots {
-        Watcher::OwnRoots
-    } else {
-        Watcher::Makes
+    match (host_runs, own_roots) {
+        (true, true) => Watcher::Makes,
+        (true, false) => Watcher::OwnRoots,
+        (false, true) => Watcher::NoHost,
+        (false, false) => Watcher::NoHostOnSetRoots,
     }
 }
 
@@ -1536,15 +1545,24 @@ fn pending_line(watcher: Watcher, terminal: ProfileTerminal, what: Shown) -> Sho
             what,
             name
         ),
+        Watcher::NoHostOnSetRoots => shown!(
+            "  pending: {} ({}) is not made, for no KalaReach host runs, and a host that runs with \
+             these roots makes no change that waits; once {} has quit, run kr host \
+             terminal-profile apply",
+            name,
+            what,
+            name
+        ),
     }
 }
 
 /// The refusal of a removal that came to waiting for a program to quit when nothing would make it:
 /// no host runs, or the host runs on roots of its own and makes no change that waits. The command
 /// fails and says how to have the removal made. A person with this one terminal program has no place
-/// to type `apply` once it has quit, so where no host runs the first way named needs none: start the
-/// host, which makes the change when the program quits. The removal stays recorded, so that the
-/// host or `apply` has it to make.
+/// to type `apply` once it has quit, so where no host runs on the account's own roots the first way
+/// named needs none: start the host, which makes the change when the program quits. Where the roots
+/// are set, a host makes no change, and `apply` with the same roots is the way. The removal stays
+/// recorded, so that the host or `apply` has it to make.
 fn refusal_without_host(
     removed: &Removed,
     watcher: Watcher,
@@ -1560,6 +1578,15 @@ fn refusal_without_host(
              removal is recorded. Run kr host restart, and the host makes it when {} quits; or \
              quit {} and run kr host terminal-profile apply in another terminal application or \
              an SSH login",
+            Shown::said(terminal.name()),
+            Shown::said(terminal.name()),
+            Shown::said(terminal.name())
+        ))),
+        Watcher::NoHostOnSetRoots => Some(CliError::Usage(shown!(
+            "{} is running and no KalaReach host runs, and a host that runs with these roots makes \
+             no change when {} quits: the removal is recorded. Quit {} and run kr host \
+             terminal-profile apply, in another terminal application or an SSH login, with the \
+             same roots",
             Shown::said(terminal.name()),
             Shown::said(terminal.name()),
             Shown::said(terminal.name())
@@ -2057,7 +2084,11 @@ mod tests {
                 Removed::AlreadyGone,
                 Removed::Default,
             ] {
-                for watcher in [Watcher::NoHost, Watcher::OwnRoots] {
+                for watcher in [
+                    Watcher::NoHost,
+                    Watcher::NoHostOnSetRoots,
+                    Watcher::OwnRoots,
+                ] {
                     assert!(
                         refusal_without_host(&removed, watcher, terminal).is_none(),
                         "{removed:?} waits for nothing"
@@ -2091,16 +2122,52 @@ mod tests {
         }
     }
 
+    /// Where no host runs and the roots are set, a host that runs with them makes no change either:
+    /// the removal is refused as recorded, and the words do not promise that a restart makes it.
+    /// They name `apply` with the same roots.
+    #[test]
+    fn a_removal_that_waits_with_no_host_on_set_roots_is_not_promised_to_a_restart() {
+        for terminal in ProfileTerminal::ALL {
+            let refusal =
+                refusal_without_host(&Removed::Waiting, Watcher::NoHostOnSetRoots, terminal)
+                    .expect("a refusal where nothing makes the removal");
+            let said = refusal.machine_message();
+            assert!(
+                said.as_str().contains("no KalaReach host runs")
+                    && said.as_str().contains("a host that runs with these roots"),
+                "the words give the reason: {said}"
+            );
+            assert!(
+                said.as_str().contains("kr host terminal-profile apply")
+                    && said.as_str().contains("with the same roots"),
+                "the way is the command, with the same roots: {said}"
+            );
+            assert!(
+                !said.as_str().contains("the host makes it") && !said.as_str().contains("restart"),
+                "no promise of a restart: {said}"
+            );
+        }
+    }
+
     /// What a change that waits can count on from the host, by whether a host runs and whether the
     /// roots the command runs with are the account's own: the host's watch makes the change only on
-    /// those roots, and where no host runs nothing makes it, whatever the roots are.
+    /// those roots, and where no host runs nothing makes it now, so that a host started makes it
+    /// only on those roots.
     #[test]
     fn a_change_that_waits_counts_on_the_host_only_where_one_runs_on_the_accounts_own_roots() {
         assert_eq!(watcher_of(true, true), Watcher::Makes);
         assert_eq!(watcher_of(true, false), Watcher::OwnRoots);
         assert_eq!(watcher_of(false, true), Watcher::NoHost);
-        assert_eq!(watcher_of(false, false), Watcher::NoHost);
+        assert_eq!(watcher_of(false, false), Watcher::NoHostOnSetRoots);
     }
+
+    /// Every state a change that waits can find the host in.
+    const STATES: [Watcher; 4] = [
+        Watcher::Makes,
+        Watcher::NoHost,
+        Watcher::NoHostOnSetRoots,
+        Watcher::OwnRoots,
+    ];
 
     /// Checks that a line about a change that waits carries the words of `watcher`'s state and none
     /// of another state's: `makes` is what the line says where the host makes the change.
@@ -2112,11 +2179,17 @@ mod tests {
                     "roots of its own",
                     "no KalaReach host runs",
                     "kr host restart",
+                    "with these roots",
                 ],
             ),
             Watcher::OwnRoots => (
                 &["roots of its own", "kr host terminal-profile apply"],
-                &["no KalaReach host runs", "kr host restart", makes],
+                &[
+                    "no KalaReach host runs",
+                    "kr host restart",
+                    "with these roots",
+                    makes,
+                ],
             ),
             Watcher::NoHost => (
                 &[
@@ -2124,7 +2197,15 @@ mod tests {
                     "kr host restart",
                     "kr host terminal-profile apply",
                 ],
-                &["roots of its own", makes],
+                &["roots of its own", "with these roots", makes],
+            ),
+            Watcher::NoHostOnSetRoots => (
+                &[
+                    "no KalaReach host runs",
+                    "with these roots",
+                    "kr host terminal-profile apply",
+                ],
+                &["roots of its own", "kr host restart", makes],
             ),
         };
         for words in own {
@@ -2139,16 +2220,16 @@ mod tests {
     }
 
     /// The line `status` gives under a profile whose install or removal waits for its program says,
-    /// in each of the three states of the host, what the host does about it and no other state's
+    /// in each of the four states of the host, what the host does about it and no other state's
     /// words. A host on the account's own roots makes the change; a host on roots of its own does
     /// not, and `apply` is the way; with no host, `kr host restart` is the first way and `apply` the
-    /// second.
+    /// second, and where the roots are set a restart is no way, and `apply` is the only one.
     #[test]
-    fn the_pending_line_of_status_says_what_the_host_does_in_each_of_its_three_states() {
+    fn the_pending_line_of_status_says_what_the_host_does_in_each_of_its_four_states() {
         for terminal in ProfileTerminal::ALL {
             let name = terminal.name();
             for what in ["install", "removal"] {
-                for watcher in [Watcher::Makes, Watcher::OwnRoots, Watcher::NoHost] {
+                for watcher in STATES {
                     let line = pending_line(watcher, terminal, Shown::said(what));
                     let said = line.as_str();
                     assert!(
@@ -2173,12 +2254,12 @@ mod tests {
     /// The line an install gives under a default that waits for its program says the same, state by
     /// state; and the state of the host says nothing where no default waits.
     #[test]
-    fn the_install_line_of_a_default_that_waits_says_what_the_host_does_in_each_of_its_three_states()
-     {
+    fn the_install_line_of_a_default_that_waits_says_what_the_host_does_in_each_of_its_four_states()
+    {
         let waits = Made::of(Defaulting::Waits);
         for terminal in ProfileTerminal::ALL {
             let name = terminal.name();
-            for watcher in [Watcher::Makes, Watcher::OwnRoots, Watcher::NoHost] {
+            for watcher in STATES {
                 let line = waits
                     .line(terminal, watcher)
                     .expect("a line where the default waits");
@@ -2190,9 +2271,8 @@ mod tests {
                 says_only_what_the_state_of_the_host_says(watcher, "is made when it quits", said);
             }
 
-            let states = [Watcher::Makes, Watcher::OwnRoots, Watcher::NoHost];
             let alike = |made: Made| -> Vec<Option<String>> {
-                states
+                STATES
                     .iter()
                     .map(|watcher| {
                         made.line(terminal, *watcher)
@@ -2221,7 +2301,7 @@ mod tests {
                     "{gate:?}: {refused:?}"
                 );
             }
-            assert_eq!(alike(Made::default()), vec![None, None, None]);
+            assert_eq!(alike(Made::default()), vec![None; STATES.len()]);
         }
     }
 
