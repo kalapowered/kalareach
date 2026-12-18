@@ -115,7 +115,7 @@ pub fn run(
 fn outside_facts(paths: &HostPaths, trial: Trial) -> Outside {
     let readiness = readiness(paths);
     Outside {
-        starts_at_sign_in: readiness.start == Some(ControllerStartup::Service.as_str()),
+        starts_at_sign_in: readiness.sign_in.is_some(),
         shell_entry: match readiness.shell {
             Some((_, EntryInPlace::Yes)) => ShellEntry::InPlace,
             Some(_) => ShellEntry::NotInPlace,
@@ -500,12 +500,60 @@ struct Readiness {
     /// The shell the next session would launch, and whether it has the startup entry that opens
     /// the bridge.
     shell: Option<(ShellKind, EntryInPlace)>,
-    /// How `kr new` starts the control daemon when none runs, when one is chosen.
-    start: Option<&'static str>,
+    /// What starts the host with no command typed, where something does.
+    sign_in: Option<SignInStart>,
 }
 
-/// Reads what needs no daemon: the startup entry of the shell this person has, and the choice of
-/// how the control daemon is started.
+/// What starts the host when a person signs in or the computer starts. The choice of `kr host
+/// startup` is not one of these: a `service` start runs only when a command asks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SignInStart {
+    /// The login item stands (a launch agent or an autostart entry).
+    LoginItem,
+    /// The boot start stands: chosen, enabled in the user's service manager, and its file is what
+    /// this installation writes.
+    Boot,
+}
+
+impl SignInStart {
+    /// The word `status --json` gives it.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::LoginItem => "login_item",
+            Self::Boot => "boot",
+        }
+    }
+}
+
+/// What starts the host with no command typed, read from what is on disk and what the user's
+/// service manager says of the boot unit: never from the choice of `kr host startup` alone.
+fn sign_in_start(
+    paths: &HostPaths,
+    environment: &kr_ipc::paths::EnvironmentPaths,
+) -> Option<SignInStart> {
+    // The login item and the boot start are written on macOS and Linux only: Windows has neither
+    // here, and its start (a task that `kr new` asks to run) waits for a command as well.
+    if cfg!(windows) {
+        return None;
+    }
+    let service_chosen =
+        crate::startup::Chosen::read(environment).controller == Some(ControllerStartup::Service);
+    if crate::login_item::stands(paths) {
+        return Some(SignInStart::LoginItem);
+    }
+    let boot_stands = service_chosen
+        && matches!(
+            crate::service_manager::inspect(environment, true),
+            Some(Ok(inspection))
+                if inspection.boot
+                    && matches!(inspection.boot_enabled, Ok(true))
+                    && inspection.state == crate::service_manager::State::Matches
+        );
+    boot_stands.then_some(SignInStart::Boot)
+}
+
+/// Reads what needs no daemon: the startup entry of the shell this person has, and what starts the
+/// host at sign-in or at boot.
 fn readiness(paths: &HostPaths) -> Readiness {
     let shell = std::env::var_os("SHELL")
         .map(PathBuf::from)
@@ -522,11 +570,10 @@ fn readiness(paths: &HostPaths) -> Readiness {
             let record = EntryRecord::in_state_directory(paths.state_root());
             (kind, record.opening_entry(kind))
         });
-    let start = crate::resolve::select(paths, None)
+    let sign_in = crate::resolve::select(paths, None)
         .ok()
-        .and_then(|environment| crate::startup::Chosen::read(&environment.paths).controller)
-        .map(kr_protocol::hostinfo::configuration::ControllerStartup::as_str);
-    Readiness { shell, start }
+        .and_then(|environment| sign_in_start(paths, &environment.paths));
+    Readiness { shell, sign_in }
 }
 
 impl Readiness {
@@ -554,15 +601,22 @@ impl Readiness {
                  sessions use the shell as it is",
             )),
         }
-        match self.start {
-            Some(chosen) => output::say(&shown!(
-                "  starting the control daemon: {}",
-                Shown::said(chosen)
-            )),
-            None => output::say(&Shown::said(
-                "  starting the control daemon: none chosen, so a window finds none running and \
-                 says so; run kr host startup --set standalone",
-            )),
+        match self.sign_in {
+            Some(SignInStart::LoginItem) => {
+                output::say(&Shown::said(
+                    "  the host's start at sign-in: the login item",
+                ));
+            }
+            Some(SignInStart::Boot) => {
+                output::say(&Shown::said("  the host's start at boot: the boot start"));
+            }
+            None => output::say(&Shown::said(if cfg!(windows) {
+                "  the host's start at sign-in: none on this system, so a window finds no host \
+                 running and says so"
+            } else {
+                "  the host's start at sign-in or at boot: none, so a window finds no host running \
+                 and says so; run kr host login-item install"
+            })),
         }
         output::say(&Shown::said(
             "  anything a running daemon holds is read by kr doctor",
@@ -581,7 +635,7 @@ impl Readiness {
                     EntryInPlace::Unknown => "unknown",
                 }),
             )
-            .with("daemon_start", self.start)
+            .with("sign_in_start", self.sign_in.map(SignInStart::as_str))
     }
 }
 

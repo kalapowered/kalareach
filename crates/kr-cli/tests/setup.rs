@@ -786,10 +786,13 @@ impl Surface for Stand {
                 } else {
                     ""
                 };
-                let start = if done("login") || done("boot") {
-                    r#""service""#
-                } else if done("startup") {
-                    r#""standalone""#
+                // What starts the host with no command typed: the login item or the boot start.
+                // The choice of a start (`startup`, even a `service` one) is not this, which is
+                // what a host that has chosen and has neither shows.
+                let start = if done("login") {
+                    r#""login_item""#
+                } else if done("boot") {
+                    r#""boot""#
                 } else {
                     "null"
                 };
@@ -799,7 +802,7 @@ impl Surface for Stand {
                     r#""not_installed""#
                 };
                 self.answer(format!(
-                    r#"{{"ok":true,"terminals":[{{"terminal":"konsole","name":"Konsole","installed":{},"profile":"{profile}"{pending}{made}}}],"no_profile_to_add_to":[],"readiness":{{"shell":"zsh","shell_entry":{entry},"daemon_start":{start}}}}}"#,
+                    r#"{{"ok":true,"terminals":[{{"terminal":"konsole","name":"Konsole","installed":{},"profile":"{profile}"{pending}{made}}}],"no_profile_to_add_to":[],"readiness":{{"shell":"zsh","shell_entry":{entry},"sign_in_start":{start}}}}}"#,
                     done("terminal-present")
                 ))
             }
@@ -10160,6 +10163,12 @@ fn a_host_that_cannot_meet_a_gate_before_the_install_gets_one_line_and_no_instal
     for (facts, words) in [
         (
             &["terminal-present", "shell"][..],
+            "needs the start at sign-in or at boot",
+        ),
+        // A start that is chosen is not a start at sign-in: neither a login item nor a boot start
+        // stands, so the gate holds.
+        (
+            &["terminal-present", "shell", "startup"][..],
             "needs the start at sign-in or at boot",
         ),
         (

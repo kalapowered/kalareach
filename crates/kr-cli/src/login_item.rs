@@ -73,6 +73,23 @@ pub fn refuse_without_a_writer() -> Result<()> {
     }
 }
 
+/// Whether this environment's login item stands: the record names a file that is there as this
+/// installation writes it. Only kr's own files are read; the system's switch for login items and
+/// its service manager are never asked, as `status` never asks them. A system with no writer, an
+/// environment with no identity and a record or file that cannot be read are no login item.
+#[must_use]
+pub fn stands(paths: &HostPaths) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        writer::stands(paths)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = paths;
+        false
+    }
+}
+
 /// Runs one `kr host login-item` step.
 ///
 /// # Errors
@@ -774,6 +791,24 @@ mod writer {
             ),
         };
         ("settled", line)
+    }
+
+    /// Whether the state of this environment's login item is `installed`, read the way `status`
+    /// reads it.
+    pub(super) fn stands(paths: &HostPaths) -> bool {
+        let kind = Kind::current();
+        let Ok(Some(id)) = paths.recorded_environment_id() else {
+            return false;
+        };
+        let environment = paths.environment(id);
+        let Ok(derived) = derived_for(&environment, kind, false) else {
+            return false;
+        };
+        let said = record_said(&environment);
+        let Ok(record) = record::read(environment.state_dir(), kind, &derived.label, &said) else {
+            return false;
+        };
+        state_of(record.as_ref(), &derived.file, derived.expected.as_deref()) == State::Installed
     }
 
     pub(super) fn status(paths: &HostPaths, json: bool) -> Outcome {

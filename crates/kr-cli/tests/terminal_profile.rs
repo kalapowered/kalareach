@@ -1567,6 +1567,59 @@ mod command {
     /// own: no shell startup file, no record of startup entries, no service definition. Status
     /// reads it, a dry run writes nothing, and the removal puts the home back.
     ///
+    /// KR-REQ-01.21, KR-REQ-07.42: the start a window needs is what starts the host at sign-in or at
+    /// boot (the login item, or the boot start), never the choice of `kr host startup`: a `service`
+    /// start runs only when a command asks. A `service` start chosen by hand, with no login item and
+    /// no boot start, is no start at sign-in: `status` says so in both forms, and an install makes
+    /// no default on the first gate, so a window opened after sign-in is never left a plain shell
+    /// by a default that was made on the choice.
+    ///
+    /// Fails when the choice alone reads as a start at sign-in: `sign_in_start` is not null, or the
+    /// install passes the first gate.
+    #[cfg(unix)]
+    #[test]
+    fn a_service_start_chosen_by_hand_with_no_login_item_or_boot_start_is_no_start_at_sign_in() {
+        let Some(application) = application() else {
+            return;
+        };
+        if application.terminal == ProfileTerminal::WindowsTerminal {
+            return;
+        }
+        let id = application.terminal.id();
+        let person = Person::with(&application);
+        (application.seed)(&person);
+        kr_ipc::paths::write_owner_only_file(
+            &kr_cli::doctor::configuration::document_path(&person.tree.environment()),
+            br#"{"version": 1, "revision": 1, "startup": {"controller": "service"}}"#,
+        )
+        .expect("writes the configuration document");
+
+        let (output, said) = run(&person, &["status", "--json"]);
+        assert!(output.status.success(), "{said}");
+        let status = document(&output);
+        assert_eq!(
+            status["readiness"]["sign_in_start"],
+            serde_json::Value::Null,
+            "a service start nobody has started at sign-in: {status}"
+        );
+        assert!(
+            status["readiness"].get("daemon_start").is_none(),
+            "the choice is not a member of the readiness any more: {status}"
+        );
+        let (output, said) = run(&person, &["status"]);
+        assert!(output.status.success(), "{said}");
+        assert!(
+            said.contains("the host's start at sign-in or at boot: none"),
+            "{said}"
+        );
+
+        let (output, said) = run(&person, &["install", id, "--json"]);
+        assert!(output.status.success(), "{said}");
+        let installed = document(&output);
+        assert_eq!(installed["default"], false, "{installed}");
+        assert_eq!(installed["no_default"], "sign_in_start", "{installed}");
+    }
+
     /// KR-REQ-07.42, the part about no shell-wide replacement: the command installs the profile and
     /// writes nothing else of its own, no shell startup file, no record of startup entries and no
     /// service definition, and the removal puts the home back. Not shown here: a window of the
