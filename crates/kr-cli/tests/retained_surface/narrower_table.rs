@@ -172,7 +172,7 @@ pub const NARROWER: &[Narrower] = &[
                         Item {
                             krate: "companion_tauri",
                             name: "NAMED_COMMANDS",
-                            now: "9486ebb6da1b24f1d40d418003df7965ef5bb0a05ee2e9d264c4457927d6cbf4",
+                            now: "47a435bcd5b5ee76cc06a17b6689fdbbb950d8bcc3da033a822f7ee3d96173c8",
                             across: &[
                                 (
                                     "absent",
