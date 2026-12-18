@@ -1119,8 +1119,8 @@ created without a boot ID, it expires after 15 minutes, regardless of whether th
 continues.
 
 On Unix, a host path under `/dev` (and, on Linux, under `/proc`) is refused as a device before
-anything is opened, because it names a descriptor of the opening process or a device, never a file
-of the path.
+anything is opened. Those folders hold devices, descriptors of the opening process and files of the
+kernel, so a regular file there is refused too.
 
 The JSON schema validates that the number of characters in the paths and the file name does not
 exceed the limit. However, the decoder counts the number of bytes in the UTF-8 encoded string.
