@@ -45,8 +45,9 @@ Running `kr setup` is intended to be nearly unattended. First, it will not run a
     list says so for a computer with a battery). A power value that you set yourself stays.
 11. On macOS and Linux, new terminal windows as sessions, in each terminal program found (iTerm2
     and Terminal; GNOME Terminal, Ptyxis and Konsole), where the host starts at sign-in or at boot
-    and your shell has its entry. A default that you set yourself stays. Setup with `--yes` or
-    `--json` leaves this step out.
+    and your shell has its entry. The profile becomes the program's default, and the default it
+    replaces is kept, so that `kr host terminal-profile remove` puts it back; a default that you
+    choose yourself afterwards stays. Setup with `--yes` or `--json` leaves this step out.
 12. Supports Claude Code and Codex. Looks on your path and can add hooks in your settings. Honors
     recorded removals.
 13. Signing this computer in to a KalaReach account. To use the relay server, you need to sign in.
@@ -62,7 +63,7 @@ Running `kr setup` is intended to be nearly unattended. First, it will not run a
 14. Pairing your phone, only where no device is paired yet: it tells you how to get the
     application, then runs `kr pair` at once.
 
-Pass `--yes` to `kr setup` to run it with no opening or question. It leaves out the four steps that start by themselves or change power (start at login, start at boot, lingering and the awake choice), and it stops before signing in and pairing, since those steps require you at the keyboard. To skip some of these steps, pass `--skip <step>` to `kr setup` where `<step>` is any step from above. If a step fails, `kr setup` will still finish, but will report as having failed. An agent install that fails does the same beside an agent that connected. The path, the shell, the login item, the boot start, lingering and the power step are not done again where the record shows a previous run did them and they are off now. The path has no command: its line names the directory to put first on your search path. You can run it again at any time: a step that is already done says nothing, and a run in which every step finds its work done changes nothing. The run ends with `Not done yet. Run:` and the commands of the steps that are not finished, once each. It says that KalaReach is ready only where no step is unfinished and the record could be kept. A path that you must put on your search path yourself does not count as unfinished. [Setup](docs/host/setup.md) describes each step.
+Pass `--yes` to `kr setup` to run it with no opening or question. It leaves out the five steps that start by themselves, change power or change a terminal program's default (start at login, start at boot, lingering, the awake choice and the terminal profiles), and it stops before signing in and pairing, since those steps require you at the keyboard. To skip some of these steps, pass `--skip <step>` to `kr setup` where `<step>` is any step from above. If a step fails, `kr setup` will still finish, but will report as having failed. An agent install that fails does the same beside an agent that connected. The path, the shell, the login item, the boot start, lingering and the power step are not done again where the record shows a previous run did them and they are off now. The path has no command: its line names the directory to put first on your search path. You can run it again at any time: a step that is already done says nothing, and a run in which every step finds its work done changes nothing. The run ends with `Not done yet. Run:` and the commands of the steps that are not finished, once each. It says that KalaReach is ready only where no step is unfinished and the record could be kept. A path that you must put on your search path yourself does not count as unfinished. [Setup](docs/host/setup.md) describes each step.
 
 ### Install from a release archive
 
