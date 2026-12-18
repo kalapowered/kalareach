@@ -126,7 +126,7 @@ class WrittenArguments {
         Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications"),
     ],
 )
-class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
+class PlatformPlugin(activity: Activity) : Plugin(activity) {
     private val application = activity.applicationContext
     @Volatile private var background: Channel? = null
 
@@ -309,17 +309,28 @@ class PlatformPlugin(private val activity: Activity) : Plugin(activity) {
      * Hands a web address to the person's default browser, once, and answers one fixed kind of
      * [LinkHandOff]. It answers no address and no error text. The arguments are read here, on the
      * command's own thread, where a fault rejects the call; every fault after that is a kind of
-     * [LinkHandOff], so none ends the application's own thread.
+     * [LinkHandOff], so none ends the application's own thread. The address goes out from the
+     * current activity, which the framework keeps, and not from the one this plugin was made for:
+     * Android makes the activity again after a rotation or any other configuration change, and the
+     * one the plugin was made for is then gone. With no screen to start from, the answer is
+     * [LinkHandOff.REFUSED].
      */
     @Command
     fun openLink(invoke: Invoke) {
         val href = invoke.parseArgs(LinkArguments::class.java).href
-        activity.runOnUiThread {
-            val answer = JSObject()
-            answer.put("result", LinkHandOff.toBrowser(activity, href).kind)
-            invoke.resolve(answer)
+        val host = current()
+        if (host == null) {
+            invoke.resolve(handOffAnswer(LinkHandOff.REFUSED))
+            return
+        }
+        host.runOnUiThread {
+            val outcome =
+                if (host === current()) LinkHandOff.toBrowser(host, href) else LinkHandOff.REFUSED
+            invoke.resolve(handOffAnswer(outcome))
         }
     }
+
+    private fun handOffAnswer(outcome: LinkHandOff) = JSObject().put("result", outcome.kind)
 
     // The owner's presence. The system draws the prompt; one at a time. A request that comes while one
     // is up cannot displace it or use its answer.
