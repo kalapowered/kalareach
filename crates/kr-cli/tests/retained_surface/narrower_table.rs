@@ -1301,7 +1301,7 @@ pub const NARROWER: &[Narrower] = &[
                 krate: "companion_tauri",
                 name: "Drafts::discard_once",
                 kinds: &[SightKind::Request],
-                now: "ecb3690ba8fc5889516e9c4fc44e169bf64d8a9813be358dd81ad9e994337bd9",
+                now: "bb870007d2de33ea163704d21872f8bc998558c20c198767721c9488246b9aa1",
                 why: "Sends a checked `DraftDiscard` or repeats the saved request to recover its outcome. It checks the receipt against the original request and sends none of the six methods.",
             },
             Account {
