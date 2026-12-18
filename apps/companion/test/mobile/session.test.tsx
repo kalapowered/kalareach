@@ -421,6 +421,45 @@ describe("the phone's composer and the conversation it writes to (KR-REQ-13.12)"
     expect(field).toHaveValue('ls')
   })
 
+  // The field takes the frame's width, but its height can change by style alone (the form, the keyboard, the window's
+  // height) while a frame that is held at a height stays as it is. Only a watch of the field itself tells that, so the
+  // field is watched as well as its frame.
+  it("fits the field again when only the field changes size, which its frame's watch does not tell (KR-REQ-13.19)", async () => {
+    const restoreObserver = watchSurfaces()
+    try {
+      const { port } = fakeHost()
+      render(
+        <AppProvider port={port}>
+          <OnSession sessionId={SESSION_MAIN} />
+        </AppProvider>
+      )
+      const field = await screen.findByLabelText('Message this session')
+      const frame = field.parentElement
+      if (frame === null) throw new Error('the field has no frame')
+      expect(frame).toHaveClass('ms-field')
+      expect(SurfaceWatch.watching(frame).length).toBeGreaterThan(0)
+      expect(SurfaceWatch.watching(field).length).toBeGreaterThan(0)
+
+      // The page has no layout: the field is given a line of 20 px and no padding or border, so that a fit has a height to give.
+      field.style.lineHeight = '20px'
+      field.style.padding = '0px'
+      field.style.borderWidth = '0px'
+      act(() => {
+        SurfaceWatch.say(field)
+      })
+      expect(field.style.height).toBe('20px')
+
+      // The line grows by style alone, and only the field is told that its size changed.
+      field.style.lineHeight = '30px'
+      act(() => {
+        SurfaceWatch.say(field)
+      })
+      expect(field.style.height).toBe('30px')
+    } finally {
+      restoreObserver()
+    }
+  })
+
   it('keeps every other reason Send is held back beside the field', async () => {
     const { port } = fakeHost()
     // The one answer that means nobody knows what became of a submission.
