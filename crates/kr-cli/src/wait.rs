@@ -335,7 +335,9 @@ fn host_not_reached() -> CliError {
 fn too_old() -> CliError {
     CliError::refused_in_its_own_words(
         ErrorCode::UnsupportedSchema,
-        Shown::said("the host must be updated before it can be asked how a command ended"),
+        Shown::said(
+            "the worker of this session cannot be asked how a command ended; start a new session",
+        ),
     )
 }
 

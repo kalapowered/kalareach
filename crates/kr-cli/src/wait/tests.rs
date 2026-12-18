@@ -738,7 +738,7 @@ async fn a_worker_that_replaced_the_bound_one_is_not_asked() {
 }
 
 #[tokio::test]
-async fn an_older_worker_is_not_asked_and_the_host_is_told_to_update() {
+async fn an_older_worker_is_not_asked_and_the_person_is_told_to_start_a_new_session() {
     let (door, script) = scripted(vec![]);
     script
         .opens
@@ -773,7 +773,7 @@ fn every_failure_text_is_fixed_and_names_nothing_of_the_target() {
         said,
         [
             "the host could not be reached",
-            "the host must be updated before it can be asked how a command ended",
+            "the worker of this session cannot be asked how a command ended; start a new session",
             "the host refused the question",
         ]
     );

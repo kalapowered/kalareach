@@ -17,6 +17,7 @@ worker directly for what a session owns.
 | `kr close [id] [--after-unknown <action>]` | `kr c` | Close a session and terminate the processes it owns |
 | `kr list` | `kr l` | List sessions with their display numbers, states, foreground applications and shells |
 | `kr status [id]` | `kr s` | Show one session's state |
+| `kr wait <session> [--timeout <time>] [--json]` | — | Wait for the end of one command that runs in another session and print how it ended |
 | `kr question [list/show/answer/cancel]` | — | Read and answer the questions agents are waiting on |
 | `kr skill [install/status/remove]` | — | Install the contact skill and its tool configuration for an agent |
 | `kr agent-tools --stdio` | — | Run the contact tools for the agent that launched this process |
@@ -1212,8 +1213,10 @@ history of the session does not reach its start. A session that closes during th
 with `closed`, also while its worker still answers. `no shell integration` is said for a shell
 with none or one whose handshake failed; a managed session whose shell has not finished its
 handshake has no command yet, and the wait goes on. The host not being reached for the rest of the
-time ends the wait with 3, and a host that must be updated before it can be asked, such as one
-under an organisation's rule that holds new methods, is refused with 8 and is sent nothing.
+time ends the wait with 3, and a session whose worker cannot be asked how a command ended, such
+as one that started before the host was updated, is refused with 8 and is sent nothing: start a
+new session. A host under an organisation's rule that holds new methods gives the same refusal
+until it is updated.
 
 What the serials show. A serial counts the commands that were kept, plus the serials that were
 spent for a wait bound at rest. A privacy turn-on, a report of a new line that is not a kept start
@@ -1655,7 +1658,7 @@ Before it reads a request, `kr agent-tools --stdio` will search for a session to
 | 5 | A display number names sessions in more than one environment |
 | 6 | The command needed a terminal, or the terminal could not be changed, or a command that had otherwise succeeded wrote to a stream that refused it, as a full disk does. A refused standard error changes no status when standard output holds a `--json` document or a protocol's frames, nor when the line was refused before a package manager's `kr` handed the command to the store's `kr`, which then ends the command as it would have ended it |
 | 7 | No terminal application could be opened |
-| 8 | The host refused the request, or, for `kr wait`, the host must be updated before it can be asked, as a host under an organisation's rule that holds new methods must |
+| 8 | The host refused the request, or, for `kr wait`, the session's worker cannot be asked how a command ended, as a session that started before the host was updated, or a host under an organisation's rule that holds new methods, gives |
 | 9 | An update of this host waits: a live session runs at a level the new release does not retain, something does not answer, another install or update is running, a control daemon of the store has been starting for more than thirty seconds, a control daemon answers that it does not stop, a control daemon on Windows is not one the environment's scheduled task would start again as it is (it was started by hand, with another key store, in another directory or with another home, or the task is missing or is not this installation's), a release an earlier install or update left in the store is held by a running program, or a command that writes a stored record holds the writers' lock for more than thirty seconds. Nothing was replaced, and whatever the update stopped runs again. A command that waits that long for an update's switch or for the install lock it holds exits with 9 as well, and does not make the write it waited for |
 | 10 | A guided `kr pair` was cancelled: the invitation was withdrawn, or the device that answered it was denied, and nothing was paired |
 | 11 | A guided `kr pair` ended with its invitation and the person did not ask for a new one |
