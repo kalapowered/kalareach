@@ -2504,6 +2504,29 @@ pub const ACCEPTANCE_WRITE_TIMEOUT: std::time::Duration = std::time::Duration::f
 /// stays away.
 pub const CLOSURE_NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The bounds of the steps a worker takes to end that do not depend on its servers: the grace
+/// period, the drain, the wait for its attachments to be sent the closure, and the time its last
+/// lines are given to be written.
+const CLOSURE_STEPS: std::time::Duration = GRACE_PERIOD
+    .saturating_add(DRAIN_PERIOD)
+    .saturating_add(CLOSURE_NOTICE_TIMEOUT)
+    .saturating_add(crate::diagnostics::EXIT_DRAIN);
+
+/// The longest a worker takes to end once it has admitted a close and the acceptance has reached
+/// the requester: the bounds of its own steps added one after the other, the end of its servers
+/// among them where a platform has servers. A worker that is still running a moment after this has
+/// outrun every wait it holds itself to, and a caller that waits for the end of a worker it asked to
+/// close takes its limit from here.
+#[cfg(unix)]
+pub const CLOSURE_BOUND: std::time::Duration = CLOSURE_STEPS.saturating_add(SERVERS_ENDING_BOUND);
+
+/// The longest a worker takes to end once it has admitted a close and the acceptance has reached
+/// the requester: the bounds of its own steps added one after the other. A worker that is still
+/// running a moment after this has outrun every wait it holds itself to, and a caller that waits
+/// for the end of a worker it asked to close takes its limit from here.
+#[cfg(not(unix))]
+pub const CLOSURE_BOUND: std::time::Duration = CLOSURE_STEPS;
+
 /// How long a worker waits for a proxy to confirm it delivered the acceptance.
 ///
 /// A close that was admitted happens. Waiting for confirmation is what stops the requester's

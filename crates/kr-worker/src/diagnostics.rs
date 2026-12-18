@@ -228,6 +228,14 @@ pub fn tell(line: std::fmt::Arguments<'_>) {
     let _ = standard_error().offer(format!("kr-worker: {line}\n"), None);
 }
 
+/// How long the worker gives its lines to be written to its standard error before it ends.
+///
+/// A line said just before the process ends, as the one that says why it could not start is, can
+/// be lost to the exit unless the thread that writes it is given the time. A standard error
+/// that drains takes a line in far less than this; one that has stopped draining holds the end of
+/// the process for this long and no longer.
+pub const EXIT_DRAIN: Duration = Duration::from_secs(2);
+
 /// Waits for at most `within` until every line the thread took has been written to this process's
 /// standard error or refused by it, and says whether they have. A line that was dropped, or that
 /// had no thread to take it, is not waited for.

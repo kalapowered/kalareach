@@ -111,17 +111,9 @@ struct Arguments {
     state_dir: std::path::PathBuf,
 }
 
-/// How long the program gives its lines to be written to its standard error before it ends.
-///
-/// A line said just before the process ends, as the one that says why it could not start is, can
-/// be lost to the exit unless the thread that writes it is given the time. A standard error
-/// that drains takes a line in far less than this; one that has stopped draining holds the end of
-/// the process for this long and no longer.
-const DIAGNOSTICS_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
-
 fn main() -> ExitCode {
     let ended = serve();
-    kr_worker::diagnostics::drain(DIAGNOSTICS_DRAIN);
+    kr_worker::diagnostics::drain(kr_worker::diagnostics::EXIT_DRAIN);
     ended
 }
 

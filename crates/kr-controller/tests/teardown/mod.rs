@@ -412,12 +412,13 @@ pub fn end_what_the_daemon_started(
     }
 
     // Every worker still running is asked, through its own endpoint, to close its session, and is
-    // given the whole of the worker's own closure to do it: the grace its processes have to stop,
-    // the drain after them and a margin for a busy machine. A worker closing its own session ends
-    // what it started, which no other way of ending it establishes.
+    // given the whole of the worker's own closure to do it: the bounds the worker holds itself to,
+    // one after the other, and a margin for a busy machine. The wait ends as soon as the kernel
+    // says the worker has ended; the limit only says when to give up on one that does not. A worker
+    // closing its own session ends what it started, which no other way of ending it establishes.
     started.retain(|(identity, _)| running_or_unknown(identity));
     let mut asked = Asked::default();
-    let closure = kr_worker::session::GRACE_PERIOD + kr_worker::session::DRAIN_PERIOD + TOOL_BOUND;
+    let closure = kr_worker::runtime::CLOSURE_BOUND + TOOL_BOUND;
     if !started.is_empty() {
         for (_, what) in &started {
             say(format_args!(
