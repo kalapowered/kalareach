@@ -97,6 +97,19 @@ async fn run_where_own(
     Ok(())
 }
 
+/// What one look does with the programs it found ready: nothing for none, and for some `apply`, run
+/// only where the roots are the person's own. Returns why `apply` was not run where they are not.
+async fn act_on(
+    ready: &[ProfileTerminal],
+    paths: &HostPaths,
+    apply: impl std::future::Future<Output = ()>,
+) -> Option<&'static str> {
+    if ready.is_empty() {
+        return None;
+    }
+    run_where_own(paths, apply).await.err()
+}
+
 /// Starts the watch, which runs until the host goes.
 pub(crate) fn start(paths: HostPaths) {
     tokio::spawn(async move {
@@ -116,10 +129,13 @@ pub(crate) fn start(paths: HostPaths) {
                 return;
             };
             watch = returned;
-            if !ready.is_empty()
-                && let Ok(program) = tokio::task::spawn_blocking(own_kr).await
-                && let Err(why) = run_where_own(&paths, apply(&program)).await
-            {
+            let not_run = act_on(&ready, &paths, async {
+                if let Ok(program) = tokio::task::spawn_blocking(own_kr).await {
+                    apply(&program).await;
+                }
+            })
+            .await;
+            if let Some(why) = not_run {
                 eprintln!("kr-controller: {why}");
             }
         }
@@ -238,18 +254,29 @@ mod tests {
         );
     }
 
-    /// Where the host's roots are the person's own, the command is run: it finds the same roots by
-    /// itself.
+    /// Where the host's roots are the person's own, a program that is ready has the command run
+    /// for it, by the step the watch takes at each look: it finds the same roots by itself.
     #[tokio::test]
     async fn the_command_is_run_in_the_persons_own_roots() {
         let own = HostPaths::defaults().expect("the default roots");
         let ran = std::cell::Cell::new(false);
-        let said = run_where_own(&own, async { ran.set(true) }).await;
-        assert_eq!(said, Ok(()));
+        let said = act_on(&[TERMINAL], &own, async { ran.set(true) }).await;
+        assert_eq!(said, None);
         assert!(ran.get(), "the command ran");
     }
 
-    /// Where the host runs with a state folder of its own, nothing is run and the reason is said.
+    /// A look that found no program ready runs nothing, in the person's own roots too.
+    #[tokio::test]
+    async fn no_command_is_run_when_no_program_is_ready() {
+        let own = HostPaths::defaults().expect("the default roots");
+        let ran = std::cell::Cell::new(false);
+        let said = act_on(&[], &own, async { ran.set(true) }).await;
+        assert_eq!(said, None, "and nothing is said");
+        assert!(!ran.get(), "nothing is run");
+    }
+
+    /// Where the host runs with a state folder of its own, a program that is ready has nothing run
+    /// for it, by the step the watch takes at each look, and the reason is said.
     #[tokio::test]
     async fn the_command_is_not_run_where_the_host_has_roots_of_its_own() {
         let directory = std::env::temp_dir().join(format!(
@@ -262,9 +289,9 @@ mod tests {
         std::fs::create_dir_all(&directory).expect("a directory");
         let paths = HostPaths::new(directory.join("run"), directory.join("state")).expect("roots");
         let ran = std::cell::Cell::new(false);
-        let said = run_where_own(&paths, async { ran.set(true) }).await;
+        let said = act_on(&[TERMINAL], &paths, async { ran.set(true) }).await;
         assert!(!ran.get(), "nothing is run");
-        assert_eq!(said, Err(NOT_OWN_ROOTS));
+        assert_eq!(said, Some(NOT_OWN_ROOTS));
         assert!(NOT_OWN_ROOTS.contains("its own state folder"));
         std::fs::remove_dir_all(&directory).expect("removed");
     }
