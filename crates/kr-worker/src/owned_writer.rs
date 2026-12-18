@@ -14,8 +14,8 @@
 //! record that could not be written is also sent again at the next observation, changed or not.
 //!
 //! The thread never creates the journal. It opens the file the session made, late and by its path,
-//! so a journal that was moved or lost before the first open is a refused write, reported like any
-//! other, and no file is left at the old path.
+//! so a journal that was moved or lost before the first open is not replaced: the write is refused
+//! as a loss, which the session is told, and no file is left at the old path.
 //!
 //! A journal that is gone is also what the session says about its durability: the thread notes it
 //! in the session's journal health, as the session does for a write of its own that failed, so the
@@ -54,9 +54,9 @@ const RETRY: Duration = Duration::from_secs(1);
 /// Opens the journal that is at `path`, for reading and writing, and creates nothing.
 ///
 /// The thread opens late, and a journal that was moved or lost before then must stay lost: an open
-/// that creates would put a new empty database at the old path and hide the loss. A journal that
-/// is not there is a refused write like any other, and `SQLITE_OPEN_CREATE` is not among the
-/// flags, the same as for [`crate::journal::Journal::open_existing`].
+/// that creates would put a new empty database at the old path and hide the loss. An open of a
+/// journal that is not there fails, because `SQLITE_OPEN_CREATE` is not among the flags, the same
+/// as for [`crate::journal::Journal::open_existing`].
 fn open_existing(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
     kr_flush::release::open_connection(
         path,
@@ -68,11 +68,12 @@ fn open_existing(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
 
 /// Says whether `path` still names the journal the session made.
 ///
-/// A session that launched has the file's identity, and the path must still name that file: it
-/// fails when the file is gone, is no longer a regular file, or has been replaced by another. A
-/// journal that was not made for a launch has no identity to hold the path to, and the path fails
-/// only when nothing is there. A refusal that has a file in its place is none of these: it is a
-/// busy or locked journal, or one that cannot be read, and the caller tries again.
+/// A session that launched has the file's identity, and the path must still name that file. The
+/// answer is no when the path cannot be looked at (the file is gone, or the system refuses the
+/// look), when what stands there is not a regular file, when its identity cannot be read, and when
+/// it is another file. A journal that was not made for a launch has no identity to hold the path
+/// to, and the answer is no only when nothing is there. A refusal that passes this has a journal
+/// in its place, a busy or locked one, or one that cannot be opened, and the caller tries again.
 fn names_the_journal(path: &Path, file: Option<&LaunchFile>) -> Result<(), WorkerError> {
     if let Some(file) = file {
         return file.check();
@@ -196,8 +197,9 @@ impl OwnedWriter {
                             return Err(Unwritten::Refused);
                         }
                         if connection.is_none() {
-                            // The path names the journal the session made before it is opened by
-                            // and after, so a file put there since is not one the record goes into.
+                            // The path must name the journal the session made both before the open
+                            // and after it, so a file put there in between is not one the record
+                            // goes into.
                             names_the_journal(&path, file.as_ref()).map_err(Unwritten::Lost)?;
                             let opened = open_existing(&path).map_err(|_| Unwritten::Refused)?;
                             names_the_journal(&path, file.as_ref()).map_err(Unwritten::Lost)?;

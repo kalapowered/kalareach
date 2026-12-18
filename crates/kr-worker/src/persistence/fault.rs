@@ -21,8 +21,8 @@
 //!   faulted; a recovery this host cannot record is not a recovery it may claim.
 //!
 //! The seam is a watch channel, so a consumer sees the condition now and is woken when it
-//! changes. It never blocks the thread that is reporting the fault, which is the thread holding
-//! the session.
+//! changes. It never blocks the thread that is reporting the fault: the thread holding the
+//! session, or the thread that writes the record of what the session owns.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -233,10 +233,10 @@ pub struct RecoveryGap {
 /// The shared condition of one session's journal.
 ///
 /// Held by the journal, read by anything that needs the posture. Reporting a fault does not wait
-/// for a consumer to be ready for it: the thread that reports it is the thread holding the
-/// session, and a seam that waited for a reader would stop the session to tell somebody it had
-/// stopped. What it can wait for is a reader that is holding the value while it looks at it,
-/// which is bounded by that reader's own borrow.
+/// for a consumer to be ready for it: the thread that reports it is the one holding the session,
+/// or the one that writes the record of what the session owns, and a seam that waited for a
+/// reader would stop either to tell somebody it had stopped. What it can wait for is a reader
+/// that is holding the value while it looks at it, which is bounded by that reader's own borrow.
 #[derive(Debug)]
 pub struct JournalHealth {
     sender: watch::Sender<JournalCondition>,

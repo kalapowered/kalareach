@@ -482,8 +482,10 @@ pub struct LaunchFile {
 }
 
 impl LaunchFile {
-    /// Says whether the path still names the file the session made: it fails when the file is
-    /// gone, is no longer a regular file, or has been replaced by another.
+    /// Says whether the path still names the file the session made: it fails when the path cannot
+    /// be looked at (the file is gone, or the system refuses the look), when what stands there is
+    /// not a regular file, when its identity cannot be read (on Windows), and when it is another
+    /// file.
     pub(crate) fn check(&self) -> Result<()> {
         let metadata = std::fs::symlink_metadata(&self.path)
             .map_err(|error| unavailable_detail_owned(error.to_string()))?;
