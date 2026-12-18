@@ -1475,29 +1475,6 @@ export function MobileSession({
     programFocusOwed.current = true
   }
 
-  // The row of agent starts in the terminal's foot, read on the terminal view's own link.
-  const chips = useLaunchChips({
-    claim,
-    launch,
-    inputs,
-    stamp,
-    controlState: control?.state ?? null,
-    controlNumber: control?.number ?? null,
-    holdsRight: canControl,
-    typing: typingToProgram,
-    terminal: pane === 'terminal' && !viewEnded && !over,
-    connected: connected === true
-  })
-  useEffect(() => {
-    if (!programFocusOwed.current || chips.drawing.kind === 'row') return
-    programFocusOwed.current = false
-    const standing = document.activeElement
-    if (standing !== null && standing !== document.body && standing !== viewTab(switchRef.current, 'terminal')) return
-    switchRef.current
-      ?.closest<HTMLElement>('.m-session')
-      ?.querySelector<HTMLElement>('[data-program-keyboard]')
-      ?.focus()
-  })
   // The conversation's palette of agent starts, read on the session's own link while it is wanted. A start
   // pressed there is made by the terminal: one owner arms it, shows the terminal, takes control only where
   // the terminal view's own read says that nobody holds the input, and makes the launch on the view's link.
@@ -1510,6 +1487,43 @@ export function MobileSession({
     const fresh = paletteWanted && (!visit.wanted || (inContact && !visit.contact))
     setVisit({ wanted: paletteWanted, contact: inContact, number: visit.number + (fresh ? 1 : 0) })
   }
+  // Retire a pending confirmation synchronously. A lost right can return before React renders.
+  const [setupOffline, setSetupOffline] = useState(false)
+  const currentSetup = useRef(0)
+  const [setupGeneration, setSetupGeneration] = useState(0)
+  // Each visit of the setup has its own key. What its look found of the agents' programs belongs to that visit: the
+  // answer of an earlier one is ignored, so that no start stays hidden after the visit that hid it. The look is made
+  // in the conversation, and what it found stands for the terminal view's row until the next visit of the setup.
+  const setupKey = JSON.stringify([sessionId, token, visit.number, setupGeneration])
+  const [absent, setAbsent] = useState<{ readonly key: string; readonly ids: readonly string[] }>({ key: '', ids: NONE })
+  const notFound = absent.key === setupKey ? absent.ids : NONE
+  const reportNotFound = useCallback((ids: readonly string[]) => setAbsent({ key: setupKey, ids }), [setupKey])
+
+  // The row of agent starts in the terminal's foot, read on the terminal view's own link. It draws the offers that the
+  // palette draws: the ones whose program the setup's look did not find missing are left out of both.
+  const chips = useLaunchChips({
+    claim,
+    launch,
+    inputs,
+    stamp,
+    controlState: control?.state ?? null,
+    controlNumber: control?.number ?? null,
+    holdsRight: canControl,
+    typing: typingToProgram,
+    terminal: pane === 'terminal' && !viewEnded && !over,
+    connected: connected === true,
+    notFound
+  })
+  useEffect(() => {
+    if (!programFocusOwed.current || chips.drawing.kind === 'row') return
+    programFocusOwed.current = false
+    const standing = document.activeElement
+    if (standing !== null && standing !== document.body && standing !== viewTab(switchRef.current, 'terminal')) return
+    switchRef.current
+      ?.closest<HTMLElement>('.m-session')
+      ?.querySelector<HTMLElement>('[data-program-keyboard]')
+      ?.focus()
+  })
   // What a read answers belongs to the function that made it: `visit.number` makes a new function for each visit and
   // each return of contact, so no start is lit before that read's own answer has arrived. A read first waits for the
   // close of the terminal view, whose link may still hold the input: for one cadence of the palette's reading at most,
@@ -1550,19 +1564,9 @@ export function MobileSession({
     say
   })
   const { interrupt } = start
-  // Retire a pending confirmation synchronously. A lost right can return before React renders.
-  const [setupOffline, setSetupOffline] = useState(false)
-  const currentSetup = useRef(0)
-  const [setupGeneration, setSetupGeneration] = useState(0)
   const setupOpenings = useMemo(() => ({
     tokenOf: (id: string) => currentSetup.current === setupGeneration ? openings.tokenOf(id) : undefined
   }), [openings, setupGeneration])
-  // Each visit of the setup has its own key. What its look found of the agents' programs belongs to that visit: the
-  // answer of an earlier one is ignored, so that no start stays hidden after the visit that hid it.
-  const setupKey = JSON.stringify([sessionId, token, visit.number, setupGeneration])
-  const [absent, setAbsent] = useState<{ readonly key: string; readonly ids: readonly string[] }>({ key: '', ids: NONE })
-  const notFound = absent.key === setupKey ? absent.ids : NONE
-  const reportNotFound = useCallback((ids: readonly string[]) => setAbsent({ key: setupKey, ids }), [setupKey])
   useLayoutEffect(() => {
     let setupAllowed = false
     let inputAllowed = false

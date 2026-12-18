@@ -14,7 +14,7 @@
 import type { LaunchShell } from '@kalareach/protocol'
 
 import type { LaunchSurfaceReading } from '../../host/port'
-import { drawing, type LaunchOffer, type LaunchOffers } from '../../model/launch'
+import { drawing, offersFound, type LaunchOffer, type LaunchOffers } from '../../model/launch'
 
 /** What the row's conditions are decided from. */
 export interface ChipsConditions {
@@ -26,6 +26,8 @@ export interface ChipsConditions {
   readonly typing: boolean
   /** Whether a launch of this screen is in flight. */
   readonly inFlight: boolean
+  /** The plugins whose program the host looked for and did not find: the row draws no control for their offers. */
+  readonly notFound: readonly string[]
 }
 
 /** The condition that keeps the row away, the first of them in this order. */
@@ -42,18 +44,19 @@ export type ChipsDrawing =
     }
   | { readonly kind: 'absent'; readonly because: ChipsAbsence }
 
-/** Decides the row from its five conditions. */
+/** Decides the row from its five conditions, and from the offers left once those with no program are out (`offersFound`). */
 export function chipsDrawing(conditions: ChipsConditions): ChipsDrawing {
-  const { reading, holdsRight, typing, inFlight } = conditions
+  const { reading, holdsRight, typing, inFlight, notFound } = conditions
   if (!holdsRight) return { kind: 'absent', because: 'right' }
   if (!typing) return { kind: 'absent', because: 'typing' }
   if (inFlight) return { kind: 'absent', because: 'flight' }
   const drawn = reading === null ? null : drawing(reading, holdsRight)
   if (drawn === null || drawn.kind !== 'live') return { kind: 'absent', because: 'prompt' }
-  if (drawn.offers.length === 0) return { kind: 'absent', because: 'offers' }
+  const offers = offersFound(drawn.offers, notFound)
+  if (offers.length === 0) return { kind: 'absent', because: 'offers' }
   return {
     kind: 'row',
-    offers: drawn.offers,
+    offers,
     shell: drawn.shell,
     promptGeneration: drawn.promptGeneration,
     bufferRevision: drawn.bufferRevision
@@ -70,6 +73,8 @@ export interface PlaceConditions {
   readonly inFlight: boolean
   /** Whether the terminal view stands: the row is never drawn in the conversation, and keeps no place there. */
   readonly terminal: boolean
+  /** The plugins whose program the host looked for and did not find: their offers keep no place. */
+  readonly notFound: readonly string[]
 }
 
 /**
@@ -87,7 +92,7 @@ export interface PlaceConditions {
  * after a take there). The place has the row's own height, so the foot keeps its height through a take, a
  * takeover and the fence's exchange.
  */
-export function chipsPlace({ reading, holdsRight, inFlight, terminal }: PlaceConditions): LaunchOffers | null {
+export function chipsPlace({ reading, holdsRight, inFlight, terminal, notFound }: PlaceConditions): LaunchOffers | null {
   if (!terminal || !holdsRight || inFlight || reading === null) return null
   if (reading.state !== 'served') return null
   const { surface } = reading
@@ -112,7 +117,9 @@ export function chipsPlace({ reading, holdsRight, inFlight, terminal }: PlaceCon
       (drawn.reason === 'no_fence' ||
         drawn.reason === 'reader_pending' ||
         drawn.reason === 'changed_since_fence'))
-  return follows && surface.offers.length > 0 ? surface.offers : null
+  if (!follows) return null
+  const offers = offersFound(surface.offers, notFound)
+  return offers.length > 0 ? offers : null
 }
 
 /** The name of the control that starts one offer, as the host gives the offer's label. */

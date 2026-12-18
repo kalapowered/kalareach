@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest'
 
 import recorded from '../../../../fixtures/shell-launch/answers.json'
 import type { LaunchSurfaceReading } from '../../src/host/port'
-import { SURFACE_WORDS, UNVERIFIED_WORDS } from '../../src/model/launch'
+import { offersFound, SURFACE_WORDS, UNVERIFIED_WORDS, type LaunchOffers } from '../../src/model/launch'
 import type { TerminalCommandsReading } from '../../src/model/terminal-commands'
 import {
   commandsWords,
@@ -236,6 +236,15 @@ describe('the palette states of the conversation', () => {
     expect(state.kind).toBe('starts')
     if (state.kind !== 'starts') return
     expect(state.offers).toHaveLength(2)
+  })
+
+  it('takes_the_offers_that_are_drawn_from_the_one_function_that_leaves_out_those_with_no_program', () => {
+    const { surface } = reading('free_no_fence', { count: 2 }) as unknown as { surface: { offers: LaunchOffers } }
+    const { offers } = surface
+    expect(offersFound(offers, [])).toBe(offers)
+    expect(offersFound(offers, ['kalareach/codex']).map((offer) => offer.plugin_id)).toEqual(['kalareach/claude-code'])
+    expect(offersFound(offers, ['kalareach/other'])).toEqual(offers)
+    expect(offersFound(offers, ['kalareach/claude-code', 'kalareach/codex'])).toEqual([])
   })
 
   it('says_the_one_line_where_no_agent_was_found_with_the_one_way_out', () => {
