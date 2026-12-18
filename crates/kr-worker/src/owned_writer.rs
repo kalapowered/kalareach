@@ -17,6 +17,12 @@
 //! so a journal that was moved or lost before the first open is a refused write, reported like any
 //! other, and no file is left at the old path.
 //!
+//! A journal that is gone is also what the session says about its durability: the thread notes it
+//! in the session's journal health, as the session does for a write of its own that failed, so the
+//! answer stops claiming records that are not kept. A journal that is there and busy is only a
+//! refusal to try again: its file is where the session made it, and nothing is lost. The health
+//! clears the way the session clears any failure, once the journal answers again.
+//!
 //! A record can be handed over with a request to be told whether it was written
 //! ([`OwnedWriter::submit_acknowledged`]): a caller that must not go on until the record is on
 //! disk waits for the answer, and a caller that starts a server does so outside the session's
@@ -25,7 +31,7 @@
 //!
 //! The thread ends when the writer is dropped.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,7 +40,10 @@ use tokio::sync::oneshot;
 
 use kr_protocol::ids::SessionId;
 
+use crate::error::WorkerError;
+use crate::journal::LaunchFile;
 use crate::ownership::OwnedRecord;
+use crate::persistence::fault::JournalHealth;
 
 /// How long a write waits for a lock another connection to the journal holds.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,13 +57,44 @@ const RETRY: Duration = Duration::from_secs(1);
 /// that creates would put a new empty database at the old path and hide the loss. A journal that
 /// is not there is a refused write like any other, and `SQLITE_OPEN_CREATE` is not among the
 /// flags, the same as for [`crate::journal::Journal::open_existing`].
-fn open_existing(path: &std::path::Path) -> rusqlite::Result<rusqlite::Connection> {
+fn open_existing(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
     kr_flush::release::open_connection(
         path,
         Some(
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         ),
     )
+}
+
+/// Says whether `path` still names the journal the session made.
+///
+/// A session that launched has the file's identity, and the path must still name that file: it
+/// fails when the file is gone, is no longer a regular file, or has been replaced by another. A
+/// journal that was not made for a launch has no identity to hold the path to, and the path fails
+/// only when nothing is there. A refusal that has a file in its place is none of these: it is a
+/// busy or locked journal, or one that cannot be read, and the caller tries again.
+fn names_the_journal(path: &Path, file: Option<&LaunchFile>) -> Result<(), WorkerError> {
+    if let Some(file) = file {
+        return file.check();
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(WorkerError::JournalUnavailable {
+                detail: error.to_string(),
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Why one attempt to write the record failed.
+enum Unwritten {
+    /// The path no longer names the journal the session made. The record is not kept anywhere the
+    /// session can read it, and the session's durability says so.
+    Lost(WorkerError),
+    /// The journal refused, or could not be opened though it is there: a lock another connection
+    /// holds is one of these. The record is tried again, and nothing is said about durability.
+    Refused,
 }
 
 /// A writer of one session's [`OwnedRecord`].
@@ -83,10 +123,19 @@ type WriteHold = (oneshot::Sender<()>, oneshot::Receiver<()>);
 impl OwnedWriter {
     /// Starts a writer for the journal at `path`.
     ///
+    /// `file` is the file the session made for that journal, when it has one to name: the thread
+    /// opens the path only while it still names that file. `health` is the session's journal
+    /// health, where the thread notes that the journal is gone.
+    ///
     /// # Errors
     ///
     /// Returns the operating system's failure when the thread cannot be started.
-    pub fn start(path: PathBuf, session_id: SessionId) -> std::io::Result<Self> {
+    pub fn start(
+        path: PathBuf,
+        session_id: SessionId,
+        file: Option<LaunchFile>,
+        health: Arc<JournalHealth>,
+    ) -> std::io::Result<Self> {
         let (sender, receiver) = channel::<(OwnedRecord, Option<oneshot::Sender<bool>>)>();
         let failed = Arc::new(AtomicBool::new(false));
         let outcome = Arc::clone(&failed);
@@ -141,20 +190,43 @@ impl OwnedWriter {
                             let _ = go.blocking_recv();
                         }
                     }
-                    let written = (|| -> rusqlite::Result<()> {
+                    let written = (|| -> Result<(), Unwritten> {
                         #[cfg(feature = "testing")]
                         if refusing.load(Ordering::Acquire) {
-                            return Err(rusqlite::Error::InvalidQuery);
+                            return Err(Unwritten::Refused);
                         }
                         if connection.is_none() {
-                            let opened = open_existing(&path)?;
-                            opened.busy_timeout(BUSY_TIMEOUT)?;
-                            opened.pragma_update(None, "synchronous", "FULL")?;
+                            // The path names the journal the session made before it is opened by
+                            // and after, so a file put there since is not one the record goes into.
+                            names_the_journal(&path, file.as_ref()).map_err(Unwritten::Lost)?;
+                            let opened = open_existing(&path).map_err(|_| Unwritten::Refused)?;
+                            names_the_journal(&path, file.as_ref()).map_err(Unwritten::Lost)?;
+                            opened
+                                .busy_timeout(BUSY_TIMEOUT)
+                                .map_err(|_| Unwritten::Refused)?;
+                            opened
+                                .pragma_update(None, "synchronous", "FULL")
+                                .map_err(|_| Unwritten::Refused)?;
                             connection = Some(opened);
                         }
                         let connection = connection.as_ref().expect("opened above");
                         crate::journal::write_owned(connection, session_id, &record)
+                            .map_err(|_| Unwritten::Refused)
                     })();
+                    // A refusal with the journal gone is a loss whatever it was refused for: an
+                    // open that found nothing at the path is refused for want of a file.
+                    let written = match written {
+                        Err(Unwritten::Refused) => match names_the_journal(&path, file.as_ref()) {
+                            Err(lost) => Err(Unwritten::Lost(lost)),
+                            Ok(()) => Err(Unwritten::Refused),
+                        },
+                        other => other,
+                    };
+                    // Said before any caller is answered, so an answer of `false` that follows
+                    // finds the session's durability already saying the record is not kept.
+                    if let Err(Unwritten::Lost(lost)) = &written {
+                        health.note_write_failed(lost.to_string());
+                    }
                     if written.is_err() {
                         connection = None;
                         refused = Some(record);
@@ -260,6 +332,7 @@ impl OwnedWriter {
 mod tests {
     use super::*;
     use crate::journal::Journal;
+    use crate::persistence::fault::FaultKind;
     use kr_protocol::identity::{ProcessStartIdentity, ProcessStartSource};
 
     fn record(pid: u64) -> OwnedRecord {
@@ -275,13 +348,33 @@ mod tests {
         }
     }
 
+    /// What the thread answers to the record of `pid`, handed over with a request to be told. The
+    /// wait has a bound, so a thread that never answers fails a case and does not hold it.
+    async fn answered(writer: &OwnedWriter, pid: u64) -> bool {
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            writer.submit_acknowledged(record(pid)),
+        )
+        .await
+        .expect("an answer comes")
+        .expect("the thread answers")
+    }
+
+    fn failure_kind(health: &JournalHealth) -> Option<FaultKind> {
+        health.condition().fault().map(|fault| fault.kind)
+    }
+
+    fn failure_words(health: &JournalHealth) -> Option<String> {
+        health.condition().fault().map(|fault| fault.detail.clone())
+    }
+
     #[tokio::test]
     async fn shutdown_waits_for_the_last_queued_record() {
         let temp = kr_ipc::testing::PrivateTempDir::create();
         let path = temp.path().join("journal.sqlite");
         let session = SessionId::new(kr_ipc::new_uuid());
         let journal = Journal::open(&path).unwrap();
-        let writer = OwnedWriter::start(path, session).unwrap();
+        let writer = OwnedWriter::start(path, session, None, Arc::clone(journal.health())).unwrap();
         let (held, release) = writer.hold_next_write();
         writer.submit(record(1));
         tokio::time::timeout(Duration::from_secs(60), held)
@@ -304,32 +397,35 @@ mod tests {
         let session = SessionId::new(kr_ipc::new_uuid());
         drop(Journal::open(&path).unwrap());
         std::fs::rename(&path, &moved).unwrap();
+        let health = JournalHealth::shared();
         // The thread opens when it has a record to write, so it has opened nothing yet.
-        let writer = OwnedWriter::start(path.clone(), session).unwrap();
-        let written = tokio::time::timeout(
-            Duration::from_secs(60),
-            writer.submit_acknowledged(record(1)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(!written, "a journal that is not there took the record");
+        let writer = OwnedWriter::start(path.clone(), session, None, Arc::clone(&health)).unwrap();
+        assert!(
+            !answered(&writer, 1).await,
+            "a journal that is not there took the record"
+        );
         assert!(writer.last_write_failed());
         assert!(
             !path.exists(),
             "the thread made a new journal where the lost one stood"
         );
+        assert!(
+            !health.is_healthy(),
+            "the session's durability still says its records are kept"
+        );
+        assert_eq!(failure_kind(&health), Some(FaultKind::WriteFailed));
+        assert!(
+            failure_words(&health)
+                .is_some_and(|words| words.starts_with("the session journal is unavailable")),
+            "the loss is not said in the words of a journal failure"
+        );
 
         // The journal that comes back is the one written to, at the thread's next try.
         std::fs::rename(&moved, &path).unwrap();
-        let written = tokio::time::timeout(
-            Duration::from_secs(60),
-            writer.submit_acknowledged(record(2)),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(written, "the journal that came back refused the record");
+        assert!(
+            answered(&writer, 2).await,
+            "the journal that came back refused the record"
+        );
         assert!(writer.finish_for_tests());
         assert_eq!(
             Journal::open(&path).unwrap().read_owned(session).unwrap(),
@@ -337,11 +433,136 @@ mod tests {
         );
     }
 
+    // A case that moves a journal while the session's own connection holds it cannot run where a
+    // file in use cannot be renamed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_moved_journal_turns_the_durability_answer_and_the_journal_back_clears_it() {
+        let temp = kr_ipc::testing::PrivateTempDir::create();
+        let path = temp.path().join("journal.sqlite");
+        let moved = temp.path().join("journal.moved");
+        let session = SessionId::new(kr_ipc::new_uuid());
+        let mut journal = Journal::for_launch(Some(path.as_path()), 0, None).unwrap();
+        let health = Arc::clone(journal.health());
+        let file = journal.launch_file();
+        assert!(file.is_some(), "a journal made for a launch names its file");
+        let writer = OwnedWriter::start(path.clone(), session, file, Arc::clone(&health)).unwrap();
+        assert!(health.is_healthy());
+
+        // The journal goes, with the session's own connection still on it. The thread opens when
+        // it has a record to write, so it has opened nothing yet.
+        std::fs::rename(&path, &moved).unwrap();
+        assert!(
+            !answered(&writer, 1).await,
+            "a journal that is not there took the record"
+        );
+        assert!(
+            !health.is_healthy(),
+            "the session's durability still says its records are kept"
+        );
+        assert_eq!(failure_kind(&health), Some(FaultKind::WriteFailed));
+        assert!(
+            failure_words(&health)
+                .is_some_and(|words| words.starts_with("the session journal is unavailable")),
+            "the loss is not said in the words of a journal failure"
+        );
+        assert!(
+            !path.exists(),
+            "a new journal stands where the lost one did"
+        );
+        // That connection still answers, and it must not clear what it cannot see is lost.
+        assert!(journal.recover(kr_ipc::now_ms()).is_err());
+        assert!(!health.is_healthy(), "a journal that is gone was cleared");
+
+        // The journal comes back, and the session clears the fault as it clears any other.
+        std::fs::rename(&moved, &path).unwrap();
+        assert!(
+            answered(&writer, 2).await,
+            "the journal that came back refused the record"
+        );
+        assert!(journal.recover(kr_ipc::now_ms()).unwrap().is_some());
+        assert!(health.is_healthy(), "the journal is back and still faulted");
+        assert!(writer.finish_for_tests());
+        assert_eq!(journal.read_owned(session).unwrap(), Some(record(2)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_journal_replaced_by_another_file_is_lost_and_not_written_to() {
+        let temp = kr_ipc::testing::PrivateTempDir::create();
+        let path = temp.path().join("journal.sqlite");
+        let moved = temp.path().join("journal.moved");
+        let session = SessionId::new(kr_ipc::new_uuid());
+        let journal = Journal::for_launch(Some(path.as_path()), 0, None).unwrap();
+        let health = Arc::clone(journal.health());
+        std::fs::rename(&path, &moved).unwrap();
+        // A journal that is not the session's stands at its path.
+        let other = Journal::open(&path).unwrap();
+        let writer =
+            OwnedWriter::start(path, session, journal.launch_file(), Arc::clone(&health)).unwrap();
+        assert!(
+            !answered(&writer, 1).await,
+            "a journal that is not the session's took the record"
+        );
+        assert!(
+            !health.is_healthy(),
+            "the session's durability still says its records are kept"
+        );
+        assert_eq!(other.read_owned(session).unwrap(), None);
+        assert!(!writer.finish_for_tests());
+    }
+
+    #[tokio::test]
+    async fn a_busy_journal_is_tried_again_and_is_not_a_loss() {
+        let temp = kr_ipc::testing::PrivateTempDir::create();
+        let path = temp.path().join("journal.sqlite");
+        let session = SessionId::new(kr_ipc::new_uuid());
+        let journal = Journal::for_launch(Some(path.as_path()), 0, None).unwrap();
+        let health = Arc::clone(journal.health());
+        let writer = OwnedWriter::start(
+            path.clone(),
+            session,
+            journal.launch_file(),
+            Arc::clone(&health),
+        )
+        .unwrap();
+        let holder = rusqlite::Connection::open(&path).unwrap();
+        holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(
+            !answered(&writer, 1).await,
+            "a write the journal's lock prevented was reported as made"
+        );
+        assert!(writer.last_write_failed());
+        assert!(
+            health.is_healthy(),
+            "a journal that is busy was reported as lost"
+        );
+
+        // The thread tries the record again, and the journal takes it.
+        holder.execute_batch("ROLLBACK").unwrap();
+        let released = std::time::Instant::now();
+        while journal.read_owned(session).unwrap() != Some(record(1)) {
+            assert!(
+                released.elapsed() < Duration::from_secs(60),
+                "the record the journal refused was not written once it answered"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(health.is_healthy());
+        assert!(writer.finish_for_tests());
+    }
+
     #[test]
     fn shutdown_reports_a_refused_final_write() {
         let temp = kr_ipc::testing::PrivateTempDir::create();
         let session = SessionId::new(kr_ipc::new_uuid());
-        let writer = OwnedWriter::start(temp.path().join("journal.sqlite"), session).unwrap();
+        let writer = OwnedWriter::start(
+            temp.path().join("journal.sqlite"),
+            session,
+            None,
+            JournalHealth::shared(),
+        )
+        .unwrap();
         writer.refuse_writes();
         writer.submit(record(1));
         assert!(!writer.finish_for_tests());

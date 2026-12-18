@@ -470,15 +470,21 @@ fn continuous_floor() -> i64 {
 #[cfg(any(test, feature = "testing"))]
 pub(crate) type InitialJournal<'a> = Box<dyn FnOnce(&std::path::Path) + 'a>;
 
+/// The file a session made for its journal, by its path and the identity the system gave it.
+///
+/// A holder of it can ask whether the path still names that file. Nothing outside this crate can
+/// make one: it comes from the journal of a session that launched.
 #[derive(Clone, Debug)]
-struct LaunchFile {
+pub struct LaunchFile {
     path: std::path::PathBuf,
     device: u64,
     inode: u128,
 }
 
 impl LaunchFile {
-    fn check(&self) -> Result<()> {
+    /// Says whether the path still names the file the session made: it fails when the file is
+    /// gone, is no longer a regular file, or has been replaced by another.
+    pub(crate) fn check(&self) -> Result<()> {
         let metadata = std::fs::symlink_metadata(&self.path)
             .map_err(|error| unavailable_detail_owned(error.to_string()))?;
         if !metadata.is_file() {
@@ -756,6 +762,13 @@ impl Journal {
             file.check()?;
         }
         Ok(())
+    }
+
+    /// Returns the file this journal was made as, when a session made it for its launch, for a
+    /// thread that opens the journal again by its path and must know the path still names it.
+    #[must_use]
+    pub(crate) fn launch_file(&self) -> Option<LaunchFile> {
+        self.launch_file.clone()
     }
 
     fn prepare(connection: Connection, generation: u64) -> Result<Self> {
@@ -5152,7 +5165,8 @@ impl Journal {
     ///
     /// # Errors
     ///
-    /// Returns [`WorkerError::JournalUnavailable`] when the store is still failing.
+    /// Returns [`WorkerError::JournalUnavailable`] when the store is still failing, or when the
+    /// path no longer names the file the session made for its launch.
     pub fn recover(
         &mut self,
         now_ms: TimestampMs,
@@ -5160,6 +5174,10 @@ impl Journal {
         let Some(fault) = self.health.condition().fault().cloned() else {
             return Ok(None);
         };
+        // This connection holds the file it opened, so it keeps answering after that file was
+        // moved or replaced. A journal whose path no longer names it is still lost, and the fault
+        // stays until the file is back.
+        self.verify_launch_file()?;
         // A store whose content cannot be read back is not one a successful write speaks for.
         //
         // Two different things are called corruption and they clear differently. Damaged pages

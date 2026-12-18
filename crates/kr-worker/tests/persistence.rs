@@ -2441,8 +2441,13 @@ fn a_record_the_journal_refused_is_written_once_it_answers_without_another_obser
     let path = journal_path("owned-refused");
     let session_id = fixture_session();
     let journal = Journal::open(&path).expect("opens");
-    let writer = kr_worker::owned_writer::OwnedWriter::start(path.clone(), session_id)
-        .expect("starts the writer");
+    let writer = kr_worker::owned_writer::OwnedWriter::start(
+        path.clone(),
+        session_id,
+        None,
+        std::sync::Arc::clone(journal.health()),
+    )
+    .expect("starts the writer");
     let holder = rusqlite::Connection::open(&path).expect("opens a second connection");
     holder
         .execute_batch("BEGIN IMMEDIATE")
@@ -2472,6 +2477,10 @@ fn a_record_the_journal_refused_is_written_once_it_answers_without_another_obser
         );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    assert!(
+        journal.health().is_healthy(),
+        "a journal that is busy is not one that is lost"
+    );
     holder.execute_batch("COMMIT").expect("lets go");
     let released = std::time::Instant::now();
     while journal.read_owned(session_id).expect("reads") != Some(record.clone()) {
@@ -5226,8 +5235,13 @@ async fn kr_req_07_60_the_writer_of_the_owned_record_says_whether_a_record_was_w
     let journal = Journal::open(&path).expect("opens");
 
     // The record is on disk when the answer comes.
-    let writer = kr_worker::owned_writer::OwnedWriter::start(path.clone(), session_id)
-        .expect("the thread starts");
+    let writer = kr_worker::owned_writer::OwnedWriter::start(
+        path.clone(),
+        session_id,
+        None,
+        std::sync::Arc::clone(journal.health()),
+    )
+    .expect("the thread starts");
     let first = record(vec![10, 11]);
     let answer = tokio::time::timeout(
         std::time::Duration::from_secs(60),
@@ -5303,6 +5317,8 @@ async fn kr_req_07_60_the_writer_of_the_owned_record_says_whether_a_record_was_w
     let unwritable = kr_worker::owned_writer::OwnedWriter::start(
         path.parent().expect("a parent").to_path_buf(),
         session_id,
+        None,
+        kr_worker::persistence::JournalHealth::shared(),
     )
     .expect("the thread starts");
     let answer = tokio::time::timeout(
@@ -5328,8 +5344,13 @@ async fn kr_req_07_60_a_request_to_be_told_that_comes_while_a_refused_record_wai
     let path = journal_path("owned-refused-then-asked");
     let session_id = fixture_session();
     let journal = Journal::open(&path).expect("opens");
-    let writer = kr_worker::owned_writer::OwnedWriter::start(path.clone(), session_id)
-        .expect("starts the writer");
+    let writer = kr_worker::owned_writer::OwnedWriter::start(
+        path.clone(),
+        session_id,
+        None,
+        std::sync::Arc::clone(journal.health()),
+    )
+    .expect("starts the writer");
     let holder = rusqlite::Connection::open(&path).expect("opens a second connection");
     holder
         .execute_batch("BEGIN IMMEDIATE")

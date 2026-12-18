@@ -346,6 +346,21 @@ impl JournalHealth {
         })
     }
 
+    /// Records that a durable write failed, for a caller that decided so from the refusal it was
+    /// given rather than from the store's result code, and returns true when the condition changed.
+    ///
+    /// It is the one place that builds this fault: the session notes a failure it saw through it
+    /// (`Session::note_journal_failure`), and so does the thread that writes the record of the
+    /// session's processes when the journal it was to write to is gone.
+    pub(crate) fn note_write_failed(&self, detail: String) -> bool {
+        self.note_fault(JournalFault {
+            kind: FaultKind::WriteFailed,
+            detail,
+            observed_at_ms: kr_ipc::now_ms(),
+            durable_through: self.durable_through(),
+        })
+    }
+
     /// Records a fault, and returns true when it is a change of condition.
     ///
     /// The first fault is what a recovery gap is measured from, so a second fault while one is

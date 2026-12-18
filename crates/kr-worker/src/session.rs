@@ -2145,7 +2145,13 @@ impl Session {
         ) else {
             return;
         };
-        match crate::owned_writer::OwnedWriter::start(path, self.config.session_id) {
+        let file = self.journal.as_ref().and_then(Journal::launch_file);
+        match crate::owned_writer::OwnedWriter::start(
+            path,
+            self.config.session_id,
+            file,
+            Arc::clone(&self.health),
+        ) {
             Ok(writer) => self.owned_writer = Some(writer),
             Err(error) => owned.note_unestablished(format!(
                 "the thread that keeps the record of the session's processes up to date could \
@@ -6504,13 +6510,7 @@ impl Session {
         // classify from the store's result code and have already published; this covers what
         // reaches the session another way, which is a caller that decided a write had failed from
         // the refusal it was given.
-        self.health
-            .note_fault(crate::persistence::fault::JournalFault {
-                kind: crate::persistence::fault::FaultKind::WriteFailed,
-                detail: detail.to_string(),
-                observed_at_ms: kr_ipc::now_ms(),
-                durable_through: self.health.durable_through(),
-            });
+        self.health.note_write_failed(detail.to_string());
     }
 
     fn durability(&self) -> Durability {
