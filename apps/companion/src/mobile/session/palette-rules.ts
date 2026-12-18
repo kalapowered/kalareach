@@ -34,8 +34,9 @@ import type { Served } from './served'
 export const NO_OFFER_WORDS = 'No terminal shortcuts for this session.'
 
 /**
- * The line under `NO_OFFER_WORDS` where the host made offers and looked for the program of each and found none: the
- * one thing to do after an install. Where any offer is left, the offers left out are not told of.
+ * The line that stands in place of `NO_OFFER_WORDS` where the host made offers and looked for the program of each and
+ * found none: it says why and the one thing to do after an install. Where any offer is left, the offers left out are
+ * not told of.
  */
 export const NOT_FOUND_WORDS = 'No agent found. Installed one? Run kr in a terminal.'
 

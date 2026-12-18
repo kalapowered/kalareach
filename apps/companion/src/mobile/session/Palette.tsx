@@ -140,12 +140,13 @@ export function Palette({
     case 'no-offer':
       return (
         <div className="m-palette" data-testid="palette" data-state="no-offer">
-          <p className="m-caption">{NO_OFFER_WORDS}</p>
           {state.notFound ? (
             <p className="m-caption" data-testid="palette-missing">
               {NOT_FOUND_WORDS}
             </p>
-          ) : null}
+          ) : (
+            <p className="m-caption">{NO_OFFER_WORDS}</p>
+          )}
         </div>
       )
     case 'unlisted':
