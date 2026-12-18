@@ -996,7 +996,8 @@ The profile is separate from the other offers. `install` writes no shell startup
 definition and no login item, and `kr shell install`, `kr host startup` and the desktop installer's
 login item write no profile. A window opened through the profile creates a session only if the host
 can start one: a managed session needs the startup entry of its shell, and `kr new` needs a control
-daemon running or a way to start one. The command carries no `KR_STATE_DIR` or `KR_RUNTIME_DIR`, so
+daemon running: a window the profile opens starts none, and where none runs it says so and is the
+person's shell. The command carries no `KR_STATE_DIR` or `KR_RUNTIME_DIR`, so
 a window the application opens uses the default roots, except in Terminal, where the shell's startup
 files may set either. `install` says so when either is set in its own environment, and a later
 `remove` finds the record only with the same variable set.
@@ -1283,7 +1284,7 @@ shell, and that is at least a minute old. A session whose foreground is not read
 shell's children cannot be read, is left. Each session is read again just before its close, and the
 closes are asked together under one bound of 60 seconds for the whole command; a close not answered
 by then is not counted and is not taken back. The command names no session and takes no
-`--after-unknown`. It prints one line, `closed <n> idle sessions in environment <id>`, and with
+`--after-unknown`. It prints one line, `closed <n> idle sessions in environment <id>` (`closed 1 idle session` for one), and with
 `--json` gives `ok`, `closed` and `environment_id`.
 
 ## `kr wait`

@@ -223,8 +223,10 @@ KalaReach is ready.
 A step is unfinished where it is "not done yet", "could not read", "partly done" or failed. That
 includes a step that waits for the host, an unfinished sign-in and an unfinished pairing. A record
 that could not be kept also takes "ready" away. A step that was skipped, kept, done by hand or does
-not apply never does. The one step done by hand is the path. Setup can never see that fix, so the
-step says "by hand", its line names no command, and `--json` gives the outcome `by hand`.
+not apply never does. The path is done by hand: setup can never see that fix, so the step says "by
+hand", its line names no command, and `--json` gives the outcome `by hand`. The terminals step ends
+"by hand" too, where a program runs or a gate held the default back, and its line names `kr host
+terminal-profile status` or the program's install command.
 
 The list holds the commands of each unfinished step, in the order of the steps and of the lines
 that name them. A command that several steps share is given once. The steps that wait for a
