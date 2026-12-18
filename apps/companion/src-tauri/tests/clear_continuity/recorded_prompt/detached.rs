@@ -133,8 +133,9 @@ async fn check(order: Order) {
         .unwrap();
         clear_screen(c, session);
         assert_eq!(kept(c, session).await["submittedActionId"], action);
-        // Remove from phone names the marker it saw: a press that saw none, or another one, removes
-        // nothing, so the marker's action is never deleted unseen.
+        // Remove from phone names the marker it saw. While the marker shows its action, a press that
+        // saw none, or another one, removes nothing. A marker without proof shows no action: a press
+        // names none and removes the record (the unknown revision case below).
         let seen = kept(c, session).await;
         for wrong in [Value::Null, json!("00000000-0000-4000-8000-000000000001")] {
             let mut unseen = local_press(&remove_shown(session, &seen), &seen);

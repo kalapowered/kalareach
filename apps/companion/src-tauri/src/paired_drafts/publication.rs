@@ -364,8 +364,10 @@ impl Drafts {
     /// Removes this phone's own copy of the draft the person pressed, and asks the host for
     /// nothing: the host keeps its draft. The record is compared whole under the store lock, so a
     /// draft that changed since the press stays. The press names the action of the marker it saw
-    /// (`marker`, none when it saw none): a record that holds another marker than that stays, so
-    /// the marker's action is never deleted unseen. A record that retired after an applied prompt
+    /// (`marker`, none when it saw none): a record that holds another marker than that stays. A
+    /// marker without proof shows no action, because a bind or a text edit after the prompt removes
+    /// the proof: the press names none, the compare passes, and the marker's action goes with the
+    /// record. A record that retired after an applied prompt
     /// is proof of that prompt and holds no file, so it stays too. A press for a draft that is no
     /// longer kept leaves nothing to remove.
     ///
