@@ -154,9 +154,12 @@ editor is not read. The host describes a session's launch surface, and the termi
 its own link, the one that holds the session's input.
 
 When you’re on the phone, and there’s no agent active, shortcuts for running commands in
-Terminal can show up in Chat. They’re all from packages on your computer. It’s possible that
-your shell is configured to look for programs in different places, or you have an alias, so this
-doesn’t tell you whether the program is installed or not.
+Terminal can show up in Chat. They’re all from packages on your computer, and a shortcut shows
+only where your computer finds its program on the search path that `kr` last sent. After you
+install a program, run `kr` in that terminal. Chat draws no shortcut until the computer has
+checked, and where it finds no program for any of them it says “No agent found. Installed one?
+Run kr in a terminal.” A program that your shell reaches only through a function, or on a path
+that only that terminal has, shows no shortcut, though it would run.
 
 Your phone can take control if the input is free, and submit
 the command in the terminal only after the host verifies that the prompt is empty. Look in the
