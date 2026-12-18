@@ -393,26 +393,27 @@ fn edit_konsolerc(
 ) -> Result<(), ProfileError> {
     let terminal = ProfileTerminal::Konsole;
     let path = decoded(&place.holder).ok_or_else(|| unread(terminal, place))?;
-    let directory = path
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| ProfileError::io(&path, std::io::ErrorKind::NotFound.into()))?;
-    let (text, replace, made) = match files::presence(&path) {
-        files::Presence::Missing => (String::new(), None, files::missing_directories(&directory)),
-        files::Presence::File(sha) => (
-            std::fs::read_to_string(&path).map_err(|error| ProfileError::io(&path, error))?,
-            Some(sha),
-            Vec::new(),
-        ),
-        files::Presence::Unreadable(_) | files::Presence::Other => {
-            return Err(unread(terminal, place));
+    match std::fs::read_to_string(&path) {
+        // A file that stands is the person's own, and is replaced as a startup file is: through a
+        // link, with its own mode, and in one step, so that no moment leaves the program with no
+        // `konsolerc` and a change made since it was read is not written over.
+        Ok(text) => crate::host::startup::replace(&path, &text, &edit(&text))
+            .map_err(|error| ProfileError::io(&path, error)),
+        // Not there: written new, with the directories it needs.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let directory = path
+                .parent()
+                .map(Path::to_path_buf)
+                .ok_or_else(|| ProfileError::io(&path, std::io::ErrorKind::NotFound.into()))?;
+            let made = files::missing_directories(&directory);
+            match files::publish(&path, &directory, &edit(""), &made, None)
+                .map_err(|error| ProfileError::io(&path, error))?
+            {
+                files::Published::Written => Ok(()),
+                files::Published::Changed => Err(ProfileError::Changing(terminal)),
+            }
         }
-    };
-    match files::publish(&path, &directory, &edit(&text), &made, replace.as_deref())
-        .map_err(|error| ProfileError::io(&path, error))?
-    {
-        files::Published::Written => Ok(()),
-        files::Published::Changed => Err(ProfileError::Changing(terminal)),
+        Err(_) => Err(unread(terminal, place)),
     }
 }
 
