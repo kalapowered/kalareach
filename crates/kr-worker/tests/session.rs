@@ -3081,6 +3081,156 @@ async fn a_session_whose_journal_has_gone_from_its_path_closes_as_volatile() {
     );
 }
 
+/// A started session whose thread that writes the record of what it owns refuses every write, with
+/// the journal still where the session made it.
+///
+/// What the thread reads after a refusal is whether the path still names the session's journal, so
+/// a case can take the journal from its path and have the thread find it gone, with no write to
+/// the disk and no stall of the disk. Returns the runtime and the journal's path.
+#[cfg(unix)]
+fn started_with_refused_record_writes(
+    host: &kr_ipc::testing::TempHost,
+) -> (std::sync::Arc<SessionRuntime>, std::path::PathBuf) {
+    let config = configuration(host, "exec cat");
+    let journal = config.journal_path.clone().expect("a journal file");
+    let mut session = Session::open(config).expect("opens");
+    session.launch().expect("launches");
+    let runtime = std::sync::Arc::new(
+        SessionRuntime::start(
+            session,
+            std::sync::Arc::new(kr_ipc::clock::SystemSharedClock),
+        )
+        .expect("starts"),
+    );
+    runtime.session().refuse_owned_writes();
+    (runtime, journal)
+}
+
+/// The words of the session's journal failure, when it has one.
+#[cfg(unix)]
+fn says_the_journal_is_unavailable(runtime: &SessionRuntime) -> bool {
+    runtime
+        .session()
+        .journal_failure()
+        .is_some_and(|words| words.starts_with("the session journal is unavailable"))
+}
+
+/// The thread that writes the record of what the session owns hands the loss of the session's
+/// journal to the session: the health the session reads is the one the thread notes, and the
+/// session clears it by its own recovery once the journal is back.
+///
+/// The journal goes while the thread has a record it cannot write. The session's own recovery
+/// leaves the fault while the journal is gone, though its connection still answers. The thread is
+/// held at the start of its next try while the journal returns and the session recovers, so no try
+/// of the thread comes between the two.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_journal_the_record_thread_finds_gone_turns_the_sessions_answer_until_it_is_back() {
+    let host = kr_ipc::testing::TempHost::create();
+    let (runtime, journal) = started_with_refused_record_writes(&host);
+    assert!(
+        runtime.session().journal_failure().is_none(),
+        "a journal in its place was reported lost"
+    );
+
+    let files = journal_files(&journal, "gone");
+    for (source, target) in &files {
+        std::fs::rename(source, target).expect("the journal goes from its path");
+    }
+    runtime
+        .session()
+        .begin_external()
+        .expect_err("a record that no journal took is not on disk");
+    assert!(
+        says_the_journal_is_unavailable(&runtime),
+        "the session does not say its journal is gone: {:?}",
+        runtime.session().journal_failure()
+    );
+    assert!(
+        runtime.session().recover_journal().is_none(),
+        "the session recovered a journal that is not at its path"
+    );
+    assert!(
+        runtime.session().journal_failure().is_some(),
+        "the fault of a journal that is gone was cleared"
+    );
+
+    let (arrived, release) = runtime
+        .session()
+        .hold_next_owned_write()
+        .expect("the session has a thread that writes the record");
+    tokio::time::timeout(LIVENESS_DEADLINE, arrived)
+        .await
+        .expect("the thread comes to its next try")
+        .expect("the thread says so");
+    for (source, target) in files {
+        std::fs::rename(target, source).expect("the journal comes back");
+    }
+    assert!(
+        runtime.session().recover_journal().is_some(),
+        "the journal is back and the session did not recover"
+    );
+    assert!(
+        runtime.session().journal_failure().is_none(),
+        "the journal is back and the session still says it is gone"
+    );
+
+    // The thread's next try finds the journal in its place and says nothing.
+    release.send(()).expect("the thread is let go");
+    let (arrived, release) = runtime
+        .session()
+        .hold_next_owned_write()
+        .expect("the session has a thread that writes the record");
+    tokio::time::timeout(LIVENESS_DEADLINE, arrived)
+        .await
+        .expect("the thread comes to its try after that")
+        .expect("the thread says so");
+    assert!(
+        runtime.session().journal_failure().is_none(),
+        "the thread reported a journal that is in its place"
+    );
+    release.send(()).expect("the thread is let go");
+
+    let (_, gate) = runtime.close(ClosureReason::CloseRequested);
+    gate.release();
+    closure_record(&runtime, "the closure finishes").await;
+}
+
+/// The thread holds the path to the file the session made, not to a name: another journal at the
+/// same path is not the session's, and the thread says the session's is lost. A thread that was
+/// given no file would find a journal in place and treat the refusal as a busy one.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_journal_replaced_by_another_file_is_found_gone_by_the_record_thread() {
+    let host = kr_ipc::testing::TempHost::create();
+    let (runtime, journal) = started_with_refused_record_writes(&host);
+    let other = journal.with_extension("other");
+    drop(kr_worker::journal::Journal::open(&other).expect("another journal"));
+
+    let files = journal_files(&journal, "saved");
+    for (source, target) in &files {
+        std::fs::rename(source, target).expect("the journal goes from its path");
+    }
+    std::fs::rename(&other, &journal).expect("the other journal takes its place");
+    runtime
+        .session()
+        .begin_external()
+        .expect_err("a record that no journal of the session's took is not on disk");
+    assert!(
+        says_the_journal_is_unavailable(&runtime),
+        "the session does not say its journal is gone: {:?}",
+        runtime.session().journal_failure()
+    );
+
+    std::fs::rename(&journal, &other).expect("the other journal goes");
+    for (source, target) in files {
+        std::fs::rename(target, source).expect("the journal comes back");
+    }
+    let (_, gate) = runtime.close(ClosureReason::CloseRequested);
+    gate.release();
+    closure_record(&runtime, "the closure finishes").await;
+}
+
 /// What a start of the root shell waits for before it is asked whether it may go ahead. Apple
 /// only: the start lock is a real lock there, and a unit value on Linux.
 #[cfg(target_vendor = "apple")]
