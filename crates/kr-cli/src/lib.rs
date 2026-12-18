@@ -12,6 +12,7 @@
 //! | [`account`] | `kr account`: signing this host in to the managed account service, and where that stands |
 //! | [`action`] | `kr action`: the receipt the host keeps for one action |
 //! | [`bind`] | Which session, if any, this process is inside, as the sessions' workers answer |
+//! | [`or_shell`] | What a window does where `kr new --or-shell` can make no session: the line it says and the shell it ends in |
 //! | [`pair`] | `kr pair`: invitations, approving the device that answers one, and the first owner |
 //! | [`daemon`] | Reaching an environment's control daemon for the commands below |
 //! | [`helper`] | A session whose worker runs another release: handing the command to that release's `kr`, or saying it was not read |
@@ -89,6 +90,7 @@ pub mod machine;
 pub mod mouse;
 pub mod network;
 pub mod open_link;
+pub mod or_shell;
 pub mod organisation;
 pub mod output;
 pub mod pair;

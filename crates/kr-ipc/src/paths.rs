@@ -2967,6 +2967,8 @@ pub struct PasswdEntry {
     pub name: String,
     /// Its home directory, when the record names one.
     pub home: Option<String>,
+    /// Its login shell, when the record names one.
+    pub shell: Option<String>,
 }
 
 /// Reads the system's record of the user this process runs as.
@@ -3041,10 +3043,17 @@ mod account {
                     // SAFETY: the call succeeded, so the record's strings, where they are not null,
                     // are ended by a zero byte inside `buffer`, which lives to the end of this
                     // block and is not touched while they are read.
-                    let (name, home) = unsafe { (text(record.pw_name), text(record.pw_dir)) };
+                    let (name, home, shell) = unsafe {
+                        (
+                            text(record.pw_name),
+                            text(record.pw_dir),
+                            text(record.pw_shell),
+                        )
+                    };
                     return Some(PasswdEntry {
                         name: name?,
                         home: home.filter(|home| !home.is_empty()),
+                        shell: shell.filter(|shell| !shell.is_empty()),
                     });
                 }
                 libc::ERANGE if size < LARGEST_BUFFER_BYTES => size *= 2,
@@ -4791,6 +4800,7 @@ mod tests {
             names_of_this_user(Some(PasswdEntry {
                 name: "someone".to_owned(),
                 home: None,
+                shell: None,
             }))
         };
         assert!(access_list_verdict(Ok(vec![by_own_number.clone()]), known).is_some());
@@ -4803,6 +4813,7 @@ mod tests {
             names_of_this_user(Some(PasswdEntry {
                 name: other_number.clone(),
                 home: None,
+                shell: None,
             }))
         };
         let by_other_number = exacl::AclEntry::allow_user(&other_number, exacl::Perm::READ, None);
@@ -4815,6 +4826,7 @@ mod tests {
             names_of_this_user(Some(PasswdEntry {
                 name: guid.to_owned(),
                 home: None,
+                shell: None,
             }))
         };
         let by_guid = exacl::AclEntry::allow_user(guid, exacl::Perm::READ, None);
@@ -4929,6 +4941,7 @@ mod tests {
                 names_of_this_user(Some(PasswdEntry {
                     name: name.to_owned(),
                     home: None,
+                    shell: None,
                 }))
             };
             assert_eq!(known(), vec![name.to_owned()], "{name}");
