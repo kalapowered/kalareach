@@ -198,9 +198,13 @@ fn command(line_refused: &mut bool) -> ExitCode {
         }
         // A window whose host has not answered its create ends in the shell, whatever failed first:
         // the release check, the library, a usage mistake or a terminal that could not be read.
-        Err(error) if or_shell && !kr_cli::or_shell::is_spent() => ended_in_the_shell(
-            &Fallback::of_refusal(error.code(), &kr_client::shown::Said::said(&error)),
-        ),
+        Err(error) if or_shell && !kr_cli::or_shell::is_spent() => {
+            ended_in_the_shell(&Fallback::of_refusal(
+                error.code(),
+                &kr_client::shown::Said::said(&error),
+                kr_cli::or_shell::shell_entry_missing,
+            ))
+        }
         Err(error) => {
             if json {
                 output::document(&report::failure(&error));
@@ -1939,7 +1943,11 @@ fn ended_in_the_shell(fallback: &Fallback) -> ExitCode {
 /// flag exists: Windows refuses `--or-shell`, and its callers are Unix's.
 #[cfg(unix)]
 fn fallback_of(error: &CliError) -> Fallback {
-    Fallback::of_refusal(error.code(), &kr_client::shown::Said::said(error))
+    Fallback::of_refusal(
+        error.code(),
+        &kr_client::shown::Said::said(error),
+        kr_cli::or_shell::shell_entry_missing,
+    )
 }
 
 /// `kr close --idle`: closes every session of one environment that nobody is attached to and whose

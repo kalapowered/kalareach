@@ -552,10 +552,11 @@ fn sign_in_start(
     boot_stands.then_some(SignInStart::Boot)
 }
 
-/// Reads what needs no daemon: the startup entry of the shell this person has, and what starts the
-/// host at sign-in or at boot.
-fn readiness(paths: &HostPaths) -> Readiness {
-    let shell = std::env::var_os("SHELL")
+/// The shell this person has, where it is one KalaReach qualifies, and whether the record has its
+/// startup entry in place.
+#[must_use]
+pub fn shell_entry(paths: &HostPaths) -> Option<(ShellKind, EntryInPlace)> {
+    std::env::var_os("SHELL")
         .map(PathBuf::from)
         .and_then(|shell| shell.file_name().map(std::ffi::OsStr::to_os_string))
         .and_then(|name| name.into_string().ok())
@@ -569,7 +570,13 @@ fn readiness(paths: &HostPaths) -> Readiness {
         .map(|kind| {
             let record = EntryRecord::in_state_directory(paths.state_root());
             (kind, record.opening_entry(kind))
-        });
+        })
+}
+
+/// Reads what needs no daemon: the startup entry of the shell this person has, and what starts the
+/// host at sign-in or at boot.
+fn readiness(paths: &HostPaths) -> Readiness {
+    let shell = shell_entry(paths);
     let sign_in = crate::resolve::select(paths, None)
         .ok()
         .and_then(|environment| sign_in_start(paths, &environment.paths));

@@ -198,7 +198,9 @@ and an interactive one elsewhere), after one line that says why:
 - `plain shell: KalaReach has no room for another session; kr close --idle frees room`, at the
   limit of the environment.
 - `plain shell: KalaReach has no startup entry for your shell; run kr shell install`, where the
-  host refuses because the shell has no startup entry or no qualified package.
+  host refuses to manage the shell and this account's record says the shell has no startup entry.
+  The same refusal with an entry in place (start files that do not qualify in time, a replaced
+  root shell, a shell with no package) is the next line, with its own reason.
 - `plain shell: KalaReach made no session (<the reason>)`, for any other refusal or an older host,
   the reason cut to one line of at most 80 characters.
 
