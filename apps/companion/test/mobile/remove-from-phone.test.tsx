@@ -255,13 +255,42 @@ it('offers Remove from phone at once for a draft that a refused prompt named', a
   expect(field).toHaveValue(note)
 })
 
+// A prompt that the host performed at once leaves no draft of its own on the host: the row that names the draft ties
+// nothing, so no offer stands and no press can say that something was removed.
+it('offers no Remove from phone after the host performed a file prompt at once', async () => {
+  const { files, controls, end, read, removeLocal, draftId } = await composer()
+  expect(button('Send')).toBeEnabled()
+  click(button('Send'))
+  await advance()
+  await advance(SETTLE_MS + 1)
+  expect(controls.submissions).toBe(1)
+  expect(controls.promptParams[0]).toMatchObject({ draft_id: draftId, text: null })
+  expect(files.recorded(draftId)).toBe(true)
+  expect(files.kept(session).made).toBe(false)
+  expect(screen.queryByRole('button', { name: 'Remove from phone' })).toBeNull()
+  expect(screen.queryByText(REMOVED_WORDS)).toBeNull()
+  expect(removeLocal).not.toHaveBeenCalled()
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+})
+
 it('says why a Remove from phone press does nothing while the computer is out of contact', async () => {
   const { files, submit, end, read, removeLocal, controls } = await composer()
   controls.holdSendsAsReceived()
   await submit('Send')
   expect(local()).toBeEnabled()
-  controls.setConnected(false)
+  // Out of contact the page does not know the host as paired, so the rows that name the draft tie nothing and the
+  // offer goes. The read after contact returns learns the marker's action: that offer stays when contact is lost again.
+  act(() => { controls.setConnected(false) })
   await advance(SETTLE_MS + 1)
+  expect(screen.queryByRole('button', { name: 'Remove from phone' })).toBeNull()
+  act(() => { controls.setConnected(true) })
+  await advance(SETTLE_MS + 1)
+  await advance(SETTLE_MS + 1)
+  expect(local()).toBeEnabled()
+  act(() => { controls.setConnected(false) })
+  await advance(SETTLE_MS + 1)
+  expect(local()).toBeEnabled()
   click(local())
   await advance()
   expect(screen.getAllByText(RECONNECT_WORDS).length).toBeGreaterThan(0)
@@ -293,6 +322,8 @@ it('says nothing of the answer to a Remove from phone press that an account chan
   // The answer belongs to the earlier account: the page says nothing about it and asks nothing more.
   expect(screen.queryByText(CHANGED_BEFORE_REMOVE)).toBeNull()
   expect(screen.queryByText('Could not remove the draft from this phone.')).toBeNull()
+  expect(screen.queryByText(REMOVED_WORDS)).toBeNull()
+  expect(screen.queryByText(WAITING_WORDS)).toBeNull()
   expect(removeLocal).toHaveBeenCalledTimes(1)
   expect(end).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()

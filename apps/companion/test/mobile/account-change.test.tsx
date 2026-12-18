@@ -14,7 +14,7 @@ import { fakeHost } from '../../src/host/fake'
 import type { AttachmentHandle, OpenUpload } from '../../src/host/port'
 import { MobileApp } from '../../src/mobile/MobileApp'
 import { openRow } from './open-row'
-import { usePairedFiles } from '../../src/mobile/usePairedFiles'
+import { usePairedFiles, type PromptOfDraft } from '../../src/mobile/usePairedFiles'
 import type { AccountView } from '../../src/model/account'
 import { startDraft, type DraftAttachment } from '../../src/model/drafts'
 import { UNREADABLE_WORDS } from '../../src/model/paired-uploads'
@@ -863,6 +863,8 @@ describe('a stored card, when the list of uploads cannot be read', () => {
     const wrapper = ({ children }: { children: ReactNode }) => <AppProvider port={port}>{children}</AppProvider>
     const name = vi.fn(() => Promise.resolve({ sessionId: SESSION, sessionEpoch: '1' }))
     const context: { current: ReturnType<typeof useApp> | null } = { current: null }
+    /** The session's earlier prompts, as the page says them: the next render reads what this holds. */
+    const prompts: { current: readonly PromptOfDraft[] } = { current: [] }
     const { result, rerender } = renderHook(
       ({ busy }: { busy: boolean }) => {
         context.current = useApp()
@@ -870,7 +872,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
           alreadyApplied: () => false,
           active: true,
           busy,
-          prompts: [],
+          prompts: prompts.current,
           holdAction: () => undefined,
           surface: 'ios',
           sessionId: SESSION,
@@ -893,7 +895,7 @@ describe('a stored card, when the list of uploads cannot be read', () => {
       act(async () => {
         await uploads.reconcile(SESSION)
       })
-    return { listing, add, attachments, changes, uploads, result, reconcile, controls, rerender, port, name, app }
+    return { listing, add, attachments, changes, uploads, result, reconcile, controls, rerender, port, name, app, prompts }
   }
 
   async function withBoundFile() {
@@ -936,6 +938,29 @@ describe('a stored card, when the list of uploads cannot be read', () => {
     expect(uploads.snapshot().get(key)?.phase.kind).toBe('kept')
     expect(end).not.toHaveBeenCalled()
     expect(host.ended).toEqual([])
+  })
+
+  it('offers Remove from phone for the prompts that tie the draft, and for none that the host performed', async () => {
+    const { host, result, prompts, rerender } = await withBoundFile()
+    const draftId = host.kept(SESSION).draftId
+    if (!draftId) throw new Error('Missing fixture draft')
+    const named: PromptOfDraft = { draftId, files: true, waiting: false, applied: false }
+    const nameless: PromptOfDraft = { draftId: null, files: true, waiting: true, applied: false }
+    const cases: readonly (readonly [string, readonly PromptOfDraft[], boolean])[] = [
+      ['no prompt', [], false],
+      ['a prompt that named the draft and was not performed', [named], true],
+      ['a prompt that the host performed', [{ ...named, applied: true }], false],
+      ['a prompt that named another draft', [{ ...named, draftId: 'another' }], false],
+      ['a waiting prompt that names no draft and may carry files', [nameless], true],
+      ['a waiting prompt that carries no files', [{ ...nameless, files: false }], false],
+      ['a prompt that names no draft and does not wait', [{ ...nameless, waiting: false }], false],
+      ['a performed prompt beside one that was not', [{ ...named, applied: true }, named], true]
+    ]
+    for (const [name, set, offered] of cases) {
+      prompts.current = set
+      rerender({ busy: false })
+      expect(result.current.canRemove, name).toBe(offered)
+    }
   })
 
   for (const action of ['same account', 'new account', 'reset', 'replacement opening'] as const) {

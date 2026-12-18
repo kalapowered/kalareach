@@ -889,11 +889,13 @@ export function MobileSession({
     [submissions, sessionId]
   )
 
-  // What the earlier prompts say of their drafts. The host keeps a draft that a prompt named, and refuses to clear it.
+  // What the earlier prompts say of their drafts. The host keeps a draft that a recorded prompt named, and refuses to
+  // clear it; a prompt that it performed leaves none.
   const prompts = useMemo(() => paired ? mine.map((row) => ({
     draftId: submittedDraft(row)?.draftId ?? null,
     files: mayHaveFiles(row, null) !== false,
-    waiting: awaitsHost(row)
+    waiting: awaitsHost(row),
+    applied: row.state === 'applied'
   })) : [], [mine, paired])
   // Remove from phone deletes the draft's marker, which can hold the only copy of the action of a press that stopped
   // before its row learnt it. The row takes the action first, and the row store keeps it before the marker goes.

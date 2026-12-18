@@ -115,6 +115,8 @@ export interface PromptOfDraft {
   readonly draftId: string | null
   readonly files: boolean
   readonly waiting: boolean
+  /** The host performed it: the draft is the session's then, and a read of the kept draft says if the host kept any. */
+  readonly applied: boolean
 }
 
 /** The old note can leave after another bind. The native store still owns every file. */
@@ -164,7 +166,10 @@ export interface PairedFiles {
   readonly checking: boolean
   readonly review: (ClearReview & Pick<Decision, 'serial'>) | null
   readonly checkDraft: () => void
-  /** The draft is not confirmed, or is held after a send: Remove from phone is offered, whatever the host says. */
+  /**
+   * Remove from phone is offered: a prompt that the host did not perform names the draft, or the draft is not
+   * confirmed, is held after a send, has a Clear pending or unconfirmed, or had its Clear refused.
+   */
   readonly canRemove: boolean
   /** Removes this phone's copy of the draft and its files. It asks the host for nothing. */
   readonly removeFromPhone: () => void
@@ -216,7 +221,7 @@ export function usePairedFiles({
   readonly alreadyApplied: (saved: Kept) => boolean
   /** A bound removal would discard the whole draft while this screen checks or sends it. */
   readonly busy: boolean
-  /** The session's earlier prompts: the host keeps a draft that one of them names, and refuses to clear it. */
+  /** The session's earlier prompts: the host keeps a draft that a recorded one names, and refuses to clear it. */
   readonly prompts: readonly PromptOfDraft[]
   /**
    * Gives the row of the press that the draft's marker names the marker's action, when the row has none, and
@@ -689,12 +694,13 @@ export function usePairedFiles({
     if (notice) say('Clear failed. The files are still on this draft.', 'danger')
   }, [notice, say])
 
-  // The prompts that the host's draft is tied to: one that names this draft, and one that names none and may carry files.
   // A pending bind can leave a visible list with no known revision. It cannot authorise an edit.
   const visible = shown?.sessionId === sessionId && shown.cycle === cycle && shown.draftId.trim() !== ''
   const shownId = visible ? shown.draftId : null
-  const tied = shownId === null ? [] : prompts.filter((prompt) =>
-    prompt.draftId === shownId || (prompt.draftId === null && prompt.waiting && prompt.files))
+  // The prompts that the host's draft is tied to: one that names this draft, and one that names none and may carry files.
+  // A prompt that the host performed ties nothing: the draft it used is gone unless a read of the kept draft says otherwise.
+  const tied = shownId === null ? [] : prompts.filter((prompt) => !prompt.applied &&
+    (prompt.draftId === shownId || (prompt.draftId === null && prompt.waiting && prompt.files)))
   const promptWaits = tied.some((prompt) => prompt.waiting)
 
   const actOnDraft = useCallback((key: string | null, action: 'read' | 'remove' | 'local' | Decision) => {
@@ -928,7 +934,7 @@ export function usePairedFiles({
       actOnDraft(first?.key ?? null, 'read')
     },
     // The draft's own state and the prompts tied to it decide this: no receipt, review or host answer is needed.
-    // A prompt that named the draft, whatever the host said of it, leaves the host's copy in place: the kept record
+    // A prompt that named the draft and that the host did not perform leaves the host's copy in place: the kept record
     // names its marker only after a later read, and a settled prompt leaves no marker at all.
     canRemove: visible && (tied.length > 0 || checkRequired || interrupted || shown.submittedActionId !== null ||
       shown.heldAfterDelivery || shown.discardPending || shown.discardUnknown || shown.clearRefused),
