@@ -1,6 +1,6 @@
 //! Protocol for offering one file to the owner's phone.
 //!
-//! This release of `kr open` sends links only. The worker refuses file items and
+//! This release of `kr-open-link` sends links only. The worker refuses file items and
 //! the controller refuses `offer.begin` and `offer.acknowledge`.
 //!
 //! The protocol defines a [`crate::question::QuietItem::File`] and a download stream.

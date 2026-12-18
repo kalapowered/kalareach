@@ -1310,8 +1310,8 @@ pub fn check_files(manifest: &ReleaseManifest, written: &Written) -> Result<()> 
 ///
 /// What is listed here is the release's own account of itself, and [`check_files`] has already held
 /// the files to it. This holds the account to what a host runs: the command line, its restoration
-/// guard, the control daemon, the worker, the description process, the forwarder and the plugin
-/// host, each a program of `bin/`.
+/// guard, the control daemon, the worker, the description process, the forwarder, the plugin host
+/// and the program that hands a web address to the owner's phone, each a program of `bin/`.
 ///
 /// # Errors
 ///

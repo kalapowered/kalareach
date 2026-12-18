@@ -6585,9 +6585,10 @@ async fn an_update_reads_a_transfer_journal_at_version_six_and_the_daemon_brings
 
 /// KR-REQ-12.06, KR-REQ-26.10: a rollback brings the transfers journal of an environment no daemon
 /// served back from version 6 to 5 before it checks the stores, keeping the draft's binding revision
-/// beside the journal, and says so; so does it for the journal that the daemon of the host wrote at
-/// the current version, which comes first because the step from the current version runs first. A
-/// release that reads version 6 through takes the journal as it is and the rollback says nothing of it.
+/// beside the journal, and says so; so does it for a journal at version 7, which comes first because
+/// the step from version 7 runs first, and no step goes back from the version the daemon of the host
+/// writes. A release that reads version 6 through takes the journal as it is and the rollback says
+/// nothing of it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rollback_brings_a_transfer_journal_at_version_six_back_before_it_checks_the_stores() {

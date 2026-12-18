@@ -2406,10 +2406,11 @@ async fn hand_over(
         install,
         writers,
     };
-    // A rollback to a release that reads the transfers journal below the version that keeps each
-    // draft's binding revision in it brings a journal at that version back first, so that the check
-    // below reads the journal as the release will. The revisions are kept beside the journal and
-    // nothing is lost; each journal brought back is told at once, so a refusal after it says so.
+    // A rollback to a release that reads the transfers journal at version 5 brings a journal at
+    // version 6 (which keeps each draft's binding revision in a column) or at version 7 back first,
+    // so that the check below reads the journal as the release will. The revisions of a version 6
+    // journal are kept beside it and nothing is lost; each journal brought back is told at once,
+    // so a refusal after it says so.
     if report.rolled_back
         && let Err(error) =
             formats::bring_the_journals_back(target, &every, &mut report.brought_back)

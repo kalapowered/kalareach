@@ -1075,7 +1075,7 @@ The phone's picker hands the application at most 64 MiB (`MAX_HANDED_BYTES`), wh
 
 ## Offering a file to a phone
 
-In the current release, `kr open` accepts only links. The worker refuses file items, and the
+In the current release, `kr-open-link` sends only links. The worker refuses file items, and the
 controller refuses both methods below. The following table describes the protocol to be used in a
 future release.
 
