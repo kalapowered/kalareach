@@ -159,8 +159,11 @@ async function zoomTerminal(page: Page, surface: 'ios' | 'android', height: numb
 
 // Compare the paint from this browser at each height. A DOM box can extend below the
 // terminal, and a text run can clip its own descenders even when the entire box fits.
+// The clip is cut to whole CSS pixels, so where the surface sits on a fraction it takes in
+// a row of the surface's border, or of whatever the page draws over it. Only the device rows
+// inside the surface's padding box, which the page snaps to whole device pixels, count.
 async function ink(item: Locator, name: string) {
-  const { clip, font, content, foreground, background, pitch } = await item.evaluate(async (node) => {
+  const { clip, inside, font, content, foreground, background, pitch } = await item.evaluate(async (node) => {
     await document.fonts.ready
     const surface = node.closest('.m-terminal')
     const grid = node.closest('.m-terminal-grid')
@@ -172,8 +175,13 @@ async function ink(item: Locator, name: string) {
     const x = Math.floor(rect.left)
     const y = Math.floor(Math.max(rect.top, frame.top + surface.clientTop))
     const bottom = Math.min(rect.bottom, frame.top + surface.clientTop + surface.clientHeight)
+    const density = window.devicePixelRatio
+    const edges = getComputedStyle(surface)
+    const first = Math.round((frame.top + parseFloat(edges.borderTopWidth)) * density) - y * density
+    const last = Math.round((frame.bottom - parseFloat(edges.borderBottomWidth)) * density) - y * density
     return {
       clip: { x, y, width: Math.ceil(rect.right) - x, height: Math.ceil(bottom) - y },
+      inside: { first: Math.max(0, first), last: Math.max(0, last) },
       font: [style.fontFamily, style.fontSize, style.fontWeight, style.fontStyle, style.letterSpacing],
       content: node.textContent,
       foreground: rgb(node.hasAttribute('data-cells') ? style.color : style.borderTopColor),
@@ -186,7 +194,7 @@ async function ink(item: Locator, name: string) {
   expect(foreground).not.toEqual(background)
   const page = item.page()
   const png = (await page.screenshot({ clip, path: screenshotPath(name) })) as unknown as Uint8Array
-  const { rows, scale } = await page.evaluate(async ({ bytes, foreground, background }) => {
+  const { rows, scale } = await page.evaluate(async ({ bytes, foreground, background, inside }) => {
     const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
     const canvas = document.createElement('canvas')
     canvas.width = image.width
@@ -207,10 +215,11 @@ async function ink(item: Locator, name: string) {
       rows.push(row)
     }
     // Remove only the empty margins. Keep every pixel between the first and last ink.
-    const first = rows.findIndex(row => row.includes('#'))
-    const last = rows.findLastIndex(row => row.includes('#'))
-    return { rows: rows.slice(first, last + 1), scale: window.devicePixelRatio }
-  }, { bytes: Array.from(png), foreground, background })
+    const inner = rows.slice(inside.first, inside.last)
+    const first = inner.findIndex(row => row.includes('#'))
+    const last = inner.findLastIndex(row => row.includes('#'))
+    return { rows: inner.slice(first, last + 1), scale: window.devicePixelRatio }
+  }, { bytes: Array.from(png), foreground, background, inside })
   expect(rows.length).toBeGreaterThan(0)
   return { rows, scale, pitch, font, content }
 }
@@ -247,6 +256,22 @@ function fullyExposed(element: Element): boolean {
     if (!element.contains(document.elementFromPoint(col, y))) return false
   }
   return true
+}
+
+// With little room the row's cell is one em tall and cuts what it holds at its edges. A font
+// can draw a few rows beyond its em: at 52 px SF Mono's j dot starts above the cell, and the
+// foot of its pipe ends below it, under the surface's focus ring as well. Those tips may go,
+// from the two ends only and no more than the font draws beyond the em. Every other row stays
+// exact, the descenders of g, j, p, q, y and _ with them, so a font whose ink fits the em
+// keeps all of its rows. Returns the rows of `whole` that `rows` must equal.
+function withoutTips(whole: string[], rows: string[], em: number): string[] {
+  const lost = whole.length - rows.length
+  if (lost <= 0 || lost > whole.length - em) return whole
+  for (let top = 0; top <= lost; top++) {
+    const kept = whole.slice(top, whole.length - (lost - top))
+    if (kept.every((row, index) => row === rows[index])) return kept
+  }
+  return whole
 }
 
 for (const surface of ['ios', 'android'] as const) {
@@ -377,7 +402,9 @@ for (const surface of ['ios', 'android'] as const) {
       expect(text.font).toEqual(tall.text.font)
       expect(text.font[1]).toBe('52px')
       expect(text.scale).toBe(tall.text.scale)
-      expect.soft(text.rows, `the last row keeps every descender pixel (320x${height})`).toEqual(tall.text.rows)
+      const em = Math.round(parseFloat(text.font[1]) * text.scale)
+      expect.soft(text.rows, `the last row keeps every descender pixel (320x${height})`)
+        .toEqual(withoutTips(tall.text.rows, text.rows, em))
     }
     for (const { height, outline } of [tall, ...compact]) {
       const { rows, pitch, scale } = outline
