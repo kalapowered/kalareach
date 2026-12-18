@@ -7,12 +7,16 @@
 //! `KR_REQUIRE_LINUX_TERMINALS` is set, which makes it a failure: a machine that must run them sets it. Nothing
 //! here reaches the person's own settings, and no terminal program runs: a program that is not
 //! running is one that no change waits for, and a case that needs one running starts a copy of
-//! `sleep` under the program's name, in a folder of its own.
+//! `sleep` under the program's name, in a folder of its own, and holds the machine's table of
+//! processes alone while it runs.
 
 #![cfg(unix)]
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+
+#[path = "support/program_table.rs"]
+mod program_table;
 
 use kr_shell_integration::host::terminal_profile::defaults::{
     Defaulting, KeyEnd, NoDefault, Outside, ShellEntry, Start, Trial, make_default,
@@ -36,7 +40,13 @@ const fn gates_hold() -> Outside {
 }
 
 /// A person with a home of their own and the programs folder a terminal program is found in.
+///
+/// Every person looks at the machine's table of processes for as long as the case lives; a person
+/// made for a case that starts a program holds it alone.
 struct Person {
+    // A program that a case starts is ended before its person is dropped, so the table is let go of
+    // only when the program is gone from it.
+    table: program_table::Hold<'static>,
     home: PathBuf,
     programs: PathBuf,
     // Declared last: the directory is removed after every field above has let go of its files.
@@ -45,6 +55,16 @@ struct Person {
 
 impl Person {
     fn new(program: &str) -> Self {
+        Self::holding(program, program_table::MACHINE.look())
+    }
+
+    /// A person for a case that starts a program under a terminal program's name: the case runs with
+    /// no other case looking at the table of processes.
+    fn alone(program: &str) -> Self {
+        Self::holding(program, program_table::MACHINE.alone())
+    }
+
+    fn holding(program: &str, table: program_table::Hold<'static>) -> Self {
         let tree = kr_ipc::testing::TempHost::create();
         let home = tree.root().join("home");
         let programs = tree.root().join("programs");
@@ -53,6 +73,7 @@ impl Person {
         }
         std::fs::write(programs.join(program), b"#!/bin/sh\n").expect("a program");
         Self {
+            table,
             home,
             programs,
             tree,
@@ -124,7 +145,15 @@ const RC: &str = "[Desktop Entry]\nDefaultProfile=Mine.profile\n\n[Other]\nKey=V
 
 /// Konsole as a person who has used it has it: a default profile of their own in `konsolerc`.
 fn konsole_person(rc: Option<&str>) -> Person {
-    let person = Person::new("konsole");
+    konsole_person_of(Person::new("konsole"), rc)
+}
+
+/// [`konsole_person`] for a case that starts a program under Konsole's name.
+fn konsole_person_alone(rc: Option<&str>) -> Person {
+    konsole_person_of(Person::alone("konsole"), rc)
+}
+
+fn konsole_person_of(person: Person, rc: Option<&str>) -> Person {
     let profiles = person.home.join(".local/share/konsole");
     std::fs::create_dir_all(&profiles).expect("a directory");
     for name in ["Mine.profile", "Third.profile"] {
@@ -647,13 +676,16 @@ fn a_pending_removal_puts_the_default_back_and_forgets_the_entry() {
 ///
 /// The process table is the machine's, and the library looks at it for every case: a case that
 /// expects its change to be made would find one waiting while another case's copy runs. A case that
-/// starts one therefore runs alone: `.config/nextest.toml` says so for nextest (`threads-required`),
-/// and the steps that run these test programs under `cargo test` run such cases in a step of their
-/// own, with one test thread, and skip them in the step that runs the others.
+/// starts one therefore runs alone: its person holds the table alone (`support/program_table.rs`)
+/// under `cargo test`, and `.config/nextest.toml` says the same for nextest (`threads-required`).
 struct Running(Child);
 
 impl Running {
     fn as_konsole(person: &Person) -> Self {
+        assert!(
+            person.table.is_alone(),
+            "a program under a terminal program's name is started by a case that runs alone"
+        );
         let folder = person.tree.root().join("running");
         std::fs::create_dir_all(&folder).expect("a folder");
         let copy = folder.join("konsole");
@@ -720,7 +752,7 @@ fn a_removal_reports_the_end_of_each_key_it_put_back() {
 /// has quit.
 #[test]
 fn a_removal_waits_for_a_running_program_that_holds_the_default() {
-    let person = konsole_person(Some(RC));
+    let person = konsole_person_alone(Some(RC));
     person.install(KONSOLE);
     assert_eq!(person.make(KONSOLE, &gates_hold()), Defaulting::Made);
     let mut running = Running::as_konsole(&person);
@@ -760,7 +792,7 @@ fn a_removal_waits_for_a_running_program_that_holds_the_default() {
 /// removal is made at once while the program runs.
 #[test]
 fn a_file_profile_that_is_no_default_is_removed_at_once_while_the_program_runs() {
-    let person = konsole_person(Some(RC));
+    let person = konsole_person_alone(Some(RC));
     person.install(KONSOLE);
     let _running = Running::as_konsole(&person);
     let places = person.places();
@@ -775,7 +807,7 @@ fn a_file_profile_that_is_no_default_is_removed_at_once_while_the_program_runs()
 /// run the default is refused for want of a trial, and where it runs the change waits.
 #[test]
 fn a_default_is_never_written_on_a_trial_left_for_later() {
-    let person = konsole_person(Some(RC));
+    let person = konsole_person_alone(Some(RC));
     person.install(KONSOLE);
     let later = Outside {
         trial: Trial::Later,
