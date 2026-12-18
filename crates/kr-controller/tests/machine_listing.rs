@@ -7,22 +7,37 @@
 
 mod net_support;
 
+// A stand-in proxy that records what it is asked, for the case that shows where the listing goes.
+#[path = "../../kr-client/src/services/http/connect_proxy.rs"]
+mod connect_proxy;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use connect_proxy::ConnectProxy;
+use kr_client::services::AccountToken;
 use kr_client::services::account::{
-    Client, OFFERED_SCOPES_PATH, Redirect, code_challenge, issuer_of,
+    Client, IssuedGrant, OFFERED_SCOPES_PATH, Redirect, RefreshToken, code_challenge, issuer_of,
 };
+use kr_client::services::relay::RelayRequestPayload;
+use kr_controller::machine_listing::Answer;
 use kr_crypto::keys::DeviceKeys;
+use kr_crypto::sign::{SigningTranscript, verify};
 use kr_protocol::envelope::{ActionTarget, ParamsValue};
 use kr_protocol::error::ProtocolError;
 use kr_protocol::host_account::{
     AccountReport, AccountSignInParams, AccountState, AccountStatusParams,
 };
 use kr_protocol::hostinfo::configuration::ConfigurationDocument;
+use kr_protocol::hostinfo::{DoctorCheck, DoctorStatus};
 use kr_protocol::ids::ActionId;
 use kr_protocol::method::Method;
-use kr_protocol::scalars::Nullable;
+use kr_protocol::privacy::{PrivacyReport, PrivacySetParams, PrivacyStatusParams};
+use kr_protocol::scalars::{
+    AuthorisationKey, Digest256, Nonce256, Nullable, Signature64, TimestampMs, from_base64url,
+    to_base64url,
+};
+use kr_protocol::service::{GatewayOrigin, ServiceRequestSigner};
 use net_support::{AccountAt, Host};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -32,6 +47,9 @@ const CODE: &str = "the-code";
 
 /// Where the service takes a sign-in's ending.
 const REVOKE_PATH: &str = "/auth/oauth2/revoke";
+
+/// Where the service takes the listing of a computer.
+const PUBLISH_PATH: &str = "/api/machines/publish";
 
 /// What the service's metadata document says.
 #[derive(Clone)]
@@ -47,6 +65,10 @@ enum Offers {
 struct Seen {
     path: String,
     form: BTreeMap<String, String>,
+    /// The request's `Authorization` header, when it had one.
+    authorization: Option<String>,
+    /// The request's body, whole.
+    body: Vec<u8>,
 }
 
 /// What an account service stand-in has been told of the sign-in it sent the browser to, and what
@@ -187,6 +209,14 @@ impl AccountServer {
             .count()
     }
 
+    /// Every listing of a computer the service was sent.
+    fn publishes(&self) -> Vec<Seen> {
+        self.seen()
+            .into_iter()
+            .filter(|seen| seen.path == PUBLISH_PATH)
+            .collect()
+    }
+
     /// How many times the service was asked what it offers.
     fn metadata_reads(&self) -> usize {
         self.seen()
@@ -262,6 +292,8 @@ async fn answer(
     record.lock().expect("what was seen").push(Seen {
         path: path.clone(),
         form: form.clone(),
+        authorization: authorization.clone(),
+        body: bytes[head_end..head_end + length].to_vec(),
     });
     if path == REVOKE_PATH
         && let Some(gate) = gate
@@ -334,6 +366,10 @@ fn account_answer(
             )
         }
         REVOKE_PATH => (200, serde_json::json!({})),
+        PUBLISH_PATH => (
+            200,
+            serde_json::json!({"ok": true, "data": {"state": "listed"}}),
+        ),
         _ => (404, serde_json::json!({"error": "not_found"})),
     }
 }
@@ -770,11 +806,8 @@ async fn no_publish_token_is_handed_to_another_service_or_from_another_account()
 /// once it has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_sign_ins_held_wait_for_a_queued_ending_that_the_service_takes_late() {
-    use kr_client::services::AccountToken;
-    use kr_client::services::account::{IssuedGrant, RefreshToken};
     use kr_controller::account::{HostAccount, Service};
     use kr_controller::config::Outbound;
-    use kr_protocol::service::GatewayOrigin;
 
     let managed = AccountServer::holding_revocations(Offers::These(vec![
         "openid",
@@ -848,4 +881,278 @@ async fn the_sign_ins_held_wait_for_a_queued_ending_that_the_service_takes_late(
         held.is_empty(),
         "no sign-in is held after the service took the ending: {held:?}"
     );
+}
+
+/// Waits, for at most a minute, for what `wait` waits for.
+async fn within<T>(what: &str, wait: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(std::time::Duration::from_secs(60), wait)
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+}
+
+/// What the daemon's diagnostics say of this computer's listing.
+async fn listing_check(host: &Host) -> DoctorCheck {
+    host.doctor()
+        .await
+        .checks
+        .into_iter()
+        .find(|check| check.id() == "machine-listing")
+        .expect("the diagnostics hold the listing check")
+}
+
+/// Where privacy mode stands and what has left the host, as `privacy.status` says.
+async fn privacy_status(host: &Host) -> PrivacyReport {
+    host.client()
+        .await
+        .request(Method::PrivacyStatus, &PrivacyStatusParams {})
+        .await
+        .expect("the call reaches the daemon")
+        .expect("privacy mode's report")
+        .to_typed()
+        .expect("decodes")
+}
+
+/// Turns privacy mode on or off, as a person at this machine does, and returns the report the
+/// daemon answers with.
+async fn privacy_set(host: &Host, enabled: bool) -> PrivacyReport {
+    host.client()
+        .await
+        .mutate(
+            Method::PrivacySet,
+            ActionId::new(kr_ipc::new_uuid()),
+            ActionTarget::environment(host.environment_id),
+            &PrivacySetParams { enabled },
+        )
+        .await
+        .expect("the call reaches the daemon")
+        .expect("privacy mode answers")
+        .to_typed()
+        .expect("decodes")
+}
+
+/// What a privacy report says of this computer's listing in the account.
+fn listing_in(report: &PrivacyReport) -> Option<kr_protocol::privacy::PrivacyExported> {
+    report
+        .exported
+        .iter()
+        .find(|item| item.kind == "account list")
+        .cloned()
+}
+
+/// Whether the credential of a request is a signature under `key` over the digest, the method and
+/// the service it names.
+fn signed_by(key: &AuthorisationKey, origin: &str, credential: &serde_json::Value) -> bool {
+    let payload = &credential["payload"];
+    let text = |value: &serde_json::Value| value.as_str().expect("a text").to_owned();
+    let digest = from_base64url(&text(&payload["body_digest"])).expect("base64url");
+    let nonce = from_base64url(&text(&payload["nonce"])).expect("base64url");
+    let signature = from_base64url(&text(&credential["signature"])).expect("base64url");
+    let covered = RelayRequestPayload {
+        body_digest: Digest256::from_bytes(
+            <[u8; 32]>::try_from(digest.as_slice()).expect("32 bytes"),
+        ),
+        gateway_origin: GatewayOrigin::new(origin).expect("an origin"),
+        method: text(&payload["method"]),
+        nonce: Nonce256::from_bytes(<[u8; 32]>::try_from(nonce.as_slice()).expect("32 bytes")),
+        signed_at_ms: TimestampMs::new(
+            text(&payload["signed_at_ms"])
+                .parse()
+                .expect("a whole number of milliseconds"),
+        ),
+    };
+    let transcript = SigningTranscript::from_canonical_bytes(
+        ServiceRequestSigner::Host.domain(),
+        covered
+            .signing_input(ServiceRequestSigner::Host)
+            .expect("canonical bytes"),
+    )
+    .expect("a domain-tagged transcript");
+    let signature =
+        Signature64::from_bytes(<[u8; 64]>::try_from(signature.as_slice()).expect("64 bytes"));
+    verify(key, &transcript, &signature).is_ok()
+}
+
+/// A signed-in daemon lists this computer at the account service and nowhere else, as the host that
+/// it is, and says so in its diagnostics and in what `privacy.status` and `privacy.set` answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_signed_in_daemon_lists_this_computer_as_the_host_at_the_account_service_alone() {
+    let managed = AccountServer::start(Offers::These(vec![
+        "openid",
+        "voice",
+        "relay.lease",
+        "machine.publish",
+    ]))
+    .await;
+    let storage = AccountServer::start(Offers::These(vec![
+        "openid",
+        "backup.write",
+        "machine.publish",
+    ]))
+    .await;
+    let host = host_over(
+        &document(
+            Some(&managed.origin),
+            Some(&managed.origin),
+            Some(&storage.origin),
+        ),
+        &managed,
+    )
+    .await;
+
+    // Signed out, the daemon has told the service nothing and says it lists nothing.
+    let before = listing_check(&host).await;
+    assert_eq!(before.status, DoctorStatus::NotApplicable);
+    assert_eq!(
+        before.detail(),
+        "This computer is not signed in, so it does not list itself."
+    );
+    assert_eq!(listing_in(&privacy_status(&host).await), None);
+    assert!(managed.publishes().is_empty());
+
+    signed_in_at(&host, &managed).await;
+    within("the daemon lists this computer", async {
+        while managed.publishes().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let listed = within("the check says the service lists this computer", async {
+        loop {
+            let check = listing_check(&host).await;
+            if check.status == DoctorStatus::Ok {
+                return check;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(
+        listed.detail().starts_with("Listed in your account."),
+        "{}",
+        listed.detail()
+    );
+
+    // One request, to the account service, carrying its token and the three members.
+    let publishes = managed.publishes();
+    assert_eq!(publishes.len(), 1, "one try follows a sign-in");
+    let access = managed.state.lock().expect("the state").access.clone();
+    assert_eq!(
+        publishes[0].authorization.as_deref(),
+        Some(format!("Bearer {access}").as_str())
+    );
+    let sent: serde_json::Value = serde_json::from_slice(&publishes[0].body).expect("a JSON body");
+    assert_eq!(
+        sent["body"],
+        serde_json::json!({
+            "account_id": "account-1",
+            "endpoint_id": to_base64url(host.endpoint_id().as_bytes()),
+            "os": std::env::consts::OS,
+        }),
+        "the body has the account, the endpoint and the platform and nothing else"
+    );
+
+    // The request is signed as the host, with the key the daemon holds.
+    let credential = &sent["signature"];
+    let key = host.declared_keys().authorisation;
+    assert_eq!(credential["signer"], "host");
+    assert_eq!(credential["public_key"], to_base64url(key.as_bytes()));
+    assert_eq!(credential["payload"]["method"], "machine.publish");
+    assert!(
+        signed_by(&key, &managed.origin, credential),
+        "the credential verifies under the host's key for the account service"
+    );
+    let other = kr_crypto::keys::AuthorisationKeyPair::generate().expect("a key pair");
+    assert!(
+        !signed_by(other.public(), &managed.origin, credential),
+        "the credential verifies under no other key"
+    );
+
+    // The storage service the host also names is sent neither the listing nor a token.
+    assert!(
+        storage.seen().iter().all(|seen| seen.path != PUBLISH_PATH
+            && seen.authorization.as_deref() != Some(format!("Bearer {access}").as_str())),
+        "the storage service was sent a listing or the account's token: {:?}",
+        storage.seen()
+    );
+
+    // What left the computer is listed by `privacy.status` and by the answer of `privacy.set`, as a
+    // copy that this host cannot delete.
+    let status = privacy_status(&host).await;
+    let item = listing_in(&status).expect("privacy status lists what the account service was told");
+    assert_eq!(item.reference, "this computer");
+    assert!(!item.deletable);
+    assert!(
+        status
+            .unlisted
+            .iter()
+            .all(|unlisted| unlisted.subsystem != "account list"),
+        "{:?}",
+        status.unlisted
+    );
+    assert_eq!(listing_in(&privacy_set(&host, false).await), Some(item));
+    host.stop().await;
+}
+
+/// The listing of this computer leaves through the proxy the configuration document selects: a proxy
+/// that refuses the tunnel leaves the service unreached, and the keeper's try is a failed request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_listing_goes_to_the_account_service_through_the_proxy_the_document_selects() {
+    let proxy = ConnectProxy::refusing(403).await;
+    let mut named = document(Some("https://account.example.test"), None, None);
+    named.network.proxy_url = Nullable::some(proxy.url.clone());
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let host = Host::start_with_document(&owner, &named).await;
+    assert!(
+        proxy.asked().is_empty(),
+        "nothing is asked of the proxy before the host is signed in: {:?}",
+        proxy.asked()
+    );
+
+    host.controller()
+        .host_account()
+        .keep_for_test(IssuedGrant {
+            client: Client::Host,
+            access_token: AccountToken::new("an-access-token").expect("a token"),
+            expires_in_seconds: 3600,
+            refresh_token: RefreshToken::new("a-refresh-token".to_owned()).expect("a token"),
+            scopes: ["openid", "voice", "machine.publish"]
+                .map(str::to_owned)
+                .to_vec(),
+            subject: "account-1".to_owned(),
+        })
+        .await;
+    let keeper = host
+        .controller()
+        .machine_keeper()
+        .expect("a host that signs in at a service has a keeper");
+    within("the keeper's try ends", async {
+        while keeper.observed().last != Some(Answer::Failed) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        proxy
+            .asked()
+            .contains(&"CONNECT account.example.test:443 HTTP/1.1".to_owned()),
+        "the keeper asked the proxy for the account service: {:?}",
+        proxy.asked()
+    );
+    host.stop().await;
+}
+
+/// A daemon whose document names no account service has no keeper and says it lists nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_daemon_that_signs_in_nowhere_has_no_keeper_and_says_it_lists_nothing() {
+    let owner = DeviceKeys::generate().expect("owner keys");
+    let host = Host::start_with_document(&owner, &document(None, None, None)).await;
+    assert!(host.controller().machine_keeper().is_none());
+    let check = listing_check(&host).await;
+    assert_eq!(check.status, DoctorStatus::NotApplicable);
+    assert_eq!(
+        check.detail(),
+        "This computer reaches no account service, so it does not list itself."
+    );
+    assert_eq!(listing_in(&privacy_status(&host).await), None);
+    host.stop().await;
 }
