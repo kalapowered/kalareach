@@ -68,9 +68,11 @@ Where `kr host restart` says that no start is chosen, run `kr host startup --set
 `kr list` shows the open sessions. Close each one with `kr close` and its number from the list: type
 the number that `kr list` shows for it. A close can answer before the session has ended, so run
 `kr list` again. Do this up to three times; if a session is still listed after the third run, stop
-and report what `kr list` printed.
+and report what `kr list` printed. A window that a terminal profile opened is a session too: `kr
+close --idle` closes every idle one at once, so run it before the list.
 
 ```
+kr close --idle
 kr list
 ```
 
@@ -121,7 +123,10 @@ It puts each terminal program's earlier default back first, then takes out the p
 wrote, and only those. It leaves a profile that was changed and a profile that you made the default
 yourself, and says so. A program that rewrites its settings when it quits (Terminal, iTerm2 and
 Konsole) makes the removal wait while it runs: quit it, and the host, which still runs, makes the
-change. Then check that it did:
+change. The host looks for a quit every 5 seconds, so keep the program closed for at least 10
+seconds: one that starts again before the next look is not seen to have quit. Then check that it
+did, from a terminal program that has no change waiting or from an SSH login, since a window of the
+program that is waiting would start it again:
 
 ```
 kr host terminal-profile status
@@ -135,7 +140,9 @@ recorded the removal: run `kr host restart`, and the host makes it when the prog
 the program and run `kr host terminal-profile apply` in another terminal application or an SSH
 login, and check again.
 Do not go on while a change is pending, because a default that names a deleted `kr` breaks every
-new window. `remove` takes `--dry-run`, which shows what would change and writes nothing.
+new window. `remove` takes `--dry-run`, which shows what would change and writes nothing. A window of the profile
+that you opened after step 3 is a session that step did not close: run `kr close --idle` again once
+the profile is out.
 
 A person whose profile is broken and who has no `kr` left has another way back. `kr host
 terminal-profile install` and `kr host terminal-profile status` print, for each program whose
