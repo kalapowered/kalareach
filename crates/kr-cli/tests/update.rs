@@ -7505,6 +7505,219 @@ async fn a_rollback_is_refused_naming_a_configuration_document_the_older_release
     );
 }
 
+/// A host on a release that reads the stores `older` lists, updated to the release this build
+/// stands for, with a daemon serving. The release before is the target of a rollback.
+#[cfg(unix)]
+async fn updated_from_a_release_that_reads(
+    older: Vec<ReleaseStore>,
+) -> (Host, Assembled, Assembled) {
+    let mut host = Host::bare();
+    let one = Assembled::at_this_level("0.1.0+aaaaaaaaaaaa", 1).reading(older);
+    let two = Assembled::at_this_level("0.2.0+bbbbbbbbbbbb", 2);
+    host.install(&one);
+    let controller = host.store.stable(Program::Controller);
+    host.start_daemon(&controller).await;
+    let archive = host.scratch("archives").join("two.tar.gz");
+    two.archive(&archive);
+    let (output, said) = host.kr_json(&[
+        "host",
+        "update",
+        "--archive",
+        &archive.display().to_string(),
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "kr host update: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (host, one, two)
+}
+
+/// The record of terminal profiles of `host`, as a command holds it for the length of `then`.
+#[cfg(unix)]
+fn with_the_profile_record_held<T>(
+    host: &Host,
+    then: impl FnOnce(
+        &kr_shell_integration::host::terminal_profile::record::ProfileRecord,
+        &kr_shell_integration::host::terminal_profile::record::HeldProfiles<'_>,
+    ) -> T,
+) -> T {
+    use kr_shell_integration::host::terminal_profile::record::{PROFILE_WRITTEN, ProfileRecord};
+
+    let writers = kr_cli::barrier::hold(host.tree.paths()).expect("the writers' lock");
+    let permit = kr_cli::barrier::permit(&writers, &PROFILE_WRITTEN).expect("a permit");
+    let record = ProfileRecord::in_state_directory(host.tree.paths().state_root());
+    let held = record.hold(&permit).expect("holds the record");
+    then(&record, &held)
+}
+
+/// A profile an install wrote for Konsole, of the kind that is a program's profile and not its
+/// default.
+#[cfg(unix)]
+fn a_recorded_profile() -> kr_shell_integration::host::terminal_profile::record::RecordedProfile {
+    use kr_shell_integration::host::terminal_profile::ProfileTerminal;
+    use kr_shell_integration::host::terminal_profile::record::{FileWrote, RecordedProfile, Wrote};
+
+    RecordedProfile {
+        terminal: ProfileTerminal::Konsole,
+        command: ["/opt/kr/current/bin/kr", "new", "--attach", "--or-shell"]
+            .map(str::to_owned)
+            .to_vec(),
+        wrote: Wrote::File(FileWrote::intending(
+            std::path::Path::new("/home/someone/.local/share/konsole/KalaReach.profile"),
+            "[General]\n",
+            &[],
+        )),
+        defaults: Vec::new(),
+        pending: None,
+    }
+}
+
+/// KR-REQ-01.21, KR-REQ-26.10: a rollback is refused while a terminal profile is recorded, for a
+/// release that cannot read the record at the version this build writes it: one that lists the store
+/// at version 1, and one that lists no store of that name. Each refusal names the program and the
+/// command that takes the profile out, and nothing is switched. After that command the record is no
+/// file, and the rollback goes on.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_is_refused_while_a_terminal_profile_is_recorded_that_the_older_release_cannot_read()
+ {
+    use kr_shell_integration::host::terminal_profile::ProfileTerminal;
+
+    for (what, older, parts) in [
+        (
+            "a release that lists the store at version 1",
+            reading_a_store_at("terminal-profiles", 0, 1),
+            vec!["records version 2", "reads versions 0 to 1"],
+        ),
+        (
+            "a release that lists no store of that name",
+            release_stores()
+                .into_iter()
+                .filter(|listed| listed.store != "terminal-profiles")
+                .collect(),
+            vec![
+                "records profiles for Konsole",
+                "lists no store of that name",
+            ],
+        ),
+    ] {
+        let (host, one, two) = updated_from_a_release_that_reads(older).await;
+        let record_path = with_the_profile_record_held(&host, |record, held| {
+            held.put(a_recorded_profile()).expect("records");
+            record.path().to_path_buf()
+        });
+        let written = std::fs::read(&record_path).expect("the record");
+
+        let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{what}: kr host rollback: {said} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let message = said["message"].as_str().unwrap_or_default().to_owned();
+        let place = record_path.display().to_string();
+        for part in parts.into_iter().chain([
+            place.as_str(),
+            "kr host terminal-profile remove",
+            "kr host terminal-profile status",
+        ]) {
+            assert!(message.contains(part), "{what}: {part}: {said}");
+        }
+        assert_eq!(
+            host.store.current().expect("reads"),
+            Some(two.name().clone()),
+            "{what}: nothing was switched"
+        );
+        assert_eq!(
+            host.daemon_build().await,
+            format!("kr-controller/{}", two.name()),
+            "{what}: the daemon the rollback stopped serves again"
+        );
+        assert_eq!(
+            std::fs::read(&record_path).expect("the record"),
+            written,
+            "{what}: the record was left as it was"
+        );
+
+        // The command the refusal names takes the profile out, and the last one takes the file.
+        with_the_profile_record_held(&host, |_, held| {
+            held.forget(ProfileTerminal::Konsole).expect("forgets");
+        });
+        assert!(!record_path.exists(), "{what}: no profile is no record");
+        let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+        assert!(
+            output.status.success(),
+            "{what}: kr host rollback: {said} {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            host.daemon_build().await,
+            format!("kr-controller/{}", one.name()),
+            "{what}: the daemon is the release before's again"
+        );
+    }
+}
+
+/// KR-REQ-26.10: a record of terminal profiles that cannot be read is refused for a release that
+/// lists no store of that name, because what it names is not known, and it is left as it was; a
+/// release that lists the store is decided by the version the record states.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_is_refused_for_a_record_of_terminal_profiles_that_cannot_be_read() {
+    let (host, one, two) = updated_from_a_release_that_reads(
+        release_stores()
+            .into_iter()
+            .filter(|listed| listed.store != "terminal-profiles")
+            .collect(),
+    )
+    .await;
+    let record = host
+        .tree
+        .paths()
+        .state_root()
+        .join("terminal-profiles.json");
+    kr_ipc::paths::write_owner_only_file(&record, b"these bytes are not a record").expect("a file");
+
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "kr host rollback: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let message = said["message"].as_str().unwrap_or_default().to_owned();
+    assert!(
+        message.contains(&record.display().to_string())
+            && message.contains("is not a record of terminal profiles that this release reads"),
+        "{said}"
+    );
+    assert_eq!(
+        host.store.current().expect("reads"),
+        Some(two.name().clone()),
+        "nothing was switched"
+    );
+    assert_eq!(
+        std::fs::read(&record).expect("the record"),
+        b"these bytes are not a record",
+        "the record was left as it was"
+    );
+
+    std::fs::remove_file(&record).expect("the person takes the file away");
+    let (output, said) = host.kr_json(&["host", "rollback", "--json"]);
+    assert!(
+        output.status.success(),
+        "kr host rollback: {said} {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        host.daemon_build().await,
+        format!("kr-controller/{}", one.name())
+    );
+}
+
 /// The stores of a release that lists the configuration store at the version before the owner's
 /// limits and reads through the one where they arrived: it reads every document this build writes
 /// except one that names the limits, which it refuses whole.
