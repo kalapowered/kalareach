@@ -1432,17 +1432,19 @@ impl Controller {
                     "offer_close is a question the control daemon asks a worker: it is not served here",
                 ),
                 // The worker's three answers are no request, so the refusal carries no request
-                // number.
+                // number, and a connection that sends one is ended after the refusal.
                 ControlFrame::OfferSourceAnswer(_)
                 | ControlFrame::OfferConfirmAnswer(_)
                 | ControlFrame::OfferCloseAnswer(_)
                     if negotiated =>
                 {
-                    error_reply(
+                    let refusal = error_reply(
                         RequestId::new(0),
                         ErrorCode::UnsupportedSchema,
                         "a worker's answer about an offered file is not taken on a local connection",
-                    )
+                    );
+                    let _ = writer.write_message(&refusal).await;
+                    break;
                 }
                 _ => error_reply(
                     RequestId::new(0),

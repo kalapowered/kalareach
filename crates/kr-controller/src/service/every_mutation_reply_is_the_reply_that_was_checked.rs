@@ -133,6 +133,27 @@ impl Caller {
         }
     }
 
+    /// Waits for the daemon to end the link: events that it sends of its own accord are passed, a
+    /// frame of any other kind fails, and the call returns once a read fails. The whole wait has one
+    /// bound, so a daemon that keeps the link open ends the case at the bound.
+    async fn ended(&mut self) {
+        tokio::time::timeout(REPLY, async {
+            loop {
+                match self.reader.read_message::<ControlFrame>().await {
+                    Ok(ControlFrame::Event(_)) => {}
+                    Ok(other) => panic!("a frame after the link should have ended: {other:?}"),
+                    Err(_) => return,
+                }
+            }
+        })
+        .await
+        .expect("the daemon ends the link");
+        tokio::time::timeout(REPLY, &mut self.serving)
+            .await
+            .expect("the daemon's loop for the link ends")
+            .expect("the loop for the link is not cancelled");
+    }
+
     /// A mutation of `method` under the window and the next request identifier.
     fn mutation(
         &mut self,
@@ -901,8 +922,9 @@ async fn checked_clear_local_read_cannot_distinguish_a_devices_draft_from_a_miss
 }
 
 /// A local caller that sends one of the daemon's three questions about an offered file is refused
-/// by name, with the question's own request number. A worker's answer is no request, so its
-/// refusal carries request number zero. The connection stays open after each.
+/// by name, with the question's own request number, and the connection stays open after each. A
+/// worker's answer is no request, so its refusal carries request number zero and the daemon ends
+/// the connection after it: each answer is sent on a connection of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_frames_of_an_offer_are_refused_to_a_local_caller_by_name() {
     use kr_protocol::ids::{OfferId, QuestionId, SessionId};
@@ -982,8 +1004,25 @@ async fn the_frames_of_an_offer_are_refused_to_a_local_caller_by_name() {
             request_id: RequestId::new(43),
         }),
     ];
+    // The connection of the questions took each of them and is still open: it takes one more.
+    caller
+        .writer
+        .write_message(&ControlFrame::OfferClose(OfferCloseRequest {
+            request_id: RequestId::new(44),
+            offer_id,
+            reason: OfferCloseReason::Acknowledged,
+        }))
+        .await
+        .expect("writes the question again");
+    let ControlFrame::Response(Response { request_id, .. }) = caller.read().await else {
+        panic!("a connection that sent three questions is still served");
+    };
+    assert_eq!(request_id, RequestId::new(44));
+    caller.serving.abort();
     for frame in answers {
-        caller
+        let mut answerer =
+            Caller::negotiated(&temp, &controller, &listener, StreamKind::Control).await;
+        answerer
             .writer
             .write_message(&frame)
             .await
@@ -992,7 +1031,7 @@ async fn the_frames_of_an_offer_are_refused_to_a_local_caller_by_name() {
             request_id,
             outcome: Outcome::Error(error),
             ..
-        }) = caller.read().await
+        }) = answerer.read().await
         else {
             panic!("an answer is refused");
         };
@@ -1002,6 +1041,6 @@ async fn the_frames_of_an_offer_are_refused_to_a_local_caller_by_name() {
             error.message,
             "a worker's answer about an offered file is not taken on a local connection"
         );
+        answerer.ended().await;
     }
-    caller.serving.abort();
 }
