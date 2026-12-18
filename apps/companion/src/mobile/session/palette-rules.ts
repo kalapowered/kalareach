@@ -5,11 +5,11 @@
  * The palette is the conversation's copy of the launch surface. It reads the surface on the link that
  * every agent read uses, which never holds the session's input, and draws it with the functions and
  * the words of the launch surface (`model/launch.ts`) as they are: one start for each offer the host
- * makes and, where no start can be made now, the surface's own reason. A start is pressed here and
- * made on the terminal view's own link (`useAgentStart`). What the palette reads is the session link's
- * answer of this visit of the conversation and can be old by the time of a press, so a lit start only says
- * that nobody held the input when it was read: the press takes control only where the terminal view's own
- * read, made after the press, says that nobody holds it.
+ * makes whose program the visit's setup look did not miss and, where no start can be made now, the surface's own
+ * reason. A start is pressed here and made on the terminal view's own link (`useAgentStart`). What the palette
+ * reads is the session link's answer of this visit of the conversation and can be old by the time of a press, so a
+ * lit start only says that nobody held the input when it was read: the press takes control only where the terminal
+ * view's own read, made after the press, says that nobody holds it.
  *
  * Where an agent is bound, the foot holds the agent's own terminal commands
  * instead, as its package declares them for the installed version: a list whose entries show the terminal,
@@ -134,8 +134,9 @@ export type PaletteState =
   /** No start is drawn, and why. `act` is whether the act that shows the terminal helps. */
   | { readonly kind: 'reason'; readonly words: string; readonly act: boolean }
   /**
-   * One start for each offer; `words` says why none is lit, where none is. `prompt` is the identity of the
-   * prompt that the reading proved, which a press must meet again at its release, or empty where none was.
+   * One start for each offer that is drawn (`notFound` leaves some out); `words` says why none is lit, where none is.
+   * `prompt` is the identity of the prompt that the reading proved, which a press must meet again at its release, or
+   * empty where none was.
    */
   | {
       readonly kind: 'starts'

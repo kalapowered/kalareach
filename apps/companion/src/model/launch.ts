@@ -23,8 +23,9 @@ export type LaunchOffer = LaunchOffers[number]
 
 /**
  * The offers that are drawn: those whose plugin the host's look at its programs did not find missing. `notFound`
- * holds the ids of the plugins that look found no program for. Every drawing of the offers, the conversation's
- * palette and the terminal view's row, takes its offers through this function, so that both hide the same ones.
+ * holds the ids of the plugins that look found no program for. The phone's drawings of the offers, the conversation's
+ * palette and the terminal view's row, take their offers through this function, so that both hide the same ones. The
+ * desktop window makes no such look and draws every offer.
  */
 export function offersFound(offers: LaunchOffers, notFound: readonly string[]): LaunchOffers {
   return notFound.length === 0 ? offers : offers.filter((offer) => !notFound.includes(offer.plugin_id))
