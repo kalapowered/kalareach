@@ -130,11 +130,33 @@ pub(super) fn read_string(domain: &str, key: &str) -> std::io::Result<Option<Str
         Ended::Finished {
             code: Some(0),
             printed,
-        } => Ok(Some(String::from_utf8_lossy(&printed).trim().to_owned())),
+        } => Ok(Some(raw_value(&printed))),
         // `plutil` says there is no such key with this status and no other.
         Ended::Finished { code: Some(1), .. } => Ok(None),
         Ended::Finished { .. } => Err(std::io::Error::other("plutil did not answer")),
         Ended::NotStarted(kind) => Err(kind.into()),
         Ended::Unanswered => Err(std::io::ErrorKind::TimedOut.into()),
+    }
+}
+
+/// The value that `plutil -extract ... raw` printed: the text before the one newline that ends it,
+/// with any spaces at its ends as they are, so that a profile name is put back as it was.
+fn raw_value(printed: &[u8]) -> String {
+    let text = String::from_utf8_lossy(printed);
+    text.strip_suffix('\n').unwrap_or(text.as_ref()).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::raw_value;
+
+    /// A name with a space at either end comes back with it: the restore writes that name, not
+    /// another one.
+    #[test]
+    fn a_value_keeps_the_spaces_at_its_ends_and_loses_only_the_newline() {
+        assert_eq!(raw_value(b" Pro \n"), " Pro ");
+        assert_eq!(raw_value(b"Pro\n"), "Pro");
+        assert_eq!(raw_value(b"Pro"), "Pro");
+        assert_eq!(raw_value(b"\n"), "");
     }
 }
