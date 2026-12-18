@@ -497,7 +497,14 @@ mod tests {
         let session = SessionId::new(kr_ipc::new_uuid());
         let journal = Journal::for_launch(Some(path.as_path()), 0, None).unwrap();
         let health = Arc::clone(journal.health());
-        std::fs::rename(&path, &moved).unwrap();
+        // The journal's own files all go, the `-wal` and `-shm` with the main file, so the journal
+        // that takes the path meets nothing of the first one's.
+        for suffix in ["", "-wal", "-shm"] {
+            let source = PathBuf::from(format!("{}{suffix}", path.display()));
+            if source.exists() {
+                std::fs::rename(&source, format!("{}{suffix}", moved.display())).unwrap();
+            }
+        }
         // A journal that is not the session's stands at its path.
         let other = Journal::open(&path).unwrap();
         let writer =
