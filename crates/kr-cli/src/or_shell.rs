@@ -340,7 +340,7 @@ pub fn arm_panic_hook() {
     }));
 }
 
-/// Takes the hook of [`arm_panic_hook`] off, as the host's answer to the create makes a panic
+/// Takes the hook of `arm_panic_hook` off, as the host's answer to the create makes a panic
 /// the command's own failure.
 pub fn disarm_panic_hook() {
     let _ = std::panic::take_hook();
