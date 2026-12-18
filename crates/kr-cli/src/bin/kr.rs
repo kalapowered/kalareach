@@ -1934,7 +1934,9 @@ fn ended_in_the_shell(fallback: &Fallback) -> ExitCode {
     ExitCode::from(failure.exit_code())
 }
 
-/// What a window says of a failure that comes before the host answers its create.
+/// What a window says of a failure that comes before the host answers its create. Only where the
+/// flag exists: Windows refuses `--or-shell`, and its callers are Unix's.
+#[cfg(unix)]
 fn fallback_of(error: &CliError) -> Fallback {
     Fallback::of_refusal(error.code(), &kr_client::shown::Said::said(error))
 }
