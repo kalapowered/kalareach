@@ -359,7 +359,17 @@ pub(crate) async fn run_with(
     tokio::pin!(work);
     loop {
         tokio::select! {
-            done = &mut work => return done,
+            done = &mut work => {
+                // A change to a terminal profile that waits for its program is made by the host,
+                // and a stopped host makes none: say so, so that `kr` is not removed under it.
+                if !json
+                    && matches!(done, Ok(Completion::Done))
+                    && let Some(pending) = crate::terminal_profile::pending_said(paths)
+                {
+                    output::say(&pending);
+                }
+                return done;
+            }
             interrupt = interrupts.next() => {
                 let stage = progress.stage();
                 if interrupt == Interrupt::Hangup && hangup_ignored(stage) {

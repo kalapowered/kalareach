@@ -141,6 +141,16 @@ const fn install_command(terminal: ProfileTerminal) -> &'static str {
 }
 
 impl Call {
+    /// How long setup lets the command run before it ends it: the install of a terminal profile
+    /// has room for its trial session, every other command the one bound of a command.
+    #[must_use]
+    pub const fn bound(&self) -> Duration {
+        match self {
+            Self::TerminalProfileInstall(_) => super::TERMINAL_INSTALL_BOUND,
+            _ => super::COMMAND_BOUND,
+        }
+    }
+
     /// The arguments of the command, after the program's own name.
     #[must_use]
     pub fn arguments(&self) -> Vec<&str> {

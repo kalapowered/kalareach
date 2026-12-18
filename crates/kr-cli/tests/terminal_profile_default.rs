@@ -351,10 +351,7 @@ fn a_pending_install_is_applied_from_the_record_alone() {
     let person = konsole_person(Some(RC));
     person.install(KONSOLE);
     let places = person.places();
-    let outside = Outside {
-        trial: Trial::EarlierRun,
-        ..gates_hold()
-    };
+    let outside = gates_hold();
     let nothing = person.held(|held| profile::apply(held, KONSOLE, &places, &outside));
     assert_eq!(nothing.expect("applies"), Applied::NothingPending);
 
@@ -391,10 +388,7 @@ fn a_pending_removal_puts_the_default_back_and_forgets_the_entry() {
         .expect("records");
     });
     let places = person.places();
-    let outside = Outside {
-        trial: Trial::EarlierRun,
-        ..gates_hold()
-    };
+    let outside = gates_hold();
     let applied = person.held(|held| profile::apply(held, KONSOLE, &places, &outside));
     assert_eq!(
         applied.expect("applies"),
@@ -525,6 +519,41 @@ fn a_file_profile_that_is_no_default_is_removed_at_once_while_the_program_runs()
     assert_eq!(removed, (Removed::Removed, Vec::new()));
     assert_eq!(konsole_profile(&person), "");
     assert!(person.recorded(KONSOLE).is_none());
+}
+
+/// A trial left for the change that makes the default writes no default: where the program does not
+/// run the default is refused for want of a trial, and where it runs the change waits.
+#[test]
+fn a_default_is_never_written_on_a_trial_left_for_later() {
+    let person = konsole_person(Some(RC));
+    person.install(KONSOLE);
+    let later = Outside {
+        trial: Trial::Later,
+        ..gates_hold()
+    };
+    assert_eq!(
+        person.make(KONSOLE, &later),
+        Defaulting::Not(NoDefault::TrialNotRun)
+    );
+    assert_eq!(konsolerc(&person), RC, "no key was written");
+    assert!(
+        !person
+            .recorded(KONSOLE)
+            .expect("recorded")
+            .made_the_default()
+    );
+
+    let _running = Running::as_konsole(&person);
+    assert_eq!(person.make(KONSOLE, &later), Defaulting::Waits);
+    assert_eq!(
+        person.recorded(KONSOLE).expect("recorded").pending,
+        Some(Pending::Install)
+    );
+    assert_eq!(
+        konsolerc(&person),
+        RC,
+        "the change waits and writes nothing"
+    );
 }
 
 /// No default is written for Windows Terminal, whatever the gates say and whether or not the record

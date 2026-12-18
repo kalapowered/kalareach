@@ -3,9 +3,11 @@
 //! The profile is one named `KalaReach` in one terminal application's own profile mechanism, whose
 //! command is `kr new --attach --or-shell`, so each window or tab opened through it is a session of
 //! its own, and a window where none can be made is the person's own shell. (Windows Terminal's
-//! command keeps `--hold-on-failure`.) It is available and never made the application's default.
-//! This command reaches no daemon and never writes a shell startup file, a service definition or a
-//! login item: installing one offer never installs another.
+//! command keeps `--hold-on-failure`.) An install makes it the application's default where every
+//! gate holds, after a trial session of the person's shell; a removal puts the earlier default back
+//! first; and where the application runs, a change to its settings waits for it to quit and is made
+//! by `apply`. The command itself reaches no daemon (the trial session is a `kr new` of its own) and
+//! never writes a shell startup file, a service definition or a login item.
 
 use std::path::{Path, PathBuf};
 
@@ -17,10 +19,11 @@ use kr_shell_integration::contract::qualification::ShellKind;
 use kr_shell_integration::host::startup::{EntryInPlace, EntryRecord};
 use kr_shell_integration::host::terminal_profile;
 use kr_shell_integration::host::terminal_profile::defaults::{
-    Defaulting, Outside, ShellEntry, Trial,
+    Defaulting, KeyEnd, NoDefault, Outside, ShellEntry, Trial, make_default, outside_gate,
+    writes_a_default,
 };
 use kr_shell_integration::host::terminal_profile::record::{
-    PROFILE_WRITTEN, ProfileRecord, RecordError, RecordedProfile, Wrote,
+    PROFILE_WRITTEN, Pending, ProfileRecord, RecordError, RecordedProfile, Wrote,
 };
 use kr_shell_integration::host::terminal_profile::{
     Applied, Place, ProfileError, ProfileHome, ProfileTerminal, Removed, Standing,
@@ -33,6 +36,7 @@ use crate::error::{CliError, Result};
 use crate::output::{self, Asked, Document, Request};
 use crate::report::Completion;
 use crate::stdout_line;
+use crate::trial;
 
 /// What a profile's command runs after the program: the options that make each window a session of
 /// its own and end it in the person's own shell where no session can be made.
@@ -122,11 +126,48 @@ fn outside_facts(paths: &HostPaths, trial: Trial) -> Outside {
     }
 }
 
+/// The trial session of a change that makes `terminal`'s profile the default, made with the `kr`
+/// at `program`. It is made before the writers' lock, because it can take as long as its bounds,
+/// and only where the program has a default to make and every other gate holds: a program that
+/// runs leaves it to the change that waits.
+fn trial_for(paths: &HostPaths, terminal: ProfileTerminal, program: &Path) -> Trial {
+    if !writes_a_default(terminal) {
+        return Trial::NotRun;
+    }
+    if terminal_profile::must_wait(terminal) {
+        return Trial::Later;
+    }
+    if outside_gate(&outside_facts(paths, Trial::Qualified)).is_err() {
+        return Trial::NotRun;
+    }
+    trial::run(program)
+}
+
+/// The trial session of the installs that wait for a program that has quit: one for all of them,
+/// and none where no such install stands.
+fn trial_for_pending(paths: &HostPaths, record: &ProfileRecord) -> Result<Trial> {
+    let recorded = record
+        .profiles()
+        .map_err(|error| record_failure(record, &error))?;
+    let waiting = recorded.iter().find(|profile| {
+        profile.pending == Some(Pending::Install)
+            && writes_a_default(profile.terminal)
+            && !terminal_profile::must_wait(profile.terminal)
+    });
+    Ok(waiting.map_or(Trial::NotRun, |profile| {
+        command(profile.terminal).map_or(Trial::NotRun, |command| {
+            trial_for(paths, profile.terminal, Path::new(&command[0]))
+        })
+    }))
+}
+
 /// Makes the changes that wait for a terminal application to quit, for each one that has quit.
 /// The host runs this when an application ends, and the record is all it needs: a change that
-/// cannot be made yet stays pending, and the next exit tries again. The trial session of the
-/// install that recorded the change is not made again.
+/// cannot be made yet stays pending, and the next exit tries again. An install that makes the
+/// default makes the trial session first, once for the whole run and before the writers' lock: no
+/// default is made without a trial that qualified.
 fn apply_pending(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<Completion> {
+    let trial = trial_for_pending(paths, record)?;
     let writers = crate::barrier::hold(paths)?;
     let permit = crate::barrier::permit(&writers, &PROFILE_WRITTEN)?;
     let home = &this_user()?;
@@ -140,7 +181,7 @@ fn apply_pending(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Resul
         .filter(|profile| profile.pending.is_some())
         .map(|profile| profile.terminal)
         .collect();
-    let outside = outside_facts(paths, Trial::EarlierRun);
+    let outside = outside_facts(paths, trial);
     let results: Vec<(ProfileTerminal, std::result::Result<Applied, ProfileError>)> = waiting
         .into_iter()
         .map(|terminal| {
@@ -224,7 +265,10 @@ fn applied_words(terminal: ProfileTerminal, applied: &Applied) -> (Shown, &'stat
             ),
             "no_default",
         ),
-        Applied::Removed(removed) => (RemovalReport::Did(removed.clone()).say(terminal), "removed"),
+        Applied::Removed(removed) => (
+            RemovalReport::Did(removed.clone(), Vec::new()).say(terminal),
+            "removed",
+        ),
     }
 }
 
@@ -304,20 +348,6 @@ const fn how_to_choose(terminal: ProfileTerminal) -> &'static str {
     }
 }
 
-/// Where each terminal application's own control makes a profile its default.
-const fn how_to_make_default(terminal: ProfileTerminal) -> &'static str {
-    match terminal {
-        ProfileTerminal::Konsole => "Konsole, Settings, Manage Profiles, Set as Default",
-        ProfileTerminal::Iterm2 => "iTerm2, Settings, Profiles, Other Actions, Set as Default",
-        ProfileTerminal::AppleTerminal => "Terminal, Settings, Profiles, Default",
-        ProfileTerminal::GnomeTerminal => {
-            "GNOME Terminal, Preferences, the profile's menu, Set as default"
-        }
-        ProfileTerminal::Ptyxis => "Ptyxis, Preferences, Profiles, Set as default",
-        ProfileTerminal::WindowsTerminal => "Windows Terminal, Settings, Startup, Default profile",
-    }
-}
-
 /// Where each terminal application's own menus open a window with a profile of the person's choice.
 const fn where_to_open(terminal: ProfileTerminal) -> &'static str {
     match terminal {
@@ -371,6 +401,37 @@ pub(crate) fn plain_window() -> Shown {
         })
         .unwrap_or_default();
     plain_window_for(&recorded)
+}
+
+/// The line that says a change waits for a program, for the entries in `recorded`: each program with
+/// a change pending, and what to wait for. Nothing where no change waits.
+fn pending_words(recorded: &[RecordedProfile]) -> Option<Shown> {
+    let waiting: Vec<Shown> = ProfileTerminal::ALL
+        .iter()
+        .filter(|terminal| {
+            recorded
+                .iter()
+                .any(|profile| profile.terminal == **terminal && profile.pending.is_some())
+        })
+        .map(|terminal| Shown::said(terminal.name()))
+        .collect();
+    (!waiting.is_empty()).then(|| {
+        shown!(
+            "a terminal profile change is pending for {}; do not remove kr until kr host \
+             terminal-profile status shows none",
+            Shown::joined(waiting, ", ")
+        )
+    })
+}
+
+/// [`pending_words`] for the entries this installation's record holds now, for `kr host stop` and
+/// `kr host restart`. A record that is not there or cannot be read says nothing: a stop must not
+/// fail for it.
+pub(crate) fn pending_said(paths: &HostPaths) -> Option<Shown> {
+    let recorded = ProfileRecord::in_state_directory(paths.state_root())
+        .profiles()
+        .ok()?;
+    pending_words(&recorded)
 }
 
 /// Says what the profile writes, for a person.
@@ -569,6 +630,20 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
     }
     for status in &statuses {
         output::say(&status_line(status));
+        if let Some(pending) = status
+            .recorded
+            .as_ref()
+            .and_then(|recorded| recorded.pending)
+        {
+            output::say(&shown!(
+                "  pending: applies when you quit {} ({})",
+                Shown::said(status.terminal.name()),
+                Shown::said(match pending {
+                    Pending::Install => "install",
+                    Pending::Remove => "removal",
+                })
+            ));
+        }
         match status.recorded.as_ref().map(|recorded| &recorded.wrote) {
             Some(Wrote::File(wrote)) => {
                 if let Ok(file) = wrote.file() {
@@ -637,11 +712,27 @@ fn status_line(status: &terminal_profile::Status) -> Shown {
 
 /// One terminal application's state, for a script.
 fn status_json(status: &terminal_profile::Status) -> Document {
+    let pending = status
+        .recorded
+        .as_ref()
+        .and_then(|recorded| recorded.pending)
+        .map(|pending| match pending {
+            Pending::Install => "install",
+            Pending::Remove => "remove",
+        });
     let mut document = Document::new()
         .with("terminal", status.terminal.id())
         .with("name", status.terminal.name())
         .with("installed", status.present)
-        .with("profile", state_word(status));
+        .with("profile", state_word(status))
+        .with("pending", pending)
+        .with(
+            "default_made",
+            status
+                .recorded
+                .as_ref()
+                .is_some_and(RecordedProfile::made_the_default),
+        );
     if let Some(recorded) = &status.recorded {
         document.set("command", command_words(&recorded.command));
         match &recorded.wrote {
@@ -702,7 +793,69 @@ fn named(text: &str) -> Result<ProfileTerminal> {
     }
 }
 
-/// Writes the profile for one terminal application, or says what it would write.
+/// What an install came to about the application's default. A dry run makes none of the three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Made {
+    /// The profile is the application's default.
+    default: bool,
+    /// The change waits for the application to quit.
+    pending: bool,
+    /// The profile itself waits, as an entry of the application's own preferences does: nothing is
+    /// written yet.
+    profile_waits: bool,
+    /// The profile is written and no default is made, for this reason.
+    no_default: Option<NoDefault>,
+}
+
+impl Made {
+    /// What making the default came to, as an install reports it.
+    const fn of(defaulting: Defaulting) -> Self {
+        match defaulting {
+            Defaulting::Made | Defaulting::Already => Self {
+                default: true,
+                pending: false,
+                profile_waits: false,
+                no_default: None,
+            },
+            Defaulting::Waits => Self {
+                default: false,
+                pending: true,
+                profile_waits: false,
+                no_default: None,
+            },
+            Defaulting::Not(gate) => Self {
+                default: false,
+                pending: false,
+                profile_waits: false,
+                no_default: Some(gate),
+            },
+        }
+    }
+
+    /// The line a person is shown, where there is one.
+    fn say(self, terminal: ProfileTerminal) {
+        let name = Shown::said(terminal.name());
+        if self.default {
+            output::say(&shown!(
+                "  default: {} opens the KalaReach profile in each new window; kr host \
+                 terminal-profile remove puts the earlier default back",
+                name
+            ));
+        } else if self.pending {
+            output::say(&shown!(
+                "  default: {} is running, so the change is made when it quits; kr host \
+                 terminal-profile status shows it, or run kr host terminal-profile apply once it \
+                 has quit",
+                name
+            ));
+        } else if let Some(gate) = self.no_default {
+            output::say(&shown!("  default: not made: {}", Shown::said(gate.said())));
+        }
+    }
+}
+
+/// Writes the profile for one terminal application, makes it the application's default where every
+/// gate holds, or says what it would write.
 fn install_profile(
     paths: &HostPaths,
     record: &ProfileRecord,
@@ -716,21 +869,19 @@ fn install_profile(
     if !terminal_profile::is_present(terminal, home) {
         return Err(failure(&ProfileError::NotInstalled(terminal), home));
     }
-    // The person's own Terminal rewrites its preferences when it ends, and what an outside write
-    // does while it runs is not known: a dry run says what it would write, and a real install waits
-    // until Terminal is not running.
-    if !arguments.dry_run && terminal_profile::is_running(terminal) {
-        return Err(failure(&ProfileError::Running(terminal), home));
-    }
-    let plan = if arguments.dry_run {
+    let (plan, made) = if arguments.dry_run {
         let recorded = record
             .profiles()
             .map_err(|error| record_failure(record, &error))?
             .into_iter()
             .find(|profile| profile.terminal == terminal);
-        terminal_profile::plan(terminal, home, &command, recorded.as_ref())
-            .map_err(|error| failure(&error, home))?
+        let plan = terminal_profile::plan(terminal, home, &command, recorded.as_ref())
+            .map_err(|error| failure(&error, home))?;
+        (plan, Made::default())
     } else {
+        // The trial session comes before the writers' lock: it can take as long as its bounds, and
+        // no other command waits for it.
+        let trial = trial_for(paths, terminal, Path::new(&command[0]));
         // The writers' lock and the permit for the record before anything is written, so a
         // release that reads the record at another version refuses the install, with nothing
         // written; the record is held until the profile is, so a removal run at the same time
@@ -745,8 +896,32 @@ fn install_profile(
             .map_err(|error| record_failure(record, &error))?;
         let plan = terminal_profile::plan(terminal, home, &command, recorded.as_ref())
             .map_err(|error| failure(&error, home))?;
-        terminal_profile::install(&held, &plan).map_err(|error| failure(&error, home))?;
-        plan
+        // The person's own Terminal rewrites its preferences when it ends, and what an outside
+        // write does while it runs is lost: its whole profile waits for it. A profile that is a
+        // file is written at once, and only its default waits.
+        let made = if terminal_profile::must_wait(terminal)
+            && matches!(plan.wrote, Wrote::Preferences(_))
+        {
+            terminal_profile::install_waiting(&held, &plan)
+                .map_err(|error| failure(&error, home))?;
+            Made {
+                pending: true,
+                profile_waits: true,
+                ..Made::default()
+            }
+        } else {
+            terminal_profile::install(&held, &plan).map_err(|error| failure(&error, home))?;
+            let defaulted = make_default(&held, terminal, home, &outside_facts(paths, trial))
+                .map_err(|error| {
+                    let error = failure(&error, home);
+                    CliError::Other(shown!(
+                        "the profile is written, and its default was not made: {}",
+                        error.machine_message()
+                    ))
+                })?;
+            Made::of(defaulted)
+        };
+        (plan, made)
     };
     let readiness = readiness(paths);
     if json {
@@ -759,7 +934,9 @@ fn install_profile(
                 plan.place(),
             )
             .with("command", command_words(&plan.command))
-            .with("default", false)
+            .with("default", made.default)
+            .with("pending", made.pending)
+            .with("no_default", made.no_default.map(NoDefault::id))
             .with("roots_from_environment", roots_from_environment())
             .with("readiness", readiness.json()),
         );
@@ -768,23 +945,26 @@ fn install_profile(
     let name = Shown::said(terminal.name());
     output::say(&if arguments.dry_run {
         shown!("would write the KalaReach profile for {}", name)
+    } else if made.profile_waits {
+        shown!(
+            "recorded the KalaReach profile for {}: it is written when {} quits",
+            name,
+            name
+        )
     } else {
         shown!("wrote the KalaReach profile for {}", name)
     });
     say_place(plan.place());
     output::say(&shown!("  command: {}", command_shown(&plan.command)));
     output::say(&shown!(
-        "  unchanged: {}'s other profiles and its default, and your shell startup files",
+        "  unchanged: {}'s other profiles, and your shell startup files",
         name
     ));
     output::say(&shown!(
         "  choose it: {}",
         Shown::said(how_to_choose(terminal))
     ));
-    output::say(&shown!(
-        "  make it the default there: {}",
-        Shown::said(how_to_make_default(terminal))
-    ));
+    made.say(terminal);
     if terminal != ProfileTerminal::WindowsTerminal {
         output::say(&Shown::said(
             "  where a window opened through it cannot make a session, it is your own shell, after \
@@ -849,9 +1029,10 @@ fn remove_profiles(
         .map(|writers| crate::barrier::permit(writers, &PROFILE_WRITTEN))
         .transpose()?;
     let home = &this_user()?;
+    let host_runs = host_runs(paths);
     let results: Vec<(
         ProfileTerminal,
-        std::result::Result<RemovalReport, ProfileError>,
+        std::result::Result<RemovalReport, CliError>,
     )> = if let Some(permit) = &permit {
         let held = record
             .hold(permit)
@@ -863,12 +1044,15 @@ fn remove_profiles(
             .iter()
             .filter(|profile| only.is_none_or(|only| only == profile.terminal))
             .map(|profile| {
-                let removed = if terminal_profile::is_running(profile.terminal) {
-                    Err(ProfileError::Running(profile.terminal))
-                } else {
-                    terminal_profile::remove(&held, profile.terminal, home)
-                };
-                (profile.terminal, removed.map(RemovalReport::Did))
+                let removed = terminal_profile::remove_reporting(&held, profile.terminal, home)
+                    .map_err(|error| failure(&error, home))
+                    .and_then(|(removed, ends)| {
+                        match refusal_without_host(&removed, host_runs, profile.terminal) {
+                            Some(refusal) => Err(refusal),
+                            None => Ok(RemovalReport::Did(removed, ends)),
+                        }
+                    });
+                (profile.terminal, removed)
             })
             .collect()
     } else {
@@ -888,13 +1072,12 @@ fn remove_profiles(
     if json {
         let mut failed = None;
         let documents = results
-            .iter()
+            .into_iter()
             .map(|(terminal, result)| {
                 let document = Document::new().with("terminal", terminal.id());
                 match result {
                     Ok(report) => report.json(document),
                     Err(error) => {
-                        let error = failure(error, home);
                         let document = document
                             .with("result", "failed")
                             .with("code", output::said(&error.code()))
@@ -921,11 +1104,15 @@ fn remove_profiles(
         ));
     }
     let mut failed = None;
-    for (terminal, result) in &results {
+    for (terminal, result) in results {
         match result {
-            Ok(report) => output::say(&report.say(*terminal)),
+            Ok(report) => {
+                output::say(&report.say(terminal));
+                for end in report.ends_said(terminal) {
+                    output::say(&end);
+                }
+            }
             Err(error) => {
-                let error = failure(error, home);
                 output::say(&shown!(
                     "{}: not removed, and the record keeps it: {}",
                     Shown::said(terminal.name()),
@@ -942,79 +1129,189 @@ fn remove_profiles(
 enum RemovalReport {
     /// What a removal would do, from the profile's state now.
     Would(Box<terminal_profile::Status>),
-    /// What a removal did.
-    Did(Removed),
+    /// What a removal did, and what became of each key of the default it put back.
+    Did(Removed, Vec<KeyEnd>),
+}
+
+/// The word a script is given for what became of a key of the default.
+const fn end_word(end: &KeyEnd) -> &'static str {
+    match end {
+        KeyEnd::Restored => "restored",
+        KeyEnd::Cleared => "cleared",
+        KeyEnd::TheirsKept => "theirs_kept",
+        KeyEnd::EarlierGone(_) => "earlier_gone",
+        KeyEnd::NotRestorable => "not_restorable",
+    }
 }
 
 impl RemovalReport {
+    /// What became of the keys of the default, each kind once and in the order they came.
+    fn distinct_ends(&self) -> Vec<&KeyEnd> {
+        let mut distinct: Vec<&KeyEnd> = Vec::new();
+        if let Self::Did(_, ends) = self {
+            for end in ends {
+                if !distinct.iter().any(|seen| end_word(seen) == end_word(end)) {
+                    distinct.push(end);
+                }
+            }
+        }
+        distinct
+    }
+
+    /// The lines that say what became of the default, one for each distinct end.
+    fn ends_said(&self, terminal: ProfileTerminal) -> Vec<Shown> {
+        let name = Shown::said(terminal.name());
+        self.distinct_ends()
+            .into_iter()
+            .map(|end| match end {
+                KeyEnd::Restored => shown!("  default: the earlier default of {} is back", name),
+                KeyEnd::Cleared => shown!(
+                    "  default: the setting of {} is as it was before the profile became the default",
+                    name
+                ),
+                KeyEnd::TheirsKept => shown!(
+                    "  default: the default of {} was changed since, so your choice stays",
+                    name
+                ),
+                KeyEnd::EarlierGone(Some(_)) => shown!(
+                    "  default: the earlier default of {} is gone, so another of its profiles is the default now",
+                    name
+                ),
+                KeyEnd::EarlierGone(None) => shown!(
+                    "  default: the earlier default of {} is gone, so its default setting was cleared",
+                    name
+                ),
+                KeyEnd::NotRestorable => shown!(
+                    "  default: the earlier default of {} was not known, so nothing was put back",
+                    name
+                ),
+            })
+            .collect()
+    }
+
     /// A sentence for a person.
     fn say(&self, terminal: ProfileTerminal) -> Shown {
         let name = Shown::said(terminal.name());
         match self {
-            Self::Would(status) => match (status.standing, status.default) {
-                _ if !status.default_known => shown!(
-                    "{}: whether the profile is the application's default could not be read; a \
-                     removal would stop and keep the record",
-                    name
-                ),
-                (_, true) => shown!(
-                    "{}: would leave the profile, which is the application's default",
-                    name
-                ),
-                (Some(Standing::Matches), _) => shown!("{}: would remove the profile", name),
-                (Some(Standing::Missing), _) => {
-                    shown!("{}: the profile is already gone; would forget it", name)
+            Self::Would(status) => {
+                let made = status
+                    .recorded
+                    .as_ref()
+                    .is_some_and(RecordedProfile::made_the_default);
+                let in_preferences = status
+                    .recorded
+                    .as_ref()
+                    .is_some_and(|recorded| matches!(recorded.wrote, Wrote::Preferences(_)));
+                match (status.standing, status.default) {
+                    _ if !status.default_known => shown!(
+                        "{}: whether the profile is the application's default could not be read; a \
+                         removal would stop and keep the record",
+                        name
+                    ),
+                    _ if terminal_profile::must_wait(terminal) && (made || in_preferences) => {
+                        shown!(
+                            "{} is running: would record the removal, which is made when it quits",
+                            name
+                        )
+                    }
+                    (_, true) if made => shown!(
+                        "{}: would put the earlier default back, then remove the profile",
+                        name
+                    ),
+                    (_, true) => shown!(
+                        "{}: would leave the profile, which is the application's default",
+                        name
+                    ),
+                    (Some(Standing::Matches), _) => shown!("{}: would remove the profile", name),
+                    (Some(Standing::Missing), _) => {
+                        shown!("{}: the profile is already gone; would forget it", name)
+                    }
+                    (Some(Standing::Unlisted), _) => shown!(
+                        "{}: the profile is not in the application's list; would take out its settings",
+                        name
+                    ),
+                    (Some(Standing::Unreadable), _) => shown!(
+                        "{}: the profile could not be read; would take nothing out and keep the record",
+                        name
+                    ),
+                    _ => shown!(
+                        "{}: the profile was changed after kr wrote it; would leave it and forget it",
+                        name
+                    ),
                 }
-                (Some(Standing::Unlisted), _) => shown!(
-                    "{}: the profile is not in the application's list; would take out its settings",
-                    name
-                ),
-                (Some(Standing::Unreadable), _) => shown!(
-                    "{}: the profile could not be read; would take nothing out and keep the record",
-                    name
-                ),
-                _ => shown!(
-                    "{}: the profile was changed after kr wrote it; would leave it and forget it",
-                    name
-                ),
-            },
-            Self::Did(Removed::NotRecorded) => shown!("{}: no profile is recorded", name),
-            Self::Did(Removed::Removed) => shown!("{}: removed the profile", name),
-            Self::Did(Removed::AlreadyGone) => {
+            }
+            Self::Did(Removed::NotRecorded, _) => shown!("{}: no profile is recorded", name),
+            Self::Did(Removed::Removed, _) => shown!("{}: removed the profile", name),
+            Self::Did(Removed::AlreadyGone, _) => {
                 shown!("{}: the profile was already gone", name)
             }
-            Self::Did(Removed::Changed { left_at }) => shown!(
+            Self::Did(Removed::Changed { left_at }, _) => shown!(
                 "{}: left the profile at {}: it was changed after kr wrote it, so it is no longer \
                  kr's to remove",
                 name,
                 Shown::root(Path::new(left_at))
             ),
-            Self::Did(Removed::Default) => shown!(
+            Self::Did(Removed::Default, _) => shown!(
                 "{}: left the profile, which is the application's default. Choose another default, \
                  then run this command again.",
                 name
             ),
-            Self::Did(Removed::Waiting) => shown!(
-                "{} is running: the removal is recorded and is made when it quits",
+            Self::Did(Removed::Waiting, _) => shown!(
+                "{} is running: the removal is recorded and is made when it quits; kr host \
+                 terminal-profile status shows it, or run kr host terminal-profile apply once it \
+                 has quit",
                 name
             ),
         }
     }
 
-    /// The same, for a script.
+    /// The same, for a script. What became of the keys of the default is a list of words, present
+    /// only where a key was put back.
     fn json(&self, document: Document) -> Document {
-        match self {
+        let ends: Vec<&str> = self.distinct_ends().into_iter().map(end_word).collect();
+        let document = match self {
             Self::Would(status) => document.with("result", state_word(status)),
-            Self::Did(Removed::NotRecorded) => document.with("result", "not_recorded"),
-            Self::Did(Removed::Removed) => document.with("result", "removed"),
-            Self::Did(Removed::AlreadyGone) => document.with("result", "already_gone"),
-            Self::Did(Removed::Changed { left_at }) => document
+            Self::Did(Removed::NotRecorded, _) => document.with("result", "not_recorded"),
+            Self::Did(Removed::Removed, _) => document.with("result", "removed"),
+            Self::Did(Removed::AlreadyGone, _) => document.with("result", "already_gone"),
+            Self::Did(Removed::Changed { left_at }, _) => document
                 .with("result", "left_changed")
                 .with("left", Asked::text(Request::TerminalProfile, left_at)),
-            Self::Did(Removed::Default) => document.with("result", "left_default"),
-            Self::Did(Removed::Waiting) => document.with("result", "pending"),
+            Self::Did(Removed::Default, _) => document.with("result", "left_default"),
+            Self::Did(Removed::Waiting, _) => document.with("result", "pending"),
+        };
+        if ends.is_empty() {
+            document
+        } else {
+            document.with("defaults", ends)
         }
     }
+}
+
+/// Whether a control daemon runs for this installation: the one that watches for a program to quit
+/// and makes the change that waits for it.
+fn host_runs(paths: &HostPaths) -> bool {
+    crate::resolve::select(paths, None)
+        .ok()
+        .is_some_and(|environment| crate::host_stop::named_daemon(&environment.paths).is_some())
+}
+
+/// The refusal of a removal that came to waiting for a program to quit when no host runs: nothing
+/// would make the change when the program quits, so the command fails and says how to finish it by
+/// hand. The removal stays recorded, so that `apply` has it to make.
+fn refusal_without_host(
+    removed: &Removed,
+    host_runs: bool,
+    terminal: ProfileTerminal,
+) -> Option<CliError> {
+    (matches!(removed, Removed::Waiting) && !host_runs).then(|| {
+        CliError::Usage(shown!(
+            "{} is running and no KalaReach host runs to make the removal when it quits: the \
+             removal is recorded. Quit {}, then run kr host terminal-profile apply",
+            Shown::said(terminal.name()),
+            Shown::said(terminal.name())
+        ))
+    })
 }
 
 /// What a failure of the record says: where it is, and what to do about one that is not a record.
@@ -1096,13 +1393,6 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
         ProfileError::RecordedOtherwise(terminal) => CliError::Usage(shown!(
             "the record names {}'s profile as another kind of write than this platform makes; \
              run kr host terminal-profile remove first",
-            Shown::said(terminal.name())
-        )),
-        ProfileError::Running(terminal) => CliError::Usage(shown!(
-            "{} is running, and what an outside change to its preferences does while it runs is \
-             not known; quit {}, and run this from another application or an SSH session. Nothing \
-             was changed",
-            Shown::said(terminal.name()),
             Shown::said(terminal.name())
         )),
         ProfileError::NoProfiles(terminal) => CliError::Usage(shown!(
@@ -1198,12 +1488,15 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
 mod tests {
     use std::path::Path;
 
-    use kr_shell_integration::host::terminal_profile::record::{FileWrote, RecordedProfile, Wrote};
+    use kr_shell_integration::host::terminal_profile::defaults::{Defaulting, KeyEnd, NoDefault};
+    use kr_shell_integration::host::terminal_profile::record::{
+        FileWrote, Pending, RecordedProfile, Wrote,
+    };
 
     use super::{
-        ARGUMENTS, Document, HELD_ARGUMENTS, ProfileTerminal, RemovalReport, Removed,
-        command_shown, command_words, options_of, plain_window_for, where_to_open,
-        written_arguments,
+        ARGUMENTS, Document, HELD_ARGUMENTS, Made, ProfileTerminal, RemovalReport, Removed,
+        command_shown, command_words, options_of, pending_words, plain_window_for,
+        refusal_without_host, where_to_open, written_arguments,
     };
 
     /// An entry of the record for `terminal`: what a window of it runs and what it wrote do not
@@ -1316,7 +1609,7 @@ mod tests {
     // An edited default stays in place even after the user chooses another default.
     #[test]
     fn removing_a_default_suggests_a_retry_without_promising_removal() {
-        let report = RemovalReport::Did(Removed::Default);
+        let report = RemovalReport::Did(Removed::Default, Vec::new());
         for terminal in ProfileTerminal::ALL {
             assert_eq!(
                 report.say(terminal).as_str(),
@@ -1329,5 +1622,152 @@ mod tests {
         }
         let result = report.json(Document::new()).json();
         assert_eq!(result, serde_json::json!({"result": "left_default"}));
+    }
+
+    /// An install reports the default as made where the key names the profile, as waiting where the
+    /// program runs, and as not made with the gate's own word where a gate holds it back; a dry run
+    /// reports none of them.
+    #[test]
+    fn an_install_reports_the_default_as_made_waiting_or_held_back() {
+        assert_eq!(
+            Made::of(Defaulting::Made),
+            Made {
+                default: true,
+                ..Made::default()
+            }
+        );
+        assert_eq!(Made::of(Defaulting::Already), Made::of(Defaulting::Made));
+        assert_eq!(
+            Made::of(Defaulting::Waits),
+            Made {
+                pending: true,
+                ..Made::default()
+            }
+        );
+        for gate in NoDefault::ALL {
+            let made = Made::of(Defaulting::Not(gate));
+            assert!(!made.default && !made.pending, "{gate:?}");
+            assert_eq!(made.no_default, Some(gate));
+        }
+        assert_eq!(
+            Made::default(),
+            Made {
+                default: false,
+                pending: false,
+                profile_waits: false,
+                no_default: None,
+            }
+        );
+    }
+
+    /// Where a removal waits for a program and no host runs to make it, the command refuses and
+    /// names the way: quit the program, then apply. Anything else is no refusal.
+    #[test]
+    fn a_removal_that_waits_with_no_host_is_refused_and_names_the_way() {
+        for terminal in ProfileTerminal::ALL {
+            let refusal = refusal_without_host(&Removed::Waiting, false, terminal)
+                .expect("a refusal where no host runs");
+            let said = refusal.machine_message();
+            assert!(
+                said.as_str()
+                    .contains(&format!("Quit {}, then run", terminal.name())),
+                "{said}"
+            );
+            assert!(
+                said.as_str().contains("kr host terminal-profile apply"),
+                "{said}"
+            );
+            assert!(
+                refusal_without_host(&Removed::Waiting, true, terminal).is_none(),
+                "a host runs"
+            );
+            for removed in [
+                Removed::NotRecorded,
+                Removed::Removed,
+                Removed::AlreadyGone,
+                Removed::Default,
+            ] {
+                assert!(
+                    refusal_without_host(&removed, false, terminal).is_none(),
+                    "{removed:?} waits for nothing"
+                );
+            }
+        }
+    }
+
+    /// `kr host stop` and `kr host restart` name each program that has a change pending, in the
+    /// order the programs are listed in, and say nothing where none has.
+    #[test]
+    fn the_stop_names_each_program_with_a_change_pending_and_no_other() {
+        let waiting = |terminal, pending| RecordedProfile {
+            pending,
+            ..entry(terminal)
+        };
+        assert!(pending_words(&[]).is_none(), "no entry");
+        assert!(
+            pending_words(&[entry(ProfileTerminal::Konsole)]).is_none(),
+            "an entry with no change waiting"
+        );
+        let one = pending_words(&[
+            entry(ProfileTerminal::Iterm2),
+            waiting(ProfileTerminal::Konsole, Some(Pending::Remove)),
+        ])
+        .expect("a change waits");
+        assert_eq!(
+            one.as_str(),
+            "a terminal profile change is pending for Konsole; do not remove kr until kr host \
+             terminal-profile status shows none"
+        );
+        let two = pending_words(&[
+            waiting(ProfileTerminal::Konsole, Some(Pending::Install)),
+            waiting(ProfileTerminal::Iterm2, Some(Pending::Remove)),
+        ])
+        .expect("two changes wait");
+        assert!(
+            two.as_str()
+                .contains("pending for iTerm2, Konsole; do not remove kr"),
+            "{two}"
+        );
+    }
+
+    /// Each distinct end of a key is said once, in the order they came, and the script's list holds
+    /// the same words; a removal that put no key back says none.
+    #[test]
+    fn the_ends_of_the_keys_are_said_once_each() {
+        let report = RemovalReport::Did(
+            Removed::Removed,
+            vec![
+                KeyEnd::Restored,
+                KeyEnd::Restored,
+                KeyEnd::TheirsKept,
+                KeyEnd::EarlierGone(None),
+                KeyEnd::EarlierGone(Some("another".to_owned())),
+            ],
+        );
+        let said = report.ends_said(ProfileTerminal::AppleTerminal);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(
+            said[0].as_str(),
+            "  default: the earlier default of Terminal is back"
+        );
+        assert_eq!(
+            said[1].as_str(),
+            "  default: the default of Terminal was changed since, so your choice stays"
+        );
+        let document = report.json(Document::new()).json();
+        assert_eq!(
+            document,
+            serde_json::json!({
+                "result": "removed",
+                "defaults": ["restored", "theirs_kept", "earlier_gone"]
+            })
+        );
+        let none = RemovalReport::Did(Removed::Removed, Vec::new());
+        assert!(none.ends_said(ProfileTerminal::Konsole).is_empty());
+        assert_eq!(
+            none.json(Document::new()).json(),
+            serde_json::json!({"result": "removed"}),
+            "no key was put back: no `defaults` member"
+        );
     }
 }

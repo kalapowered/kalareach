@@ -1717,8 +1717,8 @@ pub enum HostCommand {
     PushGateways(PushGatewaysArguments),
     /// Show the terminal applications this host has, and which one a new window opens in.
     Terminal(TerminalArguments),
-    /// Show, add or take out the optional profile that makes each new window or tab of one
-    /// terminal application a session of its own.
+    /// Show, add, make the default, take out or finish a waiting change to the profile that makes
+    /// each new window or tab of one terminal application a session of its own.
     TerminalProfile(TerminalProfileArguments),
     /// Install, show or remove the login item that is meant to start the control daemon when you
     /// log in.
@@ -2187,8 +2187,11 @@ pub struct TerminalArguments {
 /// window that opens it is a session, and a window where no session can be made is the person's
 /// own shell, after one line that says why. It is offered apart from the startup entry `kr shell
 /// install` writes, the headless host `kr host startup` chooses and the desktop host's login item:
-/// installing one never installs another. A terminal application's own profiles stay as they are
-/// and the profile is not made its default.
+/// installing one never installs another. An install makes the profile the application's default
+/// where every gate holds (the host starts at sign-in, the shell has its startup entry, a trial
+/// session of the shell qualified, and the earlier default starts the person's shell), and says the
+/// first gate that fails; a removal puts the earlier default back first. Where the application is
+/// running, the change waits for it to quit and `apply` makes it.
 #[derive(Args)]
 pub struct TerminalProfileArguments {
     /// What to do.
@@ -2203,12 +2206,15 @@ pub enum TerminalProfileCommand {
     /// installed and whether the profile is, and what a window opened through it needs to find
     /// ready. Nothing is written.
     Status,
-    /// Write the KalaReach profile into one terminal application.
+    /// Write the KalaReach profile into one terminal application and make it the application's
+    /// default where every gate holds.
     Install(TerminalProfileInstall),
-    /// Take out the profiles this command wrote, and only what it wrote.
+    /// Put the earlier default back, then take out the profiles this command wrote, and only what
+    /// it wrote. Where an application is running, the removal waits for it to quit.
     Remove(TerminalProfileRemove),
     /// Make the change that waits for a terminal application to quit, where it has quit. The host
-    /// runs this when an application ends; it works from the record alone.
+    /// runs this when an application ends; it works from the record alone, and makes the trial
+    /// session first where it makes a default.
     Apply,
 }
 

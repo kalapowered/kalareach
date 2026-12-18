@@ -5,8 +5,8 @@
 //! emulators one. Every write follows the rules of the profile's own: the key is read at the moment
 //! of the write and what it held is recorded before the write is made; the write is read back; and a
 //! removal restores first, working from the record alone. Where a key cannot be read, nothing is
-//! written over it. Nothing here is called by an install yet: the callers decide when the default
-//! is made.
+//! written over it. The callers decide when the default is made: an install, and the change that
+//! waited for the program.
 
 use std::path::{Path, PathBuf};
 
@@ -166,8 +166,9 @@ pub enum Trial {
     Failed,
     /// None was made.
     NotRun,
-    /// None is made now: the install that recorded the change made one.
-    EarlierRun,
+    /// None is made now, because the program runs and the change waits for it: the change that
+    /// makes the default makes one first. A default is never written on this word.
+    Later,
 }
 
 /// The gates that need nothing of a program: what the caller reads.
@@ -201,7 +202,7 @@ pub const fn outside_gate(outside: &Outside) -> Result<(), NoDefault> {
         return Err(NoDefault::StateRoots);
     }
     match outside.trial {
-        Trial::Qualified | Trial::EarlierRun => Ok(()),
+        Trial::Qualified | Trial::Later => Ok(()),
         Trial::Failed => Err(NoDefault::TrialFailed),
         Trial::NotRun => Err(NoDefault::TrialNotRun),
     }
@@ -635,6 +636,10 @@ fn make(
         })?;
         return Ok(Defaulting::Waits);
     }
+    // No default is written without a trial session that qualified, however the gates were read.
+    if outside.trial != Trial::Qualified {
+        return Err(NoDefault::TrialNotRun.into());
+    }
     write_defaults(held, terminal, home, profile)
 }
 
@@ -977,12 +982,15 @@ mod tests {
             trial: Trial::NotRun,
         };
         assert_eq!(outside_gate(&nothing), Err(NoDefault::SignInStart));
-        // A trial the install made does not run again at the apply.
-        let applied = Outside {
-            trial: Trial::EarlierRun,
+        // A trial that qualified, and every other gate holding, lets the default be made.
+        assert_eq!(outside_gate(&every_gate_holds()), Ok(()));
+        // A trial left for the change that makes the default passes the gate; `make_default` is
+        // what refuses to write on it.
+        let later = Outside {
+            trial: Trial::Later,
             ..every_gate_holds()
         };
-        assert_eq!(outside_gate(&applied), Ok(()));
+        assert_eq!(outside_gate(&later), Ok(()));
     }
 
     /// The three things an earlier default can start each have a word of their own.
