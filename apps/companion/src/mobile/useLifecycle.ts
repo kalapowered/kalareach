@@ -12,6 +12,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 
 import { useBook } from '../app/drafts'
 import { useApp } from '../app/state'
@@ -59,6 +60,14 @@ export interface Lifecycle {
   readonly setSubmissions: (
     change: (submissions: readonly Submission[]) => readonly Submission[]
   ) => void
+  /**
+   * Changes the submissions at once and answers whether the device kept the result. A caller that is about
+   * to let go of the only other copy of an action waits for this: a result the device did not keep is lost
+   * with the process.
+   */
+  readonly keepSubmissions: (
+    change: (submissions: readonly Submission[]) => readonly Submission[]
+  ) => boolean
   /** Declares a resumption, which is what the platform events call and a test calls directly. */
   readonly resume: (resumption: Resumption) => void
   /** Dismisses the banner without changing anything it described. */
@@ -199,6 +208,22 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
     [store]
   )
 
+  const keepSubmissions = useCallback(
+    (change: (submissions: readonly Submission[]) => readonly Submission[]): boolean => {
+      let kept = false
+      flushSync(() => {
+        setState((current) => {
+          const next = { ...current, submissions: change(current.submissions) }
+          kept = persist(store, next)
+          setDurable(kept)
+          return next
+        })
+      })
+      return kept
+    },
+    [store]
+  )
+
   const banner = dismissed ? null : recoveryBanner(resumption, summarise(state, drafts))
 
   return {
@@ -208,6 +233,7 @@ export function useLifecycle(storage?: Storage | null): Lifecycle {
     resumedNow,
     banner,
     setSubmissions,
+    keepSubmissions,
     resume,
     acknowledge: () => {
       setDismissed(true)

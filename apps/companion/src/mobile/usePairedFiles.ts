@@ -23,6 +23,7 @@ import { leavesOutcomeUnknown } from '../model/receipts'
 import { boundIdsOf, isReset, keptHandlesOf, lineOf, ResetError } from '../model/paired-uploads'
 import { CHANGED_BEFORE_REMOVE, DISCARD_PENDING, REMOVE_FIRST, UPDATE_THE_HOST_TO_END_A_DRAFT, refusalOf, wordsOf } from '../model/transfer-words'
 import { ask } from './model/call'
+import type { Hold } from './model/press-claim'
 import { useAfterRelease } from './session/use-after-release'
 import { isUnreadable, readHanded } from './model/handover'
 import type { Picked } from './model/media'
@@ -109,6 +110,8 @@ const APPLIED_WITHOUT_PROOF = 'The host applied the earlier prompt. Check the sa
 const REMOVED_FROM_PHONE = 'Removed from this phone. The computer keeps its copy.'
 const REMOVED_WITH_PROMPT = 'Removed from this phone. The computer keeps its copy, and the prompt can still run.'
 const RECONNECT_TO_REMOVE = 'Reconnect to the computer to remove this draft.'
+const PROMPT_UNCONFIRMED = 'The computer has not answered the earlier prompt. The draft stays on this phone.'
+const PROMPT_NOT_SAVED = 'This phone could not save the earlier prompt. The draft stays on this phone.'
 
 /** What an earlier prompt of the session says of its draft: the draft it names, if its row names one, and whether the host still owes it an outcome. */
 export interface PromptOfDraft {
@@ -224,10 +227,12 @@ export function usePairedFiles({
   /** The session's earlier prompts: the host keeps a draft that a recorded one names, and refuses to clear it. */
   readonly prompts: readonly PromptOfDraft[]
   /**
-   * Gives the row of the press that the draft's marker names the marker's action, when the row has none, and
-   * keeps it on the device. Remove from phone calls it before the marker goes, so that no copy of the action is lost.
+   * Makes sure that something other than the draft's marker holds the marker's action, and says how it stands:
+   * kept (a row of the session holds it and the device saved the rows, or the host settled it), open (no row can
+   * hold it and the host has not settled it) or unsaved (the device did not keep the rows). Remove from phone
+   * calls it before the marker goes, so that no copy of the action is lost.
    */
-  readonly holdAction: (actionId: string, localId: string | null) => void
+  readonly holdAction: (actionId: string, original: Kept['original']) => Hold
   /** The phone this runs on: it decides how a picked file is read for the hand-over. */
   readonly surface: Surface
   readonly sessionId: string
@@ -748,12 +753,16 @@ export function usePairedFiles({
     void uploads.end(sessionId, key, async () => {
       if (!current()) throw new ResetError()
       if (action === 'local') {
-        // The marker holds the action of the prompt that used this draft, and goes with the record. A row that
-        // never learnt the action takes it first, and the device keeps it, so that the prompt's check can still
-        // name the action after the removal.
-        if (shown.submittedActionId !== null) holdAction(shown.submittedActionId, shown.original?.localId ?? null)
+        // The marker holds the action of the prompt that used this draft, and goes with the record. Something else
+        // holds the action first (a row the device has kept, or the host's word that it is settled), or the press
+        // stops and nothing is deleted. The press names the marker it saw, so a marker that it did not see stays.
+        const marker = shown.submittedActionId
+        if (marker !== null) {
+          const held = holdAction(marker, shown.original)
+          if (held !== 'kept') throw new Error(held === 'open' ? PROMPT_UNCONFIRMED : PROMPT_NOT_SAVED)
+        }
         // Remove from phone asks the host nothing: the host keeps its draft until its own Clear.
-        await marked.draftRemoveLocal(sessionId, expected)
+        await marked.draftRemoveLocal(sessionId, expected, marker)
         if (!current()) throw new ResetError()
         return true
       }

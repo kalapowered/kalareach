@@ -155,7 +155,7 @@ for (const action of ['Send', 'Queue'] as const) {
     await advance()
     await advance(SETTLE_MS + 1)
     expect(removeLocal).toHaveBeenCalledTimes(1)
-    expect(removeLocal.mock.calls[0]).toEqual([session, expected, end.mock.calls[0][3]])
+    expect(removeLocal.mock.calls[0]).toEqual([session, expected, null, end.mock.calls[0][3]])
     // Remove from phone sends no Clear and no read.
     expect(end).toHaveBeenCalledTimes(1)
     expect(read).toHaveBeenCalledTimes(1)

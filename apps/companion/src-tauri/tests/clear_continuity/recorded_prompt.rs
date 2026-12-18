@@ -33,9 +33,10 @@ async fn remove_from_phone_leaves_the_host_copy_and_asks_the_host_nothing() {
     removal(Mode::Local).await;
 }
 
-/// The press for Remove from phone: the session and the draft as shown, never a review or a link.
-pub(super) fn local_press(press: &Value) -> Value {
-    json!({"sessionId":press["sessionId"],"expected":press["expected"]})
+/// The press for Remove from phone: the session, the draft and the marker's action as shown, never a
+/// review or a link.
+pub(super) fn local_press(press: &Value, shown: &Value) -> Value {
+    json!({"sessionId":press["sessionId"],"expected":press["expected"],"marker":shown["submittedActionId"]})
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -123,7 +124,8 @@ async fn removal(mode: Mode) {
         assert_eq!(draft_file(&phone), bytes);
         assert_eq!(service.draft(&actor, id).unwrap(), before);
         // The host's words decide nothing about the person's own press.
-        c.call("draft_remove_local", local_press(&press)).unwrap();
+        c.call("draft_remove_local", local_press(&press, &shown))
+            .unwrap();
         assert_eq!(tap.sent(Method::DraftDiscard), 1);
         assert_eq!(tap.sent(Method::DraftRead), 1);
         assert_eq!(kept(c, session).await["made"], false);
@@ -156,7 +158,7 @@ async fn removal(mode: Mode) {
         review.get("localRelease").is_none(),
         "a review offers no removal of the phone's copy"
     );
-    let local = local_press(&press);
+    let local = local_press(&press, &shown);
     // A press that names another revision than the one kept removes nothing.
     let mut stale = local.clone();
     stale["expected"]["revision"] = Value::Null;

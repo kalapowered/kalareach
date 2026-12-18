@@ -2745,24 +2745,32 @@ pub async fn draft_end(
 
 /// Removes this phone's own copy of the paired draft the person pressed. It asks the host for
 /// nothing and waits for no answer: the host keeps its draft, and the prompt that used it can
-/// still run. The press names the draft as shown, an unknown revision included.
+/// still run. The press names the draft as shown, an unknown revision included, and the action of
+/// the marker it saw on the draft (none when it saw none): another marker on the record stays.
 #[tauri::command]
 pub async fn draft_remove_local(
     state: State<'_, AppState>,
     session_id: String,
     expected: Value,
+    marker: Option<String>,
     mark: Option<String>,
 ) -> Result<()> {
     let session_id = session_id
         .parse()
         .map_err(|_| CommandError::invalid("that is not a session identifier"))?;
     let shown: crate::paired_drafts::ShownDraft = decode(expected)?;
+    let marker = marker
+        .map(|id| {
+            id.parse::<kr_protocol::ids::ActionId>()
+                .map_err(|_| CommandError::invalid("that is not an action identifier"))
+        })
+        .transpose()?;
     // The press ends if the paired links' generation moves after this point.
     let generation = state.paired_links().generation();
     let who = state.paired_who_for(mark.as_deref()).await?;
     state
         .paired_drafts()
-        .remove_local(&who, session_id, &shown, || {
+        .remove_local(&who, session_id, &shown, marker, || {
             state.paired_links().generation() == generation
         })
 }
