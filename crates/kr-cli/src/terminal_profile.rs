@@ -1758,10 +1758,10 @@ mod tests {
     use kr_shell_integration::host::terminal_profile::{Standing, Status};
 
     use super::{
-        ARGUMENTS, Document, HELD_ARGUMENTS, Made, ProfileTerminal, RemovalReport, Removed,
+        ARGUMENTS, Document, HELD_ARGUMENTS, Made, ProfileTerminal, RemovalReport, Removed, Shown,
         UNDO_LEAD_IN, Watcher, command_shown, command_words, entry_waits_for_its_first_write,
-        options_of, pending_words, plain_window_for, refusal_without_host, status_line, undo_of,
-        where_to_open, written_arguments,
+        options_of, pending_line, pending_words, plain_window_for, refusal_without_host,
+        status_line, undo_of, watcher_of, where_to_open, written_arguments,
     };
 
     /// Terminal's record with the entry not yet written: an install that waits for the program.
@@ -2088,6 +2088,140 @@ mod tests {
                 !said.as_str().contains("the host makes it") && !said.as_str().contains("restart"),
                 "no promise of the host: {said}"
             );
+        }
+    }
+
+    /// What a change that waits can count on from the host, by whether a host runs and whether the
+    /// roots the command runs with are the account's own: the host's watch makes the change only on
+    /// those roots, and where no host runs nothing makes it, whatever the roots are.
+    #[test]
+    fn a_change_that_waits_counts_on_the_host_only_where_one_runs_on_the_accounts_own_roots() {
+        assert_eq!(watcher_of(true, true), Watcher::Makes);
+        assert_eq!(watcher_of(true, false), Watcher::OwnRoots);
+        assert_eq!(watcher_of(false, true), Watcher::NoHost);
+        assert_eq!(watcher_of(false, false), Watcher::NoHost);
+    }
+
+    /// Checks that a line about a change that waits carries the words of `watcher`'s state and none
+    /// of another state's: `makes` is what the line says where the host makes the change.
+    fn says_only_what_the_state_of_the_host_says(watcher: Watcher, makes: &str, said: &str) {
+        let (own, others): (&[&str], &[&str]) = match watcher {
+            Watcher::Makes => (
+                &[makes],
+                &[
+                    "roots of its own",
+                    "no KalaReach host runs",
+                    "kr host restart",
+                ],
+            ),
+            Watcher::OwnRoots => (
+                &["roots of its own", "kr host terminal-profile apply"],
+                &["no KalaReach host runs", "kr host restart", makes],
+            ),
+            Watcher::NoHost => (
+                &[
+                    "no KalaReach host runs",
+                    "kr host restart",
+                    "kr host terminal-profile apply",
+                ],
+                &["roots of its own", makes],
+            ),
+        };
+        for words in own {
+            assert!(said.contains(words), "{watcher:?} says {words:?}: {said}");
+        }
+        for words in others {
+            assert!(
+                !said.contains(words),
+                "{watcher:?} does not say {words:?}: {said}"
+            );
+        }
+    }
+
+    /// The line `status` gives under a profile whose install or removal waits for its program says,
+    /// in each of the three states of the host, what the host does about it and no other state's
+    /// words. A host on the account's own roots makes the change; a host on roots of its own does
+    /// not, and `apply` is the way; with no host, `kr host restart` is the first way and `apply` the
+    /// second.
+    #[test]
+    fn the_pending_line_of_status_says_what_the_host_does_in_each_of_its_three_states() {
+        for terminal in ProfileTerminal::ALL {
+            let name = terminal.name();
+            for what in ["install", "removal"] {
+                for watcher in [Watcher::Makes, Watcher::OwnRoots, Watcher::NoHost] {
+                    let line = pending_line(watcher, terminal, Shown::said(what));
+                    let said = line.as_str();
+                    assert!(
+                        said.starts_with("  pending: ") && said.contains(name),
+                        "{watcher:?}: {said}"
+                    );
+                    assert!(said.contains(&format!("({what})")), "{watcher:?}: {said}");
+                    says_only_what_the_state_of_the_host_says(
+                        watcher,
+                        "applies when you quit",
+                        said,
+                    );
+                }
+                assert_eq!(
+                    pending_line(Watcher::Makes, terminal, Shown::said(what)).as_str(),
+                    format!("  pending: applies when you quit {name} ({what})")
+                );
+            }
+        }
+    }
+
+    /// The line an install gives under a default that waits for its program says the same, state by
+    /// state; and the state of the host says nothing where no default waits.
+    #[test]
+    fn the_install_line_of_a_default_that_waits_says_what_the_host_does_in_each_of_its_three_states()
+     {
+        let waits = Made::of(Defaulting::Waits);
+        for terminal in ProfileTerminal::ALL {
+            let name = terminal.name();
+            for watcher in [Watcher::Makes, Watcher::OwnRoots, Watcher::NoHost] {
+                let line = waits
+                    .line(terminal, watcher)
+                    .expect("a line where the default waits");
+                let said = line.as_str();
+                assert!(
+                    said.starts_with(&format!("  default: {name} is running")),
+                    "{watcher:?}: {said}"
+                );
+                says_only_what_the_state_of_the_host_says(watcher, "is made when it quits", said);
+            }
+
+            let states = [Watcher::Makes, Watcher::OwnRoots, Watcher::NoHost];
+            let alike = |made: Made| -> Vec<Option<String>> {
+                states
+                    .iter()
+                    .map(|watcher| {
+                        made.line(terminal, *watcher)
+                            .map(|line| line.as_str().to_owned())
+                    })
+                    .collect()
+            };
+            let made = alike(Made::of(Defaulting::Made));
+            assert!(made.windows(2).all(|pair| pair[0] == pair[1]), "{made:?}");
+            assert!(
+                made[0]
+                    .as_deref()
+                    .is_some_and(|said| said.contains("opens the KalaReach profile")),
+                "{made:?}"
+            );
+            for gate in NoDefault::ALL {
+                let refused = alike(Made::of(Defaulting::Not(gate)));
+                assert!(
+                    refused.windows(2).all(|pair| pair[0] == pair[1]),
+                    "{gate:?}: {refused:?}"
+                );
+                assert!(
+                    refused[0]
+                        .as_deref()
+                        .is_some_and(|said| said.starts_with("  default: not made: ")),
+                    "{gate:?}: {refused:?}"
+                );
+            }
+            assert_eq!(alike(Made::default()), vec![None, None, None]);
         }
     }
 
