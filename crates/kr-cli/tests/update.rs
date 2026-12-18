@@ -13529,17 +13529,19 @@ const READ_BY_EVERY_LISTED_RELEASE: [(&str, u32); 1] = [("configuration", 2)];
 /// is the most a release with the lock may require of a record to be read by its programs: such a
 /// release holds nothing off a switch, so a command of it can write that version after the check.
 /// Release 0.66.1 and the releases before it stamp no version on four of these records, which a
-/// manifest reads as 0; they all write the configuration document and the service record at 1.
+/// manifest reads as 0; they all write the configuration document, the service record and the
+/// terminal profiles at 1.
 ///
 /// Remove an entry's release from the supported ones, and this table with it, only when no host
 /// can update from a release that lacks the lock.
-const WRITTEN_BY_RELEASES_WITHOUT_THE_LOCK: [(&str, u32); 6] = [
+const WRITTEN_BY_RELEASES_WITHOUT_THE_LOCK: [(&str, u32); 7] = [
     ("configuration", 1),
     ("controller-service", 1),
     ("kept-answers", 0),
     ("machine-merge-plan", 0),
     ("shell-entries", 0),
     ("terminal-preference", 0),
+    ("terminal-profiles", 1),
 ];
 
 /// A way a record a command writes can reach a switch without the writers' lock, and the records it
@@ -13584,8 +13586,9 @@ const COMMAND_WRITTEN: &[&str] = &[
 ///   command off. A `kr` of another store takes its own store's lock, which does not hold this one's
 ///   update off either.
 ///
-/// The records it leaves exposed are the seven whose floor stays. The configuration document and the
-/// merge plan are not among them: the limit is accepted for each ([`ACCEPTED_LIMITS`]).
+/// The records it leaves exposed are the six whose floor stays. The configuration document, the
+/// merge plan and the terminal profiles are not among them: the limit is accepted for each
+/// ([`ACCEPTED_LIMITS`]).
 const OPEN_GAPS: [OpenGap; 1] = [OpenGap {
     what: "a kr outside an installed release takes no lock, and a state root names no store",
     exposes: &[
@@ -13595,12 +13598,11 @@ const OPEN_GAPS: [OpenGap; 1] = [OpenGap {
         "kept-answers",
         "shell-entries",
         "terminal-preference",
-        "terminal-profiles",
     ],
 }];
 
-/// The limits accepted for the configuration document and for the machine merge plan, in the words
-/// the documents state them in:
+/// The limits accepted for the configuration document, the machine merge plan and the terminal
+/// profiles, in the words the documents state them in:
 ///
 /// - a `kr` outside an installed release, or of another store, can write the document at its own
 ///   version whatever release of this store is current;
@@ -13609,13 +13611,16 @@ const OPEN_GAPS: [OpenGap; 1] = [OpenGap {
 /// - a `kr` outside an installed release, or of another store, can write the merge plan at its own
 ///   format whatever release of this store is current, and a release before the one that writes
 ///   format 2 then refuses the file and leaves it, which puts the merge it holds out of reach until
-///   a release that writes format 2 reads it again.
+///   a release that writes format 2 reads it again;
+/// - a release before the one that writes version 2 of the terminal profiles reads no version 2
+///   record, and after a rollback across this release its host treats the terminal profiles as
+///   unrecorded and its setup offers them again.
 ///
 /// The gaps the check had (a root no daemon recorded, a document a later daemon with other
 /// variables would read) are closed: a command registers the roots and the document it writes
 /// before it writes, and the check reads every one. What stays open there is a document a person
 /// writes by hand where no program recorded a path.
-const ACCEPTED_LIMITS: [AcceptedLimit; 3] = [
+const ACCEPTED_LIMITS: [AcceptedLimit; 4] = [
     AcceptedLimit {
         what: "a kr outside an installed release, or of another store, takes no lock of this store",
         record: "configuration",
@@ -13661,6 +13666,15 @@ const ACCEPTED_LIMITS: [AcceptedLimit; 3] = [
             report the group being merged away, and so refuses one that the first plan already \
             moved. A person whose merge is unfinished keeps the file when moving it aside, so \
             that a release that writes format 2 can finish or undo the merge as a whole.",
+    },
+    AcceptedLimit {
+        what: "a release before the one that writes version 2 of the terminal profiles reads no version 2 record",
+        record: "terminal-profiles",
+        statement: "The terminal profiles are written at version 2, which gives each entry the keys of \
+            the default it made and the change that waits for its program. A release before this \
+            one reads no version 2 record. After a rollback across this release the older host \
+            treats the terminal profiles as unrecorded and its setup offers them again. Nothing \
+            the person made is lost, and the profiles on disk stand.",
     },
 ];
 
@@ -13755,8 +13769,8 @@ fn broken_by_command_written_records(
 /// rollback left running can write one after it. The writers' lock holds the commands of an installed
 /// release off, and a record of the release `current` names listed at another version is not
 /// written. Each way a record gets past the lock has one ruling for each record it exposes:
-/// - a `kr` outside an installed release is open for the seven records whose floor stays, and
-///   accepted for the configuration document and the merge plan;
+/// - a `kr` outside an installed release is open for the six records whose floor stays, and
+///   accepted for the configuration document, the merge plan and the terminal profiles;
 /// - a root no daemon of the store recorded, and a document a daemon started later with other
 ///   variables would read, are closed for every record: a command registers the roots and the
 ///   document it writes before it writes, and the check reads every one of them;
@@ -13842,9 +13856,12 @@ fn no_record_a_command_writes_is_raised_past_what_every_listed_release_reads_whi
     );
     for limit in &ACCEPTED_LIMITS {
         assert!(
-            matches!(limit.record, "configuration" | "machine-merge-plan")
-                && !limit.statement.is_empty(),
-            "{}: a limit is accepted for the configuration document and the merge plan only, and stated",
+            matches!(
+                limit.record,
+                "configuration" | "machine-merge-plan" | "terminal-profiles"
+            ) && !limit.statement.is_empty(),
+            "{}: a limit is accepted for the configuration document, the merge plan and the terminal \
+             profiles only, and stated",
             limit.what
         );
     }
@@ -13938,7 +13955,11 @@ fn the_gate_on_command_written_records_refuses_what_it_is_for() {
     assert!(
         unruled_command_written_records(
             &OPEN_GAPS,
-            &[limit("configuration"), limit("machine-merge-plan")]
+            &[
+                limit("configuration"),
+                limit("machine-merge-plan"),
+                limit("terminal-profiles")
+            ]
         )
         .is_empty()
     );
