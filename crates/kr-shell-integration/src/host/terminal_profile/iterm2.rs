@@ -105,7 +105,7 @@ mod tests {
                 .to_vec()
         };
         let text = profile_text(
-            &command("/Users/a b/Library/Application Support/kr/current/bin/kr"),
+            &command("/opt/a b/Library/Application Support/kr/current/bin/kr"),
             "11111111-2222-4333-8444-555555555555",
         );
         let document: serde_json::Value = serde_json::from_str(&text).expect("JSON");
