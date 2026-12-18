@@ -256,20 +256,30 @@ pub(super) fn open_as_sessions(at: &Setting<'_>, go: Go) -> Outcome {
         ..Came::default()
     };
     if !to_install.is_empty() {
-        // Every program has no profile of ours and an earlier setup made one: it was taken out, and
-        // setup leaves it off.
-        let none_stands = found
-            .iter()
-            .all(|(_, state, one)| *state == Found::Install && one.profile == "none");
-        if none_stands && at.before.holds(Step::Terminals) {
-            let terminals: Vec<ProfileTerminal> =
-                found.iter().map(|(terminal, _, _)| *terminal).collect();
+        // A program with no profile of ours, where an earlier setup made profiles, had its profile
+        // taken out: setup leaves that program off, whatever the profiles of the others are.
+        let (left_off, to_install): (Vec<ProfileTerminal>, Vec<ProfileTerminal>) =
+            to_install.into_iter().partition(|terminal| {
+                at.before.holds(Step::Terminals)
+                    && found
+                        .iter()
+                        .any(|(each, _, one)| each == terminal && one.profile == "none")
+            });
+        if to_install.is_empty() {
             return Outcome::LeftOff(Words::naming(
                 shown!(
                     "it was set up before and is off now. Run `{}` to set it up again",
-                    Shown::joined(install_again(&terminals), "`, `")
+                    Shown::joined(install_again(&left_off), "`, `")
                 ),
-                install_again(&terminals),
+                install_again(&left_off),
+            ));
+        }
+        if !left_off.is_empty() {
+            surface.say(&shown!(
+                "{}: {} was set up before and is off now. Run `{}` to set it up again",
+                Step::Terminals.title(),
+                names(&left_off),
+                Shown::joined(install_again(&left_off), "`, `")
             ));
         }
         if let Some(words) = gate(&document.readiness) {
