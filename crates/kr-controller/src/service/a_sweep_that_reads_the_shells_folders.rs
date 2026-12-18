@@ -13,7 +13,7 @@ use super::a_read_that_meets_a_worker_on_its_way_out::{Scripted, reported_late_i
 use crate::service::Controller;
 
 /// The real path of `path`, as text.
-fn real_path(path: &std::path::Path) -> String {
+pub(super) fn real_path(path: &std::path::Path) -> String {
     std::fs::canonicalize(path)
         .expect("the real path")
         .to_str()
@@ -22,12 +22,12 @@ fn real_path(path: &std::path::Path) -> String {
 }
 
 /// The folder this test runs in, as the sweep finds it.
-fn here() -> String {
+pub(super) fn here() -> String {
     real_path(&std::env::current_dir().expect("the folder this test runs in"))
 }
 
 /// The last folder of the one entry on the list, where it has one.
-fn last_folder_of(controller: &Controller) -> Option<String> {
+pub(super) fn last_folder_of(controller: &Controller) -> Option<String> {
     let listed = controller.restore.entries();
     assert_eq!(listed.len(), 1, "the one session is listed");
     listed[0]
@@ -37,7 +37,7 @@ fn last_folder_of(controller: &Controller) -> Option<String> {
 }
 
 /// Waits, to a bound, until no look at a folder is under way, so that the list is settled.
-async fn looks_have_ended(controller: &Controller) {
+pub(super) async fn looks_have_ended(controller: &Controller) {
     for _ in 0..5_000 {
         if controller.restore.live_threads() == 0 {
             return;

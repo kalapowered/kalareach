@@ -2537,6 +2537,10 @@ mod a_worker_that_reports_after_its_create_gave_up;
 #[cfg(all(test, unix))]
 mod a_sweep_that_reads_the_shells_folders;
 
+/// Privacy mode where the restore list and the account listing meet.
+#[cfg(all(test, unix))]
+mod a_privacy_mode_that_meets_the_account_listing;
+
 /// A session that closed, described from the journal its worker left.
 #[cfg(test)]
 mod a_closed_session_read_back;
