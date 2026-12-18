@@ -1839,8 +1839,9 @@ mod tests {
         }
     }
 
-    /// The fit is on the state of a live connection and left out of what the interface is told
-    /// when it says nothing.
+    /// The state's fit is told to the interface when it is older or newer and left out when it is
+    /// the same or unknown. The case sets the member by hand; the state holds one only while no
+    /// connection is held.
     #[test]
     fn the_state_says_the_fit_only_when_it_differs() {
         let environment: EnvironmentId = "3f1a2c40-11aa-4b2c-9d3e-000000000001"

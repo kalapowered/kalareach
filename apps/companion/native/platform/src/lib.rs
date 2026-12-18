@@ -1,6 +1,6 @@
 //! The companion's native platform services, shared by every feature that needs them.
 //!
-//! Eleven services, each a mechanism with no feature's policy in it:
+//! Twelve services, each a mechanism with no feature's policy in it:
 //!
 //! * [`secrets`]: the one secure store the companion keeps secrets in. The Keychain on macOS and
 //!   iOS, the Credential Manager on Windows, the Secret Service on Linux, and on Android files
@@ -20,6 +20,8 @@
 //!   invitation's secret goes no further than native code.
 //! * [`browser`]: the browser-backed session a sign-in hands its ceremony to on a phone: iOS's
 //!   authentication session, and Android's Auth Tab or a Custom Tab with a verified link.
+//! * [`link`]: handing one web address to the phone: the default browser on Android, the system's
+//!   Safari view on iOS. The answer is one of three fixed kinds, with no address and no error text.
 //! * [`notify`]: what only the platform can say or do about notifications: whether the person
 //!   allowed them, the provider's registration token, the record of the registration being waited
 //!   for, the limited key store a receiver reads, and a tap on a notification.
