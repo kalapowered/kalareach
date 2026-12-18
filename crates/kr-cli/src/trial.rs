@@ -11,6 +11,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use serde::Deserialize;
+
 use kr_shell_integration::host::terminal_profile::defaults::Trial;
 
 /// How long the create of the trial session may take. The daemon waits 75 seconds for a shell that
@@ -56,11 +58,16 @@ pub fn run_within(program: &Path, create_bound: Duration, close_bound: Duration)
     Trial::Qualified
 }
 
+/// The `new` answer: the session it made. Whatever else the answer holds is not read.
+#[derive(Deserialize)]
+struct NewDocument {
+    session_id: String,
+}
+
 /// The identifier of the session that `kr new --json` printed, where it printed one.
 fn session_of(answer: &[u8]) -> Option<String> {
-    let document: serde_json::Value = serde_json::from_slice(answer).ok()?;
-    let session = document.get("session_id")?.as_str()?;
-    (!session.is_empty()).then(|| session.to_owned())
+    let document = serde_json::from_slice::<NewDocument>(answer).ok()?;
+    (!document.session_id.is_empty()).then_some(document.session_id)
 }
 
 /// Runs `program` with `arguments`, reading nothing from the person and showing nothing to them,
