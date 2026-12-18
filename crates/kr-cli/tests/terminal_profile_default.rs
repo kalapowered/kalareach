@@ -1002,9 +1002,10 @@ mod printed {
         line
     }
 
-    /// Where the roots are set and no host runs, nothing makes a change that waits: the line says
-    /// so, names `kr host restart` and `apply`, and says nothing of a host with roots of its own. A
-    /// lock file that names a process which is not the control daemon is no host either.
+    /// Where the roots are set and no host runs, nothing makes a change that waits, and a host
+    /// started with those roots would make none: the line says so, names `apply` and no restart, and
+    /// says nothing of a host with roots of its own. A lock file that names a process which is not
+    /// the control daemon is no host either.
     #[test]
     fn a_change_that_waits_says_no_host_runs_where_the_roots_are_set_and_none_has_started() {
         let person = konsole_person(Some(RC));
@@ -1024,13 +1025,18 @@ mod printed {
                     )),
                     "{named} {what}: {said}"
                 );
-                assert!(line.contains("kr host restart"), "{named} {what}: {said}");
+                assert!(
+                    line.contains("a host that runs with these roots makes no change"),
+                    "{named} {what}: {said}"
+                );
                 assert!(
                     line.contains("kr host terminal-profile apply"),
                     "{named} {what}: {said}"
                 );
                 assert!(
-                    !line.contains("roots of its own") && !line.contains("applies when you quit"),
+                    !line.contains("kr host restart")
+                        && !line.contains("roots of its own")
+                        && !line.contains("applies when you quit"),
                     "{named} {what}: {said}"
                 );
             }
@@ -1096,6 +1102,7 @@ mod printed {
                     assert!(
                         !line.contains("no KalaReach host runs")
                             && !line.contains("roots of its own")
+                            && !line.contains("with these roots")
                             && !line.contains("kr host restart"),
                         "a host runs {what}: {said}"
                     );
@@ -1108,6 +1115,7 @@ mod printed {
                     );
                     assert!(
                         !line.contains("roots of its own")
+                            && !line.contains("with these roots")
                             && !line.contains("applies when you quit"),
                         "no host {what}: {said}"
                     );
