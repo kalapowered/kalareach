@@ -1238,8 +1238,15 @@ test.describe('Android terminal switch state', () => {
         await expect.poll(() => inputs(page)).toEqual(['take', 'key', 'key', 'release'])
       })
     } else {
-      test('interrupts an unmarked ' + code + ' hold from the Android switch before the next field press', async ({ page }) => {
+      test('interrupts an unmarked ' + code + ' hold from the Android switch before the next field press', async ({ page, browserName }) => {
         const take = await open(page)
+        // WebKit on a Mac goes back in history on a Backspace that no text field takes. This runs after every
+        // handler of the page, so it drops only that default and the page sees the key as it does elsewhere.
+        if (browserName === 'webkit' && platform() === 'darwin') {
+          await page.evaluate(() => window.addEventListener('keydown', (event) => {
+            if (event.key === 'Backspace' && !(event.target instanceof HTMLTextAreaElement)) event.preventDefault()
+          }))
+        }
         const field = page.getByLabel('Type to the program')
         const ctrl = page.locator('.ms-key[data-key="ctrl"]')
         const sent = () => page.evaluate(() =>

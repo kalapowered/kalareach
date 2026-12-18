@@ -1,3 +1,5 @@
+import { platform } from 'node:os'
+
 import type { Locator } from '@playwright/test'
 
 import { expect, test, type Page } from './page-errors'
@@ -402,8 +404,12 @@ for (const { name, scale } of TEXTS) {
 
 // The keyboard can still cover the window when focus leaves the field for a command.
 for (const surface of ['ios', 'android'] as const) {
-  test('keeps commands and shell starts readable above the keyboard on ' + surface, async ({ page }) => {
+  test('keeps commands and shell starts readable above the keyboard on ' + surface, async ({ page, browserName }) => {
     test.setTimeout(45_000)
+    // Tab skips buttons in WebKit on a Mac; Option-Tab reaches every control.
+    const option = browserName === 'webkit' && platform() === 'darwin'
+    const forward = option ? 'Alt+Tab' : 'Tab'
+    const back = option ? 'Alt+Shift+Tab' : 'Shift+Tab'
     await withSystemTextScale(page, TEXTS[1].scale)
     await page.setViewportSize({ width: 320, height: 568 })
     await page.goto('/harness.html?surface=' + surface + '&tab=attention')
@@ -448,9 +454,9 @@ for (const surface of ['ios', 'android'] as const) {
     const before = await state(page)
     const send = page.getByRole('button', { name: 'Send', exact: true })
     await expect(send).toBeEnabled()
-    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press(back)
     await readable(commands.getByRole('button', { name: /\/compact/ }))
-    await page.keyboard.press('Shift+Tab')
+    await page.keyboard.press(back)
     await readable(commands.getByRole('button', { name: /\/help/ }))
     expect(await send.evaluate(node => node.getBoundingClientRect().bottom)).toBeLessThanOrEqual(308.5)
     await page.keyboard.press('Enter')
@@ -475,10 +481,10 @@ for (const surface of ['ios', 'android'] as const) {
     await expect(first).toBeEnabled(read)
     await chat.focus()
     for (let step = 0; step < 20 && !await first.evaluate(n => document.activeElement === n); step++) {
-      await page.keyboard.press('Tab')
+      await page.keyboard.press(forward)
     }
     await readable(first)
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(forward)
     await readable(starts.getByRole('button', { name: 'Try Codex CLI' }))
     await expect(page.locator('.m-session')).toHaveAttribute('data-keyboard', '')
     expect(await state(page)).toEqual(before)

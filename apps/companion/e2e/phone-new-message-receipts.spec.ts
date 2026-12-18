@@ -1,3 +1,5 @@
+import { platform } from 'node:os'
+
 import { expect, test, type Page } from './page-errors'
 import { withSystemTextScale } from './phone-sizes'
 import { screenshotPath } from './evidence'
@@ -194,7 +196,8 @@ for (const state of ['accepted', 'applied', 'refused', 'unknown'] as const) {
     expect(await sample('edited')).toEqual({
       ...writing, status: answers[state], value: edited, selection: [edited.length, edited.length]
     })
-    await page.keyboard.press('Tab')
+    // Tab skips buttons in WebKit on a Mac; Option-Tab reaches every control.
+    await page.keyboard.press(browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab')
     if (state === 'accepted') {
       await expect(result).toHaveCount(0)
       await expect(control('Back to draft')).toBeFocused()
@@ -230,7 +233,7 @@ test.describe('Discard after an automatic receipt', () => {
     const large = receipt === 'unknown'
     const name = large ? 'shows the whole discard explanation and both actions at double text size'
       : 'keeps the final Discard press on its button with ' + input
-    test(name, async ({ page }) => {
+    test(name, async ({ page, browserName }) => {
       await page.clock.install()
       if (large) await withSystemTextScale(page, 2)
       await page.goto('/harness.html?surface=ios&tab=sessions&restart-phone')
@@ -314,7 +317,7 @@ test.describe('Discard after an automatic receipt', () => {
       })
       if (input === 'touch') await discard.tap()
       else {
-        await page.keyboard.press('Tab')
+        await page.keyboard.press(browserName === 'webkit' && platform() === 'darwin' ? 'Alt+Tab' : 'Tab')
         await expect(discard).toBeFocused()
         await page.keyboard.down('Enter')
         await expect(question).toBeVisible()

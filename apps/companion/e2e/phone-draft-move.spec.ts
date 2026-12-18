@@ -103,7 +103,8 @@ for (const input of ['Space', 'touch', 'assistive click']) {
       await page.keyboard.press('Tab')
     }
     await expect(field).toBeFocused()
-    await page.keyboard.press('End')
+    // End scrolls instead of moving the caret in WebKit on a Mac, so place the caret directly.
+    await field.evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(area.value.length, area.value.length))
     await page.keyboard.type('!')
     await expect(field).toHaveValue(text + '!')
     await expect.poll(() => state(page)).toEqual({
