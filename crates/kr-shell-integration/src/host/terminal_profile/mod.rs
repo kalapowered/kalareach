@@ -15,6 +15,7 @@ mod gsettings;
 mod iterm2;
 mod konsole;
 mod preferences;
+mod tool;
 mod windows_terminal;
 
 use std::path::{Path, PathBuf};
@@ -615,12 +616,25 @@ enum How {
 /// Works out what installing `terminal`'s profile with `command` would write, and refuses what it
 /// must not write over. `recorded` is what the record names for the emulator now.
 ///
-/// Nothing is written: this is the whole of a dry run.
+/// Nothing is written: this is the whole of a dry run. Every call it makes to the tools that read an
+/// application's settings has the 15 seconds that a call has, and all of them together have 20: a
+/// host whose settings service does not answer fails the plan, and the writes that follow keep the
+/// time they need.
 ///
 /// # Errors
 ///
 /// Returns why the profile is not written.
 pub fn plan(
+    terminal: ProfileTerminal,
+    home: &ProfileHome,
+    command: &[String],
+    recorded: Option<&RecordedProfile>,
+) -> Result<Plan, ProfileError> {
+    tool::reading(|| work_out(terminal, home, command, recorded))
+}
+
+/// The work of [`plan`].
+fn work_out(
     terminal: ProfileTerminal,
     home: &ProfileHome,
     command: &[String],

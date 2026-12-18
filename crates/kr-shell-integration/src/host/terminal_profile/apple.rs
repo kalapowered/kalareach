@@ -16,21 +16,11 @@
 //! not there before, and a removal: `defaults` cannot remove one entry of a dictionary, so the
 //! dictionary of profiles is written whole, and only while it is as the read just before shows it.
 
-use std::io::Write as _;
-use std::process::{Command, Stdio};
+use std::ffi::OsStr;
 
 use super::record::PreferencesWrote;
+use super::tool::{self, Call, DEFAULTS, Ended, PLUTIL};
 use super::{PROFILE_NAME, ProfileError, ProfileHome, ProfileTerminal};
-
-/// The program that reads and writes preferences.
-const DEFAULTS: &str = "/usr/bin/defaults";
-
-/// The program that edits and converts property lists.
-const PLUTIL: &str = "/usr/bin/plutil";
-
-/// The program that finds processes by name.
-#[cfg(unix)]
-const PGREP: &str = "/usr/bin/pgrep";
 
 /// The key of the dictionary of profiles.
 const WINDOW_SETTINGS: &str = "Window Settings";
@@ -43,23 +33,20 @@ const STARTUP_PROFILE: &str = "Startup Window Settings";
 
 /// Runs a tool with `input` on its standard input. `Ok(Some(..))` is what it printed on success.
 /// `Ok(None)` is a tool that ran and answered "no" with exit status 1, which `plutil` does for a
-/// key that is not there. Any other end (another status, a signal) is a failure, never a "no".
+/// key that is not there. Any other end (another status, a signal, a tool that did not start or did
+/// not answer in time) is a failure, never a "no".
 fn run(program: &str, arguments: &[&str], input: &[u8]) -> Result<Option<Vec<u8>>, ProfileError> {
-    let mut child = Command::new(program)
-        .args(arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| failed())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // A tool that stops reading early closes the pipe; what it answers decides.
-        let _ = stdin.write_all(input);
-    }
-    let output = child.wait_with_output().map_err(|_| failed())?;
-    match output.status.code() {
-        Some(0) => Ok(Some(output.stdout)),
-        Some(1) => Ok(None),
+    match tool::run(&Call {
+        program: OsStr::new(program),
+        environment: &[],
+        arguments,
+        input,
+    }) {
+        Ended::Finished {
+            code: Some(0),
+            printed,
+        } => Ok(Some(printed)),
+        Ended::Finished { code: Some(1), .. } => Ok(None),
         _ => Err(failed()),
     }
 }
@@ -165,18 +152,23 @@ pub(super) fn present(home: &ProfileHome) -> bool {
     home.has_application("Terminal.app")
 }
 
-/// Whether the person's own Terminal is running.
+/// Whether the person's own Terminal is running. A `pgrep` that does not answer in time says
+/// nothing of the sort, and Terminal is then taken to be running: a write over a running Terminal is
+/// lost when it ends, and a refusal is the safe mistake.
 #[cfg(unix)]
 #[must_use]
 pub fn is_running() -> bool {
     let uid = rustix::process::getuid().as_raw().to_string();
-    Command::new(PGREP)
-        .args(["-x", "-u", &uid, "Terminal"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    match tool::run(&Call {
+        program: OsStr::new(tool::PGREP),
+        environment: &[],
+        arguments: &["-x", "-u", &uid, "Terminal"],
+        input: b"",
+    }) {
+        Ended::Finished { code, .. } => code == Some(0),
+        Ended::NotStarted(_) => false,
+        Ended::Unanswered => true,
+    }
 }
 
 /// Whether the person's own Terminal is running: there is no Terminal here to be.
