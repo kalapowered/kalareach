@@ -51,6 +51,7 @@ enum Scenario {
     ForgetPrompt,
     ForgetCommand,
     ChangedAsk,
+    MissingProgram,
     ChangedSpend,
     LostWrite,
     RefusedSpend,
@@ -330,6 +331,35 @@ async fn exercise(scenario: Scenario, observed: &mut Observed) {
                 .report_at(&[], Instant::now())
                 .expect("empty search path");
         };
+        if scenario == Scenario::MissingProgram {
+            // The page's list names the agents whose program the host looked for and did not find. Other
+            // bundled agents have no program on this path either, so the case reads for Codex alone.
+            let names_codex = |listed: &serde_json::Value| {
+                listed["not_found"]
+                    .as_array()
+                    .expect("the agents not found")
+                    .iter()
+                    .any(|id| id.as_str() == Some("kalareach/codex"))
+            };
+            assert!(
+                !names_codex(&new),
+                "a program that stands is not named: {new}"
+            );
+            remove_winner();
+            let gone = list().expect("visit after the program went");
+            assert!(
+                names_codex(&gone),
+                "a program that is gone is named: {gone}"
+            );
+            assert_eq!(control.sent(Method::HostAgentProgramsList), before + 1);
+            assert_eq!(control.sent(Method::OwnerConfirmationRequest), 0);
+            assert!(ceremony.asked().is_empty());
+            assert!(!marker.exists());
+            assert_eq!(worker.launches_received(), 0);
+            drop(phone);
+            adopted.stop().await;
+            return;
+        }
         if scenario == Scenario::ChangedAsk {
             remove_winner();
             assert!(page.call("setup_ask", ask).is_err());
@@ -1124,6 +1154,13 @@ async fn forgetting_through_the_page_during_presence_prevents_a_signature() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_missing_program_stops_the_challenge() {
     tokio::time::timeout(Duration::from_secs(180), paired(Scenario::ChangedAsk))
+        .await
+        .expect("bounded setup");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_missing_program_is_named_to_the_page() {
+    tokio::time::timeout(Duration::from_secs(180), paired(Scenario::MissingProgram))
         .await
         .expect("bounded setup");
 }
