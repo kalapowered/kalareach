@@ -791,11 +791,13 @@ The same holds wherever an older release meets the package: a worker that outliv
 
 ### What is kept, and what does not go back
 
-After a host signs in as `kalareach-host`, roll back only to a release that can read that client
-identifier in both saved sign-ins and queued revocations. You need the new client identifier
-support in at least one release before you start using it so that you can roll back to a release
-that can refresh and revoke the host sign in. (The earlier compatible release can start new sign
-ins as `kalareach-desktop`.)
+A host signs in as `kalareach-host` when the account service offers the scope that lists computers,
+and as `kalareach-desktop` when it does not. A host that signed in before this release is signed in
+as `kalareach-desktop`. After a host signs in as `kalareach-host`, roll back only to a release that
+can read that client identifier in both saved sign-ins and queued revocations: this release and
+later ones can, and an older one cannot refresh or revoke that sign-in. If you cannot tell which
+client the host signed in as, sign out before you roll back. (A release that cannot read it starts
+new sign-ins as `kalareach-desktop`.)
 
 A host that signed in as the desktop client will continue to refresh and revoke using the
 desktop client identifier. The daemon uses the desktop client identifier for older queued

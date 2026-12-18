@@ -73,7 +73,9 @@ function removalNote(row: Row, step: Step, here: boolean): string {
       : 'This computer cannot ask the sync service to drop it now: its sync is off, or the record of it cannot be read.'
   }
   if (!row.copy.deletable) {
-    return 'This host cannot ask for its removal.'
+    return row.copy.kind === 'account list'
+      ? 'Signing this host out ends it: run kr account sign-out.'
+      : 'This host cannot ask for its removal.'
   }
   return here
     ? 'This host can ask for its removal. A confirmation dialog comes first.'
@@ -220,7 +222,7 @@ export function LeftTheHost({
             {privacy === null
               ? 'This host could not be asked what it sent. These are the copies this computer’s own sync kept.'
               : privacy.enabled
-                ? `Privacy mode is on, at generation ${privacy.generation}. Nothing new is retained. These were sent or shown before then, and they are still out there.`
+                ? `Privacy mode is on, at generation ${privacy.generation}. Nothing new is retained. The copies listed here are still out there.`
                 : 'Privacy mode is off. New sessions retain their history.'}
           </p>
         </div>

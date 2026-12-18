@@ -1094,8 +1094,9 @@ own listing, reads the list and removes an entry. The service is not trusted for
 never admits a device, and pairing does. The answer `PublishState::Listed` is the service's word. It
 does not prove that this grant's entry stands in the list, because a publish that a later sign-in
 superseded is answered `listed` with nothing changed. The host's `machine-listing` check in
-`kr doctor` says the last result the service confirmed for the sign-in the host holds now, and no
-more; before that sign-in's first answer it does not apply.
+`kr doctor` says the last result the service confirmed for the sign-in the host holds now, and what
+the host itself knows (no sign-in is held, or a sign-out is not settled with the service); before
+that sign-in's first answer it does not apply.
 
 The three routes of `services::machines` carry the account's token in two ways. The list and the
 remove carry the token and no signature. A publish carries the token and the host's signature over

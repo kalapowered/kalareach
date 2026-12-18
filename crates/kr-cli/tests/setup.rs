@@ -3709,7 +3709,7 @@ fn where_no_browser_could_open_setup_says_the_address_that_the_command_gives() {
 }
 
 #[test]
-fn the_sign_in_names_the_case_of_no_display_only_there_and_explains_nothing_before_it_starts() {
+fn the_sign_in_names_the_case_of_no_display_only_there_and_says_the_listing_before_it_starts() {
     let world = World::new();
     // A desktop reached over a remote shell has the sentence too: its browser would open on the
     // screen of the computer, not where the person is.
