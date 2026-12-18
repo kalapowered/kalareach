@@ -979,6 +979,7 @@ fn meta_with(meta: &Meta) -> Meta {
         folders: meta.folders.clone(),
         proc_macros: meta.proc_macros.clone(),
         model_runtime: meta.model_runtime.clone(),
+        roots: meta.roots.clone(),
     }
 }
 

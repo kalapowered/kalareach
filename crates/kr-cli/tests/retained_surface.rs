@@ -67,6 +67,10 @@ mod narrower_page;
 mod narrower_page_cases;
 #[path = "retained_surface/narrower_table.rs"]
 mod narrower_table;
+#[path = "retained_surface/other_hosts.rs"]
+mod other_hosts;
+#[path = "retained_surface/other_hosts_cases.rs"]
+mod other_hosts_cases;
 #[path = "retained_surface/probes.rs"]
 mod probes;
 // The reader that `kr-protocol-gen` records a level's table of public majors with.

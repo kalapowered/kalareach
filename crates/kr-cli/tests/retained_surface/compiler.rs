@@ -27,6 +27,9 @@ use serde_json::Value;
 use syn::ext::IdentExt as _;
 use syn::visit::Visit;
 
+use super::other_hosts;
+use super::walker::{PRODUCT_KINDS, normalised};
+
 /// What a sighting names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SightKind {
@@ -435,6 +438,8 @@ pub struct Meta {
     pub proc_macros: BTreeMap<String, BTreeSet<(String, bool)>>,
     /// The members (by package name) that depend directly on `llama-cpp-2`, the model runtime.
     pub model_runtime: BTreeSet<String>,
+    /// The source file of each library and binary target of a client crate, by crate name.
+    pub roots: BTreeMap<String, Vec<PathBuf>>,
 }
 
 pub fn is_client(krate: &str) -> bool {
@@ -522,6 +527,22 @@ pub fn metadata(root: &Path) -> Result<Meta, String> {
         }
         meta.members.insert(folder.clone(), name.clone());
         meta.folders.insert(name.clone(), folder);
+        let roots: Vec<PathBuf> = package["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|target| {
+                target["kind"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .any(|kind| PRODUCT_KINDS.contains(&kind))
+            })
+            .filter_map(|target| target["src_path"].as_str())
+            .map(|source| normalised(Path::new(source)))
+            .collect();
+        meta.roots.insert(name.clone(), roots);
         if package["dependencies"]
             .as_array()
             .into_iter()
@@ -1267,7 +1288,7 @@ impl Platform {
 // Items of a file
 // ---------------------------------------------------------------------------------------------
 
-type Position = (usize, usize);
+pub(super) type Position = (usize, usize);
 
 #[derive(Clone, Debug)]
 struct Range {
@@ -1287,7 +1308,8 @@ struct FileItems {
     ranges: Vec<Range>,
 }
 
-fn extent(tokens: &TokenStream) -> Option<(Position, Position)> {
+/// The first position and the end of a token stream (the line from 1, the column from 1).
+pub(super) fn extent(tokens: &TokenStream) -> Option<(Position, Position)> {
     let mut all = tokens.clone().into_iter();
     let first = all.next()?;
     let last = all.last().unwrap_or_else(|| first.clone());
@@ -1870,7 +1892,8 @@ fn in_tree(root: &Path, file: &str) -> Option<String> {
 
 /// The sightings of the tree at `root` from the reports of the platforms that read it, and the closed
 /// check over its files. `required` names the platforms that must be among them. Any text in the
-/// answer means the reading is refused: a sighting list is given only when nothing refuses it.
+/// answer means the reading is refused: a sighting list is given only when nothing refuses it. A place
+/// that only another host's builds compile is left out of the closed check, as `other_hosts` says.
 pub fn merge(
     root: &Path,
     meta: &Meta,
@@ -2024,14 +2047,37 @@ pub fn merge(
                 .cloned(),
         );
     }
+    // A place that only another host builds is that host's to read (`other_hosts`): a reading by both
+    // hosts leaves nothing out, and a walk of a crate's modules that fails leaves no file of it out.
+    let systems = other_hosts::Systems::of(platforms.iter().map(|platform| platform.name.as_str()));
+    let mut left_files: BTreeMap<&str, BTreeSet<PathBuf>> = BTreeMap::new();
+    if let Some(systems) = &systems {
+        for (krate, roots) in &meta.roots {
+            if is_client(krate)
+                && let Ok(found) = other_hosts::files(krate, roots, root, systems)
+            {
+                left_files.insert(krate, found);
+            }
+        }
+    }
     for (krate, file) in &files {
         let path = root.join(file);
+        if left_files
+            .get(krate.as_str())
+            .is_some_and(|left| std::fs::canonicalize(&path).is_ok_and(|real| left.contains(&real)))
+        {
+            continue;
+        }
         let text = match std::fs::read(&path) {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(error) => {
                 problems.push(format!("{}: {error}", path.display()));
                 continue;
             }
+        };
+        let left_places = match &systems {
+            Some(systems) if file.ends_with(".rs") => other_hosts::spans(&text, file, systems),
+            _ => Vec::new(),
         };
         let places = covered.get(file);
         let candidates = if file.ends_with(".rs") {
@@ -2069,6 +2115,14 @@ pub fn merge(
                     })
                 });
             if on_a_report {
+                continue;
+            }
+            let at = (candidate.line, candidate.column);
+            if candidate.line > 0
+                && left_places
+                    .iter()
+                    .any(|(start, end)| *start <= at && at < *end)
+            {
                 continue;
             }
             let name = if file.ends_with(".rs") {

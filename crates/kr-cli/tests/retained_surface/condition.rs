@@ -8,18 +8,37 @@
 //! a configuration may not build, and never drop one that some configuration builds. A predicate that does not parse is an error, whatever
 //! else is written on the place (`#[cfg(test)] #[cfg(not())]` is one). A `cfg_attr` that would add a
 //! `path` is an error too, unless a `cfg` on the same place is false: that place is skipped.
+//!
+//! The compiler's reading is the other use ([`false_on`]): a build for one system (`linux`, `macos` or
+//! `windows`), with `target_os`, `target_family`, `unix` and `windows` known and `test`, a feature and
+//! every other name unknown. A place is false for the system only where the condition is provably
+//! false there, whatever the unknown names are.
 
 use quote::ToTokens as _;
 use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
 use syn::{Attribute, Expr, Ident, Lit, LitBool, Meta, Token};
 
-/// What a predicate comes to when `test` is false and every other name is not known.
+/// What a predicate comes to when its names are not all known.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Value {
     True,
     False,
     Unknown,
+}
+
+/// What is known of the names of a predicate.
+#[derive(Clone, Copy)]
+enum Basis<'a> {
+    /// A configuration without `test`: `test` is false and every other name is unknown.
+    Product,
+    /// A build for one system: its operating system and family are known, `test` and every other
+    /// name are not.
+    System(&'a str),
+}
+
+fn known(truth: bool) -> Value {
+    if truth { Value::True } else { Value::False }
 }
 
 /// Whether product code can be in a place whose attributes are `attrs`: `false` where one `cfg`
@@ -32,7 +51,7 @@ pub fn enabled(attrs: &[Attribute], at: &str) -> Result<bool, String> {
             let meta = attribute
                 .parse_args_with(parse_one)
                 .map_err(|_| unreadable(at, &attribute.to_token_stream().to_string()))?;
-            product &= value(&meta, at)? != Value::False;
+            product &= value(&meta, at, Basis::Product)? != Value::False;
         } else if attribute.path().is_ident("cfg_attr") {
             let listed = attribute
                 .parse_args_with(parse_metas)
@@ -51,6 +70,24 @@ pub fn enabled(attrs: &[Attribute], at: &str) -> Result<bool, String> {
         (true, Some(error)) => Err(error),
         (true, None) => Ok(true),
     }
+}
+
+/// Whether one `cfg` around a place is provably false for a build for `system`, which is `linux`,
+/// `macos` or `windows`. An unknown name never makes a place false, and the attributes that are no
+/// `cfg` are no condition. `at` names the file for the error.
+pub fn false_on(attrs: &[Attribute], at: &str, system: &str) -> Result<bool, String> {
+    for attribute in attrs {
+        if !attribute.path().is_ident("cfg") {
+            continue;
+        }
+        let meta = attribute
+            .parse_args_with(parse_one)
+            .map_err(|_| unreadable(at, &attribute.to_token_stream().to_string()))?;
+        if value(&meta, at, Basis::System(system))? == Value::False {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the attributes a `cfg_attr` adds (after its predicate) set a path, looking into a
@@ -93,26 +130,36 @@ fn parse_one(input: ParseStream) -> syn::Result<Meta> {
     Ok(meta)
 }
 
-fn value(meta: &Meta, at: &str) -> Result<Value, String> {
+fn value(meta: &Meta, at: &str, basis: Basis<'_>) -> Result<Value, String> {
     let bad = || unreadable(at, &meta.to_token_stream().to_string());
     match meta {
         Meta::Path(path) => {
             let name = path.get_ident().ok_or_else(bad)?.to_string();
-            Ok(match name.as_str() {
-                "test" | "false" => Value::False,
-                "true" => Value::True,
+            Ok(match (name.as_str(), basis) {
+                ("false", _) | ("test", Basis::Product) => Value::False,
+                ("true", _) => Value::True,
+                ("unix", Basis::System(system)) => known(matches!(system, "linux" | "macos")),
+                ("windows", Basis::System(system)) => known(system == "windows"),
                 _ => Value::Unknown,
             })
         }
         Meta::NameValue(pair) => {
-            pair.path.get_ident().ok_or_else(bad)?;
+            let key = pair.path.get_ident().ok_or_else(bad)?.to_string();
             let Expr::Lit(literal) = &pair.value else {
                 return Err(bad());
             };
-            let Lit::Str(_) = &literal.lit else {
+            let Lit::Str(text) = &literal.lit else {
                 return Err(bad());
             };
-            Ok(Value::Unknown)
+            Ok(match (key.as_str(), basis) {
+                ("target_os", Basis::System(system)) => known(text.value() == system),
+                ("target_family", Basis::System(system)) => match text.value().as_str() {
+                    "unix" => known(matches!(system, "linux" | "macos")),
+                    "windows" => known(system == "windows"),
+                    _ => Value::Unknown,
+                },
+                _ => Value::Unknown,
+            })
         }
         Meta::List(list) => {
             let name = list.path.get_ident().ok_or_else(bad)?.to_string();
@@ -120,7 +167,7 @@ fn value(meta: &Meta, at: &str) -> Result<Value, String> {
                 .parse_args_with(parse_metas)
                 .map_err(|_| bad())?
                 .iter()
-                .map(|meta| value(meta, at))
+                .map(|meta| value(meta, at, basis))
                 .collect::<Result<Vec<_>, _>>()?;
             match name.as_str() {
                 "all" => Ok(if inner.contains(&Value::False) {

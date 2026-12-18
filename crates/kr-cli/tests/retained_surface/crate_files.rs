@@ -38,9 +38,23 @@ fn is_file(path: &Path) -> Result<bool, String> {
     }
 }
 
+/// Whether a place with these attributes is read, and the file it is in (for an error).
+pub type Enter<'a> = dyn Fn(&[syn::Attribute], &str) -> Result<bool, String> + 'a;
+
 /// The product files of the crate `krate` that Cargo builds from the source files `roots`, inside the
 /// tree at `root`, in path order, by canonical path.
 pub fn read(krate: &str, roots: &[PathBuf], root: &Path) -> Result<Vec<PathBuf>, String> {
+    read_with(krate, roots, root, &condition::enabled)
+}
+
+/// The same walk as [`read`], with `enter` in place of the condition rule: a place that it refuses is
+/// left out with what it holds.
+pub fn read_with(
+    krate: &str,
+    roots: &[PathBuf],
+    root: &Path,
+    enter: &Enter<'_>,
+) -> Result<Vec<PathBuf>, String> {
     if roots.is_empty() {
         return Err(format!("{krate}: no library or binary target"));
     }
@@ -71,7 +85,7 @@ pub fn read(krate: &str, roots: &[PathBuf], root: &Path) -> Result<Vec<PathBuf>,
             .map_err(|error| format!("{}: {error}", path.display()))?;
         let parsed =
             syn::parse_file(&text).map_err(|error| format!("{}: {error}", path.display()))?;
-        if !condition::enabled(&parsed.attrs, &at)? {
+        if !enter(&parsed.attrs, &at)? {
             continue;
         }
         reached.insert(path.clone());
@@ -89,6 +103,7 @@ pub fn read(krate: &str, roots: &[PathBuf], root: &Path) -> Result<Vec<PathBuf>,
         };
         let mut reader = Reader {
             at: &at,
+            enter,
             path_base: directory.to_owned(),
             modules,
             block: 0,
@@ -144,6 +159,7 @@ pub fn read(krate: &str, roots: &[PathBuf], root: &Path) -> Result<Vec<PathBuf>,
 /// Reads one parsed file for the module declarations that product code makes in it.
 struct Reader<'a> {
     at: &'a str,
+    enter: &'a Enter<'a>,
     path_base: PathBuf,
     modules: PathBuf,
     /// How many function bodies and blocks the walk is inside.
@@ -158,7 +174,7 @@ impl Reader<'_> {
         if self.error.is_some() {
             return false;
         }
-        match condition::enabled(attrs, self.at) {
+        match (self.enter)(attrs, self.at) {
             Ok(enabled) => enabled,
             Err(error) => {
                 self.error = Some(error);

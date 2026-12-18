@@ -62,7 +62,7 @@ struct Manifest {
 }
 
 /// The kinds of target that are product code: a library of any crate type, and a binary.
-const PRODUCT_KINDS: [&str; 7] = [
+pub(super) const PRODUCT_KINDS: [&str; 7] = [
     "lib",
     "rlib",
     "dylib",
