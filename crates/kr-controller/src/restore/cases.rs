@@ -125,6 +125,8 @@ struct FakeProbe {
     working: Mutex<BTreeMap<ProcessStartIdentity, WorkingDirectory>>,
     /// The identities that were read, in the order they were read.
     read: Mutex<Vec<ProcessStartIdentity>>,
+    /// A gate that each read of a process's folder waits at, once it has been counted.
+    read_gate: Mutex<Option<Arc<Gate>>>,
 }
 
 impl FakeProbe {
@@ -152,6 +154,11 @@ impl FakeProbe {
 
     fn hold_looks_at(&self, gate: &Arc<Gate>) {
         *self.gate.lock().expect("the gate") = Some(Arc::clone(gate));
+    }
+
+    /// Every read of a process's folder from now on waits at `gate` after it is counted.
+    fn hold_reads_at(&self, gate: &Arc<Gate>) {
+        *self.read_gate.lock().expect("the read gate") = Some(Arc::clone(gate));
     }
 
     fn looks_begun(&self) -> usize {
@@ -209,6 +216,10 @@ impl Probe for FakeProbe {
 
     fn working_directory(&self, process: &ProcessStartIdentity) -> Option<WorkingDirectory> {
         self.read.lock().expect("the reads").push(process.clone());
+        let gate = self.read_gate.lock().expect("the read gate").clone();
+        if let Some(gate) = gate {
+            gate.wait();
+        }
         self.working
             .lock()
             .expect("the processes")

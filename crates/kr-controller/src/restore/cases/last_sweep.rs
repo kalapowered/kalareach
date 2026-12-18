@@ -695,6 +695,135 @@ async fn a_result_begun_under_an_older_generation_is_dropped_whatever_state_it_e
     }
 }
 
+/// Privacy mode goes on and off again, which moves the generation by two and leaves the state as it
+/// was.
+fn privacy_mode_goes_on_and_off(world: &World) {
+    world.privacy.set(Published {
+        generation: PrivacyGeneration::new(1),
+        private: true,
+        ..Published::default()
+    });
+    world.privacy.set(Published {
+        generation: PrivacyGeneration::new(2),
+        private: false,
+        ..Published::default()
+    });
+}
+
+#[tokio::test]
+async fn a_sweep_whose_look_was_held_begins_no_read_after_privacy_mode_took_effect() {
+    for toggled in [false, true] {
+        let gate = Gate::closed();
+        // Two places, of which the sweep takes one: its jobs run one after another on one thread.
+        let world = a_list(|seams| {
+            seams.most_threads = 2;
+            seams.sweep_bound_ms = 20_000;
+        });
+        // Declared after the list, so the gate opens before the list's drop joins its writer.
+        let _frees = Releases(Arc::clone(&gate));
+        let first = world.shell_in(1, "/w1", 1);
+        let second = world.shell_in(2, "/w2", 2);
+        world.restore.shared.read_folders().await;
+        world.moves_to(&first, "/w1/src", 11);
+        world.moves_to(&second, "/w2/src", 12);
+        world.probe.hold_looks_at(&gate);
+        let (reads, begun) = (world.probe.reads_made(), world.probe.looks_begun());
+
+        // The look of the job that runs first stands at the gate while privacy mode takes effect.
+        let sweep = world.restore.shared.read_folders();
+        let change = async {
+            for _ in 0..5_000 {
+                if world.probe.looks_begun() == begun + 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(world.probe.looks_begun(), begun + 1, "the first look began");
+            assert_eq!(
+                world.probe.reads_made(),
+                reads + 1,
+                "the other job has not begun"
+            );
+            if toggled {
+                privacy_mode_goes_on_and_off(&world);
+            }
+            gate.release();
+        };
+        tokio::join!(sweep, change);
+        settled(&world.restore);
+
+        if toggled {
+            assert_eq!(
+                world.probe.reads_made(),
+                reads + 1,
+                "no folder is read once privacy mode has taken effect"
+            );
+            assert_eq!(world.probe.looks_begun(), begun + 1);
+        } else {
+            assert_eq!(
+                world.probe.reads_made(),
+                reads + 2,
+                "control: with no change of privacy mode the other job reads its folder"
+            );
+            assert_eq!(world.probe.looks_begun(), begun + 2);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sweep_whose_read_was_held_makes_no_look_after_privacy_mode_took_effect() {
+    for toggled in [false, true] {
+        let gate = Gate::closed();
+        let world = a_list(|seams| seams.sweep_bound_ms = 20_000);
+        // Declared after the list, so the gate opens before the list's drop joins its writer.
+        let _frees = Releases(Arc::clone(&gate));
+        let process = world.shell_in(1, "/work", 7);
+        world.restore.shared.read_folders().await;
+        world.moves_to(&process, "/work/src", 8);
+        world.probe.hold_reads_at(&gate);
+        let (reads, begun) = (world.probe.reads_made(), world.probe.looks_begun());
+
+        // The read of the process's folder stands at the gate while privacy mode takes effect.
+        let sweep = world.restore.shared.read_folders();
+        let change = async {
+            for _ in 0..5_000 {
+                if world.probe.reads_made() == reads + 1 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(world.probe.reads_made(), reads + 1, "the read began");
+            assert_eq!(
+                world.probe.looks_begun(),
+                begun,
+                "no look begins while the read waits"
+            );
+            if toggled {
+                privacy_mode_goes_on_and_off(&world);
+            }
+            gate.release();
+        };
+        tokio::join!(sweep, change);
+        settled(&world.restore);
+
+        if toggled {
+            assert_eq!(
+                world.probe.looks_begun(),
+                begun,
+                "no look is made once privacy mode has taken effect"
+            );
+            assert_eq!(world.last(1), None);
+        } else {
+            assert_eq!(
+                world.probe.looks_begun(),
+                begun + 1,
+                "control: with no change of privacy mode the folder is looked at"
+            );
+            assert_eq!(world.last(1), Some(saved("/work/src", VOLUME_A, 8)));
+        }
+    }
+}
+
 /// One round of privacy mode over the hook alone, as the host takes it on each try.
 fn round(hook: &mut RestorePrivacy) {
     let mut mode = PrivacyMode::new();

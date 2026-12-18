@@ -36,6 +36,11 @@
 //!   snapshot, and none where nothing moved. A result whose read began under another generation of
 //!   privacy mode is dropped, whatever state it ended in: the generation is compared under the
 //!   list's lock, where privacy mode's own clear also runs, after the generation has moved.
+//! * **The generation.** Each read compares the generation of privacy mode with the one the sweep
+//!   began under before it asks the system for the folder, and again before it looks at the path
+//!   the system gave. A thread that waited on a mount, or that takes its next read after privacy
+//!   mode took effect, begins no read of a folder and makes no look. A read holds no remembered
+//!   path while it waits: it compares the reading with the list's own once the system has answered.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -152,20 +157,39 @@ impl Drop for InFlight {
 
 /// One session's read: the system's record of its root process's folder and, where that differs
 /// from what was remembered, a look at it.
+///
+/// The job holds no remembered path: it compares the reading with the list's own once the system
+/// has answered, so a thread that waits on a stalled mount keeps no folder of an earlier reading.
 struct ReadJob {
     shared: Arc<Shared>,
     session_id: SessionId,
     identity: ProcessStartIdentity,
-    remembered: Option<Remembered>,
+    /// The generation of privacy mode that the sweep began under.
+    generation: u64,
+}
+
+impl ReadJob {
+    /// Whether privacy mode has begun a change since the sweep began.
+    fn is_overtaken(&self) -> bool {
+        self.shared.privacy.generation_now() != self.generation
+    }
 }
 
 impl Job for ReadJob {
     type Output = Option<Looked>;
 
     fn run(&self) -> Option<Looked> {
+        // A thread that waited on a mount takes its next job after privacy mode may have taken
+        // effect: no read of a folder begins then.
+        if self.is_overtaken() {
+            return None;
+        }
         let _frees = InFlight::enter(&self.shared, self.session_id);
         let read = self.shared.probe.working_directory(&self.identity)?;
-        if self.remembered.as_ref().is_some_and(|seen| seen.is(&read)) {
+        if self
+            .shared
+            .remembers(self.session_id, &self.identity, &read)
+        {
             return None;
         }
         let reading = Remembered::of(&read);
@@ -175,6 +199,11 @@ impl Job for ReadJob {
                 found: Found::Disagrees,
             });
         };
+        // The read itself may have waited while privacy mode took effect: no look at the path it
+        // gave is made then.
+        if self.is_overtaken() {
+            return None;
+        }
         let found = match self.shared.probe.look(path) {
             // A look that could not be made says nothing: the reading is not remembered, and the
             // next sweep looks again.
@@ -192,7 +221,6 @@ impl Job for ReadJob {
 struct Due {
     session_id: SessionId,
     identity: ProcessStartIdentity,
-    remembered: Option<Remembered>,
 }
 
 impl Restore {
@@ -259,7 +287,7 @@ impl Shared {
                         shared: Arc::clone(self),
                         session_id: due.session_id,
                         identity: due.identity,
-                        remembered: due.remembered,
+                        generation,
                     },
                 )
             })
@@ -299,7 +327,6 @@ impl Shared {
                 Some(Due {
                     session_id: entry.session_id,
                     identity: root.identity.clone(),
-                    remembered: root.remembered.clone(),
                 })
             })
             .collect();
@@ -309,6 +336,20 @@ impl Shared {
             inner.sweep_turn = inner.sweep_turn.wrapping_add(1);
         }
         due
+    }
+
+    /// Whether the list remembers this very reading for the session's root process: the same path,
+    /// device and file number. It is compared under the list's lock, so the caller holds no copy of
+    /// the list's path.
+    fn remembers(
+        &self,
+        session_id: SessionId,
+        identity: &ProcessStartIdentity,
+        read: &WorkingDirectory,
+    ) -> bool {
+        self.lock().roots.get(&session_id).is_some_and(|root| {
+            root.identity == *identity && root.remembered.as_ref().is_some_and(|seen| seen.is(read))
+        })
     }
 
     /// Puts what the reads found into the entries, under the list's lock, with one snapshot where

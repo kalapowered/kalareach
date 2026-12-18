@@ -301,7 +301,10 @@ cleared list and the disk took it: a refused write keeps it owed with the store'
 host asks again, and a retry that finds nothing left to clear asks for no new write. A shell that
 did not move through privacy mode is looked at again at the first sweep after it goes off, because
 the clear forgets what the sweep remembered. A result that began under another generation of
-privacy mode is dropped. A host that writes no list (the superuser's, or one that stands on a newer
+privacy mode is dropped. A sweep that is under way when privacy mode takes effect begins no
+further read of a shell's folder and makes no look at a path that it was given, even where a read
+or a look of the same sweep was held while the change came; and a read that waits keeps no folder
+of an earlier reading. A host that writes no list (the superuser's, or one that stands on a newer
 release's file) has nothing to write, so the clear answers done there and the file keeps its last
 folders; an older host in privacy mode does the same. A file that a crash left with last folders is
 cleared at the next start while privacy mode is on. A stop between the flush of a write and its
