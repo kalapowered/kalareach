@@ -155,28 +155,38 @@ pub(super) fn present(home: &ProfileHome) -> bool {
 /// Whether the person's own Terminal is running. A `pgrep` that does not answer in time says
 /// nothing of the sort, and Terminal is then taken to be running: a write over a running Terminal is
 /// lost when it ends, and a refusal is the safe mistake.
-#[cfg(unix)]
 #[must_use]
 pub fn is_running() -> bool {
-    let uid = rustix::process::getuid().as_raw().to_string();
-    match tool::run(&Call {
-        program: OsStr::new(tool::PGREP),
-        environment: &[],
-        arguments: &["-x", "-u", &uid, "Terminal"],
-        input: b"",
-    }) {
-        Ended::Finished { code, .. } => code == Some(0),
-        Ended::NotStarted(_) => false,
-        Ended::Unanswered => true,
-    }
+    tool::is_running("Terminal")
 }
 
-/// Whether the person's own Terminal is running: there is no Terminal here to be.
-#[cfg(not(unix))]
-#[must_use]
-pub const fn is_running() -> bool {
-    false
+/// Whether Terminal's profile list holds an entry of this name.
+///
+/// # Errors
+///
+/// Returns the failure of a tool: what cannot be read is not an entry that is not there.
+pub(super) fn has_profile(domain: &str, name: &str) -> Result<bool, ProfileError> {
+    Ok(entry(&export(domain)?, &entry_path(name))?.is_some())
 }
+
+/// The name of the profile Terminal opens windows with, and whether that profile starts a command
+/// of its own. The name is `Basic` where the preference names none, as Terminal's own choice is.
+///
+/// # Errors
+///
+/// Returns the failure of a tool, and [`ProfileError::NoProfiles`] where the profile the preference
+/// names is not in the list.
+pub(super) fn earlier_default(domain: &str) -> Result<(String, bool), ProfileError> {
+    let exported = export(domain)?;
+    let name = entry_string(&exported, DEFAULT_PROFILE)?.unwrap_or_else(|| "Basic".to_owned());
+    let profile = entry(&exported, &entry_path(&name))?
+        .ok_or(ProfileError::NoProfiles(ProfileTerminal::AppleTerminal))?;
+    let command = entry_string(&profile, "CommandString")?;
+    Ok((name, command.is_some_and(|command| !command.is_empty())))
+}
+
+/// The keys that name the profile Terminal opens windows with, and starts with.
+pub(super) const DEFAULT_KEYS: [&str; 2] = [DEFAULT_PROFILE, STARTUP_PROFILE];
 
 /// Whether an entry of the profiles' name is there that no record names. A preference that cannot
 /// be read says nothing is.

@@ -2207,6 +2207,9 @@ pub enum TerminalProfileCommand {
     Install(TerminalProfileInstall),
     /// Take out the profiles this command wrote, and only what it wrote.
     Remove(TerminalProfileRemove),
+    /// Make the change that waits for a terminal application to quit, where it has quit. The host
+    /// runs this when an application ends; it works from the record alone.
+    Apply,
 }
 
 /// `kr host terminal-profile install`.
