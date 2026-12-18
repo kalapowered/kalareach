@@ -759,6 +759,17 @@ fn status(paths: &HostPaths, record: &ProfileRecord, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// Whether the record is an install of Terminal's entry that is not written yet: the application
+/// writes its settings again when it quits, so the entry is first written after it has. Until then
+/// the entry reads as missing, which is no fault of the profile and no reason against a default.
+fn entry_waits_for_its_first_write(status: &terminal_profile::Status) -> bool {
+    matches!(status.standing, Some(Standing::Missing))
+        && status.recorded.as_ref().is_some_and(|recorded| {
+            recorded.pending == Some(Pending::Install)
+                && matches!(recorded.wrote, Wrote::Preferences(_))
+        })
+}
+
 /// One terminal application's state, as a sentence.
 fn status_line(status: &terminal_profile::Status) -> Shown {
     let name = Shown::said(status.terminal.name());
@@ -770,6 +781,14 @@ fn status_line(status: &terminal_profile::Status) -> Shown {
     } else {
         Shown::said("not installed")
     };
+    if entry_waits_for_its_first_write(status) {
+        return shown!(
+            "{}: {}; the profile is written when {} quits",
+            name,
+            installed,
+            Shown::said(status.terminal.name())
+        );
+    }
     let state = match state_word(status) {
         "foreign" => {
             Shown::said("a KalaReach profile is there that kr did not write, and is left alone")
@@ -792,14 +811,18 @@ fn status_line(status: &terminal_profile::Status) -> Shown {
 
 /// Why a profile that is not its program's default is not made one now, as far as the gates read
 /// with no trial and no program say: nothing where it is the default, where a removal waits, where
-/// no profile is recorded, or where every gate holds.
+/// Terminal's entry waits for its first write, where no profile is recorded, or where every gate
+/// holds.
 fn no_default_of(
     status: &terminal_profile::Status,
     home: &ProfileHome,
     outside: &Outside,
 ) -> Option<NoDefault> {
     let recorded = status.recorded.as_ref()?;
-    if status.default || recorded.pending == Some(Pending::Remove) {
+    if status.default
+        || recorded.pending == Some(Pending::Remove)
+        || entry_waits_for_its_first_write(status)
+    {
         return None;
     }
     why_no_default(status.terminal, home, Some(recorded.clone()), outside)
@@ -1624,6 +1647,7 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
         ProfileError::Record(error) => CliError::Other(match error {
             RecordError::Store(error) => shown!(
                 "the record of the terminal profiles kr host terminal-profile wrote: {}",
+    use kr_shell_integration::host::terminal_profile::{Standing, Status};
                 Shown::ipc(error)
             ),
             RecordError::NotARecord | RecordError::Later { .. } => Shown::said(
@@ -1632,6 +1656,55 @@ fn failure(error: &ProfileError, home: &ProfileHome) -> CliError {
             RecordError::Barred(refused) => return CliError::from(refused),
         }),
     }
+    /// Terminal's record with the entry not yet written: an install that waits for the program.
+    fn waiting_terminal(pending: Option<Pending>, standing: Standing) -> Status {
+        let mut recorded = entry(ProfileTerminal::AppleTerminal);
+        recorded.wrote = Wrote::Preferences(PreferencesWrote {
+            domain: "com.apple.Terminal".to_owned(),
+            key: "Window Settings".to_owned(),
+            entry: "KalaReach".to_owned(),
+            canonical: String::new(),
+            earlier: None,
+        });
+        recorded.pending = pending;
+        Status {
+            terminal: ProfileTerminal::AppleTerminal,
+            present: true,
+            recorded: Some(recorded),
+            standing: Some(standing),
+            foreign: false,
+            default: false,
+            default_known: true,
+        }
+    }
+
+    /// Terminal's entry that waits for its first write is not "gone" and is not "not as kr wrote it":
+    /// the line says it is written when the program quits. Any other missing entry keeps its words.
+    #[test]
+    fn an_entry_that_waits_for_its_first_write_is_not_said_to_be_gone() {
+        let waiting = waiting_terminal(Some(Pending::Install), Standing::Missing);
+        assert!(entry_waits_for_its_first_write(&waiting));
+        let said = status_line(&waiting);
+        assert!(
+            said.as_str()
+                .contains("the profile is written when Terminal quits"),
+            "{said}"
+        );
+        assert!(!said.as_str().contains("is gone"), "{said}");
+        for gone in [
+            waiting_terminal(None, Standing::Missing),
+            waiting_terminal(Some(Pending::Remove), Standing::Missing),
+            waiting_terminal(Some(Pending::Install), Standing::Matches),
+        ] {
+            assert!(!entry_waits_for_its_first_write(&gone));
+        }
+        let gone = status_line(&waiting_terminal(None, Standing::Missing));
+        assert!(
+            gone.as_str().contains("the profile kr wrote is gone"),
+            "{gone}"
+        );
+    }
+
 }
 
 #[cfg(test)]
@@ -1640,13 +1713,14 @@ mod tests {
 
     use kr_shell_integration::host::terminal_profile::defaults::{Defaulting, KeyEnd, NoDefault};
     use kr_shell_integration::host::terminal_profile::record::{
-        FileWrote, Pending, RecordedProfile, Wrote,
+        FileWrote, Pending, PreferencesWrote, RecordedProfile, Wrote,
     };
 
     use super::{
         ARGUMENTS, Document, HELD_ARGUMENTS, Made, ProfileTerminal, RemovalReport, Removed,
-        UNDO_LEAD_IN, command_shown, command_words, options_of, pending_words, plain_window_for,
-        refusal_without_host, where_to_open, written_arguments,
+        UNDO_LEAD_IN, command_shown, command_words, entry_waits_for_its_first_write, options_of,
+        pending_words, plain_window_for, refusal_without_host, status_line, where_to_open,
+        written_arguments,
     };
 
     /// The line above the undo commands says to quit the program first: a program that runs writes
