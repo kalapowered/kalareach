@@ -220,6 +220,16 @@ pub(super) fn with_parent(text: &str, parent: &str) -> Option<String> {
         .then(|| text.replace("Parent=FALLBACK/\n", &format!("Parent={parent}\n")))
 }
 
+/// The parent profile this profile's file text names, where it is not the fallback: the look a
+/// make gave it.
+#[must_use]
+pub(super) fn parent_in(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix("Parent="))
+        .filter(|parent| *parent != "FALLBACK/")
+        .map(str::to_owned)
+}
+
 /// The directory a removal stages a file in: the parent of the directory Konsole watches.
 #[must_use]
 pub(super) fn staging(destination: &Path) -> Option<PathBuf> {

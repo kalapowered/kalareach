@@ -536,23 +536,36 @@ pub(super) fn plan(
             return Err(ProfileError::ForeignProfile(terminal));
         }
     }
+    let mut keys = vec![
+        RecordedKey {
+            key: spec.name_key.to_owned(),
+            value: variant_string(PROFILE_NAME),
+        },
+        RecordedKey {
+            key: spec.custom_flag_key.to_owned(),
+            value: "true".to_owned(),
+        },
+        RecordedKey {
+            key: spec.command_key.to_owned(),
+            value: variant_string(command_text),
+        },
+    ];
+    // The look the default gave the profile stays through an install again: the keys it copied are
+    // recorded with the profile, and are written again as they were, so that the write does not
+    // take them for keys the person set.
+    let copied: Vec<RecordedKey> = recorded.map_or_else(Vec::new, |recorded| {
+        recorded
+            .keys
+            .iter()
+            .filter(|kept| keys.iter().all(|own| own.key != kept.key))
+            .cloned()
+            .collect()
+    });
+    keys.extend(copied);
     let wrote = SettingsWrote {
         schema: spec.profile_schema.to_owned(),
         path: (spec.profile_path)(&uuid),
-        keys: vec![
-            RecordedKey {
-                key: spec.name_key.to_owned(),
-                value: variant_string(PROFILE_NAME),
-            },
-            RecordedKey {
-                key: spec.custom_flag_key.to_owned(),
-                value: "true".to_owned(),
-            },
-            RecordedKey {
-                key: spec.command_key.to_owned(),
-                value: variant_string(command_text),
-            },
-        ],
+        keys,
         list: RecordedList {
             schema: spec.list_schema.to_owned(),
             key: spec.list_key.to_owned(),
