@@ -97,17 +97,6 @@ async function composer(storage: Storage | null = null) {
   return { controls, files, draftId, field, end, read, removeLocal, submit }
 }
 
-// A press names the marker that the page has read, and the native record refuses a marker that the press did not see.
-// The page reads the marker of a prompt it has just sent at its next read of the kept draft, which the return of
-// contact makes. A press before that read stops and removes nothing.
-async function readMarker(controls: Awaited<ReturnType<typeof composer>>['controls']) {
-  act(() => { controls.setConnected(false) })
-  await advance(SETTLE_MS + 1)
-  act(() => { controls.setConnected(true) })
-  await advance(SETTLE_MS + 1)
-  await advance(SETTLE_MS + 1)
-}
-
 // The host's Clear is refused here because a prompt recorded the draft. The phone never settles that
 // by its own reads: Clear is its own request, and Remove from phone is a separate press that asks the
 // host for nothing.
@@ -220,12 +209,14 @@ it('offers Remove from phone while a submitted prompt is unconfirmed, and asks t
   await submit('Send')
   const before = structuredClone(files.kept(session))
   expect(before.submittedActionId).toBeTruthy()
-  await readMarker(controls)
+  // The first press follows the send: the page has read the device's record of the prompt, so the press names the
+  // marker, the native compare passes and the draft is gone. No earlier press and no reconnect is needed.
   expect(local()).toBeEnabled()
   click(local())
   await advance()
   await advance(SETTLE_MS + 1)
   expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(removeLocal.mock.calls[0][2]).toBe(before.submittedActionId)
   expect(end).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
   expect(files.kept(session).made).toBe(false)
@@ -250,12 +241,12 @@ it('stays offered and says nothing is refused when the receipt of an unconfirmed
   expect(screen.queryByText(/the host refused|refused by the host|^(one )?refused[.]/i)).toBeNull()
   expect(screen.queryByTestId('send-state')?.getAttribute('data-state')).not.toBe('refused')
   expect(field).toHaveValue(note)
-  await readMarker(controls)
   expect(local()).toBeEnabled()
   click(local())
   await advance()
   await advance(SETTLE_MS + 1)
   expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(removeLocal.mock.calls[0][2]).toBe(id)
   expect(end).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
   expect(files.kept(session).made).toBe(false)
@@ -311,15 +302,8 @@ it('says why a Remove from phone press does nothing while the computer is out of
   controls.holdSendsAsReceived()
   await submit('Send')
   expect(local()).toBeEnabled()
-  // Out of contact the page does not know the host as paired, so the rows that name the draft tie nothing and the
-  // offer goes. The read after contact returns learns the marker's action: that offer stays when contact is lost again.
-  act(() => { controls.setConnected(false) })
-  await advance(SETTLE_MS + 1)
-  expect(screen.queryByRole('button', { name: 'Remove from phone' })).toBeNull()
-  act(() => { controls.setConnected(true) })
-  await advance(SETTLE_MS + 1)
-  await advance(SETTLE_MS + 1)
-  expect(local()).toBeEnabled()
+  // The page read the marker's action after the send, so the draft's own state gives the offer and it stays when
+  // contact is lost.
   act(() => { controls.setConnected(false) })
   await advance(SETTLE_MS + 1)
   expect(local()).toBeEnabled()
@@ -330,6 +314,22 @@ it('says why a Remove from phone press does nothing while the computer is out of
   expect(end).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
   expect(files.kept(session).made).toBe(true)
+})
+
+// An offer that only a prompt of the phone gives needs the host as one the phone is paired with: out of contact it
+// goes, and it returns with contact.
+it('withdraws an offer that only a refused prompt gives while the computer is out of contact', async () => {
+  const { files, submit, controls } = await composer()
+  files.refuseNextPrompt()
+  await submit('Send')
+  expect(local()).toBeEnabled()
+  act(() => { controls.setConnected(false) })
+  await advance(SETTLE_MS + 1)
+  expect(screen.queryByRole('button', { name: 'Remove from phone' })).toBeNull()
+  act(() => { controls.setConnected(true) })
+  await advance(SETTLE_MS + 1)
+  await advance(SETTLE_MS + 1)
+  expect(local()).toBeEnabled()
 })
 
 it('says nothing of the answer to a Remove from phone press that an account change overtakes', async () => {
