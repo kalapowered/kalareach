@@ -1832,6 +1832,36 @@ impl Drop for UndeliveredTyping {
     }
 }
 
+/// How an attachment failed, and whether it had begun forwarding by then.
+///
+/// A failure before forwarding began never gave the session a client, so a caller that made the
+/// session only for this attachment can close it. One after is the end of an attachment that ran:
+/// the session has been used, and a window that is closing makes it fail this way when the terminal
+/// it ran in is gone, so no caller closes the session for it.
+#[derive(Debug)]
+pub struct AttachFailure {
+    /// What failed.
+    pub error: CliError,
+    /// Whether this terminal's input had been forwarded to the session when it failed.
+    pub forwarded: bool,
+}
+
+impl From<CliError> for AttachFailure {
+    /// A failure on the way to forwarding.
+    fn from(error: CliError) -> Self {
+        Self {
+            error,
+            forwarded: false,
+        }
+    }
+}
+
+impl From<AttachFailure> for CliError {
+    fn from(failure: AttachFailure) -> Self {
+        failure.error
+    }
+}
+
 /// Attaches this terminal to a session and drives it until the attachment ends.
 ///
 /// `opened` is a connection the caller already made to the session's worker, and answered the hello
@@ -1840,13 +1870,14 @@ impl Drop for UndeliveredTyping {
 ///
 /// # Errors
 ///
-/// Returns the host's refusal, a terminal failure, or the failure the attachment ended with.
+/// Returns the host's refusal, a terminal failure, or the failure the attachment ended with, and
+/// whether forwarding had begun.
 pub async fn run(
     descriptor: &WorkerDescriptor,
     opened: Option<kr_ipc::client::LocalClient>,
     owed: UndeliveredTyping,
     options: AttachOptions,
-) -> Result<(AttachOutcome, SessionId)> {
+) -> std::result::Result<(AttachOutcome, SessionId), AttachFailure> {
     run_over(
         Attaching::from(descriptor),
         || async move {
@@ -1871,13 +1902,15 @@ pub async fn run(
 ///
 /// # Errors
 ///
-/// Returns the host's refusal, a terminal failure, or the failure the attachment ended with.
+/// Returns the host's refusal, a terminal failure, or the failure the attachment ended with, and
+/// whether forwarding had begun. Only a terminal that cannot be put back after the loop ended is a
+/// failure after forwarding began: how the loop ended is the outcome.
 pub async fn run_over<L, Open, Opening>(
     attaching: Attaching,
     open: Open,
     mut owed: UndeliveredTyping,
     options: AttachOptions,
-) -> Result<(AttachOutcome, SessionId)>
+) -> std::result::Result<(AttachOutcome, SessionId), AttachFailure>
 where
     L: Link,
     Open: FnOnce() -> Opening,
@@ -1928,7 +1961,7 @@ where
             // Nothing was read, so nothing but the documented defaults can be put back.
             let _ = terminal.restore(&saved, None, &crate::terminal::ScreenModes::UNASKED);
             guard.release();
-            return Err(error);
+            return Err(error.into());
         }
     };
     let keyboard = probe.keyboard;
@@ -1950,7 +1983,7 @@ where
             // the probe fails, and the refusal is said once the terminal is the person's again.
             let _ = terminal.restore(&saved, None, &modes);
             guard.release();
-            return Err(error);
+            return Err(error.into());
         }
     };
     // A worker outlives an upgrade, so it can be of a build whose screens this one cannot read.
@@ -1961,7 +1994,7 @@ where
     if let Err(refusal) = crate::attach::check_build(client.build(), attaching.display_number) {
         let _ = terminal.restore(&saved, None, &modes);
         guard.release();
-        return Err(refusal);
+        return Err(refusal.into());
     }
     // A terminal attachment claims the session's size. Section 8 makes that the default: a
     // terminal that did not claim it would be shown a projection of somebody else's size, which is
@@ -2110,8 +2143,15 @@ where
     // The terminal comes back here on every path out of the loop, and the guard is released only
     // once it has.
     // The modes are this process's to put back; the keyboard protocols are the guard's, and it
-    // writes them back as it is released, which is what keeps the two halves in order.
-    terminal.restore(&raw_replaced, None, &modes)?;
+    // writes them back as it is released, which is what keeps the two halves in order. A terminal
+    // that cannot be put back is where the window's end shows: the loop ended because the terminal
+    // went, and the attachment ran, so this is a failure after forwarding began.
+    if let Err(error) = terminal.restore(&raw_replaced, None, &modes) {
+        return Err(AttachFailure {
+            error,
+            forwarded: true,
+        });
+    }
     guard.release();
     // Said after the terminal is its own again, never during the attachment: a sentence written
     // into a terminal that is showing a projection would wrap, overwrite cells and scroll the

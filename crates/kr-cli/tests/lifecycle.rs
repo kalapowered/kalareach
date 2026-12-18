@@ -5415,6 +5415,51 @@ fn a_window_that_waits_for_its_session_says_so_and_ends_in_the_shell_at_an_inter
     );
 }
 
+/// KR-REQ-01.21, KR-REQ-07.42: a window that is closed after its session's first prompt ends its
+/// `kr` by the hangup, puts its terminal back, and leaves the session the window made as it was:
+/// live, for `kr close --idle` or the next attach, with no line said, no shell run and no session
+/// closed.
+///
+/// The hangup is sent to the `kr` itself, as in the wait before the create is answered: the
+/// window's own shell is not an interactive one and would end with the signal.
+///
+/// Fails when the hangup is caught and nothing ends (the wait for the status runs out), or when the
+/// command closes the session of a window that was closed.
+#[test]
+fn a_window_closed_after_its_first_prompt_ends_by_the_hangup_and_leaves_its_session() {
+    let host = Host::start();
+    let shell = format!("SHELL={}", quoted(&host.stand_in_shell()));
+    let command =
+        host.or_shell_command(&format!("'PS1={PROMPT}' {shell}"), &host.session_options());
+    let (window, queries) = Window::open_answering(
+        &host,
+        &format!("{command}; printf '\\nnew-%s-%s\\n' finished \"$?\"; IFS= read -r _"),
+    );
+    window.answered(0, queries);
+    window.wait_for(0, PROMPT.as_bytes(), "the session's shell is reading");
+    says_nothing(&window, "a window that works");
+    assert_eq!(host.live_sessions(), 1, "the window made one session");
+
+    signal_to(&window.kr_process(), rustix::process::Signal::HUP);
+    assert_eq!(
+        window.exit_status_after(0, "new-finished-", "the window's kr to end by the hangup"),
+        128 + libc::SIGHUP,
+        "a hangup after the first prompt ends the command by the signal"
+    );
+    window.wait_until_put_back("the terminal came back when the command ended");
+    let shown = window.screen.since(0);
+    assert!(
+        !contains(&shown, STAND_IN_RAN) && !contains(&shown, A_FALLBACK_LINE),
+        "a window that was closed gets no shell and no line: {}",
+        String::from_utf8_lossy(&shown).escape_debug()
+    );
+    assert_eq!(
+        host.live_sessions(),
+        1,
+        "the session of a window that was closed is not closed with it"
+    );
+}
+
 /// KR-REQ-01.21, KR-REQ-07.42: a create the host refuses ends in the shell after the one line that
 /// names what to do: the limit line names `kr close --idle` and no number; any other refusal is
 /// `made no session` with the reason's first line. A mistake of usage on the line is the same, and
