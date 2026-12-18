@@ -125,6 +125,20 @@ impl Shown {
         self.0.into_owned()
     }
 
+    /// The first line of this text, kept whole when it has at most `limit` characters and cut to
+    /// `limit` characters with three dots after them when it has more. What is cut from text a
+    /// diagnostic may show is still such text.
+    #[must_use]
+    pub fn first_line_within(&self, limit: usize) -> Self {
+        let line = self.0.lines().next().unwrap_or_default();
+        if line.chars().count() <= limit {
+            return Self::decided(line.to_owned());
+        }
+        let mut cut: String = line.chars().take(limit).collect();
+        cut.push_str("...");
+        Self::decided(cut)
+    }
+
     /// Values already decided, one after another with a separator of this program's own.
     #[must_use]
     pub fn joined(parts: impl IntoIterator<Item = Self>, separator: &'static str) -> Self {
