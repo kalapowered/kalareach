@@ -1,3 +1,5 @@
+import { platform } from 'node:os'
+
 import { expect, test, type Locator, type Page } from './page-errors'
 
 import { screenshotPath } from './evidence'
@@ -5,6 +7,11 @@ import { androidWindow, keyboard } from './keyboard'
 import { LARGEST, TARGET, withSystemTextScale } from './phone-sizes'
 
 const SESSION = '8a7b6c50-22bb-4c3d-8e4f-000000000101'
+
+// On macOS the measurement below is relaxed in three places: for the system font's tips beyond its
+// em, and for the page's paint over and around the surface's first rows. On every other platform
+// every row and every pixel must be equal, as the terminal draws them.
+const mac = platform() === 'darwin'
 
 async function pinch(terminal: Locator, chromium: boolean): Promise<void> {
   const box = await terminal.boundingBox()
@@ -159,12 +166,13 @@ async function zoomTerminal(page: Page, surface: 'ios' | 'android', height: numb
 
 // Compare the paint from this browser at each height. A DOM box can extend below the
 // terminal, and a text run can clip its own descenders even when the entire box fits.
-// The clip is cut to whole CSS pixels, so where the surface sits on a fraction it takes in
-// a row of the surface's border, and the sticky switch can draw the page's colour over the
+// On macOS the clip is cut to whole CSS pixels, so where the surface sits on a fraction it takes
+// in a row of the surface's border, and the sticky switch can draw the page's colour over the
 // first css pixel of the row's empty top. Neither is the row's ink: the device rows outside
 // the surface's padding box, which the page snaps to whole device pixels, are dropped, and
 // a pixel counts as ink only if it is the text colour over the surface colour (one brighter
-// than the text colour is the page).
+// than the text colour is the page). Elsewhere every row of the clip stays, and a pixel is ink
+// when it is nearer to the text colour than to the surface colour.
 async function ink(item: Locator, name: string) {
   const { clip, inside, font, content, foreground, background, pitch } = await item.evaluate(async (node) => {
     await document.fonts.ready
@@ -197,7 +205,7 @@ async function ink(item: Locator, name: string) {
   expect(foreground).not.toEqual(background)
   const page = item.page()
   const png = (await page.screenshot({ clip, path: screenshotPath(name) })) as unknown as Uint8Array
-  const { rows, scale } = await page.evaluate(async ({ bytes, foreground, background, inside }) => {
+  const { rows, scale } = await page.evaluate(async ({ bytes, foreground, background, inside, relaxed }) => {
     const image = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: 'image/png' }))
     const canvas = document.createElement('canvas')
     canvas.width = image.width
@@ -217,16 +225,16 @@ async function ink(item: Locator, name: string) {
       let row = ''
       for (let x = 0; x < canvas.width; x++) {
         const at = 4 * (y * canvas.width + x)
-        row += distance(at, foreground) < distance(at, background) && along(at) <= 1.1 ? '#' : ' '
+        row += distance(at, foreground) < distance(at, background) && (!relaxed || along(at) <= 1.1) ? '#' : ' '
       }
       rows.push(row)
     }
     // Remove only the empty margins. Keep every pixel between the first and last ink.
-    const inner = rows.slice(inside.first, inside.last)
+    const inner = relaxed ? rows.slice(inside.first, inside.last) : rows
     const first = inner.findIndex(row => row.includes('#'))
     const last = inner.findLastIndex(row => row.includes('#'))
     return { rows: inner.slice(first, last + 1), scale: window.devicePixelRatio }
-  }, { bytes: Array.from(png), foreground, background, inside })
+  }, { bytes: Array.from(png), foreground, background, inside, relaxed: mac })
   expect(rows.length).toBeGreaterThan(0)
   return { rows, scale, pitch, font, content }
 }
@@ -272,8 +280,8 @@ function fullyExposed(element: Element): boolean {
 // bottom end, where the descenders are, loses at most what the font draws beyond the em. The
 // top end may lose one row more, because the cell's edge snaps to the device grid. In all, no
 // more than that beyond plus one. Every other row stays exact, the descenders of g, j, p, q, y
-// and _ with them, and a font whose ink fits the em keeps all of its rows. Returns the rows of
-// `whole` that `rows` must equal.
+// and _ with them, and a font whose ink fits the em keeps all of its rows. Only macOS asks for
+// this: elsewhere the rows must equal `whole`. Returns the rows of `whole` that `rows` must equal.
 function withoutTips(whole: string[], rows: string[], em: number): string[] {
   const beyond = whole.length - em
   const lost = whole.length - rows.length
@@ -414,8 +422,8 @@ for (const surface of ['ios', 'android'] as const) {
       expect(text.font[1]).toBe('52px')
       expect(text.scale).toBe(tall.text.scale)
       const em = Math.round(parseFloat(text.font[1]) * text.scale)
-      expect.soft(text.rows, `the last row keeps every descender pixel (320x${height})`)
-        .toEqual(withoutTips(tall.text.rows, text.rows, em))
+      const expected = mac ? withoutTips(tall.text.rows, text.rows, em) : tall.text.rows
+      expect.soft(text.rows, `the last row keeps every descender pixel (320x${height})`).toEqual(expected)
     }
     for (const { height, outline } of [tall, ...compact]) {
       const { rows, pitch, scale } = outline
