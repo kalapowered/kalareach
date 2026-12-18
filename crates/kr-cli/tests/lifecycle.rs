@@ -5721,8 +5721,14 @@ fn the_plain_shell_a_window_ends_in_has_default_signals_no_inherited_descriptor_
     std::fs::copy("/bin/sh", &copy).expect("a copy of the system's shell");
     std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755))
         .expect("makes it a program");
+    // The variable of an attachment makes the window's first step the plain shell: no create, no
+    // line, and a terminal that answers nothing is not in the way. A window that reached its shell
+    // through a failed attach would have said the `made no session` line first.
     let command = host.or_shell_command(
-        &format!("'PS1={PLAIN_PROMPT}' SHELL={}", quoted(&copy)),
+        &format!(
+            "'PS1={PLAIN_PROMPT}' KR_ATTACHMENT=1 SHELL={}",
+            quoted(&copy)
+        ),
         &host.session_options(),
     );
     let window = host.window_ending(&command);
