@@ -13,6 +13,10 @@
 //! observation would leave a stall of the journal's a sweep long in what the cleanup knows. A
 //! record that could not be written is also sent again at the next observation, changed or not.
 //!
+//! The thread never creates the journal. It opens the file the session made, late and by its path,
+//! so a journal that was moved or lost before the first open is a refused write, reported like any
+//! other, and no file is left at the old path.
+//!
 //! A record can be handed over with a request to be told whether it was written
 //! ([`OwnedWriter::submit_acknowledged`]): a caller that must not go on until the record is on
 //! disk waits for the answer, and a caller that starts a server does so outside the session's
@@ -37,6 +41,21 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long the thread waits before it tries again a record the journal refused.
 const RETRY: Duration = Duration::from_secs(1);
+
+/// Opens the journal that is at `path`, for reading and writing, and creates nothing.
+///
+/// The thread opens late, and a journal that was moved or lost before then must stay lost: an open
+/// that creates would put a new empty database at the old path and hide the loss. A journal that
+/// is not there is a refused write like any other, and `SQLITE_OPEN_CREATE` is not among the
+/// flags, the same as for [`crate::journal::Journal::open_existing`].
+fn open_existing(path: &std::path::Path) -> rusqlite::Result<rusqlite::Connection> {
+    kr_flush::release::open_connection(
+        path,
+        Some(
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ),
+    )
+}
 
 /// A writer of one session's [`OwnedRecord`].
 #[derive(Debug)]
@@ -128,7 +147,7 @@ impl OwnedWriter {
                             return Err(rusqlite::Error::InvalidQuery);
                         }
                         if connection.is_none() {
-                            let opened = rusqlite::Connection::open(&path)?;
+                            let opened = open_existing(&path)?;
                             opened.busy_timeout(BUSY_TIMEOUT)?;
                             opened.pragma_update(None, "synchronous", "FULL")?;
                             connection = Some(opened);
@@ -275,6 +294,47 @@ mod tests {
         release.send(()).unwrap();
         assert!(finishing.join().unwrap());
         assert_eq!(journal.read_owned(session).unwrap(), Some(record(2)));
+    }
+
+    #[tokio::test]
+    async fn a_journal_moved_before_the_first_open_is_not_replaced() {
+        let temp = kr_ipc::testing::PrivateTempDir::create();
+        let path = temp.path().join("journal.sqlite");
+        let moved = temp.path().join("journal.moved");
+        let session = SessionId::new(kr_ipc::new_uuid());
+        drop(Journal::open(&path).unwrap());
+        std::fs::rename(&path, &moved).unwrap();
+        // The thread opens when it has a record to write, so it has opened nothing yet.
+        let writer = OwnedWriter::start(path.clone(), session).unwrap();
+        let written = tokio::time::timeout(
+            Duration::from_secs(60),
+            writer.submit_acknowledged(record(1)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!written, "a journal that is not there took the record");
+        assert!(writer.last_write_failed());
+        assert!(
+            !path.exists(),
+            "the thread made a new journal where the lost one stood"
+        );
+
+        // The journal that comes back is the one written to, at the thread's next try.
+        std::fs::rename(&moved, &path).unwrap();
+        let written = tokio::time::timeout(
+            Duration::from_secs(60),
+            writer.submit_acknowledged(record(2)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(written, "the journal that came back refused the record");
+        assert!(writer.finish_for_tests());
+        assert_eq!(
+            Journal::open(&path).unwrap().read_owned(session).unwrap(),
+            Some(record(2))
+        );
     }
 
     #[test]
