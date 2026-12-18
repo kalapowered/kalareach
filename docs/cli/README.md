@@ -978,7 +978,9 @@ at each `status` (the trial session is not one of them). The host runs `apply` o
 are the person's own, the default roots; a host that runs with a state folder of its own makes no
 change and no default, and says so in its log. Run `apply` yourself once the
 application has quit where no host runs. A `remove` that comes to waiting while no host runs is
-refused, with the change recorded: quit the application, then run `kr host terminal-profile apply`.
+refused, with the change recorded: run `kr host restart`, and the host makes it when the application
+quits, or quit the application and run `kr host terminal-profile apply` in another terminal
+application or an SSH login.
 `kr host stop` and `kr host restart` say when a change is pending, and `kr` is not removed until
 `status` shows none, because a default that names a deleted `kr` breaks every new window.
 

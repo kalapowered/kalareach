@@ -1390,8 +1390,10 @@ fn host_runs(paths: &HostPaths) -> bool {
 }
 
 /// The refusal of a removal that came to waiting for a program to quit when no host runs: nothing
-/// would make the change when the program quits, so the command fails and says how to finish it by
-/// hand. The removal stays recorded, so that `apply` has it to make.
+/// would make the change when the program quits, so the command fails and says how to have it made.
+/// A person with this one terminal program has no place to type `apply` once it has quit, so the
+/// first way named needs none: start the host, which makes the change when the program quits. The
+/// removal stays recorded, so that the host or `apply` has it to make.
 fn refusal_without_host(
     removed: &Removed,
     host_runs: bool,
@@ -1400,7 +1402,10 @@ fn refusal_without_host(
     (matches!(removed, Removed::Waiting) && !host_runs).then(|| {
         CliError::Usage(shown!(
             "{} is running and no KalaReach host runs to make the removal when it quits: the \
-             removal is recorded. Quit {}, then run kr host terminal-profile apply",
+             removal is recorded. Run kr host restart, and the host makes it when {} quits; or \
+             quit {} and run kr host terminal-profile apply in another terminal application or \
+             an SSH login",
+            Shown::said(terminal.name()),
             Shown::said(terminal.name()),
             Shown::said(terminal.name())
         ))
@@ -1754,7 +1759,9 @@ mod tests {
     }
 
     /// Where a removal waits for a program and no host runs to make it, the command refuses and
-    /// names the way: quit the program, then apply. Anything else is no refusal.
+    /// names the ways: start the host, which needs no place to type once the program has quit, or
+    /// quit the program and apply from another terminal application or an SSH login. Anything else
+    /// is no refusal.
     #[test]
     fn a_removal_that_waits_with_no_host_is_refused_and_names_the_way() {
         for terminal in ProfileTerminal::ALL {
@@ -1762,9 +1769,16 @@ mod tests {
                 .expect("a refusal where no host runs");
             let said = refusal.machine_message();
             assert!(
+                said.as_str().contains(&format!(
+                    "Run kr host restart, and the host makes it when {} quits",
+                    terminal.name()
+                )),
+                "the first way needs no place to type: {said}"
+            );
+            assert!(
                 said.as_str()
-                    .contains(&format!("Quit {}, then run", terminal.name())),
-                "{said}"
+                    .contains("in another terminal application or an SSH login"),
+                "the second way says where to type it: {said}"
             );
             assert!(
                 said.as_str().contains("kr host terminal-profile apply"),
