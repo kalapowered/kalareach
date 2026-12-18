@@ -5975,11 +5975,36 @@ async fn mutually_triggering_workflows_exhaust_one_budget_across_a_daemon_proces
 
     let budget = read.remaining_causal_budget.0.expect("the chain's budget");
     assert!(budget.paused, "{budget:?}");
-    let chain: Vec<&kr_protocol::automation::WorkflowRunSummary> = read
-        .runs
-        .iter()
-        .filter(|run| run.causal_root_id == root)
-        .collect();
+
+    // The budget reads exhausted once the dispatcher refuses the descendant past the ceiling,
+    // which it decides from the settled node of the last admitted run. That run writes its own
+    // end after its node settles, so the read that found the budget exhausted can show it still
+    // running. KR-REQ-25.16 pauses the chain at once and lets an admitted run go on to its end,
+    // so the checks on the chain wait, under one bound, until every run the budget admitted has
+    // an end.
+    let admitted = budget.total_runs.get();
+    let ended_within = std::time::Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + ended_within;
+    let mut standing = Vec::new();
+    let ended = tokio::time::timeout_at(deadline, async {
+        loop {
+            let (_, runs) = read_chain(&mut control, root).await;
+            if u64::try_from(runs.len()).is_ok_and(|held| held >= admitted)
+                && runs.iter().all(|run| run.ended_at_ms.0.is_some())
+            {
+                return runs;
+            }
+            standing = runs;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    let chain = ended.unwrap_or_else(|_| {
+        panic!(
+            "every one of the {admitted} runs the budget admitted had an end within \
+             {ended_within:?} of the budget reading exhausted: {standing:?}"
+        )
+    });
     let mut depths: Vec<u64> = chain.iter().map(|run| run.depth.get()).collect();
     depths.sort_unstable();
     let limit = kr_protocol::automation::DEFAULT_CAUSAL_DEPTH_LIMIT;
