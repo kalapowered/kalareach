@@ -792,9 +792,15 @@ mod written {
         command
             .env("PATH", format!("{}:/usr/bin:/bin", programs.display()))
             .env(PACKAGE_ROOT_VARIABLE, &packages);
+        own_preferences(setup, &mut command);
+        command.output_locked().expect("kr runs")
+    }
+
+    /// Gives `command` the terminal preferences of `setup`'s own on macOS, where `defaults` ignores
+    /// HOME and reads the person's real ones. Nothing on another system.
+    fn own_preferences(setup: &Setup, command: &mut Command) {
         #[cfg(target_os = "macos")]
         {
-            // `defaults` ignores HOME: the terminal preferences are files of this test's own.
             std::fs::create_dir_all(setup.home.join("domains")).expect("a directory");
             for domain in ["com.googlecode.iterm2", "com.apple.Terminal"] {
                 std::fs::write(
@@ -808,7 +814,84 @@ mod written {
                 setup.home.join("domains"),
             );
         }
-        command.output_locked().expect("kr runs")
+        #[cfg(not(target_os = "macos"))]
+        let _ = (setup, command);
+    }
+
+    /// What the real `kr host terminal-profile status --json` gives as the host's start at sign-in,
+    /// run in `setup`'s own home and roots: the word of the start, or null where there is none.
+    fn start_at_sign_in(setup: &Setup) -> serde_json::Value {
+        let mut command = setup.command_in(
+            &setup.bin.join("kr"),
+            &setup.home,
+            &["host", "terminal-profile", "status", "--json"],
+        );
+        own_preferences(setup, &mut command);
+        let output = command.output_locked().expect("kr runs");
+        assert!(
+            output.status.success(),
+            "kr host terminal-profile status succeeds: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let status: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("a JSON document");
+        status["readiness"]
+            .get("sign_in_start")
+            .unwrap_or_else(|| panic!("the readiness has a start at sign-in: {status}"))
+            .clone()
+    }
+
+    /// KR-REQ-01.21, KR-REQ-07.42: the terminal profile reads the login item that `kr host
+    /// login-item install` wrote, as the login item's own reader does, and gives it as the host's
+    /// start at sign-in: with the item standing a window opened through the profile finds a host, and
+    /// setup makes a default on it. A file that is no longer what kr wrote, and an item that was taken
+    /// out, are no start at sign-in.
+    ///
+    /// Fails when the reader gives none for an item that stands (the cases of `setup.rs` and of
+    /// `terminal_profile.rs` make that answer up, or have no item), or gives a start for an item that
+    /// does not stand. The boot start needs the user's service manager, which no case here asks.
+    #[test]
+    fn a_login_item_that_stands_is_the_start_at_sign_in_the_terminal_profile_reads() {
+        let setup = Setup::new();
+        assert_eq!(
+            start_at_sign_in(&setup),
+            serde_json::Value::Null,
+            "no login item is written yet"
+        );
+
+        setup.ok("install");
+        assert_eq!(
+            start_at_sign_in(&setup),
+            "login_item",
+            "the item that kr wrote stands"
+        );
+        assert!(!setup.stub_ran(), "nothing was started");
+
+        let item = setup.item();
+        let written = std::fs::read(&item).expect("the item's bytes");
+        let mut changed = written.clone();
+        changed.extend_from_slice(b"X-Mine=1\n");
+        std::fs::write(&item, changed).expect("a change");
+        assert_eq!(
+            start_at_sign_in(&setup),
+            serde_json::Value::Null,
+            "a file that kr did not write as it is stands for nothing"
+        );
+
+        std::fs::write(&item, written).expect("the item as kr wrote it");
+        assert_eq!(
+            start_at_sign_in(&setup),
+            "login_item",
+            "the item as kr wrote it stands again"
+        );
+
+        setup.ok("remove");
+        assert_eq!(
+            start_at_sign_in(&setup),
+            serde_json::Value::Null,
+            "an item that was taken out is no start"
+        );
     }
 
     #[test]
