@@ -889,10 +889,21 @@ export function MobileSession({
     [submissions, sessionId]
   )
 
+  // Remove from phone deletes the draft's marker, which can hold the only copy of the action of a press that stopped
+  // before its row learnt it. The row takes the action first, and the row store keeps it before the marker goes.
+  const { setSubmissions: setRows } = lifecycle
+  const holdAction = useCallback((actionId: string, localId: string | null) => {
+    flushSync(() => {
+      setRows((rows) => rows.some((row) => row.actionId === actionId) ? rows : rows.map((row) =>
+        row.localId === localId && row.actionId === null && awaitsHost(row) ? { ...row, actionId } : row))
+    })
+  }, [setRows])
+
   // Over a host this phone is paired with the application owns each upload, and the composer shows
   // where it stands and what the person can do about it.
   const pairedFiles = usePairedFiles({
     busy,
+    holdAction,
     // A prompt that may carry the draft's files has no answer yet: the draft stays on the phone.
     awaiting: paired && mine.some((row) => awaitsHost(row) && mayHaveFiles(row, null) !== false),
     active: paired && connected === true,

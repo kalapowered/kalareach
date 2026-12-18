@@ -192,6 +192,7 @@ export function usePairedFiles({
   alreadyApplied,
   busy,
   awaiting,
+  holdAction,
   sessionId,
   draft,
   nameSession,
@@ -207,6 +208,11 @@ export function usePairedFiles({
   readonly busy: boolean
   /** A prompt that may carry this draft's files has not been answered by the host. */
   readonly awaiting: boolean
+  /**
+   * Gives the row of the press that the draft's marker names the marker's action, when the row has none, and
+   * keeps it on the device. Remove from phone calls it before the marker goes, so that no copy of the action is lost.
+   */
+  readonly holdAction: (actionId: string, localId: string | null) => void
   /** The phone this runs on: it decides how a picked file is read for the hand-over. */
   readonly surface: Surface
   readonly sessionId: string
@@ -713,6 +719,10 @@ export function usePairedFiles({
     void uploads.end(sessionId, key, async () => {
       if (!current()) throw new ResetError()
       if (action === 'local') {
+        // The marker holds the action of the prompt that used this draft, and goes with the record. A row that
+        // never learnt the action takes it first, and the device keeps it, so that the prompt's check can still
+        // name the action after the removal.
+        if (shown.submittedActionId !== null) holdAction(shown.submittedActionId, shown.original?.localId ?? null)
         // Remove from phone asks the host nothing: the host keeps its draft until its own Clear.
         await marked.draftRemoveLocal(sessionId, expected)
         if (!current()) throw new ResetError()
@@ -842,7 +852,7 @@ export function usePairedFiles({
       // The sheet needs an enabled Back button when it first moves focus.
       if (next && current()) setDecision(next)
     })
-  }, [account, active, changeFiles, cycle, files, found, nameSession, openings, port, remember, removed, rows, say, sessionId, shown, uploads])
+  }, [account, active, changeFiles, cycle, files, found, holdAction, nameSession, openings, port, remember, removed, rows, say, sessionId, shown, uploads])
 
   const remove = useCallback(
     (key: string) => {

@@ -965,3 +965,31 @@ for (const pending of ['received', 'accepted', 'dispatching'] as const) {
     expect(controls.queuedParams).toEqual([])
   }, 30000)
 }
+
+// The marker holds the action of a press that stopped before its row learnt it, and Remove from phone deletes
+// the marker. The row takes the action first, and the device keeps it.
+it('gives the interrupted row its action before Remove from phone deletes the marker', async () => {
+  const { controls, port, mount, id } = await interrupt('before write', false)
+  const files = controls.pairedUploads
+  const end = vi.spyOn(port, 'draftEnd')
+  const read = vi.spyOn(port, 'draftRead')
+  const real = port.draftRemoveLocal.bind(port)
+  const held: (string | null)[] = []
+  const removeLocal = vi.spyOn(port, 'draftRemoveLocal').mockImplementation((...args) => {
+    // What the row store holds at the moment the native record goes.
+    held.push(saved().actionId)
+    return real(...args)
+  })
+  expect(saved().actionId).toBeNull()
+  const person = await mount()
+  await person.click(await screen.findByRole('button', { name: 'Remove from phone' }))
+  await waitFor(() => expect(files.kept(SESSION).made).toBe(false))
+  expect(removeLocal).toHaveBeenCalledTimes(1)
+  expect(held).toEqual([id])
+  expect(saved()).toMatchObject({ actionId: id, state: 'unknown' })
+  expect(end).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  expect(files.ended).toEqual([])
+  expect(field()).toHaveValue(NOTE)
+  expect(controls.submissions).toBe(0)
+}, 20000)
