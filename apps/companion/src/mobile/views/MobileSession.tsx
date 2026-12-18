@@ -121,6 +121,7 @@ import {
   type Submission
 } from '../../model/receipts'
 import { PROMPT_METHOD, STEER_METHOD, type Supersession } from '../../model/receipt-reads'
+import { claimOf, type Claim, type Hold, type MarkedPress } from '../model/press-claim'
 import { draftMark, mayHaveFiles, readBeforeQuoting, useReceiptReads } from '../../app/receipts'
 import { useLinkFit } from '../../markdown/link-fit'
 import { useLinkPress } from '../../markdown/link-press'
@@ -898,14 +899,25 @@ export function MobileSession({
     applied: row.state === 'applied'
   })) : [], [mine, paired])
   // Remove from phone deletes the draft's marker, which can hold the only copy of the action of a press that stopped
-  // before its row learnt it. The row takes the action first, and the row store keeps it before the marker goes.
-  const { setSubmissions: setRows } = lifecycle
-  const holdAction = useCallback((actionId: string, localId: string | null) => {
-    flushSync(() => {
-      setRows((rows) => rows.some((row) => row.actionId === actionId) ? rows : rows.map((row) =>
-        row.localId === localId && row.actionId === null && awaitsHost(row) ? { ...row, actionId } : row))
+  // before its row learnt it. The press goes on only when a row of this session that waits on the host names the
+  // action, or the marker's press made a row that takes it, and the device has kept the rows; or the host has
+  // settled the action. Anything else leaves the marker where it is.
+  const { keepSubmissions } = lifecycle
+  const holdAction = useCallback((actionId: string, original: MarkedPress | null): Hold => {
+    const claimed: { current: Claim } = { current: { kind: 'open' } }
+    const kept = keepSubmissions((all) => {
+      claimed.current = claimOf(
+        all.filter((row) => isForSession(row.localId, sessionId)), actionId, original, receiptReads.read(actionId)
+      )
+      const { current } = claimed
+      return current.kind === 'link'
+        ? all.map((row) => row.localId === current.row.localId ? { ...row, actionId } : row)
+        : all
     })
-  }, [setRows])
+    const { kind } = claimed.current
+    if (kind === 'open') return 'open'
+    return kind === 'settled' || kept ? 'kept' : 'unsaved'
+  }, [keepSubmissions, receiptReads, sessionId])
 
   // Over a host this phone is paired with the application owns each upload, and the composer shows
   // where it stands and what the person can do about it.

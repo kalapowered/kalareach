@@ -121,7 +121,7 @@ async fn rejects_a_channel_draft_then_queues_the_text_once() {
     // Remove from phone is a press of its own: it needs no review and asks the host nothing.
     c.call(
         "draft_remove_local",
-        json!({"sessionId":press["sessionId"],"expected":press["expected"]}),
+        json!({"sessionId":press["sessionId"],"expected":press["expected"],"marker":shown["submittedActionId"]}),
     )
     .unwrap();
     assert_eq!(tap.sent(Method::DraftDiscard), 1);

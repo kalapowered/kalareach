@@ -2867,9 +2867,10 @@ export interface HostPort {
   draftEnd(subject: SessionSubject, sessionId: string, press: DraftPress, mark?: string): Promise<void>
   /**
    * Removes this phone's own copy of the draft as it was shown, an unconfirmed one included. It asks
-   * the host for nothing and waits for no answer: the host keeps its draft.
+   * the host for nothing and waits for no answer: the host keeps its draft. The press names the action
+   * of the marker it saw on the draft, or null when it saw none: a draft whose marker is another stays.
    */
-  draftRemoveLocal(sessionId: string, expected: ShownDraft, mark?: string): Promise<void>
+  draftRemoveLocal(sessionId: string, expected: ShownDraft, marker: string | null, mark?: string): Promise<void>
   /** A null reply confirms completion of a previously submitted Clear. */
   draftRead(subject: SessionSubject, sessionId: string, press: DraftPress, mark?: string): Promise<DraftReview | null>
   /**

@@ -68,7 +68,7 @@ describe('the commands that act for an account carry its mark', () => {
     const press = { opening: 'my-opening', expected: shown }
     void stamped.draftEnd({ sessionId: 's' }, 'session', press)
     void stamped.draftRead({ sessionId: 's' }, 'session', press)
-    void stamped.draftRemoveLocal('session', shown)
+    void stamped.draftRemoveLocal('session', shown, 'action')
     const edit = { text: 'text', expected: { ...shown, revision: '7' } }
     void stamped.draftSetText({ sessionId: 's' }, 'session', edit)
     void stamped.attachmentUploadBytes({ name: 'a', bytes: new Uint8Array() }, {})
@@ -76,7 +76,7 @@ describe('the commands that act for an account carry its mark', () => {
     expect(calls.uploadCancel[0]).toEqual(['key', 'aa'])
     expect(calls.draftEnd[0]).toEqual([{ sessionId: 's' }, 'session', press, 'aa'])
     expect(calls.draftRead[0]).toEqual([{ sessionId: 's' }, 'session', press, 'aa'])
-    expect(calls.draftRemoveLocal[0]).toEqual(['session', shown, 'aa'])
+    expect(calls.draftRemoveLocal[0]).toEqual(['session', shown, 'action', 'aa'])
     expect(calls.draftSetText[0]).toEqual([{ sessionId: 's' }, 'session', edit, 'aa'])
     expect(calls.attachmentUploadBytes[0]).toHaveLength(4)
     expect(calls.attachmentUploadBytes[0]?.at(-1)).toBe('aa')

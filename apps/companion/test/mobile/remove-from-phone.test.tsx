@@ -29,13 +29,18 @@ const RECONNECT_WORDS = 'Reconnect to the computer to remove this draft.'
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  localStorage.removeItem('kr.mobile.submissions')
+  localStorage.removeItem('kr.mobile.processing')
+  localStorage.removeItem('kr.mobile.run')
 })
 
 async function advance(ms = 0) {
   await act(async () => { await vi.advanceTimersByTimeAsync(ms) })
 }
 
-async function composer() {
+// A press that lets a marker go needs the device to keep the rows that hold its action, so the cases that do
+// that run on the device's own storage.
+async function composer(storage: Storage | null = null) {
   vi.useFakeTimers()
   const { port, controls } = fakeHost()
   controls.reachAsPhone({ rights: ['session.view', 'agent.prompt', 'files.upload'] })
@@ -46,7 +51,7 @@ async function composer() {
   const end = vi.spyOn(port, 'draftEnd')
   const read = vi.spyOn(port, 'draftRead')
   const removeLocal = vi.spyOn(port, 'draftRemoveLocal')
-  render(<AppProvider port={port}><MobileApp surface="android" storage={null} /></AppProvider>)
+  render(<AppProvider port={port}><MobileApp surface="android" storage={storage} /></AppProvider>)
   await advance()
   click(within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('button', { name: 'Sessions' }))
   await advance()
@@ -116,7 +121,7 @@ for (const action of ['Send', 'Queue'] as const) {
     await advance()
     await advance(SETTLE_MS + 1)
     expect(removeLocal).toHaveBeenCalledTimes(1)
-    expect(removeLocal.mock.calls[0]).toEqual([session, expected, end.mock.calls[0][3]])
+    expect(removeLocal.mock.calls[0]).toEqual([session, expected, null, end.mock.calls[0][3]])
     expect(end).toHaveBeenCalledTimes(1)
     expect(read).toHaveBeenCalledTimes(1)
     expect(files.kept(session).made).toBe(false)
@@ -185,7 +190,7 @@ it('keeps later files when the press goes stale before the phone copy is removed
 })
 
 it('offers Remove from phone while a submitted prompt is unconfirmed, and asks the host nothing', async () => {
-  const { files, submit, controls, end, read, removeLocal, field } = await composer()
+  const { files, submit, controls, end, read, removeLocal, field } = await composer(localStorage)
   controls.holdSendsAsReceived()
   await submit('Send')
   const before = structuredClone(files.kept(session))
@@ -206,7 +211,7 @@ it('offers Remove from phone while a submitted prompt is unconfirmed, and asks t
 })
 
 it('stays offered and says nothing is refused when the receipt of an unconfirmed prompt cannot be read', async () => {
-  const { files, submit, controls, end, read, removeLocal, field } = await composer()
+  const { files, submit, controls, end, read, removeLocal, field } = await composer(localStorage)
   controls.leaveNextSendUnconfirmed()
   await submit('Send')
   const id = files.kept(session).submittedActionId
@@ -301,7 +306,7 @@ it('says why a Remove from phone press does nothing while the computer is out of
 })
 
 it('says nothing of the answer to a Remove from phone press that an account change overtakes', async () => {
-  const { files, submit, controls, end, read, removeLocal } = await composer()
+  const { files, submit, controls, end, read, removeLocal } = await composer(localStorage)
   controls.holdSendsAsReceived()
   await submit('Send')
   let answer: () => void = () => undefined

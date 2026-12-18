@@ -213,15 +213,16 @@ describe('the desktop port and the published methods', () => {
     const opening = 'the-same-opening'
     await pressed.draftEnd(subject, SESSION, { opening, expected })
     await pressed.draftRead(subject, SESSION, { opening, expected })
-    // Remove from phone names the draft as shown, an unknown revision included: no subject, no opening.
-    await pressed.draftRemoveLocal(SESSION, expected)
+    // Remove from phone names the draft as shown, an unknown revision included, and the marker's action it saw: no subject, no opening.
+    const marker = '8a7b6c50-22bb-4c3d-8e4f-000000000777'
+    await pressed.draftRemoveLocal(SESSION, expected, marker)
     await port.draftEnd(subject, SESSION, { opening, expected: { ...expected, revision: '9' } })
     await portUnderMark(port, undefined).draftEnd(subject, SESSION, { opening, expected })
     const wire: unknown = JSON.parse(JSON.stringify(shell.invoked))
     expect(wire).toStrictEqual([
       { command: 'draft_end', args: { subject, sessionId: SESSION, expected, opening, mark: 'aa' } },
       { command: 'draft_read', args: { subject, sessionId: SESSION, expected, opening, mark: 'aa' } },
-      { command: 'draft_remove_local', args: { sessionId: SESSION, expected, mark: 'aa' } },
+      { command: 'draft_remove_local', args: { sessionId: SESSION, expected, marker, mark: 'aa' } },
       { command: 'draft_end', args: { subject, sessionId: SESSION, expected: { ...expected, revision: '9' }, opening, mark: 'bb' } },
       { command: 'draft_end', args: { subject, sessionId: SESSION, expected, opening } }
     ])

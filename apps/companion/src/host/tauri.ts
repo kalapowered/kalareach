@@ -621,7 +621,7 @@ export function tauriPort(): HostPort {
     uploadCancel: (transferKey, mark) => call('upload_cancel', { transferKey, mark }),
     draftEnd: (subject, sessionId, { expected, opening }, mark) =>
       call('draft_end', { subject, sessionId, expected, opening, mark }),
-    draftRemoveLocal: (sessionId, expected, mark) => call('draft_remove_local', { sessionId, expected, mark }),
+    draftRemoveLocal: (sessionId, expected, marker, mark) => call('draft_remove_local', { sessionId, expected, marker, mark }),
     draftRead: (subject, sessionId, { expected, opening }, mark) =>
       call('draft_read', { subject, sessionId, expected, opening, mark }),
     draftSetText: (subject, sessionId, { text, expected }, mark) =>

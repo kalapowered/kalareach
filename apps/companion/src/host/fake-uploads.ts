@@ -397,12 +397,14 @@ export class FakeUploads {
 
   /**
    * Remove from phone: drops this phone's record of the draft and asks the host for nothing, so the
-   * host's draft and any prompt that used it stay. A press for a draft that is gone removes nothing.
+   * host's draft and any prompt that used it stay. A press for a draft that is gone removes nothing. The
+   * press names the action of the marker it saw (null when it saw none): another marker stays.
    */
-  removeLocal(sessionId: string, expected: ShownDraft): void {
+  removeLocal(sessionId: string, expected: ShownDraft, marker: string | null): void {
     const draft = this.#active(sessionId)
     if (!draft) return
     this.#checkShown(sessionId, expected)
+    if (this.kept(sessionId).submittedActionId !== marker) this.#throw({ code: 'DRAFT_CONFLICT', message: CHANGED_BEFORE_REMOVE })
     if (this.#rejected?.draft === draft) this.rejectionSteps.push('remove')
     this.#drafts.delete(sessionId)
   }
