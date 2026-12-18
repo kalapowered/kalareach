@@ -456,6 +456,13 @@ impl Person {
         Self::holding(program_table::MACHINE.alone())
     }
 
+    /// Whether the person holds the machine's table of processes alone, as a case that starts a
+    /// program under a terminal application's name must.
+    #[cfg(target_os = "macos")]
+    fn is_alone(&self) -> bool {
+        self._table.is_alone()
+    }
+
     fn holding(table: program_table::Hold<'static>) -> Self {
         let tree = kr_ipc::testing::TempHost::create();
         let home = tree.root().join("home");
@@ -2524,6 +2531,45 @@ mod terminal_app {
         );
     }
 
+    /// A process called `Terminal`, which is what a Terminal that runs is called: a link to `sleep`
+    /// stands in for the application, because the system's own programs do not run as copies and a
+    /// process is named for the path it was started by. It is ended when it is dropped, so a case
+    /// that fails between its start and its end leaves none running once the table of processes is
+    /// let go of.
+    struct RunningTerminal(std::process::Child);
+
+    impl RunningTerminal {
+        /// Starts the stand-in. Only a case that holds the table alone starts one: the table is the
+        /// machine's, and every other case of this test program reads it.
+        fn start(person: &Person) -> Self {
+            assert!(
+                person.is_alone(),
+                "a program under a terminal application's name is started by a case that runs alone"
+            );
+            let stand_in = person.tree.root().join("running").join("Terminal");
+            std::fs::create_dir_all(stand_in.parent().expect("a directory")).expect("a directory");
+            std::os::unix::fs::symlink("/bin/sleep", &stand_in).expect("a link");
+            Self(
+                std::process::Command::new(&stand_in)
+                    .arg("600")
+                    .spawn()
+                    .expect("starts"),
+            )
+        }
+
+        /// The stand-in quits, and is gone from the table of processes when this returns.
+        fn quit(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    impl Drop for RunningTerminal {
+        fn drop(&mut self) {
+            self.quit();
+        }
+    }
+
     /// A process called `Terminal` is the person's own Terminal running. A removal then waits for
     /// it: Terminal's preferences are not written, and the record holds the removal as pending, which
     /// `status` shows. With no host to make it when Terminal quits, the command refuses and names
@@ -2539,15 +2585,7 @@ mod terminal_app {
                 &command_in(person.tree.root()),
             )
             .expect("installs");
-        // A link to `sleep` called Terminal stands in for the application: the system's own
-        // programs do not run as copies, and a process is named for the path it was started by.
-        let stand_in = person.tree.root().join("running").join("Terminal");
-        std::fs::create_dir_all(stand_in.parent().expect("a directory")).expect("a directory");
-        std::os::unix::fs::symlink("/bin/sleep", &stand_in).expect("a link");
-        let mut running = std::process::Command::new(&stand_in)
-            .arg("600")
-            .spawn()
-            .expect("starts");
+        let mut running = RunningTerminal::start(&person);
         let ready = profile::must_wait(ProfileTerminal::AppleTerminal);
         let kr = |arguments: &[&str]| {
             let output = std::process::Command::new(support::kr())
@@ -2569,8 +2607,7 @@ mod terminal_app {
         };
         let (waited, waited_said) = kr(&["remove", "apple-terminal"]);
         let (status, status_said) = kr(&["status", "--json"]);
-        running.kill().expect("ends the stand-in by its own handle");
-        running.wait().expect("collects it");
+        running.quit();
         assert!(ready, "a process called Terminal is a running Terminal");
 
         assert!(!waited.status.success(), "{waited_said}");
