@@ -28,12 +28,22 @@ pub fn session(leader: i32) -> Vec<Process> {
         .collect()
 }
 
-/// The name of the program that a process runs.
+/// The name of the program that a process runs. BusyBox is many programs in one, so there it is the
+/// one that was asked for.
 #[cfg(target_os = "linux")]
 pub fn program(pid: i32) -> Option<String> {
     let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
     let name = path.file_name()?.to_str()?;
-    Some(name.strip_suffix(" (deleted)").unwrap_or(name).to_owned())
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    if name != "busybox" {
+        return Some(name.to_owned());
+    }
+    let args = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let mut args = args.split(|&byte| byte == 0).map(String::from_utf8_lossy);
+    let called = args.next()?;
+    let called = called.rsplit('/').next()?.trim_start_matches('-');
+    let applet = if called == "busybox" { args.next()? } else { called.into() };
+    Some(applet.into_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -72,23 +82,37 @@ pub fn session(leader: i32) -> Vec<Process> {
         // SAFETY: takes no pointer.
         .filter(|&pid| pid > 0 && unsafe { libc::getsid(pid) } == leader)
         .filter_map(|pid| {
-            // SAFETY: the structure is plain data and the call gets its size.
-            unsafe {
-                let mut info: libc::proc_bsdinfo = std::mem::zeroed();
-                let size = size_of::<libc::proc_bsdinfo>() as i32;
-                let got = libc::proc_pidinfo(
-                    pid,
-                    libc::PROC_PIDTBSDINFO,
-                    0,
-                    std::ptr::from_mut(&mut info).cast(),
-                    size,
-                );
-                // A dead process that nobody has collected gives nothing.
-                (got == size && info.pbi_status != libc::SZOMB)
-                    .then_some(Process { pid, group: info.pbi_pgid as i32 })
-            }
+            let info = short_info(pid)?;
+            // A dead process that nobody has collected.
+            (info.status != libc::SZOMB).then_some(Process { pid, group: info.group as i32 })
         })
         .collect()
+}
+
+/// `struct proc_bsdshortinfo` of <sys/proc_info.h>, which `libc` doesn't have. Unlike the long one,
+/// the system gives it out for other people's processes too, and what `sudo` runs counts.
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ShortInfo {
+    pid: u32,
+    parent: u32,
+    group: u32,
+    status: u32,
+    /// The name, flags and users.
+    rest: [u32; 12],
+}
+
+#[cfg(target_os = "macos")]
+fn short_info(pid: i32) -> Option<ShortInfo> {
+    /// `PROC_PIDT_SHORTBSDINFO`.
+    const SHORT: i32 = 13;
+    let size = size_of::<ShortInfo>() as i32;
+    // SAFETY: the structure is plain data and the call gets its size.
+    unsafe {
+        let mut info: ShortInfo = std::mem::zeroed();
+        let got = libc::proc_pidinfo(pid, SHORT, 0, std::ptr::from_mut(&mut info).cast(), size);
+        (got == size).then_some(info)
+    }
 }
 
 #[cfg(target_os = "macos")]

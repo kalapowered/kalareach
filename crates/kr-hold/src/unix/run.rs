@@ -160,11 +160,11 @@ impl holder::Pty for System {
 /// A shell under one of the usual names, with or without a version.
 fn is_shell(program: &str) -> bool {
     const SHELLS: &[&str] = &[
-        "sh", "bash", "rbash", "zsh", "fish", "dash", "ash", "busybox", "ksh", "mksh", "tcsh",
-        "csh", "nu", "pwsh", "elvish",
+        "sh", "bash", "rbash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "tcsh", "csh", "nu",
+        "pwsh", "elvish",
     ];
-    let name = program.split(['-', '.']).next().unwrap_or_default();
-    SHELLS.contains(&name.trim_end_matches(|c: char| c.is_ascii_digit()))
+    let name = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
+    SHELLS.contains(&name)
 }
 
 fn accept(holder: &Arc<Holder>, listener: UnixListener) -> io::Result<()> {
