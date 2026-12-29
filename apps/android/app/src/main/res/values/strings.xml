@@ -348,6 +348,7 @@
     <string name="send_me_a_code">Send me a code</string>
     <string name="sign_in">Sign in</string>
     <string name="sign_out">Sign out</string>
+    <string name="sign_out_note">Signing out takes no access away. To do that, remove the phone or computer above.</string>
     <string name="signed_in_as">Signed in as</string>
     <string name="signed_in_named">Signed in as %1$s</string>
     <string name="signed_in_to_your_account">Signed in to your account</string>

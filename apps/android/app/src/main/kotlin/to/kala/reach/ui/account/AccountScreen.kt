@@ -253,7 +253,7 @@ private fun AccountEnd(model: AppModel) {
 
     Column {
         PlainRow(Modifier.testTag("sign-out"), onClick = { end { model.core.signOut() } }) {
-            Text(stringResource(R.string.sign_out), style = Type.body)
+            TitleAndNote(stringResource(R.string.sign_out), stringResource(R.string.sign_out_note))
         }
         PlainRow(Modifier.testTag("delete-account"), onClick = { deleting = true }) {
             Text(stringResource(R.string.delete_account), style = Type.body, color = p.danger)
