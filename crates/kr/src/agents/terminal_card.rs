@@ -21,7 +21,7 @@ const SHOWS: Duration = Duration::from_secs(2);
 
 /// Words of screens where a key buys something or agrees to terms, as they read without spaces. A
 /// phone may only back out of one: what it costs or says is answered in the terminal.
-const BUYS: [&str; 20] = [
+const BUYS: [&str; 22] = [
     "acceptterms",
     "consumerterms",
     "youagreeto",
@@ -37,6 +37,9 @@ const BUYS: [&str; 20] = [
     "upgradetomax",
     "upgradetopro",
     "upgradetoplus",
+    // Codex: a reset that is used up by it, and an app's terms that installing it accepts.
+    "usethisreset",
+    "subjecttotheapp'sterms",
     // OpenCode's offers at a limit, by their titles and words: on a short screen the buttons are
     // off it and Enter still buys.
     "freelimitreached",
@@ -260,6 +263,10 @@ mod tests {
             " Fast mode\n Draws from usage  credits at a higher rate.\n esc to cancel"
         )));
         assert!(buys(&rows(" Updates to Consumer Terms and Policies\n ❯ Accept terms")));
+        assert!(buys(&rows("  Use this reset?\n› 1. Use reset\n  2. Cancel")));
+        assert!(buys(&rows(
+            "Data shared with this app is subject to the app's terms of\n service"
+        )));
         // OpenCode 1.19 on a short screen, and what only speaks of its plan.
         assert!(buys(&rows("   Free limit reached        esc\n\n   Subscribe to OpenCode Go for")));
         assert!(!buys(&rows("Free usage limit reached. Subscribe to OpenCode Go to keep going")));
