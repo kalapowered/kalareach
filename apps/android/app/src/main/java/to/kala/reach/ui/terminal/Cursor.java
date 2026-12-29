@@ -2,6 +2,7 @@
 
 package to.kala.reach.ui.terminal;
 
+import kotlinx.coroutines.flow.StateFlow;
 import org.connectbot.terminal.TerminalEmulator;
 import org.connectbot.terminal.TerminalEmulatorImpl;
 
@@ -12,5 +13,10 @@ import org.connectbot.terminal.TerminalEmulatorImpl;
 final class Cursor {
     static int row(TerminalEmulator emulator) {
         return ((TerminalEmulatorImpl) emulator).getSnapshot$lib().getValue().getCursorRow();
+    }
+
+    /** Changes whenever what the terminal shows does. */
+    static StateFlow<?> screens(TerminalEmulator emulator) {
+        return ((TerminalEmulatorImpl) emulator).getSnapshot$lib();
     }
 }

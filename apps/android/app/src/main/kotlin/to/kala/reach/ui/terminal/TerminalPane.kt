@@ -36,6 +36,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -61,6 +65,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
+import org.connectbot.terminal.SelectionController
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
@@ -245,12 +250,24 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             val theirs = session.kind == SessionKind.SCREEN
             // A grid taller than the room shows the line being typed on. The keyboard takes half
             // the room before the machine takes the new size, and the end of the grid may be empty.
+            // It follows when the line changes, so a drag to read higher up stays while it doesn't.
             // Keyed on how far it can scroll: the room shrinks a little at a time as the keyboard rises.
-            LaunchedEffect(down.maxValue, gridRows, remote.drawn) {
-                // A frame for the drawing to settle.
-                withFrameNanos {}
-                val under = ((Cursor.row(emulator) + 3) * cellHeight).roundToInt()
-                down.scrollTo((under - down.viewportSize).coerceIn(0, down.maxValue))
+            var selection by remember { mutableStateOf<SelectionController?>(null) }
+            LaunchedEffect(emulator, cellHeight, down.maxValue, gridRows, remote.drawn) {
+                var followed: Int? = null
+                Cursor.screens(emulator).map { Cursor.row(emulator) }.distinctUntilChanged().collectLatest { row ->
+                    // A program that draws its screen again leaves the cursor part way for a
+                    // moment, so a new line counts once it has stayed.
+                    if (followed != null) delay(50)
+                    // A frame for the drawing to settle.
+                    withFrameNanos {}
+                    // Selected text stays where the person marked it.
+                    if (row == followed || selection?.isSelectionActive == true) return@collectLatest
+                    followed = row
+                    // Two lines of room under the cursor, but never the cursor above the room.
+                    val under = minOf((row + 3) * cellHeight - down.viewportSize, row * cellHeight)
+                    down.scrollTo(under.roundToInt().coerceIn(0, down.maxValue))
+                }
             }
             val description = stringResource(R.string.terminal)
             // The waiting words sit over the scrolled grid, not inside it.
@@ -294,6 +311,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         backgroundColor = p.tty,
                         foregroundColor = p.ttyText,
                         keyboardEnabled = true,
+                        onSelectionControllerAvailable = { selection = it },
                         showSoftKeyboard = keyboard,
                         focusRequester = focus,
                         onTerminalTap = { keyboard = true },
