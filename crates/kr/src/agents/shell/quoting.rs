@@ -11,7 +11,7 @@ use std::process::Command;
 /// left out. A file name on Windows has no `"`, no backslash and no new line.
 #[cfg(unix)]
 const NAME: &str =
-    "it's \"q\" \\';touch p1;' '; touch p2 ;' $(touch p3) ; touch p4 `touch p5` [1]\nend";
+    "it's \"q\" \\';touch p1;' '; touch p2 ;' $(touch p3) ; touch p4 `touch p5` [1] \u{a3}\nend";
 #[cfg(windows)]
 const NAME: &str = "it's '; md p1 ;' $(md p2) ; md p3 ; `p4` & md p5 & %PATH% ^ ! [1]";
 

@@ -23,7 +23,7 @@ pub fn typed(text: &str, paste: bool) -> Vec<u8> {
 
 /// Whether every shell reads a path or a word as it stands.
 pub fn plain(text: &str) -> bool {
-    text.chars().all(|c| c.is_alphanumeric() || "/._+-".contains(c))
+    text.chars().all(|c| c.is_ascii_alphanumeric() || "/._+-".contains(c))
 }
 
 /// How the shell of this name reads back a path or a word: each has its own rules for what stands
@@ -31,8 +31,8 @@ pub fn plain(text: &str) -> bool {
 /// says nothing is taken for the usual one of the system.
 pub fn quoter(shell: &str) -> fn(&str) -> String {
     match shell {
-        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "mksh" | "busybox" => quote_posix,
-        "fish" => quote_fish,
+        "sh" | "zsh" | "dash" | "ash" | "ksh" | "mksh" | "busybox" | "fish" => quote_posix,
+        "bash" => quote_bash,
         "pwsh" | "powershell" => quote_powershell,
         "cmd" => quote_cmd,
         _ => quote,
@@ -44,13 +44,39 @@ pub fn quote(text: &str) -> String {
     if cfg!(windows) { quote_powershell(text) } else { quote_posix(text) }
 }
 
+/// A quote and a backslash stand outside the quotes. fish reads `\\` and `\'` between them and
+/// the others don't, so this is what all of them read alike, also a shell that isn't the one we
+/// take it for.
 fn quote_posix(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
+    let mut word = String::from("'");
+    for c in text.chars() {
+        match c {
+            '\'' | '\\' => word.extend(['\'', '\\', c, '\'']),
+            c => word.push(c),
+        }
+    }
+    word.push('\'');
+    word
 }
 
-/// Unlike the others, fish reads `\\` and `\'` between single quotes.
-fn quote_fish(text: &str) -> String {
-    format!("'{}'", text.replace('\\', r"\\").replace('\'', r"\'"))
+/// Where the locale says nothing, as over some connections, the line editor of bash takes a byte
+/// outside ASCII for a key held with Alt, and one of those ends the line. So such bytes go in as
+/// their numbers.
+fn quote_bash(text: &str) -> String {
+    if text.is_ascii() {
+        return quote_posix(text);
+    }
+    let mut word = String::new();
+    for run in text.as_bytes().chunk_by(|a, b| a.is_ascii() == b.is_ascii()) {
+        if run.is_ascii() {
+            word.push_str(&quote_posix(&String::from_utf8_lossy(run)));
+        } else {
+            word.push_str("$'");
+            word.extend(run.iter().map(|byte| format!("\\x{byte:02x}")));
+            word.push('\'');
+        }
+    }
+    word
 }
 
 fn quote_powershell(text: &str) -> String {

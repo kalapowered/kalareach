@@ -561,6 +561,17 @@ async fn a_phone_follows_a_real_shell() {
     shell.say("cd ..", Vec::new());
     shell.done("cd ..").await;
     shell.back().await;
+    // Without a locale, as here, bash takes some bytes of a name outside ASCII for keys.
+    let named = work.join("\u{a3}true; touch p5 #");
+    std::fs::create_dir(&named).unwrap();
+    shell.button("shell/folder", Some(named.to_str().unwrap())).await;
+    shell.say("pwd > there", Vec::new());
+    let at = wait("the folder", || std::fs::read_to_string(named.join("there")).ok()).await;
+    assert_eq!(at.trim_end(), named.to_str().unwrap());
+    assert!(!work.join("p5").exists());
+    shell.say("cd ..", Vec::new());
+    wait("out of it", || (!shell.now().folder.ends_with("#")).then_some(())).await;
+    shell.back().await;
     // The list for a new session has it too, and starts it at the first prompt.
     let offered =
         || shell.phone.cards.lock().unwrap()[0].apps.iter().any(|a| a.id == "alias/greet");
