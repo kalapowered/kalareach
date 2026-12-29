@@ -21,7 +21,8 @@ final class Real: XCTestCase {
         XCTAssertTrue(element("machine-\(machine)").waitForExistence(timeout: 20))
         shot("80-real-paired")
 
-        tap("new-session")
+        // Pairing ends on the new computer's page.
+        tap("new-session-here")
         tap("app-terminal")
         tap("start")
         XCTAssertTrue(element("message-field").waitForExistence(timeout: 30), "no session came up")
@@ -70,7 +71,8 @@ final class Real: XCTestCase {
         continueAfterFailure = false
         app.launch()
         pair(code)
-        tap("new-session")
+        // Pairing ends on the new computer's page.
+        tap("new-session-here")
         tap("another-folder")
         tap("folder-field")
         app.typeText(folder + "\n")
@@ -113,6 +115,30 @@ final class Real: XCTestCase {
         shot("98-claude-answered-at-desk")
     }
 
+    /// A picture on a real machine, opened on the phone. `scripts/desk.py` puts it there, with a
+    /// command that points at it: give the runner its code in KR_CODE and its folder in KR_FOLDER.
+    func testOpenAPictureFromTheMachine() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let code = environment["KR_CODE"], let folder = environment["KR_FOLDER"] else {
+            throw XCTSkip("no desk to try against")
+        }
+        continueAfterFailure = false
+        app.launch()
+        pair(code)
+        tap("new-session-here")
+        tap("app-terminal")
+        tap("start")
+        XCTAssertTrue(element("message-field").waitForExistence(timeout: 30), "no session came up")
+        say("sh \(folder)/show")
+        let picture = element("file-flow.png")
+        XCTAssertTrue(picture.waitForExistence(timeout: 30), "no line for the picture")
+        Thread.sleep(forTimeInterval: 5)
+        shot("86-real-picture")
+        picture.tap()
+        Thread.sleep(forTimeInterval: 12)
+        shot("87-real-picture-open")
+    }
+
     private func pair(_ code: String) {
         tap("type-code")
         tap("code-field")
@@ -142,6 +168,8 @@ final class Real: XCTestCase {
     private func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
         let element = element(id)
         XCTAssertTrue(element.waitForExistence(timeout: 20), "no \(id)", file: file, line: line)
+        // A card takes no touches until it has stood still.
+        if ["allow", "send-answer"].contains(id) { Thread.sleep(forTimeInterval: 1.4) }
         element.tap()
     }
 

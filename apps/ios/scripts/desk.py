@@ -62,6 +62,12 @@ def main():
     with open(os.path.join(project, ".claude", "settings.local.json"), "w") as settings:
         json.dump({"model": "haiku", "permissions": {"defaultMode": "default"}}, settings)
     subprocess.run(["git", "init", "-q", project], check=True)
+    # A picture, and a command that points at it as `ls --hyperlink` would.
+    icon = "../../../brand/ios/Brand.xcassets/AppIcon.appiconset/icon.png"
+    shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), icon), os.path.join(project, "flow.png"))
+    with open(os.path.join(project, "show"), "w") as show:
+        show.write('cd "$(dirname "$0")" && printf '
+                   "'\\033]8;;file://%s/flow.png\\007flow.png\\033]8;;\\007\\n' \"$(pwd -P)\"\n")
     kr = shutil.copy(sys.argv[1], os.path.join(SCRATCH, "kr"))
     user = os.path.expanduser("~")
     env = {name: os.environ[name] for name in ("HOME", "USER", "LOGNAME", "SHELL", "LANG") if name in os.environ}
