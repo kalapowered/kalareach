@@ -563,7 +563,9 @@ def compact(r):
     r.wait("the note", note, 120)
     r.finished()
     check([item["id"] for item in r.items()][: len(before)] == before, "the conversation stays")
-    said = [i["what"] for i in r.items() if i["place"] > mark and i["what"]["is"] == "said"]
+    # The command itself is what the person said; the summary that follows it is not.
+    said = [i["what"]["text"] for i in r.items()
+            if i["place"] > mark and i["what"]["is"] == "said" and i["what"]["text"] != "/compact"]
     check(not said, f"Claude Code's summary is not something the person said: {said}")
 
 
