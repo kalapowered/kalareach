@@ -8,8 +8,13 @@ use kr_hold::proto::{self, Hello, Msg, Reply, Request};
 pub use kr_hold::{Desk, From, Info};
 use kr_wire::TermSize;
 use std::io;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::timeout;
+
+/// A holder answers at once. One that doesn't is stuck, and nothing may wait for it.
+const ANSWER: Duration = Duration::from_secs(10);
 
 /// Who attaches to a session.
 #[derive(Clone, Debug)]
@@ -143,6 +148,10 @@ impl Client {
 }
 
 async fn connect(session: &str, screen: &str) -> io::Result<(Stream, proto::Welcome)> {
+    timeout(ANSWER, greet(session, screen)).await.map_err(|_| io::ErrorKind::TimedOut)?
+}
+
+async fn greet(session: &str, screen: &str) -> io::Result<(Stream, proto::Welcome)> {
     let mut stream = transport::connect(session).await?;
     let version = kr_hold::VERSION.into();
     let hello = Hello { client: screen.into(), window: false, version };
@@ -212,18 +221,24 @@ async fn answer(session: String, screen: String, mut calls: mpsc::Receiver<Call>
         last += 1;
         call.request.id = last;
         let frame = proto::with_blob(proto::REQUEST, &call.request, &call.blob);
-        if open.write_all(&frame).await.is_err() {
-            return;
-        }
-        loop {
-            match next(open).await {
-                Ok(Msg::Reply(reply, blob)) if reply.id == last => {
-                    let _ = call.answer.send((reply, blob));
-                    break;
-                }
-                Ok(_) => {}
-                Err(_) => return,
+        match timeout(ANSWER, ask(open, &frame, last)).await {
+            Ok(Ok(reply)) => {
+                let _ = call.answer.send(reply);
             }
+            Ok(Err(_)) => return,
+            // Whoever asked hears that there is no answer. The next question tries anew.
+            Err(_) => stream = None,
+        }
+    }
+}
+
+async fn ask(to: &mut Stream, frame: &[u8], id: u64) -> io::Result<(Box<Reply>, Vec<u8>)> {
+    to.write_all(frame).await?;
+    loop {
+        if let Msg::Reply(reply, blob) = next(to).await?
+            && reply.id == id
+        {
+            return Ok((reply, blob));
         }
     }
 }

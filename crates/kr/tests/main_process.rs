@@ -188,6 +188,29 @@ fn a_session_outlives_the_main_process() {
 }
 
 #[test]
+fn a_stuck_holder_keeps_nothing_else_waiting() {
+    let home = Home::new("stuck");
+    let main = Main::start(&home);
+    let ids = [start(&home, "stuck"), start(&home, "fine")];
+    until("both are listed", || home.list()["sessions"].as_array().map_or(0, Vec::len) == 2);
+    drop(main);
+    let holder = home.holder(&ids[0]).info().unwrap().holder.to_string();
+    let signal = |name: &str| {
+        assert!(Command::new("kill").args([name, &holder]).status().unwrap().success())
+    };
+    signal("-STOP");
+
+    let _main = Main::start(&home);
+    let began = Instant::now();
+    while status(&home).iter().all(|listed| listed["session"]["id"] != ids[1]) {
+        assert!(began.elapsed() < Duration::from_secs(30), "the other session didn't come");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    signal("-CONT");
+    until("the stuck one is back too", || status(&home).len() == 2);
+}
+
+#[test]
 fn a_shell_that_ends_takes_its_session_along() {
     let home = Home::new("ends");
     let _main = Main::start(&home);
