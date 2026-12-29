@@ -6,9 +6,10 @@
 mod nano;
 pub mod text;
 
-use crate::agents::{self, button, choice, fill, pick, quote, typed};
+use crate::agents::{self, button, choice, fill, pick, quoter, typed};
 use crate::hub::Cx;
 use crate::plugins::{self, Plugin, Submit};
+use crate::system;
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, SessionKind, Spot, When, Why};
 use std::sync::Arc;
@@ -134,7 +135,10 @@ impl Screen {
                 bytes.push(b'\r');
             }
             None => {
-                bytes.extend(typed(&agents::with_files(text, files, quote), self.paste));
+                // The program may be a tmux, with the account's shell in it.
+                let shell = system::login_shell();
+                let write = quoter(&shell.file_name().unwrap_or_default().to_string_lossy());
+                bytes.extend(typed(&agents::with_files(text, files, write), self.paste));
                 if self.plugin().is_none_or(|plugin| plugin.submit == Submit::Line) {
                     bytes.push(b'\r');
                 }

@@ -13,7 +13,8 @@ pub fn typed(text: &str, paste: bool) -> Vec<u8> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let text: String =
         text.chars().filter(|&c| matches!(c, '\n' | '\t') || !c.is_control()).collect();
-    if paste && text.contains('\n') {
+    // A tab would be taken for a press of Tab, which completes what stands before it.
+    if paste && text.contains(['\n', '\t']) {
         format!("\x1b[200~{text}\x1b[201~").into_bytes()
     } else {
         text.replace('\n', "\r").into_bytes()
@@ -25,11 +26,34 @@ pub fn plain(text: &str) -> bool {
     text.chars().all(|c| c.is_alphanumeric() || "/._+-".contains(c))
 }
 
-/// A path or a word as the shell reads it back: a POSIX shell, or PowerShell on Windows.
-pub fn quote(text: &str) -> String {
-    if cfg!(not(windows)) {
-        return format!("'{}'", text.replace('\'', r"'\''"));
+/// How the shell of this name reads back a path or a word: each has its own rules for what stands
+/// in quotes, and a folder that somebody else named must not be read as a command. A name that
+/// says nothing is taken for the usual one of the system.
+pub fn quoter(shell: &str) -> fn(&str) -> String {
+    match shell {
+        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "mksh" | "busybox" => quote_posix,
+        "fish" => quote_fish,
+        "pwsh" | "powershell" => quote_powershell,
+        "cmd" => quote_cmd,
+        _ => quote,
     }
+}
+
+/// For where no shell is known.
+pub fn quote(text: &str) -> String {
+    if cfg!(windows) { quote_powershell(text) } else { quote_posix(text) }
+}
+
+fn quote_posix(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Unlike the others, fish reads `\\` and `\'` between single quotes.
+fn quote_fish(text: &str) -> String {
+    format!("'{}'", text.replace('\\', r"\\").replace('\'', r"\'"))
+}
+
+fn quote_powershell(text: &str) -> String {
     let mut word = String::from("'");
     for c in text.chars() {
         word.push(c);
@@ -42,10 +66,21 @@ pub fn quote(text: &str) -> String {
     word
 }
 
-/// The same for cmd, which has no single quotes. Inside double quotes `%` still reads a variable,
-/// so it stands outside them. No file name on Windows has a `"`.
-pub fn quote_cmd(text: &str) -> String {
+/// cmd has no single quotes. Inside double quotes `%` still reads a variable, so it stands outside
+/// them. No file name on Windows has a `"`.
+fn quote_cmd(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "").replace('%', "\"^%\""))
+}
+
+/// The words that start a program, which may be a path, in the shell of this name.
+pub fn to_run(program: &str, shell: &str) -> String {
+    if plain(program) {
+        return program.to_owned();
+    }
+    let quoted = quoter(shell)(program);
+    // PowerShell would only print a quoted path.
+    let powershell = matches!(shell, "pwsh" | "powershell") || (cfg!(windows) && shell != "cmd");
+    if powershell { format!("& {quoted}") } else { quoted }
 }
 
 fn file_name(path: &str) -> String {

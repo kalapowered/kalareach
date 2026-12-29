@@ -4,7 +4,7 @@
 
 use super::attach::{self, Pending, Window};
 use super::{Hub, list, session};
-use crate::agents::{apps, no, plain, quote};
+use crate::agents::{apps, no, quoter, to_run};
 use crate::hold;
 use crate::{paths, system};
 use kr_wire::{Got, TermSize, Why};
@@ -55,12 +55,13 @@ pub async fn start(
             |program| {
                 // On Windows the shell that will read it isn't known yet, so it gets the word
                 // as it is.
-                match cfg!(unix) && !plain(&program) {
-                    true => quote(&program),
+                match cfg!(unix) {
+                    true => to_run(&program, &account_shell()),
                     false => program,
                 }
             },
-            quote,
+            // Nothing is asked for here, so there is nothing to quote.
+            quoter(&account_shell()),
         ) {
             Some(line) => Some(line),
             // The shell knows its alias once it asks for the first line.
@@ -349,4 +350,10 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
             let _ = mail.try_send(session::Mail::Close { done });
         }
     }
+}
+
+/// The name of the shell that a new session has.
+fn account_shell() -> String {
+    let shell = system::login_shell();
+    shell.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }

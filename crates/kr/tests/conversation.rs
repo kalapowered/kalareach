@@ -522,6 +522,18 @@ async fn a_phone_follows_a_real_shell() {
         assert!(!knows(other), "{:?}", shell.now().commands);
     }
     shell.back().await;
+    // A tap on a folder goes to it, also one whose name would run commands if it were read wrongly.
+    let named = work.join("a'b \"c\" \\';touch p1;' $(touch p2) ; touch p3 `touch p4`\nd");
+    std::fs::create_dir(&named).unwrap();
+    shell.button("shell/folder", Some(named.to_str().unwrap())).await;
+    shell.say("pwd > at", Vec::new());
+    let at = wait("the folder", || std::fs::read_to_string(named.join("at")).ok()).await;
+    assert_eq!(at.trim_end(), named.to_str().unwrap());
+    assert!((1..5).all(|n| !work.join(format!("p{n}")).exists()));
+    assert_eq!(std::fs::read_dir(&named).unwrap().count(), 1);
+    shell.say("cd ..", Vec::new());
+    shell.done("cd ..").await;
+    shell.back().await;
     // The list for a new session has it too, and starts it at the first prompt.
     let offered =
         || shell.phone.cards.lock().unwrap()[0].apps.iter().any(|a| a.id == "alias/greet");

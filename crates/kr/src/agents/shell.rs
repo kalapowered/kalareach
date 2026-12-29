@@ -10,7 +10,7 @@ mod palette;
 mod run;
 
 use crate::agents::aliases::Alias;
-use crate::agents::{self, apps, plain, quote, quote_cmd, screen};
+use crate::agents::{self, apps, quoter, screen, to_run};
 use crate::hub::Cx;
 use crate::paths;
 use crate::plugins;
@@ -120,31 +120,22 @@ impl Shell {
         }
     }
 
-    /// A path or a word as this shell reads it back.
-    fn quoted(&self) -> fn(&str) -> String {
-        if self.cmd == Some(true) { quote_cmd } else { quote }
+    /// The kind of the shell that a line typed now would be read by.
+    fn reads(&self) -> String {
+        self.inner.clone().unwrap_or_else(|| kind(&self.name))
     }
 
     /// The line that goes to a folder.
     fn go(&self, folder: &str) -> String {
-        let quoted = self.quoted()(folder);
-        match (cfg!(windows), self.cmd == Some(true), self.marked) {
+        let reads = self.reads();
+        let quoted = quoter(&reads)(folder);
+        match reads.as_str() {
             // Also to another drive.
-            (_, true, _) => format!("cd /d {quoted}"),
+            "cmd" => format!("cd /d {quoted}"),
             // PowerShell takes brackets for wildcards otherwise.
-            (true, _, true) => format!("cd -LiteralPath {quoted}"),
+            "powershell" => format!("cd -LiteralPath {quoted}"),
             _ => format!("cd {quoted}"),
         }
-    }
-
-    /// The word that starts a program, which may be a path.
-    fn start(&self, program: String) -> String {
-        if plain(&program) {
-            return program;
-        }
-        let quoted = self.quoted()(&program);
-        // PowerShell would only print a quoted path.
-        if cfg!(windows) && self.cmd != Some(true) { format!("& {quoted}") } else { quoted }
     }
 
     /// Said before the output that an agent in front of the shell prints.
@@ -297,7 +288,7 @@ impl Shell {
             let kr = match kr.strip_prefix(&home) {
                 _ if cfg!(windows) => "kr".to_owned(),
                 Ok(rest) => format!("~/{}", rest.display()),
-                Err(_) => quote(&kr.to_string_lossy()),
+                Err(_) => quoter(&kind(&self.name))(&kr.to_string_lossy()),
             };
             says.push_str(&format!(", or run {kr} setup on the computer"));
         }
@@ -407,7 +398,8 @@ impl Shell {
         if self.run.is_none() && self.marked {
             bytes.extend_from_slice(SET_ASIDE);
         }
-        bytes.extend(agents::typed(&agents::with_files(text, files, self.quoted()), self.paste));
+        let write = quoter(&self.reads());
+        bytes.extend(agents::typed(&agents::with_files(text, files, write), self.paste));
         bytes.push(b'\r');
         agents::type_in(cx, &bytes).await
     }
@@ -435,8 +427,9 @@ impl Shell {
             _ => {
                 if let Some(app) = command.strip_prefix("start/") {
                     let value = value.unwrap_or_default();
-                    let line =
-                        apps::start_line(app, value, |program| self.start(program), self.quoted());
+                    let reads = self.reads();
+                    let word = |program: String| to_run(&program, &reads);
+                    let line = apps::start_line(app, value, word, quoter(&reads));
                     let Some(line) = line else { return agents::not_now() };
                     return self.submit(cx, &line).await;
                 }
@@ -540,3 +533,7 @@ fn is_agent(line: &str) -> bool {
     let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
     plugins::for_command(name).is_some_and(|app| app.agent)
 }
+
+#[cfg(test)]
+#[path = "shell/quoting.rs"]
+mod quoting;
