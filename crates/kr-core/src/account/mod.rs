@@ -23,6 +23,7 @@ use kr_net::{AccountError, Accounts, Listed, SignedIn, plain_name};
 use kr_wire::{Millis, Removal};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 const WRITTEN: &str = "account.json";
@@ -130,6 +131,8 @@ pub(crate) struct Account {
     watchers: Mutex<Vec<Weak<Mailbox<AccountNews>>>>,
     /// The computers that couldn't be reached at the last try.
     off: Mutex<BTreeSet<String>>,
+    /// The disk didn't take the last write of the file.
+    unkept: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -144,6 +147,7 @@ impl Account {
             one: tokio::sync::Mutex::new(()),
             watchers: Mutex::default(),
             off: Mutex::default(),
+            unkept: AtomicBool::new(false),
         }
     }
 
@@ -152,16 +156,20 @@ impl Account {
     }
 }
 
-fn keep(shared: &Shared, change: impl FnOnce(&mut Written)) {
+/// False if the disk didn't take it. The file is then written again until it does.
+fn keep(shared: &Shared, change: impl FnOnce(&mut Written)) -> bool {
     let mut written = lock(&shared.account.written);
     change(&mut written);
-    shared.folder.write(WRITTEN, &*written);
+    let kept = shared.folder.write(WRITTEN, &*written);
+    shared.account.unkept.store(!kept, Ordering::Relaxed);
+    kept
 }
 
 /// Keeps a change and tells the screens.
-fn change(shared: &Shared, change: impl FnOnce(&mut Written)) {
-    keep(shared, change);
+fn change(shared: &Shared, change: impl FnOnce(&mut Written)) -> bool {
+    let kept = keep(shared, change);
     tell(shared);
+    kept
 }
 
 pub(crate) fn tell(shared: &Shared) {

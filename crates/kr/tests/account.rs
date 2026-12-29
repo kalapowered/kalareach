@@ -732,6 +732,29 @@ async fn a_removal_reaches_the_computers_while_our_server_is_down() {
     .await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_the_phone_could_not_save_is_said_and_saved_later() {
+    const OWNER: &str = "jo@example.com";
+    let machine = Machine::start();
+    let (lost, new) = lost_and_new(&machine, OWNER).await;
+    // No look writes the file then, so only trying again can.
+    testing::book().account(OWNER).down = true;
+    let folder = machine.home.join("new");
+    // Nothing can be written where the new copy goes.
+    std::fs::create_dir(folder.join("account.new")).expect("in the way");
+    new.core.remove_device(lost.id()).await.expect_err("said that it wasn't saved");
+    let saved = || {
+        let file = std::fs::read(folder.join("account.json")).expect("the account file");
+        let kept: Value = serde_json::from_slice(&file).expect("what it says");
+        kept["removed"].as_array().is_some_and(|keys| keys.iter().any(|key| *key == lost.id()))
+    };
+    assert!(!saved());
+    std::fs::remove_dir(folder.join("account.new")).expect("out of the way");
+    new.core.active(false);
+    new.core.active(true);
+    wait("it to be saved", saved).await;
+}
+
 /// What `kr status` prints.
 fn status_text(machine: &Machine) -> String {
     let said = machine::kr(&machine.home).arg("status").output().expect("kr status");

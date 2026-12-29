@@ -4,7 +4,7 @@
 //! the computers that another phone signed it into.
 
 use super::{
-    OwnPhone, Sent, Signed, Written, change, forget_sign_in, lock, put_removed, server, tell,
+    OwnPhone, Sent, Signed, Written, change, forget_sign_in, keep, lock, put_removed, server, tell,
     trouble,
 };
 use crate::model::{Record, now};
@@ -19,6 +19,7 @@ use kr_net::{
 use kr_wire::{Call, Door, Got, Grant, JOIN_ALPN, Millis, Removal};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
@@ -42,6 +43,9 @@ pub(crate) async fn keep_fresh(shared: Arc<Shared>) {
                 return;
             }
             continue;
+        }
+        if shared.account.unkept.load(Ordering::Relaxed) {
+            keep(&shared, |_| {});
         }
         let _ = refresh(&shared).await;
         deliver(&shared).await;
@@ -298,7 +302,7 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
         waiting.extend(others);
     }
     // Kept and sent to the computers before our server has it, which may be down.
-    change(shared, |written| {
+    let kept = change(shared, |written| {
         written.mine.retain(|phone| phone.key != device);
         written.devices.retain(|listed| listed.key != device);
         put_removed(written, device);
@@ -321,6 +325,12 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
     };
     if said {
         send(shared);
+    }
+    if !kept {
+        return Err(Trouble::here(
+            "It is being removed, but this phone couldn't save that. Free some space, or it can \
+             be forgotten when the app closes.",
+        ));
     }
     Ok(())
 }
