@@ -164,7 +164,7 @@ async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble
         })?;
         shared.push.lost(&shared.folder, &machine);
         let call = Call::SetPush { pass: Some(PushPass { pass, key }) };
-        shared.tell(&machine, Tell::Call(Waiting { call, until: None, done: Done::Push }));
+        shared.tell(&machine, Tell::Call(Waiting::new(call, None, Done::Push)));
     }
     Ok(())
 }

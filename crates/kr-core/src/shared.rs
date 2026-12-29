@@ -7,6 +7,7 @@ use crate::core::CoreSetup;
 use crate::machines::{MachineLink, MachinesNews};
 use crate::model::{Model, Record, now};
 use crate::net::Net;
+use crate::outbox::{AGAIN, Outbox, Outgoing};
 use crate::palette::Order;
 use crate::push::{self, Push};
 use crate::remote::{self, Remote, Tell};
@@ -14,7 +15,7 @@ use crate::store::{Folder, Secrets};
 use crate::talk::{Talk, TalkNews};
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::Connection;
-use kr_wire::{AskOver, Call, Event, Got, Machine, SessionKind};
+use kr_wire::{AskOver, Call, Event, Failure, Got, Machine, SessionKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -30,6 +31,7 @@ const PROBE: Duration = Duration::from_millis(700);
 const ITEM: Duration = Duration::from_secs(5);
 const MACHINES: &str = "machines.json";
 const PALETTE: &str = "palette.json";
+const OUTBOX: &str = "outbox.json";
 const TALKS: &str = "talk";
 
 #[derive(Default, Serialize, Deserialize)]
@@ -75,7 +77,8 @@ impl Shared {
     ) -> Arc<Shared> {
         let saved: Saved = folder.read(MACHINES).unwrap_or_default();
         let order: Order = folder.read(PALETTE).unwrap_or_default();
-        let model = Model::new(saved.machines, order);
+        let outbox: Outbox = folder.read(OUTBOX).unwrap_or_default();
+        let model = Model::new(saved.machines, order, outbox.restored());
         let shared = Arc::new(Shared {
             push: Push::new(&folder),
             setup,
@@ -122,7 +125,7 @@ impl Shared {
 
     pub(crate) fn save_now(&self) {
         let changed: Vec<(String, String)> = lock(&self.changed_talks).drain().collect();
-        let (saved, order, talks) = {
+        let (saved, order, outbox, talks) = {
             let model = self.model();
             let talks: Vec<_> = changed
                 .iter()
@@ -132,10 +135,12 @@ impl Shared {
                 .collect();
             let saved =
                 Saved { machines: model.machines.clone(), leaving: lock(&self.leaving).clone() };
-            (saved, model.order.clone(), talks)
+            let outbox = Outbox(model.outbox.0.clone());
+            (saved, model.order.clone(), outbox, talks)
         };
         self.folder.write(MACHINES, &saved);
         self.folder.write(PALETTE, &order);
+        self.folder.write(OUTBOX, &outbox);
         for (file, written) in talks {
             self.folder.write(&file, &written);
         }
@@ -160,6 +165,16 @@ impl Shared {
         if let Some(old) = old {
             let _ = old.tell.send(Tell::Forget);
         }
+        self.say_again(machine);
+    }
+
+    /// Gives a machine's task what was said to it and hasn't arrived, in the order it was said.
+    fn say_again(&self, machine: &str) {
+        let model = self.model();
+        let waiting = model.outbox.0.iter();
+        for out in waiting.filter(|o| o.machine == machine && o.failed.is_none() && !o.taken) {
+            self.say(&model, &out.id);
+        }
     }
 
     pub(crate) fn tell(&self, machine: &str, tell: Tell) {
@@ -181,11 +196,14 @@ impl Shared {
     ) -> Result<Got, Trouble> {
         let remote = self.remote(machine)?;
         let (answer, answered) = oneshot::channel();
-        let until = Some(Instant::now() + limit);
-        let waiting = Waiting { call, until, done: Done::Reply(answer) };
+        let waiting = Waiting::within(call, limit, Done::Reply(answer));
         let gone = || Trouble::unreachable(&self.model().name_of(machine));
         remote.tell.send(Tell::Call(waiting)).map_err(|_| gone())?;
-        answered.await.map_err(|_| gone())?
+        // The task gives up by itself. This is for a task that is held up.
+        match timeout(limit + Duration::from_secs(1), answered).await {
+            Ok(answered) => answered.map_err(|_| gone())?,
+            Err(_) => Err(gone()),
+        }
     }
 
     /// The connection to a machine, waiting for one if need be. `stop` is asked while it waits.
@@ -220,6 +238,7 @@ impl Shared {
             let at = model.machines.iter().position(|r| r.machine.id == machine)?;
             let record = model.machines.remove(at);
             model.talks.retain(|key, _| key.0 != machine);
+            model.outbox.0.retain(|out| out.machine != machine);
             Some((record.pairing, record.removed))
         });
         let Some((pairing, removed)) = pairing else { return Ok(()) };
@@ -321,6 +340,11 @@ impl Shared {
                 }
             }
         });
+        self.update(|model| {
+            model.outbox.0.retain(|out| {
+                out.machine != machine || out.failed.is_none() || live.contains(&out.session)
+            });
+        });
         self.forget_files(machine, &live);
         self.name_machine(machine, &info.name);
         // A pairing whose last step got no answer turns out to have happened: it gets its pass.
@@ -372,6 +396,9 @@ impl Shared {
             }),
             Event::Ended { session } => {
                 self.update(|model| {
+                    model.outbox.0.retain(|out| {
+                        out.machine != machine || out.session != session || out.failed.is_none()
+                    });
                     let Some(record) = model.machine(machine) else { return };
                     record.sessions.retain(|s| s.id != session);
                     let gone: Vec<String> = record
@@ -414,10 +441,19 @@ impl Shared {
             }),
             Event::Items { session, epoch, fresh, older, items } => {
                 let key = (machine.to_owned(), session);
-                if let Some(talk) = self.model().talks.get_mut(&key) {
-                    talk.take(epoch, fresh, older, items);
+                let mut model = self.model();
+                if let Some(talk) = model.talks.get_mut(&key) {
+                    let said = talk.take(epoch, fresh, older, items);
+                    let mut gave_way = false;
+                    for text in said {
+                        gave_way |= model.outbox.came(&key.0, &key.1, &text);
+                    }
+                    if gave_way {
+                        model.tell_sending(&key.0, &key.1);
+                    }
                     lock(&self.changed_talks).insert(key);
                 }
+                drop(model);
                 self.save_soon();
             }
             Event::Screen { session, screen } => {
@@ -443,59 +479,98 @@ impl Shared {
                     self.push.delivered(self, machine);
                 }
             }
-            Done::Say { session, sending } => {
-                let key = (machine.to_owned(), session);
-                match got {
-                    Got::No { failure } => {
-                        if let Some(talk) = self.model().talks.get_mut(&key) {
-                            if let Some(out) = talk.outbox.iter_mut().find(|o| o.id == sending) {
-                                out.failed = Some(failure);
-                            }
-                            talk.tell_sending();
-                        }
-                    }
-                    // Its item usually takes its place. If none comes, it goes by itself.
-                    _ => {
-                        let shared = self.clone();
-                        self.handle.spawn(async move {
-                            sleep(ITEM).await;
-                            if let Some(talk) = shared.model().talks.get_mut(&key) {
-                                let before = talk.outbox.len();
-                                talk.outbox.retain(|o| o.id != sending);
-                                if talk.outbox.len() != before {
-                                    talk.tell_sending();
-                                }
-                            }
-                        });
-                    }
-                }
-            }
+            Done::Say(said) => match got {
+                Got::No { failure } => self.failed(&said, failure),
+                _ => self.taken(&said),
+            },
             Done::Nothing => {}
         }
     }
 
-    /// Sends something that nobody waits for.
-    pub(crate) fn send_quietly(&self, machine: &str, call: Call) {
-        let until = Some(Instant::now() + Duration::from_secs(20));
-        self.tell(machine, Tell::Call(Waiting { call, until, done: Done::Nothing }));
+    /// The machine has what was said. Its item usually takes its place; if none comes, it goes by
+    /// itself.
+    fn taken(self: &Arc<Shared>, said: &str) {
+        let mut model = self.model();
+        let Some(out) = model.outbox.get(said) else { return };
+        out.taken = true;
+        if out.shown {
+            model.outbox.remove(said);
+        } else {
+            let (shared, said) = (self.clone(), said.to_owned());
+            self.handle.spawn(async move {
+                sleep(ITEM).await;
+                shared.drop_said(&said);
+            });
+        }
+        drop(model);
+        self.save_soon();
     }
 
-    /// Sends what is in the outbox under `sending`. It waits until the person takes it back.
-    pub(crate) fn say(&self, machine: &str, session: &str, front: u64, sending: &str) {
-        let key = (machine.to_owned(), session.to_owned());
-        let call = self.model().talks.get(&key).and_then(|talk| {
-            let out = talk.outbox.iter().find(|o| o.id == sending)?;
-            Some(Call::Say {
-                session: session.to_owned(),
-                front,
-                text: out.text.clone(),
-                files: out.files.iter().map(|f| f.file.path.clone()).collect(),
-                when: out.when,
-            })
+    fn drop_said(&self, said: &str) {
+        let mut model = self.model();
+        let Some(out) = model.outbox.get(said) else { return };
+        let (machine, session) = (out.machine.clone(), out.session.clone());
+        model.outbox.remove(said);
+        model.tell_sending(&machine, &session);
+        drop(model);
+        self.save_soon();
+    }
+
+    /// What was said didn't happen. The person sees why, and can send it again.
+    pub(crate) fn failed(&self, said: &str, failure: Failure) {
+        self.change_said(said, |out| {
+            out.failed = Some(failure);
+            out.shown = false;
         });
-        let Some(call) = call else { return };
-        let done = Done::Say { session: session.to_owned(), sending: sending.to_owned() };
-        self.tell(machine, Tell::Call(Waiting { call, until: None, done }));
+    }
+
+    /// Gives up on something that went out and got no reply.
+    pub(crate) fn gave_up(&self, said: &str) {
+        self.change_said(said, Outgoing::unsure);
+    }
+
+    fn change_said(&self, said: &str, change: impl FnOnce(&mut Outgoing)) {
+        let mut model = self.model();
+        let Some(out) = model.outbox.get(said) else { return };
+        change(out);
+        let (machine, session) = (out.machine.clone(), out.session.clone());
+        model.tell_sending(&machine, &session);
+        drop(model);
+        self.save_soon();
+    }
+
+    /// Something said is about to go out. Gives until when it may be sent again, or nothing if the
+    /// person has taken it back.
+    pub(crate) fn going(&self, said: &str) -> Option<u64> {
+        let mut model = self.model();
+        let out = model.outbox.get(said).filter(|out| out.failed.is_none() && !out.taken)?;
+        let sent = *out.sent.get_or_insert_with(now);
+        drop(model);
+        self.save_soon();
+        Some(sent + AGAIN.as_millis() as u64)
+    }
+
+    /// Sends something that nobody waits for.
+    pub(crate) fn send_quietly(&self, machine: &str, call: Call) {
+        let waiting = Waiting::within(call, Duration::from_secs(20), Done::Nothing);
+        self.tell(machine, Tell::Call(waiting));
+    }
+
+    /// Gives something in the outbox to its machine's task. It waits there until it has arrived or
+    /// the person takes it back.
+    pub(crate) fn say(&self, model: &Model, said: &str) {
+        let Some(out) = model.outbox.0.iter().find(|out| out.id == said) else { return };
+        let call = Call::Say {
+            session: out.session.clone(),
+            front: out.front,
+            text: out.text.clone(),
+            files: out.files.iter().map(|f| f.file.path.clone()).collect(),
+            when: out.when,
+        };
+        let until = out.sent.map(|sent| sent + AGAIN.as_millis() as u64);
+        let done = Done::Say(said.to_owned());
+        let waiting = Waiting { key: Some(out.key.clone()), ..Waiting::new(call, until, done) };
+        self.tell(&out.machine, Tell::Call(waiting));
     }
 
     /// Looks whether the connections outlived a change of the network, and starts anew if not.

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! One session's conversation as this phone has it, with what the person said and the machine
-//! hasn't confirmed.
+//! One session's conversation as this phone has it.
 
 use crate::machines::MachineLink;
 use crate::mailbox::{Mailbox, News};
-use crate::session::{Attachment, Sending};
-use kr_wire::{Failure, Item, ScreenText, Session, What, When};
+use crate::session::Sending;
+use kr_wire::{Item, ScreenText, Session, What};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Weak;
@@ -49,15 +48,6 @@ impl News for TalkNews {
     }
 }
 
-/// Something the person said.
-pub(crate) struct Outgoing {
-    pub id: String,
-    pub text: String,
-    pub files: Vec<Attachment>,
-    pub when: When,
-    pub failed: Option<Failure>,
-}
-
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Written {
     epoch: String,
@@ -75,7 +65,6 @@ pub(crate) struct Talk {
     pub items: Vec<Item>,
     /// There are items before the first one.
     pub older: bool,
-    pub outbox: Vec<Outgoing>,
     pub screen: Option<ScreenText>,
     watchers: Vec<Weak<Mailbox<TalkNews>>>,
 }
@@ -115,25 +104,15 @@ impl Talk {
         }
     }
 
-    pub(crate) fn sending(&self) -> Vec<Sending> {
-        self.outbox
-            .iter()
-            .map(|out| Sending {
-                id: out.id.clone(),
-                text: out.text.clone(),
-                files: out.files.clone(),
-                failed: out.failed.clone(),
-            })
-            .collect()
-    }
-
-    pub(crate) fn tell_sending(&self) {
-        let sending = self.sending();
-        self.tell(|| TalkNews::Sending(sending.clone()));
-    }
-
-    /// Takes in items from the machine and tells the screens.
-    pub(crate) fn take(&mut self, epoch: String, mut fresh: bool, older: bool, items: Vec<Item>) {
+    /// Takes in items from the machine and tells the screens. Gives the texts of the new items
+    /// that are things said.
+    pub(crate) fn take(
+        &mut self,
+        epoch: String,
+        mut fresh: bool,
+        older: bool,
+        items: Vec<Item>,
+    ) -> Vec<String> {
         let had: HashSet<String> = self.items.iter().map(|item| item.id.clone()).collect();
         fresh |= epoch != self.epoch;
         if fresh {
@@ -142,19 +121,13 @@ impl Talk {
             self.epoch = epoch;
             self.older = older;
         }
-        let mut said = false;
+        let mut said = Vec::new();
         for item in &items {
             self.rev = self.rev.max(item.rev);
-            // The machine's own item for something that shows as "sending" takes its place.
             if let What::Said { text, .. } = &item.what
                 && !had.contains(&item.id)
-                && let Some(at) = self
-                    .outbox
-                    .iter()
-                    .position(|out| out.failed.is_none() && out.text.trim() == text.trim())
             {
-                self.outbox.remove(at);
-                said = true;
+                said.push(text.clone());
             }
             self.put(item.clone());
         }
@@ -162,9 +135,7 @@ impl Talk {
         if fresh || !items.is_empty() {
             self.tell(|| TalkNews::Items { items: items.clone(), fresh, older });
         }
-        if said {
-            self.tell_sending();
-        }
+        said
     }
 
     /// Items from before the first one, which the person asked for.

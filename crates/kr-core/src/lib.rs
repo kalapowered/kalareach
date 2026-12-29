@@ -15,6 +15,7 @@ mod machines;
 mod mailbox;
 mod model;
 mod net;
+mod outbox;
 mod pairing;
 mod palette;
 mod push;

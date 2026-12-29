@@ -4,6 +4,7 @@ use crate::machines::MachineLink;
 use crate::mailbox::Mailbox;
 use crate::remote::Tell;
 use crate::shared::Shared;
+use crate::store::random_name;
 use crate::talk::TalkNews;
 use crate::trouble::{Trouble, surprise};
 use kr_wire::{Call, Failure, FileRef, Got, Item, PaletteCommand, ScreenText, Session};
@@ -94,24 +95,35 @@ impl Conversation {
     /// the person taps, as for [`Core::say`](crate::Core): a sentence for an agent never goes to a
     /// program that came to the front without the person seeing it.
     pub fn retry(&self, sending: String, front: u64) {
-        {
-            let mut model = self.shared.model();
-            let Some(talk) = model.talks.get_mut(&self.key()) else { return };
-            let Some(out) = talk.outbox.iter_mut().find(|o| o.id == sending) else { return };
-            if out.failed.take().is_none() {
-                return;
-            }
-            talk.tell_sending();
+        let mut model = self.shared.model();
+        let Some(out) = model.outbox.get(&sending) else { return };
+        if out.failed.take().is_none() {
+            return;
         }
-        self.shared.say(&self.machine, &self.session, front, &sending);
+        // A new key: the machine remembers what it replied to the old one.
+        out.key = random_name();
+        out.front = front;
+        (out.sent, out.shown, out.taken) = (None, false, false);
+        model.tell_sending(&self.machine, &self.session);
+        self.shared.say(&model, &sending);
+        drop(model);
+        self.shared.save_soon();
     }
 
-    /// Takes back something that wasn't sent.
+    /// Takes back something that wasn't sent, or that failed. What has gone out and may have
+    /// arrived stays.
     pub fn cancel(&self, sending: String) {
-        self.shared.tell(&self.machine, Tell::Cancel(sending.clone()));
-        if let Some(talk) = self.shared.model().talks.get_mut(&self.key()) {
-            talk.outbox.retain(|o| o.id != sending);
-            talk.tell_sending();
+        let mut model = self.shared.model();
+        let gone = model
+            .outbox
+            .get(&sending)
+            .is_some_and(|out| out.failed.is_some() || out.sent.is_none());
+        if gone {
+            model.outbox.remove(&sending);
+            model.tell_sending(&self.machine, &self.session);
+            self.shared.tell(&self.machine, Tell::Cancel(sending));
+            drop(model);
+            self.shared.save_soon();
         }
     }
 
@@ -147,7 +159,7 @@ pub struct Sending {
 }
 
 /// A file from this phone that is on the machine now.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct Attachment {
     /// As the person sees it: "file1.txt". In the text it is "[file1.txt]".
     pub name: String,

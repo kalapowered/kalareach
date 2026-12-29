@@ -64,6 +64,7 @@ impl ConversationListener for Screen {
                 None => held.push(item),
             }
         }
+        held.sort_by_key(|item| item.place);
     }
     fn sending(&self, sending: Vec<Sending>) {
         *self.sending.lock().unwrap() = sending;
@@ -411,8 +412,7 @@ async fn a_change_of_network_does_not_end_a_pairing() {
 async fn a_message_never_goes_to_a_program_the_person_did_not_see() {
     let fake = Fake::start().await;
     let phone = paired("front", &fake).await;
-    let talk =
-        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
     fake.another_program();
     phone.say(&fake, "for the agent");
     wait("refused", || {
@@ -425,4 +425,51 @@ async fn a_message_never_goes_to_a_program_the_person_did_not_see() {
     talk.retry(id, 2);
     wait("sent", || said(&phone.screen) == ["for the agent"]).await;
     assert_eq!(fake.done(|d| d.said.clone()), ["for the agent"]);
+}
+
+/// Ends the app as the system does, and starts it again with what it kept.
+async fn restart(phone: Phone) -> Phone {
+    let Phone { core, keep, folder, _watch, .. } = phone;
+    drop((core, _watch));
+    let core = Core::new(setup(&folder), keep.clone()).expect("a core");
+    let screen = Arc::new(Screen::default());
+    let _watch = core.watch_machines(screen.clone());
+    Phone { core, keep, screen, _watch, folder }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_said_survives_the_end_of_the_app() {
+    let fake = Fake::start().await;
+    let phone = paired("outbox", &fake).await;
+    phone.core.active(false);
+    wait("idle", || phone.core.machines()[0].link != MachineLink::Connected).await;
+    let talk = phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    phone.say(&fake, "keep me");
+    phone.say(&fake, "not me");
+    wait("both waiting", || phone.screen.sending.lock().unwrap().len() == 2).await;
+    let second = phone.screen.sending.lock().unwrap()[1].id.clone();
+    talk.cancel(second);
+    drop(talk);
+
+    let phone = restart(phone).await;
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    wait("still waiting", || phone.screen.sending.lock().unwrap().len() == 1).await;
+    phone.core.active(true);
+    wait("arrived", || said(&phone.screen) == ["keep me"]).await;
+    wait("confirmed", || phone.screen.sending.lock().unwrap().is_empty()).await;
+    assert_eq!(fake.done(|d| d.said.clone()), ["keep me"]);
+
+    // The machine does the next one, but the app ends before it hears so.
+    fake.drop_before_reply.store(true, Ordering::SeqCst);
+    phone.say(&fake, "only once");
+    wait("done there", || fake.done(|d| d.said.len() == 2)).await;
+    let phone = restart(phone).await;
+    let _talk =
+        phone.core.watch_conversation(fake.id.clone(), SESSION.into(), phone.screen.clone());
+    phone.core.active(true);
+    phone.say(&fake, "after");
+    wait("all there", || said(&phone.screen) == ["keep me", "only once", "after"]).await;
+    wait("confirmed", || phone.screen.sending.lock().unwrap().is_empty()).await;
+    assert_eq!(fake.done(|d| d.said.clone()), ["keep me", "only once", "after"]);
 }

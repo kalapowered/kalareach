@@ -5,6 +5,7 @@ use crate::machines::{MachineCard, MachineLink, MachinesListener, MachinesNews, 
 use crate::mailbox::Mailbox;
 use crate::model::now;
 use crate::net::Net;
+use crate::outbox::{LONGEST, Outgoing};
 use crate::pairing::{self, PairListener};
 use crate::push::{self, PushToken};
 use crate::remote::Tell;
@@ -13,17 +14,17 @@ use crate::session::{
 };
 use crate::shared::Shared;
 use crate::store::{Folder, KeptPhone, Secrets, random_name};
-use crate::talk::{Outgoing, TalkNews};
+use crate::talk::TalkNews;
 use crate::terminal::{self, RemoteTerminal, TerminalScreen};
 use crate::trouble::{Trouble, done, surprise};
 use crate::web::{self, WebApp};
-use kr_wire::{Answer, Call, Got, MachineSettings, Phone, TermSize, When};
+use kr_wire::{Answer, Call, Failure, Got, MachineSettings, Phone, TermSize, When, Why};
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
-use tokio::time::{Instant, sleep};
+use tokio::time::sleep;
 
 /// An answer to an ask gives up after this.
 const ANSWER: Duration = Duration::from_secs(20);
@@ -292,9 +293,10 @@ impl Core {
             let talk = self.shared.talk(&mut model, &machine, &session);
             talk.watch(Arc::downgrade(&mailbox));
             let (items, older) = (talk.items.clone(), talk.older);
+            let screen = talk.screen.clone();
             mailbox.post(TalkNews::Items { items, fresh: true, older });
-            mailbox.post(TalkNews::Sending(talk.sending()));
-            if let Some(screen) = talk.screen.clone() {
+            mailbox.post(TalkNews::Sending(model.outbox.sending(&machine, &session)));
+            if let Some(screen) = screen {
                 mailbox.post(TalkNews::Screen(Some(screen)));
             }
             match known {
@@ -334,14 +336,39 @@ impl Core {
         files: Vec<Attachment>,
         when: When,
     ) {
-        let id = random_name();
-        {
-            let mut model = self.shared.model();
-            let talk = self.shared.talk(&mut model, &machine, &session);
-            talk.outbox.push(Outgoing { id: id.clone(), text, files, when, failed: None });
-            talk.tell_sending();
+        let failed = (text.len() > LONGEST)
+            .then(|| Failure { why: Why::TooBig, text: "That is too long to send.".into() });
+        let out = Outgoing {
+            id: random_name(),
+            key: random_name(),
+            machine,
+            session,
+            front,
+            text,
+            files,
+            when,
+            failed,
+            sent: None,
+            shown: false,
+            taken: false,
+        };
+        let (id, machine, session) = (out.id.clone(), out.machine.clone(), out.session.clone());
+        let mut model = self.shared.model();
+        // The screen's conversation, so that this shows in it at once.
+        self.shared.talk(&mut model, &machine, &session);
+        model.outbox.0.push(out);
+        if self.shared.remote(&machine).is_err() {
+            let text = Trouble::not_paired(&model.name_of(&machine)).to_string();
+            if let Some(out) = model.outbox.get(&id) {
+                out.failed = Some(Failure { why: Why::Gone, text });
+            }
         }
-        self.shared.say(&machine, &session, front, &id);
+        model.tell_sending(&machine, &session);
+        if model.outbox.get(&id).is_some_and(|out| out.failed.is_none()) {
+            self.shared.say(&model, &id);
+        }
+        drop(model);
+        self.shared.save_soon();
     }
 
     /// Runs a command of the palette, with what the person picked or filled in.
@@ -464,8 +491,7 @@ impl Core {
 impl Core {
     /// Sends something that has no result the person waits for.
     fn send(&self, machine: &str, call: Call, limit: Duration) {
-        let until = Some(Instant::now() + limit);
-        self.shared.tell(machine, Tell::Call(Waiting { call, until, done: Done::Nothing }));
+        self.shared.tell(machine, Tell::Call(Waiting::within(call, limit, Done::Nothing)));
     }
 
     /// Runs on the core's own threads, and stops if the app stops waiting.

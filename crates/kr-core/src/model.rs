@@ -5,8 +5,9 @@
 
 use crate::machines::{MachineCard, MachineLink, MachinesNews};
 use crate::mailbox::Mailbox;
+use crate::outbox::Outbox;
 use crate::palette::Order;
-use crate::talk::Talk;
+use crate::talk::{Talk, TalkNews};
 use kr_wire::{Ask, InstalledApp, Machine, Os, Session, SessionState};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -107,13 +108,22 @@ pub(crate) struct Model {
     pub machines: Vec<Record>,
     pub talks: HashMap<(String, String), Talk>,
     pub order: Order,
+    pub outbox: Outbox,
     watchers: Vec<Weak<Mailbox<MachinesNews>>>,
 }
 
 impl Model {
     /// As it was written down at the last start.
-    pub(crate) fn new(machines: Vec<Record>, order: Order) -> Model {
-        Model { machines, order, ..Model::default() }
+    pub(crate) fn new(machines: Vec<Record>, order: Order, outbox: Outbox) -> Model {
+        Model { machines, order, outbox, ..Model::default() }
+    }
+
+    /// Tells the screens of a conversation what of it is still on its way.
+    pub(crate) fn tell_sending(&self, machine: &str, session: &str) {
+        if let Some(talk) = self.talks.get(&(machine.to_owned(), session.to_owned())) {
+            let sending = self.outbox.sending(machine, session);
+            talk.tell(|| TalkNews::Sending(sending.clone()));
+        }
     }
 
     pub(crate) fn machine(&mut self, id: &str) -> Option<&mut Record> {

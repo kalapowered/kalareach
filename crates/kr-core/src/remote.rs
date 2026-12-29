@@ -11,7 +11,7 @@ use crate::trouble::Trouble;
 use kr_net::iroh::EndpointId;
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::{Frames, send};
-use kr_wire::{Call, Event, Hello, Open, closed};
+use kr_wire::{Call, Event, Failure, Hello, Open, Why, closed};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -223,11 +223,13 @@ impl Actor {
         self.connection.send_replace(Some(connection.clone()));
         if let Some(pairing) = &self.leave {
             let call = Call::Leave { pairing: pairing.clone() };
-            self.calls.add(Waiting { call, until: None, done: Done::Nothing });
+            self.calls.add(Waiting::new(call, None, Done::Nothing));
         }
         for follow in self.shared.follows(&self.id) {
-            self.calls.add(Waiting { call: follow, until: None, done: Done::Nothing });
+            self.calls.add(Waiting::new(follow, None, Done::Nothing));
         }
+        // What waited while there was no connection may be too late by now.
+        self.expire();
 
         let mut heard = Instant::now();
         let mut asked: Option<Instant> = None;
@@ -274,15 +276,14 @@ impl Actor {
                             None
                         }
                         Some(Tell::Probe(answer)) => {
-                            Some(Waiting { call: Call::Ping, until: None, done: Done::Probe(answer) })
+                            Some(Waiting::new(Call::Ping, None, Done::Probe(answer)))
                         }
                         Some(Tell::Follow(session)) => {
                             let call = self.shared.follow(&self.id, session);
-                            Some(Waiting { call, until: None, done: Done::Nothing })
+                            Some(Waiting::new(call, None, Done::Nothing))
                         }
                         Some(Tell::Unfollow(session)) => {
-                            let call = Call::Unfollow { session };
-                            Some(Waiting { call, until: None, done: Done::Nothing })
+                            Some(Waiting::new(Call::Unfollow { session }, None, Done::Nothing))
                         }
                         Some(Tell::Hurry) => None,
                     };
@@ -300,7 +301,7 @@ impl Actor {
                     if asked.is_some() {
                         end = Some(End::Lost);
                     } else {
-                        let waiting = Waiting { call: Call::Ping, until: None, done: Done::Nothing };
+                        let waiting = Waiting::new(Call::Ping, None, Done::Nothing);
                         let id = self.calls.add(waiting);
                         asked = Some(Instant::now());
                         if !self.write(&mut to, id).await {
@@ -331,7 +332,7 @@ impl Actor {
         }
         self.shared.welcomed(&self.id, welcome);
         for call in self.shared.follows(&self.id) {
-            let id = self.calls.add(Waiting { call, until: None, done: Done::Nothing });
+            let id = self.calls.add(Waiting::new(call, None, Done::Nothing));
             if !self.write(to, id).await {
                 return false;
             }
@@ -340,6 +341,12 @@ impl Actor {
     }
 
     async fn write(&mut self, to: &mut SendStream, id: u64) -> bool {
+        if let Some(said) = self.calls.said(id) {
+            match self.shared.going(&said) {
+                Some(until) => self.calls.until(id, until),
+                None => self.calls.drop_call(id),
+            }
+        }
         match self.calls.request(id) {
             // A machine that takes nothing for this long is gone.
             Some(request) => matches!(timeout(STEP, send(to, &request)).await, Ok(Ok(()))),
@@ -367,16 +374,20 @@ impl Actor {
 
     fn expire(&mut self) {
         for (waiting, sent) in self.calls.expired() {
-            if let Done::Reply(answer) = waiting.done {
-                let name = self.shared.model().name_of(&self.id);
-                let trouble = if sent {
-                    Trouble::NoAnswer {
-                        text: format!("{name} didn't answer. It may still have done it."),
-                    }
-                } else {
-                    Trouble::unreachable(&name)
-                };
-                let _ = answer.send(Err(trouble));
+            match waiting.done {
+                Done::Reply(answer) => {
+                    let name = self.shared.model().name_of(&self.id);
+                    let trouble = if sent {
+                        Trouble::NoAnswer {
+                            text: format!("{name} didn't answer. It may still have done it."),
+                        }
+                    } else {
+                        Trouble::unreachable(&name)
+                    };
+                    let _ = answer.send(Err(trouble));
+                }
+                Done::Say(said) => self.shared.gave_up(&said),
+                _ => {}
             }
         }
     }
@@ -397,18 +408,33 @@ impl Actor {
         self.set_link(MachineLink::Removed);
         self.shared.removed_there(&self.id);
         let name = self.shared.model().name_of(&self.id);
-        self.fail_all(|| Trouble::not_paired(&name));
+        let not_paired = || Trouble::not_paired(&name);
+        for waiting in self.calls.drain() {
+            self.refuse(waiting, &not_paired);
+        }
         while let Some(tell) = self.inbox.recv().await {
             match tell {
-                Tell::Call(Waiting { done: Done::Reply(answer), .. }) => {
-                    let _ = answer.send(Err(Trouble::not_paired(&name)));
-                }
+                Tell::Call(waiting) => self.refuse(waiting, &not_paired),
                 Tell::Probe(answer) => {
                     let _ = answer.send(false);
                 }
                 Tell::Forget => return,
                 _ => {}
             }
+        }
+    }
+
+    /// Nothing gets done on a machine that doesn't know this phone.
+    fn refuse(&self, waiting: Waiting, why: &impl Fn() -> Trouble) {
+        match waiting.done {
+            Done::Reply(answer) => {
+                let _ = answer.send(Err(why()));
+            }
+            Done::Say(said) => {
+                let failure = Failure { why: Why::Gone, text: why().to_string() };
+                self.shared.failed(&said, failure);
+            }
+            _ => {}
         }
     }
 
