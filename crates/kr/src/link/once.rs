@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 const KEEP_FOR: u64 = 24 * 60 * 60 * 1000;
-const KEEP: usize = 2000;
+// Presses and scrolls count too, and those of one phone must not push out the message that
+// another one is still to send again.
+const KEEP: usize = 10_000;
 
 /// The phone's key and the request's.
 type Id = (String, String);
