@@ -36,6 +36,8 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
     let slow = sleep(SLOW);
     tokio::pin!(slow);
     let mut told = false;
+    // Wrong tries used the code up, so another one is due.
+    let mut due = false;
     loop {
         tokio::select! {
             // No code yet, or none after the last one ran out.
@@ -71,6 +73,7 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                     println!("\r\x1b[2K  {text}");
                     lines += 1;
                     left(until);
+                    due = tries == 0;
                 }
                 Some(PairNews::Paired { name, id, asks }) => {
                     println!("\r\x1b[2K  {name} is paired.");
@@ -84,7 +87,12 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
                 Some(PairNews::Trouble { text }) => {
                     // No code works now, so there is nothing to count down.
                     until = None;
-                    told = true;
+                    // The words say what is wrong, unless a next code is due and may never come.
+                    told = !due;
+                    if due {
+                        slow.as_mut().reset(tokio::time::Instant::now() + 2 * SLOW);
+                        due = false;
+                    }
                     println!("\r\x1b[2K  {text}");
                     lines += 1;
                 }
