@@ -180,6 +180,14 @@ impl Shell {
         wait("the shell", || (self.now().title == self.name).then_some(())).await;
     }
 
+    /// Says a line that starts a program, and waits until the phone hears that it is in front. An
+    /// answer sent before that is refused as meant for the shell.
+    async fn start_program(&self, line: &str) {
+        let before = self.now().front;
+        self.say(line, Vec::new());
+        wait("the program", || (self.now().front != before).then_some(())).await;
+    }
+
     async fn kind(&self, kind: SessionKind) {
         wait(&format!("{kind:?}"), || (self.now().kind == kind).then_some(())).await;
     }
@@ -293,14 +301,14 @@ async fn a_phone_follows_a_real_shell() {
 
     // What is written while a command runs goes to it. A password is never kept.
     let line = "sh -c 'printf \"Name? \"; read name; echo \"got $name\"'";
-    shell.say(line, Vec::new());
+    shell.start_program(line).await;
     shell.offers("shell/enter").await;
     shell.say("Bob", Vec::new());
     let done = shell.done(line).await;
     shell.back().await;
     assert!(done.output.contains("Name? Bob") && done.output.contains("got Bob"), "{done:?}");
     let line = "sh -c 'stty -echo; printf \"Password: \"; read p; stty echo; echo; echo in'";
-    shell.say(line, Vec::new());
+    shell.start_program(line).await;
     shell.offers("shell/enter").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     shell.say("sekret-9", Vec::new());
@@ -344,6 +352,12 @@ async fn a_phone_follows_a_real_shell() {
     }
     println!("{seconds} s of a clock in the {name} prompt: {} items before and after", count + 1);
     assert_eq!(shell.now().kind, SessionKind::Shell);
+    // The clock would go on writing over the programs below, and move their cursor.
+    match name.as_str() {
+        "zsh" => {}
+        "fish" => drop(shell.run("kill $last_pid").await),
+        _ => drop(shell.run("kill $!; wait").await),
+    }
 
     // A web app gets a link while it listens.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -361,7 +375,7 @@ async fn a_phone_follows_a_real_shell() {
     shell.prompt().await;
 
     // A REPL shows its screen.
-    shell.say("python3 -q", Vec::new());
+    shell.start_program("python3 -q").await;
     shell.kind(SessionKind::Screen).await;
     shell.shows(">>>").await;
     shell.say("6*7", Vec::new());
