@@ -71,8 +71,29 @@ pub async fn model(cx: &Cx, screen: &Screen, name: &str, draft: bool) -> Option<
         press(cx, key).await?;
     }
     let there = seen(screen, |rows| screen::models(rows).filter(|(_, at)| *at == want)).await;
-    press(cx, if there.is_some() { b"s" } else { ESC }).await?;
-    there.map(|_| ())
+    if there.is_none() {
+        press(cx, ESC).await?;
+        return None;
+    }
+    for_this_session(cx, screen).await
+}
+
+/// Takes what the picker stands on, for this session. With a conversation that has to be read
+/// again for it, Claude Code asks whether it really should, and the person has said so.
+async fn for_this_session(cx: &Cx, screen: &Screen) -> Option<()> {
+    press(cx, b"s").await?;
+    let asks = seen(screen, |rows| {
+        if screen::asks_to_switch(rows) {
+            return Some(true);
+        }
+        screen::mode(rows).map(|_| false)
+    })
+    .await?;
+    if asks {
+        press(cx, b"\r").await?;
+        seen(screen, screen::mode).await?;
+    }
+    Some(())
 }
 
 /// Picks the effort, for this session.
@@ -85,6 +106,9 @@ pub async fn effort(cx: &Cx, screen: &Screen, level: &str, draft: bool) -> Optio
         press(cx, key).await?;
     }
     let there = seen(screen, |rows| screen::effort(rows).filter(|at| *at == want)).await;
-    press(cx, if there.is_some() { b"s" } else { ESC }).await?;
-    there.map(|_| ())
+    if there.is_none() {
+        press(cx, ESC).await?;
+        return None;
+    }
+    for_this_session(cx, screen).await
 }

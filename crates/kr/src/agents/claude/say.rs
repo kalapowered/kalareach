@@ -48,7 +48,12 @@ pub async fn message(
     // for a paste, and there Enter only starts a new line. So first see that it has drawn them.
     let end = tail(&words);
     let held = |rows: &[String]| !end.is_empty() && holds(rows, &end);
-    until(screen, DRAW, held).await;
+    let drawn = !end.is_empty() && until(screen, DRAW, held).await;
+    // Neither the words nor the footer of the prompt: something else is in front, and Enter would
+    // answer it.
+    if !drawn && screen::mode(&screen.rows()).is_none() {
+        return Ok(false);
+    }
     sleep(Duration::from_millis(150)).await;
     cx.type_in(b"\r").await?;
     let sent = |rows: &[String]| !held(rows) || gone();

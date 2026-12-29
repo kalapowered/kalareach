@@ -101,6 +101,12 @@ pub fn cursor(rows: &[String]) -> Option<String> {
     Some(packed(std::slice::from_ref(row)))
 }
 
+/// True while Claude Code asks whether it should switch the model or the effort after all, with
+/// the cursor on yes.
+pub fn asks_to_switch(rows: &[String]) -> bool {
+    cursor(rows).is_some_and(|row| row.starts_with("❯1.yes,switch"))
+}
+
 /// The permission modes: what Claude Code calls them, how their footer reads, and their name.
 pub const MODES: [(&str, &str, &str); 5] = [
     ("default", "manualmodeon", "Ask first"),
@@ -210,6 +216,10 @@ mod tests {
         let picker = rows(
             "   Select model\n     4.   Sonnet 5.6    Most efficient\n   ❯  5.   Haiku 5.5 ✔    Fastest\n     ▸    More models",
         );
+        assert!(asks_to_switch(&rows(
+            "   Switch model?\n   ❯   1.  Yes, switch to Sonnet 5.6\n     2.  No, go back"
+        )));
+        assert!(!asks_to_switch(&picker));
         let (names, at) = models(&picker).unwrap();
         assert_eq!(names, ["Sonnet 5.6", "Haiku 5.5"]);
         assert_eq!(at, 1);
