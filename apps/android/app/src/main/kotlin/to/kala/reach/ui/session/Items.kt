@@ -347,6 +347,14 @@ private fun Output(store: ConversationStore, item: String, output: String, more:
     val folded = !all && lines.size > SHORT
     val shown = if (folded) lines.takeLast(SHORT).joinToString("\n") else lines.joinToString("\n")
     Column(Modifier.animateContentSize()) {
+        val styled = remember(shown, p.dark) { ansi(shown, p.dark, p.inkSecond, p.ground) }
+        SelectionContainer {
+            Text(
+                styled,
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = Space.xxs),
+                style = Type.monoSmall, color = p.inkSecond, softWrap = false,
+            )
+        }
         if (folded || more && full == null) {
             TextAction(
                 if (folded) pluralStringResource(R.plurals.lines_show_all, lines.size, lines.size)
@@ -355,14 +363,6 @@ private fun Output(store: ConversationStore, item: String, output: String, more:
                     all = true
                     if (more && full == null) scope.launch { full = runCatching { store.output(item) }.getOrNull() }
                 },
-            )
-        }
-        val styled = remember(shown, p.dark) { ansi(shown, p.dark, p.inkSecond, p.ground) }
-        SelectionContainer {
-            Text(
-                styled,
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = Space.xxs),
-                style = Type.monoSmall, color = p.inkSecond, softWrap = false,
             )
         }
     }

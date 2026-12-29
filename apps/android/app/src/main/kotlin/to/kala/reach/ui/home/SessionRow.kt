@@ -67,6 +67,7 @@ fun SessionRow(
     val res = LocalContext.current.resources
     val needs = session.state is SessionState.NeedsYou && !faded
     val words = if (faded) "" else Words.state(res, session, now)
+    val oneLine = !needs && !(session.state is SessionState.Working && session.line.isNotBlank())
     Row(
         modifier
             .fillMaxWidth()
@@ -77,8 +78,9 @@ fun SessionRow(
             .padding(end = Space.s)
             .testTag("session-${session.id}")
             .alpha(if (faded) 0.6f else 1f),
+        verticalAlignment = if (oneLine) Alignment.CenterVertically else Alignment.Top,
     ) {
-        Box(Modifier.width(Space.rowText + 8.dp).padding(top = 12.dp), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.width(Space.rowText + 8.dp).padding(top = if (oneLine) 0.dp else 12.dp), contentAlignment = Alignment.TopCenter) {
             if (needs) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     SignalMark(Signal.NeedsYou, stringResource(R.string.needs_you))

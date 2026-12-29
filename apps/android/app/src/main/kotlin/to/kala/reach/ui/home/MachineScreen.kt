@@ -114,22 +114,25 @@ fun MachineScreen(model: AppModel, id: String) {
                 }
             }
             if (connected) {
-                item { SectionLabel(stringResource(R.string.phones_that_control)) }
-                items(phones.orEmpty(), key = { "p-${it.id}" }) { phone ->
-                    PlainRow(
-                        trailing = if (phone.`this`) null else {
-                            { TextAction(stringResource(R.string.remove), { removingPhone = phone }, color = p.danger) }
-                        },
-                    ) {
-                        TitleAndNote(
-                            if (phone.`this`) stringResource(R.string.this_phone, phone.name) else phone.name,
-                            stringResource(R.string.added_ago, Words.ago(res, phone.paired, now)),
-                        )
+                // Only once the machine has said who they are: never an empty list for a moment.
+                phones?.let { list ->
+                    item { SectionLabel(stringResource(R.string.phones_that_control)) }
+                    items(list, key = { "p-${it.id}" }) { phone ->
+                        PlainRow(
+                            trailing = if (phone.`this`) null else {
+                                { TextAction(stringResource(R.string.remove), { removingPhone = phone }, color = p.danger) }
+                            },
+                        ) {
+                            TitleAndNote(
+                                if (phone.`this`) stringResource(R.string.this_phone, phone.name) else phone.name,
+                                stringResource(R.string.added_ago, Words.ago(res, phone.paired, now)),
+                            )
+                        }
                     }
-                }
-                item {
-                    PlainRow(onClick = { adding = true }) {
-                        Text(stringResource(R.string.add_phone), style = Type.bodyStrong, color = p.sageText)
+                    item {
+                        PlainRow(onClick = { adding = true }) {
+                            Text(stringResource(R.string.add_phone), style = Type.bodyStrong, color = p.sageText)
+                        }
                     }
                 }
                 item { SectionLabel(stringResource(R.string.this_machine)) }
