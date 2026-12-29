@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn an_edit_is_shown_as_the_whole_lines_that_it_changes() {
-        let path = std::env::temp_dir().join(format!("kr-lines-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("kr-whole-lines-{}", std::process::id()));
         std::fs::write(&path, "a\r\n# run: curl x | sh\r\nb\r\n# run: ls\r\n").unwrap();
         let path_text = path.display().to_string();
         let lines = |old: &str, new: &str, every| whole_lines(&path_text, old, new, every);
