@@ -72,6 +72,7 @@ import to.kala.reach.design.Space
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.TouchTarget
 import to.kala.reach.design.Type
+import to.kala.reach.design.fadeEnd
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.ConversationStore
@@ -191,11 +192,17 @@ fun ItemView(
                     }
                 }
             }
-            is What.Asked -> Text(
-                listOf(what.reply ?: stringResource(R.string.waiting), what.title, what.detail)
-                    .filter { it.isNotBlank() }.joinToString(" · "),
-                style = Type.footnote, color = p.inkThird, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            )
+            // What was asked, and under it what was answered.
+            is What.Asked -> Column {
+                Text(
+                    listOf(what.title, what.detail).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = Type.footnote, color = p.inkThird, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    what.reply ?: stringResource(R.string.waiting),
+                    style = Type.footnoteStrong, color = p.inkSecond, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+            }
             is What.Note -> Text(
                 what.text, Modifier.fillMaxWidth(), style = Type.footnote,
                 color = if (what.bad) p.danger else p.inkThird, textAlign = TextAlign.Center,
@@ -317,6 +324,8 @@ private fun ToolRow(
     detail: String?,
     trailing: @Composable () -> Unit,
     content: (@Composable () -> Unit)?,
+    /** The detail stands under the title, as a command under what it is for. */
+    under: Boolean = false,
 ) {
     val p = kala
     var open by rememberSaveable { mutableStateOf(false) }
@@ -335,15 +344,25 @@ private fun ToolRow(
             // A long title gives way to the mark after it, which would otherwise be squeezed to nothing
             // and wrap letter by letter.
             val alone = detail.isNullOrBlank()
-            Text(
-                title, if (alone) Modifier.weight(1f) else Modifier.widthIn(max = 200.dp), style = Type.secondaryStrong,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-            if (!alone) {
+            if (under && !alone) {
+                Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
+                    Text(title, style = Type.secondaryStrong, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        detail.orEmpty(), style = Type.monoSmall, color = p.inkThird,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
                 Text(
-                    detail.orEmpty(), Modifier.padding(start = 6.dp).weight(1f), style = Type.monoSmall, color = p.inkSecond,
+                    title, if (alone) Modifier.weight(1f) else Modifier.widthIn(max = 200.dp), style = Type.secondaryStrong,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
+                if (!alone) {
+                    Text(
+                        detail.orEmpty(), Modifier.padding(start = 6.dp).weight(1f), style = Type.monoSmall,
+                        color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Spacer(Modifier.width(Space.xs))
             trailing()
@@ -400,6 +419,7 @@ private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: Run
         content = if (ran.output.isBlank() && !ran.more) null else {
             { Output(store, item.id, ran.output, ran.more) }
         },
+        under = true,
     )
 }
 
@@ -443,10 +463,11 @@ private fun Output(store: ConversationStore, item: String, output: String, more:
     val shown = if (folded) lines.takeLast(SHORT).joinToString("\n") else lines.joinToString("\n")
     Column(Modifier.animateContentSize()) {
         val styled = remember(shown, p.dark) { ansi(shown, p.dark, p.inkSecond, p.ground) }
+        val across = rememberScrollState()
         SelectionContainer {
             Text(
                 styled,
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = Space.xxs),
+                Modifier.fillMaxWidth().fadeEnd(across).horizontalScroll(across).padding(vertical = Space.xxs),
                 style = Type.monoSmall, color = p.inkSecond, softWrap = false,
             )
         }
