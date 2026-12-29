@@ -268,6 +268,11 @@ impl Holder {
                 }
             }
             "close" => {}
+            // Its phone was removed.
+            "forget" => {
+                state.forget(conn);
+                self.typing.notify_all();
+            }
             "type" => {
                 if let Some(program) = request.program {
                     state.input_for(Only { program, conn, id: request.id }, blob);

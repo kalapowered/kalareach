@@ -280,6 +280,40 @@ async fn a_terminal_types_once_and_comes_back_where_it_was() {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_removed_phone_typed_and_no_program_took_is_never_typed() {
+    let mut machine = Machine::start();
+    let phone = Phone::pair(Phone::endpoint().await, &machine).await;
+    let mut control = phone.control().await;
+    let session = control.start_session(&mut machine).await;
+    let (mut to, mut from, _) = Phone::open(&control.connection, terminal(&session, None)).await;
+    let input = |number, bytes: String| Term::Input { number, bytes: bytes.into() };
+    // A program that takes nothing for a while and then all that there is, byte by byte as it came.
+    let got = machine.home.join("got");
+    let run =
+        format!("stty raw -echo; {}; sleep 3; cat >{}{ENTER}", mark("r").trim_end(), got.display());
+    send_term(&mut to, &input(1, run)).await.unwrap();
+    until(&mut from, "Mark-r2", &mut Vec::new()).await;
+    for number in 2..=257 {
+        send_term(&mut to, &input(number, "x".repeat(2048))).await.unwrap();
+    }
+    // On its way to the holder.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    machine.remove(&phone.pairing);
+
+    let size = || std::fs::metadata(&got).map(|file| file.len()).ok();
+    let (mut last, mut now) = (None, size());
+    let start = std::time::Instant::now();
+    while now.is_none() || now != last {
+        assert!(start.elapsed() < SOON, "it never read");
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        (last, now) = (now, size());
+    }
+    // What the terminal held already arrives. The rest of the half megabyte does not.
+    assert!(now.unwrap() < 256 * 1024, "{now:?} bytes of it were typed");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn files_go_both_ways_and_localhost_is_forwarded() {
     let mut machine = Machine::start();

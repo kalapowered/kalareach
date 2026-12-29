@@ -68,7 +68,8 @@ pub struct Welcome {
     pub session: String,
 }
 
-/// `op` is "attach", "info", "stash", "stashed", "close" or "type". Later versions add more.
+/// `op` is "attach", "info", "stash", "stashed", "close", "type" or "forget". Later versions add
+/// more.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Request {

@@ -67,6 +67,8 @@ pub struct Conn {
     pub told: bool,
     /// Since when what was last given to it has been on its way.
     pub writing: Option<Instant>,
+    /// Nothing that it types is taken any more.
+    pub removed: bool,
 }
 
 impl Conn {
@@ -165,7 +167,7 @@ impl State {
 
     /// Takes input from a connection. A new size if the terminal has to change for it.
     pub fn input(&mut self, conn: u64, number: u64, bytes: &[u8]) -> Option<Resize> {
-        let who = self.conns.get_mut(&conn)?;
+        let who = self.conns.get_mut(&conn).filter(|who| !who.removed)?;
         let (client, window, fits) = (who.client.clone(), who.window, who.fits);
         // Number 0 from a window is what its terminal said by itself.
         if number == 0 && window && !self.answers(conn) {
@@ -195,6 +197,22 @@ impl State {
         self.input_bytes += bytes.len();
         self.input.push_back(Input { client, number, bytes: bytes.to_vec(), only: None });
         resize
+    }
+
+    /// Drops what this screen typed and no program has been given yet, and takes nothing more from
+    /// its connections.
+    pub fn forget(&mut self, conn: u64) {
+        let Some(client) = self.conns.get(&conn).map(|who| who.client.clone()) else { return };
+        let mut dropped = 0;
+        self.input.retain(|input| {
+            let keep = input.only.is_some() || input.client != client;
+            dropped += if keep { 0 } else { input.bytes.len() };
+            keep
+        });
+        self.input_bytes -= dropped;
+        for who in self.conns.values_mut().filter(|who| who.client == client) {
+            who.removed = true;
+        }
     }
 
     /// Takes input for one program, in line with all other input.

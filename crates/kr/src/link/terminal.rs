@@ -66,13 +66,17 @@ pub async fn run(
     let (frames, writing) = mpsc::channel(1);
     tokio::spawn(write(to, writing));
     let (seen, drawn) = watch::channel(None);
-    let typing = tokio::spawn(type_in(from, client, seen));
+    let typing = tokio::spawn(type_in(from, client.clone(), seen));
     // A phone that goes away is noticed even while its input waits for a program to read it.
     tokio::select! {
         () = show(&hub, &session, pump, news, frames, drawn) => {}
         _ = connection.closed() => {}
     }
     typing.abort();
+    // What a removed phone typed and no program has taken yet is not typed any more.
+    if !link.inner.phones.allows(&caller) {
+        let _ = client.forget().await;
+    }
 }
 
 /// Attaches to the holder from where the phone is, or from a fresh screen.

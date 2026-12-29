@@ -148,6 +148,12 @@ impl Client {
         self.send(proto::fits(size, (0, 0))).await
     }
 
+    /// Drops what this screen typed and no program has taken yet. A holder from before this does
+    /// nothing.
+    pub async fn forget(&self) -> Result<(), Closed> {
+        self.call(Request::op(0, "forget"), Vec::new()).await.map(drop)
+    }
+
     /// Keeps a blob with the session, for the next main process.
     pub async fn stash(&self, name: &str, blob: Vec<u8>) -> Result<(), Closed> {
         // One that doesn't fit is not kept. The session is still there.
