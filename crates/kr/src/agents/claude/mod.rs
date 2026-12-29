@@ -78,7 +78,10 @@ impl Screen {
     }
 
     fn set(&self, view: &View) {
-        let (rows, app_cursor) = (view.text_rows(), view.app_cursor());
+        let (mut rows, app_cursor) = (view.text_rows(), view.app_cursor());
+        if cfg!(windows) {
+            screen::usual_signs(&mut rows);
+        }
         *lock(&self.seen) = Seen { rows, app_cursor, paste: view.bracketed_paste() };
     }
 }

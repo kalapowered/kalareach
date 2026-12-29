@@ -66,6 +66,23 @@ const DIALOGS: [Dialog; 8] = [
     },
 ];
 
+/// Outside Windows Terminal, as in our sessions, Claude Code on Windows draws its pointer and its
+/// tick with older signs. They are read as the usual ones.
+pub fn usual_signs(rows: &mut [String]) {
+    for row in rows {
+        let at = row.len() - row.trim_start().len();
+        if row[at..]
+            .strip_prefix('>')
+            .is_some_and(|rest| rest.chars().next().is_none_or(char::is_whitespace))
+        {
+            row.replace_range(at..at + 1, "❯");
+        }
+        if row.contains('√') {
+            *row = row.replace('√', "✔");
+        }
+    }
+}
+
 /// Words only, in lower case, however the screen spaces them.
 fn packed(rows: &[String]) -> String {
     packed_each(&rows.iter().collect::<Vec<_>>())
