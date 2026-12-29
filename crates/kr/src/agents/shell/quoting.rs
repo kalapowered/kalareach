@@ -50,7 +50,10 @@ fn a_posix_shell_or_fish_goes_to_the_folder_and_runs_nothing() {
             continue;
         }
         let (base, inside) = folder(shell, NAME);
-        let script = format!("{}\nprintf %s \"$PWD\"", line(shell, &inside));
+        let line = line(shell, &inside);
+        // The bash of a Mac takes other bytes for keys at its prompt, where no locale is set.
+        assert!(shell != "bash" || line.is_ascii(), "{line}");
+        let script = format!("{line}\nprintf %s \"$PWD\"");
         let ran = Command::new(shell).args(args).arg(script).current_dir(&base).output().unwrap();
         let said = String::from_utf8_lossy(&ran.stdout);
         assert_eq!(said, inside.to_str().unwrap(), "{shell}: {ran:?}");
