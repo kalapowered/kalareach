@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+package to.kala.reach.ui.terminal;
+
+import org.connectbot.terminal.TerminalEmulator;
+import org.connectbot.terminal.TerminalEmulatorImpl;
+
+/**
+ * The line the cursor is on. The terminal library has no public way to say it; Java can read what
+ * Kotlin keeps inside the library, and a change to it then fails the build instead of the app.
+ */
+final class Cursor {
+    static int row(TerminalEmulator emulator) {
+        return ((TerminalEmulatorImpl) emulator).getSnapshot$lib().getValue().getCursorRow();
+    }
+}

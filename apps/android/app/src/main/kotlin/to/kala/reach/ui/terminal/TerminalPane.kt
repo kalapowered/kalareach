@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -201,8 +202,14 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             val tall = gridRows > rows
             // A full-screen program on the machine draws its own history, so a drag there is for it.
             val theirs = session.kind == SessionKind.SCREEN
-            // A tall grid starts at its end, where the typing is.
-            LaunchedEffect(gridRows, rows, remote.drawn) { down.scrollTo(down.maxValue) }
+            // A grid taller than the room shows the line being typed on. The keyboard takes half
+            // the room before the machine takes the new size, and the end of the grid may be empty.
+            LaunchedEffect(gridRows, rows, remote.drawn) {
+                // Two frames: the room and the drawing have both settled.
+                repeat(2) { withFrameNanos {} }
+                val under = ((Cursor.row(emulator) + 3) * cellHeight).roundToInt()
+                down.scrollTo((under - down.viewportSize).coerceIn(0, down.maxValue))
+            }
             val description = stringResource(R.string.terminal)
             // The waiting words sit over the scrolled grid, not inside it.
             Box(Modifier.weight(1f).fillMaxWidth().background(p.tty), contentAlignment = Alignment.Center) {
