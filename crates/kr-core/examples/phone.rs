@@ -21,7 +21,14 @@
 //! phone <folder> stay <seconds> machines|terminal <session>|items <session>|away
 //! phone <folder> drill <counting session> <session to type in> <seconds>
 //! phone <folder> follow <seconds>
+//! phone <folder> send-code <address>
+//! phone <folder> sign-in <address> <code>
+//! phone <folder> sign-out | delete-account | account
+//! phone <folder> add-computer <id> | add-phone <id> | wait
+//! phone <folder> remove <id>
 //! ```
+//!
+//! The last three but one show numbers: write the one to tap into `<folder>/pick`.
 
 use kr_core::*;
 use kr_wire::{Answer, AskWhat, Item, QuestionReply, ScreenText, Session, TermSize, When};
@@ -233,6 +240,70 @@ async fn drill(
     typist.stop();
 }
 
+#[derive(Default)]
+struct Account(Mutex<AccountCard>);
+
+impl AccountListener for Account {
+    fn account(&self, account: AccountCard) {
+        *self.0.lock().unwrap() = account;
+    }
+}
+
+/// The steps of one comparison, until it is over.
+struct Steps(Mutex<Option<JoinStep>>);
+
+impl JoinListener for Steps {
+    fn step(&self, step: JoinStep) {
+        match &step {
+            JoinStep::Pick { name, numbers } => say(&json!({ "pick": numbers, "with": name })),
+            JoinStep::Done { name } => say(&json!({ "added": name })),
+            JoinStep::Failed { text } => say(&json!({ "failed": text })),
+            other => say(&json!({ "step": format!("{other:?}") })),
+        }
+        *self.0.lock().unwrap() = Some(step);
+    }
+}
+
+/// Taps what is written into `pick` and waits for the end.
+async fn compare(joining: Arc<Joining>, steps: &Steps, pick: PathBuf) -> Result<(), String> {
+    let _ = std::fs::remove_file(&pick);
+    loop {
+        if let Ok(number) = std::fs::read_to_string(&pick)
+            && !number.trim().is_empty()
+        {
+            let _ = std::fs::remove_file(&pick);
+            joining.pick(number.trim().to_owned());
+        }
+        match &*steps.0.lock().unwrap() {
+            Some(JoinStep::Done { .. }) => return Ok(()),
+            Some(JoinStep::Failed { text }) => return Err(text.clone()),
+            _ => {}
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn account_now(core: &Core, account: &Account) {
+    let card = account.0.lock().unwrap().clone();
+    let devices: Vec<_> = card
+        .devices
+        .iter()
+        .map(|d| {
+            json!({
+                "id": d.id,
+                "name": d.name,
+                "computer": d.computer,
+                "here": d.here,
+                "newer": d.newer,
+            })
+        })
+        .collect();
+    say(&json!({ "email": card.email, "devices": devices, "waiting": card.waiting }));
+    for card in core.machines() {
+        say(&json!({ "computer": card.machine.name, "link": format!("{:?}", card.link) }));
+    }
+}
+
 impl PairListener for Seen {
     fn step(&self, step: PairStep) {
         say(&json!({ "pairing": format!("{step:?}") }));
@@ -314,11 +385,60 @@ async fn run(args: &[String]) -> Result<(), String> {
     let seen = Arc::new(Seen::default());
     let _watch = core.watch_machines(seen.clone());
     core.active(true);
-    let result = act(&core, &seen, command, rest).await;
+    let account = Arc::new(Account::default());
+    let _account = core.watch_account(account.clone());
+    let result = match command.as_str() {
+        "send-code" | "sign-in" | "sign-out" | "delete-account" | "account" | "add-computer"
+        | "add-phone" | "wait" | "remove" => signing(&core, &account, &folder, command, rest).await,
+        _ => act(&core, &seen, command, rest).await,
+    };
     // The connection says goodbye, and what was learned is written down.
     core.active(false);
     tokio::time::sleep(Duration::from_millis(500)).await;
     result
+}
+
+async fn signing(
+    core: &Arc<Core>,
+    account: &Account,
+    folder: &std::path::Path,
+    command: &str,
+    rest: &[String],
+) -> Result<(), String> {
+    let trouble = |e: Trouble| e.to_string();
+    let arg = |at: usize| rest.get(at).cloned().ok_or_else(|| "an argument is missing".to_owned());
+    let steps = Arc::new(Steps(Mutex::new(None)));
+    let pick = folder.join("pick");
+    match command {
+        "send-code" => core.send_code(arg(0)?).await.map_err(trouble)?,
+        "sign-in" => core.sign_in(arg(0)?, arg(1)?).await.map_err(trouble)?,
+        "sign-out" => core.sign_out().await.map_err(trouble)?,
+        "delete-account" => core.delete_account().await.map_err(trouble)?,
+        "account" => core.refresh_account().await.map_err(trouble)?,
+        "remove" => {
+            core.refresh_account().await.map_err(trouble)?;
+            core.remove_device(arg(0)?).await.map_err(trouble)?;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+        }
+        "add-computer" => {
+            core.refresh_account().await.map_err(trouble)?;
+            compare(core.add_computer(arg(0)?, steps.clone()), &steps, pick).await?;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        "add-phone" => {
+            core.refresh_account().await.map_err(trouble)?;
+            compare(core.add_phone(arg(0)?, steps.clone()), &steps, pick).await?;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        _ => {
+            compare(core.wait_to_be_added(steps.clone()), &steps, pick).await?;
+            tokio::time::sleep(Duration::from_secs(8)).await;
+        }
+    }
+    // What is told to the listeners comes on their own thread.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    account_now(core, account);
+    Ok(())
 }
 
 async fn act(

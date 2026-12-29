@@ -40,6 +40,8 @@ pub struct AccountDevice {
     pub computer: bool,
     /// Added here already: a computer that this phone has, or a phone that it let in.
     pub here: bool,
+    /// It joined the account after this phone did. The older of two phones lets the newer one in.
+    pub newer: bool,
 }
 
 #[uniffi::export(with_foreign)]
@@ -164,6 +166,7 @@ fn card(shared: &Shared) -> AccountCard {
         return AccountCard { waiting, ..AccountCard::default() };
     };
     let me = shared.net.key().public().to_string();
+    let joined = written.devices.iter().find(|device| device.key == me).map(|device| device.added);
     let devices = written
         .devices
         .iter()
@@ -177,7 +180,8 @@ fn card(shared: &Shared) -> AccountCard {
                 written.mine.iter().any(|phone| phone.key == device.key)
             };
             let name = plain_name(&device.name, if computer { "Computer" } else { "Phone" });
-            AccountDevice { id: device.key.clone(), name, computer, here }
+            let newer = joined.is_some_and(|joined| device.added > joined);
+            AccountDevice { id: device.key.clone(), name, computer, here, newer }
         })
         .collect();
     AccountCard { email: Some(signed.at.email), devices, waiting }
