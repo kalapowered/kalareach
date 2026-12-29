@@ -186,7 +186,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 initialCols = 80,
                 defaultForeground = p.ttyText,
                 defaultBackground = p.tty,
-                onKeyboardInput = { remote.type(mods.apply(it)) },
+                onKeyboardInput = { remote.type(mods.apply(typed(it))) },
                 // What a program prints never writes the clipboard, so there is no onClipboardCopy.
                 autoDetectUrls = true,
                 maxScrollbackLines = 5000,
@@ -299,7 +299,11 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                         onTerminalTap = { keyboard = true },
                         onImeVisibilityChanged = { keyboard = it },
                         onHyperlinkClick = { url -> to.kala.reach.ui.session.openLink(model, ref, url) },
-                        onPasteRequest = { paste(context, emulator) },
+                        onPasteRequest = {
+                            // Held Ctrl or Alt is for the next key, not for a pasted letter.
+                            mods.off()
+                            paste(context, emulator)
+                        },
                         // These would otherwise go out as escape codes that not every program asked for.
                         onInterceptKey = { event ->
                             if (event.type != KeyEventType.KeyDown) {

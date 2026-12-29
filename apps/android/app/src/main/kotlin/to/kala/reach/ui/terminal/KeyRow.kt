@@ -101,6 +101,11 @@ class Modifiers {
     val bits get() = (if (alt != Sticky.Off) 2 else 0) or (if (ctrl != Sticky.Off) 4 else 0)
 
     /** Lets go of what stuck for one key. */
+    fun off() {
+        ctrl = Sticky.Off
+        alt = Sticky.Off
+    }
+
     fun used() {
         if (ctrl == Sticky.Once) ctrl = Sticky.Off
         if (alt == Sticky.Once) alt = Sticky.Off
