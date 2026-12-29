@@ -231,7 +231,11 @@ pub fn inside() -> bool {
 fn holders() -> impl Iterator<Item = kr_hold::Conn> {
     let folder = paths::run().join("s");
     let sockets = std::fs::read_dir(folder).into_iter().flatten().flatten();
-    sockets.filter_map(|entry| kr_hold::Conn::connect(&entry.path(), "look", false).ok())
+    // Every new window looks. One holder that is stuck must not use up the time that it has.
+    let within = Duration::from_millis(300);
+    sockets.filter_map(move |entry| {
+        kr_hold::Conn::connect_within(&entry.path(), "look", false, within).ok()
+    })
 }
 
 fn is_id(text: &str) -> bool {

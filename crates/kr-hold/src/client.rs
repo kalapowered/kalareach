@@ -28,8 +28,18 @@ pub struct Conn {
 
 impl Conn {
     pub fn connect(socket: &Path, client: &str, window: bool) -> io::Result<Conn> {
+        Conn::connect_within(socket, client, window, ANSWER)
+    }
+
+    /// Like `connect`, with another limit for each answer.
+    pub fn connect_within(
+        socket: &Path,
+        client: &str,
+        window: bool,
+        within: Duration,
+    ) -> io::Result<Conn> {
         let mut stream = Stream::connect(socket)?;
-        stream.set_read_timeout(Some(ANSWER))?;
+        stream.set_read_timeout(Some(within))?;
         let version = crate::VERSION.into();
         let hello = Hello { client: client.into(), window, version };
         stream.write_all(&proto::json(proto::HELLO, &hello))?;
