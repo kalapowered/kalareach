@@ -10,6 +10,15 @@ pub fn short(text: &str, most: usize) -> String {
     }
 }
 
+/// The first words of a reply as plain text, for the line under a session's name and a push.
+pub fn first_words(reply: &str) -> String {
+    let mut lines = reply.lines().map(|line| {
+        let line = line.trim().trim_start_matches(['#', '>', '-', '*', ' ']);
+        line.replace("**", "").replace('`', "")
+    });
+    short(&lines.find(|line| !line.is_empty()).unwrap_or_default(), 120)
+}
+
 /// The start of a text, at most `most` bytes.
 pub fn start_of(text: &str, most: usize) -> String {
     let mut end = text.len().min(most);
@@ -44,4 +53,16 @@ pub fn millis(time: &str) -> Option<u64> {
     let days = 365 * year + year / 4 - year / 100 + year / 400 + in_year - 719_468;
     let seconds = days * 86_400 + hour * 3600 + minute * 60 + second;
     u64::try_from(seconds * 1000 + thousandths).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_words_of_a_reply_are_plain() {
+        assert_eq!(first_words("\n## **Done.** I made `a.py`.\nMore."), "Done. I made a.py.");
+        assert_eq!(first_words("```\nls\n```"), "ls");
+        assert_eq!(first_words(""), "");
+    }
 }

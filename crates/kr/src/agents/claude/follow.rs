@@ -8,7 +8,7 @@ use super::catalog::{self, Catalog};
 use super::links::Links;
 use super::live::Live;
 use super::moved::Moved;
-use super::text::{end_of, short};
+use super::text::{end_of, first_words, short};
 use super::transcript::{Entry, Reading};
 use super::{Screen, past, say, screen, tools};
 use crate::agents::made;
@@ -141,6 +141,8 @@ pub struct Follow {
     pub(super) working: Option<u64>,
     /// What the turn has written and run so far, for the files that it made.
     made: Option<made::Turn>,
+    /// The last thing that Claude Code wrote in this turn.
+    said: String,
     pub(super) submitted: u64,
     /// Since when Claude Code has written itself down as idle, while we take it for working.
     pub(super) resting_since: Option<Instant>,
@@ -187,6 +189,7 @@ impl Follow {
             waiting: Vec::new(),
             working: None,
             made: None,
+            said: String::new(),
             submitted: 0,
             resting_since: None,
             model: String::new(),
@@ -306,6 +309,7 @@ impl Follow {
                     shown: Vec::new(),
                 });
                 self.submitted = now();
+                self.said.clear();
                 self.live.new_turn();
                 self.work();
             }
@@ -421,10 +425,17 @@ impl Follow {
             let began = made.since.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
             made::show(&self.cx, &format!("claude-{began}"), made);
         }
+        let finished = matches!(state, SessionState::Finished { .. });
         self.rest(state);
+        if finished {
+            self.cx.line(first_words(&self.said));
+        }
     }
 
     fn wrote(&mut self, text: &str) {
+        if !text.trim().is_empty() {
+            text.clone_into(&mut self.said);
+        }
         if let Some(made) = &mut self.made {
             made.reply.push_str(text);
             made.reply.push('\n');
