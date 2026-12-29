@@ -50,7 +50,9 @@ pub fn ensure_main() -> anyhow::Result<()> {
         } else {
             false
         };
-    if !started || !wait(Duration::from_secs(2)) {
+    // The system checks a program that it has not run before, which takes seconds. A copy of our
+    // own that started meanwhile would keep the service's one from ever running.
+    if !started || !wait(Duration::from_secs(15)) {
         detach().context("KalaReach couldn't start its background part")?;
         if !wait(Duration::from_secs(5)) {
             bail!("KalaReach couldn't start its background part. Details are in {}", log());
