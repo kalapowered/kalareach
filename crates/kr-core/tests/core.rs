@@ -533,15 +533,34 @@ async fn what_is_typed_offline_arrives_whole_or_not_at_all() {
     assert_eq!(fake.done(|d| d.typed.len()), 300 * 1024 + 1);
     wait("told", || phone.screen.problems.lock().unwrap().len() == 1).await;
 
-    // What waited too long is not typed into whatever runs by then.
+    // What waited too long is not typed into whatever runs by then, and neither is what was
+    // typed after it: half a line is another command.
+    let typed = 300 * 1024 + 1;
+    let problems = || phone.screen.problems.lock().unwrap().len();
+    let back = async |mark: &'static [u8]| {
+        phone.core.active(true);
+        fake.print(mark);
+        wait("back", || phone.screen.drawn.lock().unwrap().ends_with(mark)).await;
+    };
     phone.away().await;
-    terminal.type_in(b"rm old\r".to_vec());
+    terminal.type_in(b"rm ".to_vec());
     tokio::time::sleep(Duration::from_millis(10_300)).await;
+    terminal.type_in(b"old\r".to_vec());
+    wait("told again", || problems() == 2).await;
+    back(b"<1>").await;
     terminal.type_in(b"z".to_vec());
-    phone.core.active(true);
     wait("the fresh key", || fake.done(|d| d.typed.last() == Some(&b'z'))).await;
-    assert_eq!(fake.done(|d| d.typed.len()), 300 * 1024 + 2);
-    wait("told again", || phone.screen.problems.lock().unwrap().len() == 2).await;
+    assert_eq!(fake.done(|d| d.typed.len()), typed + 1);
+
+    // Nor into a program that came to the front meanwhile.
+    phone.away().await;
+    terminal.type_in(b"make clean\r".to_vec());
+    fake.another_program();
+    back(b"<2>").await;
+    wait("told once more", || problems() == 3).await;
+    terminal.type_in(b"y".to_vec());
+    wait("the next key", || fake.done(|d| d.typed.last() == Some(&b'y'))).await;
+    assert_eq!(fake.done(|d| d.typed.len()), typed + 2);
 }
 
 // Holding the lock is what makes the screen slow.

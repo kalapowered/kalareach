@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! A session's terminal on this phone: output to draw one way, typed bytes the other. Nothing is
-//! typed twice or long after the person typed it, and after a reconnect the output goes on where it
-//! stopped.
+//! typed twice, in part, long after the person typed it, or into a program that came to the front
+//! since, and after a reconnect the output goes on where it stopped.
 
 use crate::machines::MachineLink;
 use crate::model::now;
@@ -32,6 +32,12 @@ const PIECE: usize = 64 * 1024;
 /// Input that has waited this long was typed at a screen that has changed since.
 const STALE: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_secs(8);
+const LAPSED: &str = "Some of what you typed may not have arrived. Look before you type it again.";
+
+/// A terminal's size that a phone can hold, whatever a machine says.
+pub(crate) fn drawable(size: TermSize) -> TermSize {
+    TermSize { cols: size.cols.clamp(1, 1000), rows: size.rows.clamp(1, 500) }
+}
 
 /// The app's terminal view.
 #[uniffi::export(with_foreign)]
@@ -118,6 +124,8 @@ pub(crate) fn open(
     match shared.remote(&machine) {
         Ok(remote) => {
             let terminal = Terminal {
+                shared: shared.clone(),
+                machine,
                 remote,
                 session,
                 screen: random_name(),
@@ -125,6 +133,7 @@ pub(crate) fn open(
                 next: None,
                 number: 0,
                 unsure: VecDeque::new(),
+                lapsed: false,
                 waiting: VecDeque::new(),
                 stopped: stopped.clone(),
                 asked,
@@ -197,10 +206,14 @@ fn draw(
 struct Input {
     number: u64,
     at: u64,
+    /// `Session.front` when they were typed, if the session was known.
+    front: Option<u64>,
     bytes: Vec<u8>,
 }
 
 struct Terminal {
+    shared: Arc<Shared>,
+    machine: String,
     remote: Remote,
     session: String,
     /// Stays the same over reconnects, so that the machine knows input that it already typed.
@@ -211,6 +224,9 @@ struct Terminal {
     number: u64,
     /// Input that the machine hasn't said it typed.
     unsure: VecDeque<Input>,
+    /// Input was given up while the phone was offline, and what follows it goes the same way
+    /// until there is a connection.
+    lapsed: bool,
     /// What waits for the screen to take it. Nothing more is read until it is empty, and what is
     /// here when a connection breaks is drawn all the same: `next` counts it.
     waiting: VecDeque<Show>,
@@ -267,7 +283,7 @@ impl Terminal {
                 changed = connections.changed() => if changed.is_err() { return },
                 changed = links.changed() => if changed.is_err() { return },
                 ask = self.asked.recv() => match ask {
-                    Some(Ask::Type(bytes, at)) => { self.keep(bytes, at); }
+                    Some(Ask::Type(bytes, at)) => { self.keep(bytes, at, true); }
                     Some(Ask::Fits(size)) => self.fits = size,
                     Some(Ask::Stop) | None => return,
                 },
@@ -275,33 +291,65 @@ impl Terminal {
         }
     }
 
-    /// Numbers typed bytes and holds them until the machine has typed them.
-    fn keep(&mut self, bytes: Vec<u8>, at: u64) -> Vec<Term> {
+    /// The number of the program in front of the session, as this phone knows it.
+    fn front(&self) -> Option<u64> {
+        let mut model = self.shared.model();
+        model.machine(&self.machine)?.session(&self.session).map(|session| session.front)
+    }
+
+    /// Numbers typed bytes and holds them until the machine has typed them. `away`: there is no
+    /// connection, so what is held waits.
+    fn keep(&mut self, bytes: Vec<u8>, at: u64, away: bool) -> Vec<Term> {
+        if away && self.lapsed {
+            return Vec::new();
+        }
+        let oldest = match self.unsure.front() {
+            Some(first) if away => first.at.min(at),
+            _ => at,
+        };
+        if too_old(oldest) {
+            self.lapsed = away;
+            self.lapse();
+            return Vec::new();
+        }
         let held: usize = self.unsure.iter().map(|input| input.bytes.len()).sum();
         if held + bytes.len() > TYPED_AHEAD {
             self.waiting
                 .push_back(Show::Problem("That was too much to send at once, so it wasn't sent."));
             return Vec::new();
         }
+        let front = self.front();
         let pieces = bytes.chunks(PIECE).map(|piece| {
             self.number += 1;
             let (number, bytes) = (self.number, piece.to_vec());
-            self.unsure.push_back(Input { number, at, bytes: bytes.clone() });
+            self.unsure.push_back(Input { number, at, front, bytes: bytes.clone() });
             Term::Input { number, bytes }
         });
         pieces.collect()
     }
 
-    /// Forgets input that has waited so long that it may now do something else.
-    fn drop_stale(&mut self) {
-        let oldest = now().saturating_sub(STALE.as_millis() as u64);
-        let before = self.unsure.len();
-        self.unsure.retain(|input| input.at >= oldest);
-        if self.unsure.len() != before {
-            self.waiting.push_back(Show::Problem(
-                "Some of what you typed may not have arrived. Look before you type it again.",
-            ));
+    /// Gives up on all that was typed and hasn't arrived, also on what was typed after the part
+    /// that can't go any more: half a line is another command.
+    fn lapse(&mut self) {
+        self.unsure.clear();
+        while let Ok(ask) = self.asked.try_recv() {
+            // A stop also sets `stopped`, which is looked at next.
+            if let Ask::Fits(size) = ask {
+                self.fits = size;
+            }
         }
+        self.waiting.push_back(Show::Problem(LAPSED));
+    }
+
+    /// Before what waited goes out on a new connection: it must not be old, and the program that
+    /// it was typed into must still be in front.
+    fn check_held(&mut self) {
+        let front = self.front();
+        let changed = |input: &Input| input.front.is_some() && input.front != front;
+        if self.unsure.iter().any(|input| too_old(input.at) || changed(input)) {
+            self.lapse();
+        }
+        self.lapsed = false;
     }
 
     async fn open(&mut self, connection: &Connection) -> Result<(SendStream, Frames), Over> {
@@ -320,7 +368,7 @@ impl Terminal {
         };
         match timeout(STEP, attempt).await {
             Ok(Some((to, from, Opened::Terminal { size }))) => {
-                self.say(Show::Size(size)).await?;
+                self.say(Show::Size(drawable(size))).await?;
                 Ok((to, from))
             }
             Ok(Some((_, _, Opened::No { failure }))) if failure.why == Why::Gone => {
@@ -355,12 +403,15 @@ impl Terminal {
             }
             let _ = to.finish();
         });
-        self.drop_stale();
+        self.check_held();
         for Input { number, bytes, .. } in &self.unsure {
             let _ = out.send(Term::Input { number: *number, bytes: bytes.clone() });
         }
         self.seen.mark_unchanged();
         loop {
+            if self.stopped.load(Ordering::Relaxed) {
+                return Over::Done;
+            }
             let room = self.show.clone();
             tokio::select! {
                 permit = room.reserve(), if !self.waiting.is_empty() => {
@@ -384,14 +435,16 @@ impl Terminal {
                         self.waiting.push_back(Show::Fresh(bytes, offset));
                     }
                     Ok(Some(Term::Typed { number })) => self.unsure.retain(|i| i.number > number),
-                    Ok(Some(Term::Size(size))) => self.waiting.push_back(Show::Size(size)),
+                    Ok(Some(Term::Size(size))) => {
+                        self.waiting.push_back(Show::Size(drawable(size)));
+                    }
                     Ok(Some(Term::Ended)) => self.waiting.push_back(Show::Ended),
                     Ok(Some(_)) => {}
                     Ok(None) | Err(_) => return Over::Again,
                 },
                 ask = self.asked.recv() => match ask {
                     Some(Ask::Type(bytes, at)) => {
-                        for frame in self.keep(bytes, at) {
+                        for frame in self.keep(bytes, at, false) {
                             let _ = out.send(frame);
                         }
                     }
@@ -427,4 +480,8 @@ impl Terminal {
             }
         }
     }
+}
+
+fn too_old(at: u64) -> bool {
+    at < now().saturating_sub(STALE.as_millis() as u64)
 }
