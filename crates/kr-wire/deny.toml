@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# kr-wire is Apache-2.0, so that anybody can build against it: permissive licences only.
+
+[graph]
+# Behind the `uniffi` feature, which only our own apps turn on.
+exclude = ["uniffi"]
+
+[licenses]
+allow = ["Apache-2.0", "MIT", "Unicode-3.0"]
+unused-allowed-license = "allow"

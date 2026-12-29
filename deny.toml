@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# What the programs may be built from: licences that work with GPL-3.0-or-later, crates from
+# crates.io only, and no version with a known hole. kr-wire has a stricter list of its own.
+
+[graph]
+all-features = true
+
+[advisories]
+ignore = [
+    # 4.1.4 has the fix (see its changelog) and the database only names 5.1.0. spake2 needs 4.x.
+    { id = "RUSTSEC-2026-0620", reason = "fixed in curve25519-dalek 4.1.4" },
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "GPL-3.0-or-later",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
