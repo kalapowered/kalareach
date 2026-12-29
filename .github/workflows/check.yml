@@ -10,10 +10,12 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request takes the place of the older run. On main every push is checked.
+# A newer push to a pull request takes the place of the older run. On main a run that has started
+# finishes, and of the pushes that arrive meanwhile only the newest is checked next, so that main
+# still turns green when pushes come quickly.
 concurrency:
-  group: check-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: true
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Lint and test are apart, so that neither waits for the other.
@@ -121,16 +123,26 @@ jobs:
   rules:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # To ask which commit of main was last checked.
+    permissions: { contents: read, actions: read }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
       - run: scripts/check-headers.sh
+      # On main that is everything since the last run that wasn't dropped, which may be several
+      # pushes ago. Without one, or after a rewrite, it is the whole history.
       - name: Find the new commits
         env:
-          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          range="$BEFORE..HEAD"
-          git cat-file -e "$BEFORE^{commit}" 2>/dev/null || range=HEAD
+          before=$BASE
+          if [ -z "$before" ]; then
+              before=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=main&status=completed&per_page=100" \
+                  --jq '[.workflow_runs[] | select(.conclusion != "cancelled")][0].head_sha // empty')
+          fi
+          range=HEAD
+          [ -n "$before" ] && git merge-base --is-ancestor "$before" HEAD 2>/dev/null && range="$before..HEAD"
           echo "NEW=$range" >>"$GITHUB_ENV"
       - name: No internet addresses in the new commits
         run: scripts/check-commits.py "$NEW"
