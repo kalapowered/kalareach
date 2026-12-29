@@ -13,11 +13,17 @@ use iroh::{
 /// What one stream takes before the reader has read it. iroh's own 1.25 MB would hold terminal
 /// output and files to about 5 MB/s across an ocean.
 const STREAM_WINDOW: u32 = 4 * 1024 * 1024;
+/// What one connection takes, all streams together. Without a limit, somebody who only wants to
+/// pair could fill the memory.
+const WINDOW: u32 = 16 * 1024 * 1024;
 
 /// Accepts connections for the protocols in `accept`. Phones pass none.
 pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, BindError> {
     let transport = QuicTransportConfig::builder()
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
+        .receive_window(VarInt::from_u32(WINDOW))
+        // Every stream goes both ways.
+        .max_concurrent_uni_streams(VarInt::from_u32(0))
         .build();
     Endpoint::builder(presets::Minimal)
         .secret_key(key)
