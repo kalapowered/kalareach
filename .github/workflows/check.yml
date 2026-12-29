@@ -41,6 +41,7 @@ jobs:
       - if: matrix.do == 'test'
         run: cargo test --workspace --locked
 
+  # Both apps are built and started, because one can compile and still stop at its first screen.
   iphone:
     runs-on: xcode-27
     timeout-minutes: 30
@@ -64,7 +65,8 @@ jobs:
         run: |
           xcodegen generate
           xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/derived" -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath "$RUNNER_TEMP/derived" -skipPackagePluginValidation -quiet build
+      - run: scripts/ios-launch.sh "$RUNNER_TEMP/derived/Build/Products/Debug-iphonesimulator/KalaReach.app"
 
   android:
     runs-on: ubuntu-24.04
@@ -81,7 +83,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: gradle-${{ hashFiles('apps/android/**/*.gradle.kts', 'apps/android/gradle/**') }}
-      - run: rustup target add aarch64-linux-android
+      - run: rustup target add x86_64-linux-android
       # The runner keeps only the newest NDK of each kind, so ours may have to be fetched.
       - run: |
           [ -d "$ANDROID_NDK_HOME" ] ||
@@ -90,6 +92,13 @@ jobs:
       - name: Build the app
         working-directory: apps/android
         run: ./gradlew :app:assembleDebug --no-daemon --console=plain
+      # The runner has KVM, which only root may use until this says otherwise.
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: scripts/android-launch.sh apps/android/app/build/outputs/apk/debug/app-debug.apk
 
   # The shell scripts, and the one-line install in clean containers.
   install:

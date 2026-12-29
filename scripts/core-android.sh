@@ -6,7 +6,8 @@
 # kotlinx-coroutines-android. Needs ANDROID_NDK_HOME, version 28 or later for 16 KB pages.
 # With CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true the library obeys KR_TEST_RELAY and KR_TEST_API,
 # which the app sets (setenv) before it makes the Core. Never ship a library built that way.
-# With `check` as the argument, only what shows that the app compiles: arm64, in debug.
+# With `check` as the argument, only what shows that the app compiles and starts: x86_64, which an
+# emulator runs, in debug.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -27,7 +28,7 @@ pairs="aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64"
 if [ "${1:-}" = check ]; then
     profile=dev
     built=debug
-    pairs=aarch64-linux-android:arm64-v8a
+    pairs=x86_64-linux-android:x86_64
 fi
 
 rm -rf "${out:?}/jniLibs" "${out:?}/kotlin/uniffi" "${out:?}/kotlin/to/kala/reach/core"
@@ -47,7 +48,7 @@ for pair in $pairs; do
 done
 
 cargo run --locked -q -p kr-bindgen -- generate --no-format --language kotlin \
-    --out-dir "$out/kotlin" --library "$target/aarch64-linux-android/$built/libkr_core.so"
+    --out-dir "$out/kotlin" --library "$target/${pairs%%:*}/$built/libkr_core.so"
 mkdir -p "$out/kotlin/to/kala/reach/core"
 cp crates/kr-core/android/Android.kt "$out/kotlin/to/kala/reach/core/"
 ls -l "$out"/jniLibs/*/libkr_core.so
