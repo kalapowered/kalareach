@@ -283,7 +283,9 @@ struct NewSessionSheet: View {
         guard asked == machine else { return }
         folders = recent
         if let folder, !recent.contains(folder) { folders.insert(folder, at: 0) }
-        if folder == nil { folder = recent.first }
+        // A computer that was never used starts in its home folder, and the sheet says so.
+        if folders.isEmpty, !card.machine.home.isEmpty { folders = [card.machine.home] }
+        if folder == nil { folder = folders.first }
     }
 
     private func match() async {
