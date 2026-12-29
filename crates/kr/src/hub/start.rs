@@ -324,11 +324,12 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
         let folder = system::aside(move || there.is_dir().then_some(there)).await.flatten();
         let folder = folder.unwrap_or_else(paths::home);
         // Its new id can be worked out, so somebody else on this computer could hold the pipe of
-        // that name. With a number that nobody knows, nobody does. A holder that runs keeps its own.
+        // that name. With a number that nobody knows, nobody does. A holder of ours that listens
+        // already, started by a main process that ended just then, keeps its own.
         #[cfg(windows)]
         {
             let socket = paths::session_socket(&entry.id);
-            if !socket.exists()
+            if kr_hold::windows::pipe::Stream::connect(&socket).is_err()
                 && let Err(error) = super::run::renumber(&socket)
             {
                 tracing::warn!("couldn't name a session's pipe: {error}");

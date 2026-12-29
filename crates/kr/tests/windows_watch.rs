@@ -130,29 +130,28 @@ fn squat(name: String) {
 fn a_session_comes_back_although_somebody_else_has_its_pipes_name() {
     let mut machine = Machine::start();
     let id = "0123456789abcdef";
+    // The list of this start of the computer, which the first main process writes.
+    let file = machine.home.join(".kalareach").join("sessions.json");
+    let start = Instant::now();
+    let mut list: serde_json::Value = loop {
+        let read = std::fs::read(&file).ok();
+        if let Some(list) = read.and_then(|json| serde_json::from_slice(&json).ok()) {
+            break list;
+        }
+        assert!(start.elapsed() < SOON, "no list of sessions");
+        std::thread::sleep(Duration::from_millis(50));
+    };
     machine.restart_after(|home| {
-        let root = home.join(".kalareach");
-        let file = root.join("sessions.json");
-        let start = Instant::now();
-        let mut list: serde_json::Value = loop {
-            if let Some(list) =
-                std::fs::read(&file).ok().and_then(|json| serde_json::from_slice(&json).ok())
-            {
-                break list;
-            }
-            assert!(start.elapsed() < SOON, "no list of sessions");
-            std::thread::sleep(Duration::from_millis(50));
-        };
         let folder = home.to_str().unwrap();
         list["sessions"] = serde_json::json!([
             { "id": id, "number": 1, "folder": folder, "restored": true, "start": true }
         ]);
         std::fs::write(&file, list.to_string()).unwrap();
-        squat(pipe::name(&root.join("run").join("s").join(id)).unwrap());
+        squat(pipe::name(&home.join(".kalareach").join("run").join("s").join(id)).unwrap());
     });
     machine.sessions.push(id.to_owned());
     let start = Instant::now();
-    while machine.status()["sessions"].as_array().is_none_or(Vec::is_empty) {
+    while machine.status()["sessions"][0]["session"]["id"] != id {
         assert!(start.elapsed() < SOON, "the session didn't come back: {}", machine.status());
         std::thread::sleep(Duration::from_millis(100));
     }
