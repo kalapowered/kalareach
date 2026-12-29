@@ -170,22 +170,19 @@ impl Link {
         }
     }
 
-    /// Acts on a removal if a phone that may get in signed it for this account. Returns whether it
-    /// is one of those.
+    /// Acts on a removal if a phone that may get in signed it. Returns whether it is one of those.
+    /// Such a phone may take any other off anyway, so it needs no account here.
     pub fn removed_by(&self, removal: &Removal) -> bool {
-        let Some(signed) = self.inner.account.signed() else { return false };
         let me = self.inner.key.public().to_string();
-        if removal.account != signed.account
-            || !removal_is_signed(removal)
-            || !may_remove(&self.inner.phones, removal, &me)
-        {
+        if !removal_is_signed(removal) || !may_remove(&self.inner.phones, removal, &me) {
             return false;
         }
         if removal.removed == me {
-            let kept = self.inner.account.kept().clone();
-            if kept.is_some_and(|kept| removal.made + CLOCKS >= kept.since)
-                && let Err(error) = self.inner.account.set(None)
-            {
+            // Only the account that this computer is signed in to can sign it out.
+            let ours = self.inner.account.kept().as_ref().is_some_and(|kept| {
+                kept.signed.account == removal.account && removal.made + CLOCKS >= kept.since
+            });
+            if ours && let Err(error) = self.inner.account.set(None) {
                 tracing::warn!("couldn't sign out: {error}");
             }
             return true;

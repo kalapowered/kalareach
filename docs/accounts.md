@@ -102,7 +102,7 @@ text    = "kalareach-remove-1\n" account "\n" removed "\n" made
 removal = {"account","removed","made","signer","sig","grant"}
 ```
 
-A computer applies a removal when `account` is its own, `sig` is right, and `signer` is a phone that may get in. A signer that isn't yet can send along the `grant` that lets it in, signed by a phone that may. The grant's age doesn't matter here, because a removal only takes away. The computer ignores a removal that it has applied before, or that is older than its pairing with that key (with 10 minutes for clocks that differ).
+A computer applies a removal when `sig` is right and `signer` is a phone that may get in, whether the removal comes from our server or from a phone. One that names the computer's own key signs the computer out, and only if `account` is the one it is signed in to. A signer that isn't yet can send along the `grant` that lets it in, signed by a phone that may. The grant's age doesn't matter here, because a removal only takes away. The computer ignores a removal that it has applied before, or that is older than its pairing with that key (with 10 minutes for clocks that differ).
 
 It then forgets the key, closes its connections and writes the key on its list of removed keys. Every removal fills that list, also `kr remove` and a phone that removes a computer. A key on it never gets in on a grant. Only a code, or digits compared at that computer, takes it off.
 
