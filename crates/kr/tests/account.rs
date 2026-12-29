@@ -18,6 +18,7 @@ use kr_wire::{Door, Grant, JOIN_ALPN, Join, MAX_JOIN_FRAME, Removal};
 use machine::{Machine, SOON, Socket, read, write};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,8 @@ impl SecretStore for Keychain {
 struct Seen {
     cards: Mutex<Vec<MachineCard>>,
     account: Mutex<AccountCard>,
+    /// Set when a signed-in card listed no device at all, which shows as having no computer.
+    bare: AtomicBool,
     step: Mutex<Option<JoinStep>>,
 }
 
@@ -55,6 +58,9 @@ impl MachinesListener for Seen {
 
 impl AccountListener for Seen {
     fn account(&self, account: AccountCard) {
+        if account.email.is_some() && account.devices.is_empty() {
+            self.bare.store(true, Ordering::Relaxed);
+        }
         *self.account.lock().unwrap() = account;
     }
 }
@@ -611,6 +617,7 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
     let lost = Phone::new(&machine, "lost", "Sam's iPhone", Arc::default());
     lost.sign_in_as(OWNER).await;
     let computer = lost.account().devices.iter().find(|d| d.computer).expect("it").clone();
+    assert!(!lost.seen.bare.load(Ordering::Relaxed), "shown signed in before the list was there");
     add(&lost, &machine, &computer.id).await;
     wait("the computer to connect", || lost.connected()).await;
 

@@ -145,12 +145,15 @@ impl Account {
     }
 }
 
+fn keep(shared: &Shared, change: impl FnOnce(&mut Written)) {
+    let mut written = lock(&shared.account.written);
+    change(&mut written);
+    shared.folder.write(WRITTEN, &*written);
+}
+
+/// Keeps a change and tells the screens.
 fn change(shared: &Shared, change: impl FnOnce(&mut Written)) {
-    {
-        let mut written = lock(&shared.account.written);
-        change(&mut written);
-        shared.folder.write(WRITTEN, &*written);
-    }
+    keep(shared, change);
     tell(shared);
 }
 
@@ -202,15 +205,17 @@ async fn sign_in(shared: &Arc<Shared>, email: &str, code: &str) -> Result<Accoun
     shared.secrets.set_account(Some(&signed))?;
     let account = signed.at.account.clone();
     *lock(&shared.account.signed) = Some(signed);
-    change(shared, |written| {
+    keep(shared, |written| {
         *written = written.left();
         if written.account != account {
             written.mine.clear();
             written.account = account;
         }
     });
-    // Waits for it, so that the screen that comes next knows who else is there.
+    // Waits for it, so that the screen that comes next knows who else is there. Nothing is told
+    // before: a card without the list would say that there is no computer.
     let _ = sync::refresh(shared).await;
+    tell(shared);
     Ok(card::card(shared))
 }
 
