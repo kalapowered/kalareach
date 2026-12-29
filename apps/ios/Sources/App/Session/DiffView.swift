@@ -72,6 +72,8 @@ struct DiffView: View {
         var old: Int?
         var new: Int?
         var started = false
+        // Only a diff with hunks has file headers. In one without, such a line is part of the change.
+        let hunks = diff.hasPrefix("@@") || diff.contains("\n@@")
         for raw in diff.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(raw)
             if line.hasPrefix("@@") {
@@ -81,11 +83,11 @@ struct DiffView: View {
                 new = start(parts.dropFirst(2).first)
                 if started { lines.append(Line(id: lines.count, kind: .gap, number: nil, text: "⋯")) }
                 started = true
+            } else if hunks, line.hasPrefix("diff ") {
+                // The next file. No line of a change starts like this.
+                started = false
             } else if !started {
-                if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
-                    continue
-                }
-                // A diff without headers: take it as it is.
+                if hunks, ["+++", "---", "index "].contains(where: line.hasPrefix) { continue }
                 started = true
                 append(line, &lines, &old, &new)
             } else {
