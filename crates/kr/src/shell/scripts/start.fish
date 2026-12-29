@@ -5,7 +5,10 @@
 if test -x @ROOT@/bin/kr
     contains -- @ROOT@/bin $PATH
     or set -gx PATH @ROOT@/bin $PATH
+    # A shell that was given a command runs that, in the terminal it was opened in. fish says so
+    # nowhere but in its own arguments.
     if status is-interactive; and isatty stdin; and isatty stdout
+        and not string match -qr -- '\s(-[a-zA-Z]*c|--command)' (command ps -o args= -p $fish_pid 2>/dev/null)
         if set -q KR_SESSION[1]; and test "$KR_TTY" = (command tty)
             source @ROOT@/shell/marks.fish
         else

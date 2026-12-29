@@ -179,10 +179,24 @@ fn check(shell: &str) {
     window.line("exit 3");
     assert_eq!(window.closed().code(), Some(3), "{shell}");
 
+    // What is typed before the shell is there, as when a terminal app opens a file, runs in the
+    // session.
+    let mut window = Window::open(&home, shell);
+    window.line("[ -n \"$KR_SESSION\" ] && echo early$((6*7)); exit");
+    window.expect("early42");
+    assert_eq!(window.closed().code(), Some(0), "{shell}");
+
     // A terminal that is opened to run something runs it, in no session.
     let mut window = Window::with(&home, shell, &["-ic", "echo ran=$KR_SESSION."]);
     window.expect("ran=.");
     assert_eq!(window.closed().code(), Some(0), "{shell}");
+
+    if shell.ends_with("bash") {
+        fs::write(home.0.join("job.sh"), "echo ran=$KR_SESSION.\n").unwrap();
+        let mut window = Window::with(&home, shell, &["-i", "job.sh"]);
+        window.expect("ran=.");
+        assert_eq!(window.closed().code(), Some(0), "{shell}");
+    }
 
     let kr = fs::read_link(home.kr()).unwrap();
     fs::remove_file(home.kr()).unwrap();

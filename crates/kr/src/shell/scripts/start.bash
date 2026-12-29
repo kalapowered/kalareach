@@ -7,8 +7,9 @@ if [ -x @ROOT@/bin/kr ]; then
     *:@ROOT@/bin:*) ;;
     *) PATH=@ROOT@/bin:$PATH ;;
   esac
-  # A shell that was given a command runs that, in the terminal it was opened in.
-  if [[ $- == *i* && -t 0 && -t 1 && -z ${BASH_EXECUTION_STRING-} ]]; then
+  # A shell that was given a command or a script runs that, in the terminal it was opened in.
+  # (bash 3.2 doesn't say that it was given a script.)
+  if [[ $- == *i* && -t 0 && -t 1 && -z ${BASH_EXECUTION_STRING-} && (! -f $0 || $0 -ef $BASH) ]]; then
     if [[ -n ${KR_SESSION-} && ${KR_TTY-} == "$(tty)" ]]; then
       . @ROOT@/shell/marks.bash
     else
