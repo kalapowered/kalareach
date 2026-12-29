@@ -96,6 +96,10 @@ struct SaidBubble: View {
     let files: [String]
     var note: String? = nil
     var outlined = false
+    var sending = false
+
+    /// The room left of my own messages, where "Sending" stands.
+    private static let gutter: CGFloat = 56
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 3) {
@@ -126,14 +130,27 @@ struct SaidBubble: View {
                     RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).strokeBorder(Color.line)
                 }
             }
+            // Beside the message, so that nothing moves when it arrives: a line under it would drop
+            // the conversation just before the answer lifts it again.
+            .overlay(alignment: .bottomLeading) {
+                if sending {
+                    Text("Sending")
+                        .font(Type.small)
+                        .foregroundStyle(.inkThird)
+                        .fixedSize()
+                        .padding(.bottom, Space.xxs)
+                        .alignmentGuide(.leading) { $0.width + Space.xs }
+                }
+            }
             if let note {
                 Text(note).font(Type.small).foregroundStyle(.inkThird)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, Space.xl)
+        .padding(.leading, Self.gutter)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("You said: \(([text] + files).filter { !$0.isEmpty }.joined(separator: ", "))")
+        .accessibilityLabel(
+            "\(sending ? "Sending" : "You said"): \(([text] + files).filter { !$0.isEmpty }.joined(separator: ", "))")
     }
 }
 
@@ -146,7 +163,8 @@ struct SendingView: View {
         VStack(alignment: .trailing, spacing: Space.xxs) {
             SaidBubble(
                 text: store.concealed.contains(sending.text) ? "••••••" : sending.text,
-                files: sending.files.map(\.name), outlined: sending.failed != nil)
+                files: sending.files.map(\.name), outlined: sending.failed != nil,
+                sending: sending.failed == nil && !sending.waiting)
             if let failed = sending.failed {
                 Text(failed.text)
                     .font(Type.small)
@@ -167,8 +185,6 @@ struct SendingView: View {
                         .foregroundStyle(.sageText)
                         .buttonStyle(PressStyle())
                 }
-            } else {
-                Text("Sending").font(Type.small).foregroundStyle(.inkThird)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
