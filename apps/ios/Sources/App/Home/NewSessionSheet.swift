@@ -175,7 +175,8 @@ struct NewSessionSheet: View {
         VStack(spacing: Space.xs) {
             SectionTitle("Start")
             LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
-                ForEach(card.apps.sorted { $0.agent && !$1.agent }) { installed in
+                // In the computer's order: what is started most comes first.
+                ForEach(card.apps) { installed in
                     Pick(on: app == installed.id) {
                         VStack(spacing: 1) {
                             HStack(spacing: 6) {
@@ -286,7 +287,8 @@ struct NewSessionSheet: View {
         // A whole path typed after the "~/" that the field starts with is that path.
         let typed = path.hasPrefix("~//") ? path.dropFirst(2) : path[...]
         var full = typed.hasPrefix("~") ? (card?.machine.home ?? "~") + typed.dropFirst() : String(typed)
-        while full.count > 1, full.hasSuffix("/") { full.removeLast() }
+        // "C:/" is a drive's top folder; "C:" is something else.
+        while full.count > 1, full.hasSuffix("/"), !full.hasSuffix(":/") { full.removeLast() }
         guard !full.isEmpty else { return }
         folder = full
         if !folders.prefix(4).contains(full) { folders.insert(full, at: 0) }
