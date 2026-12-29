@@ -284,7 +284,7 @@ object FakeData {
                     )
                 ),
             ),
-            item(10, What.Wrote("Now the table itself. I'll run the migration on staging.", false), 45),
+            item(10, What.Wrote("Now the table itself:\n\n```sql\nCREATE TABLE discounts (\n  code text PRIMARY KEY,\n  percent int NOT NULL\n);\n```\n\nThen try it at http://localhost:5173/checkout.", false), 45),
         )
         "release" -> listOf(
             item(1, What.Said("Cut the 1.0 release.", emptyList(), false), 500),
