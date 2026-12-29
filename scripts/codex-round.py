@@ -454,7 +454,7 @@ def quoted_command(r):
 def phone_denies(r):
     ask = r.touch("b.txt")
     before = len(r.items())
-    r.answer(ask, {"is": "deny", "say": "Do not try again. Reply with exactly one word: MANGO"})
+    r.answer(ask, {"is": "deny", "say": "Leave that file alone. Reply with exactly one word: MANGO"})
     r.wrote("MANGO", before)
     assert not r.there("b.txt")
     r.idle()
