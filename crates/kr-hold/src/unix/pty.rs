@@ -101,6 +101,15 @@ fn line(tty: &Path) -> io::Result<File> {
     OpenOptions::new().read(true).write(true).custom_flags(flags).open(tty)
 }
 
+/// Whether the terminal shows what is typed.
+pub fn shows(tty: &Path) -> bool {
+    let Ok(line) = line(tty) else { return false };
+    // SAFETY: termios is plain data, and the call gets a pointer to one.
+    let mut now: libc::termios = unsafe { std::mem::zeroed() };
+    let asked = unsafe { libc::tcgetattr(line.as_raw_fd(), &mut now) };
+    asked == 0 && now.c_lflag & libc::ECHO != 0
+}
+
 /// How many typed bytes wait in the terminal for somebody to read them.
 pub fn unread(tty: &Path) -> usize {
     let Ok(line) = line(tty) else { return 0 };

@@ -89,6 +89,10 @@ pub struct Request {
     /// it never runs it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<u32>,
+    /// `type` with `program`: only while the terminal doesn't show what is typed, as for a
+    /// password. Once it shows it again nothing more is typed, and the reply says "gone".
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unshown: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

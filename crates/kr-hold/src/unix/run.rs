@@ -149,6 +149,10 @@ impl holder::Pty for System {
         front != 0 && super::procs::group(program) == Some(front)
     }
 
+    fn shows(&self) -> bool {
+        pty::shows(&self.tty)
+    }
+
     fn unread(&self) -> usize {
         pty::unread(&self.tty)
     }

@@ -890,14 +890,14 @@ impl Task {
         let mut bytes = vec![0x15];
         bytes.extend_from_slice(text.as_bytes());
         bytes.push(b'\r');
-        match self.cx.hold.type_to(asked, &bytes).await {
+        match self.cx.hold.type_unshown(asked, &bytes).await {
             Ok(hold::Typed::Read) => {}
             // It may have read it and ended at once, so this can't say that nothing was sent.
             Ok(hold::Typed::Gone) => {
                 self.answered_here();
                 return agents::no(
                     Why::NotNow,
-                    "That program has ended. Look at the screen to see whether it got it.",
+                    "It no longer asks. Look at the screen to see whether it got the password.",
                 );
             }
             // A session that an earlier version holds: it can't make sure that nothing else reads it.

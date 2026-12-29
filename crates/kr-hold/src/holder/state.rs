@@ -101,6 +101,8 @@ pub struct Input {
 /// The program that has to read it, and the question that asked for it.
 pub struct Only {
     pub program: u32,
+    /// Only while the terminal doesn't show what is typed.
+    pub unshown: bool,
     pub conn: u64,
     pub id: u64,
 }

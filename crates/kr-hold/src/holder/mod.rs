@@ -52,6 +52,8 @@ pub trait Pty: Send + Sync {
     fn front(&self) -> u32;
     /// This program runs, and it is what reads the typing: it or its group is in front.
     fn takes(&self, program: u32) -> bool;
+    /// The terminal shows what is typed. False where the system doesn't say.
+    fn shows(&self) -> bool;
     /// How many typed bytes nothing has read yet. Zero where the system doesn't say.
     fn unread(&self) -> usize;
     /// Returns once what was just written for `program` is there for `unread` to count, where that
@@ -282,7 +284,8 @@ impl Holder {
             }
             "type" => {
                 if let Some(program) = request.program {
-                    state.input_for(Only { program, conn, id: request.id }, blob);
+                    let only = Only { program, unshown: request.unshown, conn, id: request.id };
+                    state.input_for(only, blob);
                     self.typing.notify_all();
                     // Whoever writes into the terminal answers.
                     return;
@@ -422,6 +425,8 @@ impl Holder {
                 self.pty.wait(only.program);
             } else if rest.is_empty() {
                 break true;
+            } else if only.unshown && self.pty.shows() {
+                break false;
             } else {
                 let (chunk, after) = rest.split_at(cut(rest));
                 if terminal.write_all(chunk).is_err() {

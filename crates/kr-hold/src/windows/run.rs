@@ -165,6 +165,11 @@ impl holder::Pty for System {
         self.follow(program, Duration::ZERO);
     }
 
+    // ConPTY can't tell, and no password is asked for there.
+    fn shows(&self) -> bool {
+        false
+    }
+
     fn unread(&self) -> usize {
         console::unread(self.shell)
     }
