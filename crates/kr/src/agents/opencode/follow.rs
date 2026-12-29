@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
@@ -46,8 +46,8 @@ enum News {
     History {
         load: u32,
         session: String,
-        messages: Vec<Value>,
-        inbox: Vec<Value>,
+        /// The messages and what waits in the queue, if they could be read.
+        read: Option<(Vec<Value>, Vec<Value>)>,
     },
     Output {
         call: String,
@@ -84,6 +84,8 @@ struct Follow {
     switched: u32,
     note: bool,
     title: String,
+    /// Where the conversation on the screen works.
+    directory: String,
     turns: Turns,
     /// What the agent said last, for the line of a finished turn.
     words: String,
@@ -130,6 +132,7 @@ pub async fn follow(
         switched: 0,
         note: false,
         title: String::new(),
+        directory: String::new(),
         words: String::new(),
         texts: HashMap::new(),
         dirty: HashSet::new(),
@@ -285,8 +288,12 @@ impl Follow {
         let Some(api) = self.api.clone() else { return };
         let news = self.news.clone();
         self.tasks.spawn(async move {
-            if let Ok(info) = api.get(&format!("/api/session/{session}")).await {
-                let _ = news.send(News::Session(info));
+            for wait in [0, 1, 5] {
+                sleep(Duration::from_secs(wait)).await;
+                if let Ok(info) = api.get(&format!("/api/session/{session}")).await {
+                    let _ = news.send(News::Session(info));
+                    return;
+                }
             }
         });
     }
@@ -296,9 +303,16 @@ impl Follow {
             News::Open => self.open(),
             News::Event(event) => self.event(event),
             News::Session(info) => self.session(&info),
-            News::History { load, session, messages, inbox } => {
+            News::History { load, session, read } => {
                 if load == self.loads {
-                    self.history(&session, messages, inbox);
+                    match read {
+                        Some((messages, inbox)) => self.history(&session, messages, inbox),
+                        // What is known stays, and goes on from the events.
+                        None => {
+                            self.replay(&session);
+                            self.publish();
+                        }
+                    }
                 }
             }
             News::Output { call, output } => self.output(&call, &output),
@@ -353,6 +367,7 @@ impl Follow {
         }
         self.note = self.switched > 0;
         self.title = info["title"].as_str().unwrap_or_default().to_owned();
+        self.directory = info["location"]["directory"].as_str().unwrap_or_default().to_owned();
         self.texts.clear();
         self.dirty.clear();
         self.calls.clear();
@@ -377,10 +392,17 @@ impl Follow {
             let path = format!("/api/session/{session}");
             let (of_messages, of_inbox) = (format!("{path}/message"), format!("{path}/inbox"));
             let newest = [("limit", "200"), ("order", "desc")];
-            let (messages, inbox) =
-                tokio::join!(api.search(&of_messages, &newest), api.search(&of_inbox, &[]));
-            let (messages, inbox) = (messages.unwrap_or_default(), inbox.unwrap_or_default());
-            let _ = news.send(News::History { load, session, messages, inbox });
+            let mut read = None;
+            for wait in [0, 1, 5] {
+                sleep(Duration::from_secs(wait)).await;
+                let answers =
+                    tokio::join!(api.search(&of_messages, &newest), api.search(&of_inbox, &[]));
+                if let (Ok(messages), Ok(inbox)) = answers {
+                    read = Some((messages, inbox));
+                    break;
+                }
+            }
+            let _ = news.send(News::History { load, session, read });
         });
     }
 
@@ -416,15 +438,28 @@ impl Follow {
             }
         }
         self.calls.retain(|call, _| running_calls.contains(call));
+        let working = self.shared.state().busy.contains(session) || !running_calls.is_empty();
+        if working && self.making.is_none() {
+            self.making = self.made_so_far(&messages);
+        }
         for waiting in inbox.iter().filter(|waiting| waiting["type"] == "user") {
             if let Some(id) = waiting["id"].as_str() {
                 self.said(id, &waiting["payload"], waiting["delivery"] == "queue");
             }
         }
-        for event in self.loading.take().unwrap_or_default() {
-            self.event(event);
-        }
+        self.replay(session);
         self.publish();
+    }
+
+    /// Takes the events that waited for the history.
+    fn replay(&mut self, session: &str) {
+        for event in self.loading.take().unwrap_or_default() {
+            match event["type"].as_str() {
+                // What it says about working was taken when it came.
+                Some(kind) if kind.starts_with("session.execution.") => self.turn(kind, session),
+                _ => self.event(event),
+            }
+        }
     }
 
     /// Keeps what the live events of an unfinished message will add to.
@@ -448,13 +483,17 @@ impl Follow {
                     let Some(id) = content["id"].as_str() else { continue };
                     running.insert(id.to_owned());
                     // One that we know keeps its start and what reads its output.
-                    self.calls.entry(id.to_owned()).or_insert_with(|| Call {
+                    let call = self.calls.entry(id.to_owned()).or_insert_with(|| Call {
                         name: content["name"].as_str().unwrap_or_default().to_owned(),
-                        input: content["state"]["input"].clone(),
-                        metadata: content["state"]["metadata"].clone(),
+                        input: Value::Null,
+                        metadata: Value::Null,
                         started: None,
                         watch: None,
                     });
+                    if content["state"]["status"] == "running" {
+                        call.input = content["state"]["input"].clone();
+                        call.metadata = content["state"]["metadata"].clone();
+                    }
                 }
                 _ => {}
             }
@@ -462,7 +501,10 @@ impl Follow {
     }
 
     fn folder(&self) -> String {
-        self.api.as_ref().map(|api| api.folder().to_owned()).unwrap_or_default()
+        match self.directory.as_str() {
+            "" => self.api.as_ref().map(|api| api.folder().to_owned()).unwrap_or_default(),
+            directory => directory.to_owned(),
+        }
     }
 
     fn put(&mut self, shown: Shown) {
@@ -491,29 +533,23 @@ impl Follow {
         let data = &event["data"];
         let listed = ["command", "model", "agent", "skill", "session"];
         let changed = |what: &&str| kind.strip_prefix(*what).is_some_and(|end| end == ".updated");
-        if listed.iter().any(changed) || kind == "session.renamed" {
+        let conversations = [
+            "session.renamed",
+            "session.created",
+            "session.deleted",
+            "session.archived",
+            "session.unarchived",
+        ];
+        if listed.iter().any(changed) || conversations.contains(&kind) {
             self.stale.get_or_insert_with(|| Instant::now() + SOON);
         }
         let session = data["sessionID"].as_str().unwrap_or_default();
         let shown = self.shared.state().session.as_deref() == Some(session);
         if self.turns.event(kind, data) {
-            // A turn of the conversation on the screen starts or ends its text.
             if shown && kind.starts_with("session.execution.") {
-                if kind == "session.execution.started" {
-                    self.words.clear();
-                    self.making = Some(made::Turn {
-                        folder: self.folder().into(),
-                        since: SystemTime::now(),
-                        reply: String::new(),
-                        ran: Vec::new(),
-                        shown: Vec::new(),
-                    });
-                } else {
-                    self.finish_texts();
-                    self.turns.line(kind, &self.words);
-                    if let Some(turn) = self.making.take() {
-                        made::show(&self.cx, &format!("{session}-{}", now()), turn);
-                    }
+                match &mut self.loading {
+                    Some(held) => held.push(event),
+                    None => self.turn(kind, session),
                 }
             }
             self.publish();
@@ -607,7 +643,7 @@ impl Follow {
                 let what = What::Note { text: text.to_owned(), bad: true };
                 self.cx.put(format!("{message}:error"), what);
             }
-            "session.compaction.ended" => self.load(),
+            "session.compaction.ended" | "session.shell.ended" => self.load(),
             "session.model.selected" => {
                 self.shared.state().model = model_of(&data["model"]);
                 self.publish();
@@ -623,6 +659,59 @@ impl Follow {
             }
             _ => {}
         }
+    }
+
+    /// A turn of the conversation on the screen starts or ends.
+    fn turn(&mut self, kind: &str, session: &str) {
+        if kind == "session.execution.started" {
+            self.words.clear();
+            self.making = Some(self.making_since(SystemTime::now()));
+        } else {
+            self.finish_texts();
+            self.turns.line(kind, &self.words);
+            if let Some(turn) = self.making.take() {
+                made::show(&self.cx, &format!("{session}-{}", now()), turn);
+            }
+        }
+    }
+
+    /// Nothing done yet in a turn that started then.
+    fn making_since(&self, since: SystemTime) -> made::Turn {
+        made::Turn {
+            folder: self.folder().into(),
+            since,
+            reply: String::new(),
+            ran: Vec::new(),
+            shown: Vec::new(),
+        }
+    }
+
+    /// What a turn that goes on had done before we looked, for the files that it made.
+    fn made_so_far(&self, newest_first: &[Value]) -> Option<made::Turn> {
+        let start = newest_first.iter().position(|message| message["type"] == "user")?;
+        let since = newest_first[start]["time"]["created"].as_u64()?;
+        let mut turn = self.making_since(UNIX_EPOCH + Duration::from_millis(since));
+        for message in newest_first[..start].iter().rev() {
+            for content in message["content"].as_array().into_iter().flatten() {
+                let state = &content["state"];
+                match content["type"].as_str() {
+                    Some("text") => {
+                        turn.reply.push_str(content["text"].as_str().unwrap_or_default());
+                        turn.reply.push('\n');
+                    }
+                    Some("tool")
+                        if content["name"] == "shell" && state["status"] == "completed" =>
+                    {
+                        let input = &state["input"];
+                        let command = input["command"].as_str().unwrap_or_default().to_owned();
+                        let folder = input["workdir"].as_str().unwrap_or_default();
+                        turn.ran.push((command, turn.folder.join(folder)));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(turn)
     }
 
     fn flush(&mut self) {
@@ -678,7 +767,10 @@ impl Follow {
             call.metadata = data["metadata"].clone();
         }
         let shell = data["metadata"]["shellID"].as_str().map(str::to_owned);
-        if let (Some(shell), Some(api), None) = (shell, self.api.clone(), &call.watch) {
+        let folder = self.folder();
+        let Some(call) = self.calls.get_mut(id) else { return };
+        let api = self.api.as_ref().map(|api| api.in_folder(&folder));
+        if let (Some(shell), Some(api), None) = (shell, api, &call.watch) {
             let (news, call_id) = (self.news.clone(), id.to_owned());
             call.watch = Some(self.tasks.spawn(watch(api, shell, call_id, news)));
         }
@@ -698,7 +790,9 @@ impl Follow {
         if !data["metadata"].is_null() {
             call.metadata = data["metadata"].clone();
         }
+        // A command that was turned down ran nothing. One that was stopped had output.
         if call.name == "shell"
+            && (status == "completed" || call.watch.is_some())
             && let Some(turn) = &mut self.making
         {
             let command = call.input["command"].as_str().unwrap_or_default().to_owned();

@@ -154,6 +154,7 @@ impl Turns {
         let waiting = Waiting {
             cx: self.cx.clone(),
             api,
+            shared: self.shared.clone(),
             session: session.to_owned(),
             request: request.to_owned(),
             ask: format!("opencode-{}-{request}", self.instance),
@@ -172,6 +173,8 @@ impl Turns {
 
     /// Reads what waits now, for what the events didn't tell us.
     pub fn reload(&mut self, api: Api) {
+        // The lists are for one folder. A conversation from another one is asked by itself.
+        let shown = self.shared.state().session.clone();
         let known = self.asks.keys().cloned().collect();
         let at = self.events;
         self.reloads.spawn(async move {
@@ -180,9 +183,25 @@ impl Turns {
                 api.list("/api/form"),
                 api.get("/api/session/active"),
             );
-            let active =
+            let active: Option<Vec<String>> =
                 active.ok().and_then(|active| Some(active.as_object()?.keys().cloned().collect()));
-            Reload { permissions: permissions.ok(), forms: forms.ok(), active, known, at }
+            let (mut permissions, mut forms) = (permissions.ok(), forms.ok());
+            let sessions: HashSet<String> =
+                shown.into_iter().chain(active.iter().flatten().cloned()).collect();
+            for session in sessions {
+                for (kind, found) in [("permission", &mut permissions), ("form", &mut forms)] {
+                    let own = api.get(&format!("/api/session/{session}/{kind}")).await;
+                    let (Some(found), Ok(Value::Array(own))) = (found.as_mut(), own) else {
+                        continue;
+                    };
+                    let new: Vec<Value> = own
+                        .into_iter()
+                        .filter(|one| found.iter().all(|other| other["id"] != one["id"]))
+                        .collect();
+                    found.extend(new);
+                }
+            }
+            Reload { permissions, forms, active, known, at }
         });
     }
 

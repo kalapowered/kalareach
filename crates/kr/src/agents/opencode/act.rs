@@ -37,6 +37,12 @@ pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: W
             return no(Why::Unsupported, "A command can't take files. Send them without it.");
         }
         let known = shared.state().commands.iter().any(|command| command["name"] == name);
+        if when == When::Now && (known || name == "new" || name == "compact") {
+            let stopped = run(cx, shared, "opencode/stop", None).await;
+            if stopped != Got::Done {
+                return stopped;
+            }
+        }
         return match name {
             "new" | "compact" => run(cx, shared, &format!("opencode/{name}"), None).await,
             _ if known => run(cx, shared, &format!("opencode/command/{name}"), Some(rest)).await,

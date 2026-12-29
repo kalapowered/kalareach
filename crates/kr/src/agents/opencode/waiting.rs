@@ -6,23 +6,26 @@
 
 use super::api::Api;
 use super::asks::{self, Wanted};
+use super::shared::Shared;
 use crate::hub::{AskTicket, Cx};
 use kr_wire::{AskWhat, What};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 /// OpenCode's own "approve everything" answers within a moment. Nobody needs to hear of that.
 const MOMENT: Duration = Duration::from_millis(300);
 /// OpenCode has this long to take a phone's answer. The hub waits a little longer.
-const REPLY: Duration = Duration::from_secs(6);
-/// How often the phones are asked when OpenCode doesn't take what they said.
-const TIMES: u32 = 3;
+const REPLY: Duration = Duration::from_secs(14);
+/// How long OpenCode may take to stop the turn after a refusal.
+const STOPS: Duration = Duration::from_secs(5);
 
 pub struct Waiting {
     pub cx: Cx,
     pub api: Api,
+    pub shared: Arc<Shared>,
     /// The conversation that asked, and OpenCode's id of the request.
     pub session: String,
     pub request: String,
@@ -50,7 +53,8 @@ impl Waiting {
             AskWhat::InTerminal { text, .. } => (text.clone(), String::new()),
             AskWhat::Unknown => return,
         };
-        for time in 1..=TIMES {
+        // As often as a phone's answer doesn't arrive, while OpenCode still waits for one.
+        for time in 1.. {
             // An ask that was answered is over, so each time has its own id on the same card.
             let ask = match time {
                 1 => self.ask.clone(),
@@ -88,12 +92,27 @@ impl Waiting {
                 show(Some(said.unwrap_or_else(|_| "No answer needed".into())));
                 return;
             }
+            if !self.still_waits().await {
+                break;
+            }
         }
         // The desk's answer is still to come.
         if let Ok(words) = elsewhere.await {
             let (ask, reply) = (self.ask.clone(), Some(words));
             self.cx.put(self.ask.clone(), What::Asked { ask, title, detail, reply });
         }
+    }
+
+    /// Whether OpenCode still has this request. Not knowing, we take it that it has.
+    async fn still_waits(&self) -> bool {
+        let kind = match self.wanted {
+            Wanted::Permission => "permission",
+            _ => "form",
+        };
+        let path = format!("/api/session/{}/{kind}", self.session);
+        let open = self.api.get(&path).await;
+        let open = open.ok().and_then(|open| open.as_array().cloned());
+        open.is_none_or(|open| open.iter().any(|one| one["id"] == self.request.as_str()))
     }
 
     /// Gives OpenCode a phone's answer. Once it has taken it, the words for it and what the person
@@ -122,6 +141,12 @@ impl Waiting {
     /// Passes on what the person said with their answer.
     async fn say(&self, words: Option<String>) {
         let Some(words) = words else { return };
+        // OpenCode stops the turn after a refusal, and what reaches it before the stop stays in
+        // its queue unanswered.
+        let until = Instant::now() + STOPS;
+        while self.shared.state().busy.contains(&self.session) && Instant::now() < until {
+            sleep(Duration::from_millis(100)).await;
+        }
         let body: Value = json!({ "text": words, "delivery": "steer" });
         let path = format!("/api/session/{}/prompt", self.session);
         if self.api.post(&path, &body).await.is_err() {

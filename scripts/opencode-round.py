@@ -349,6 +349,15 @@ def desk_allows(r):
     r.settle()
 
 
+def desk_shell(r):
+    """What a person runs with "!" at the desk shows on the phone too."""
+    r.idle()
+    keys("-l", "!echo at-the-desk")
+    time.sleep(0.5)
+    keys("Enter")
+    wait("the command", lambda: r.find("ran", lambda i: "at-the-desk" in i["title"]), 30)
+
+
 def question(r):
     r.say(
         "Use your question tool to ask me which fruit I want: Apple or Pear. "
@@ -470,6 +479,15 @@ def new_and_resume(r):
     before = len(r.items())
     r.press("opencode/resume", button["does"]["choices"][0]["id"])
     wait("the old one", lambda: r.find("note", lambda i: i["text"].startswith("Resumed"), before), 30)
+    # Back at the desk to the one before: the phone goes along.
+    time.sleep(5)  # the screen has started again on the resumed conversation
+    before = len(r.items())
+    keys("-l", "/sessions")
+    time.sleep(1)
+    keys("Enter")
+    wait("the list", lambda: "Search sessions" in screen(), 10)
+    keys("Enter")  # the list starts on the one before
+    wait("the phone to go along", lambda: r.find("note", lambda i: i["text"].startswith("Resumed"), before), 30)
 
 
 def server_dies(r):
@@ -547,7 +565,7 @@ def killed(r):
 
 
 STEPS = [
-    talk, told, phone_allows, phone_denies, desk_allows, question, files, made, queue, stop, model, dialog,
+    talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, files, made, queue, stop, model, dialog,
     restart_while_asked, new_and_resume, server_dies, quit, plain, started_from_phone, killed,
 ]
 
@@ -595,7 +613,7 @@ def main():
                     for ask in r.main.status()["asks"]:
                         print("    ask", json.dumps(ask)[:300])
                     print("    session", json.dumps(r.session())[:600])
-                    for pid, parent, command in processes():
+                    for pid, parent, command in started():
                         if "opencode" in command:
                             print("    process", pid, parent, command[:200])
                 except Exception:
