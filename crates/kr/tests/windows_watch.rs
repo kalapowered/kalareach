@@ -149,10 +149,16 @@ fn a_session_comes_back_although_somebody_else_has_its_pipes_name() {
         std::fs::write(&file, list.to_string()).unwrap();
         squat(pipe::name(&home.join(".kalareach").join("run").join("s").join(id)).unwrap());
     });
-    machine.sessions.push(id.to_owned());
     let start = Instant::now();
     while machine.status()["sessions"][0]["session"]["id"] != id {
         assert!(start.elapsed() < SOON, "the session didn't come back: {}", machine.status());
         std::thread::sleep(Duration::from_millis(100));
+    }
+    // Its holder is ended here: the main process may be gone before it has passed a close on.
+    let socket = machine.home.join(".kalareach").join("run").join("s").join(id);
+    kr_hold::Conn::connect(&socket, "end", false).unwrap().close().unwrap();
+    while socket.exists() {
+        assert!(start.elapsed() < SOON, "the holder didn't leave");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
