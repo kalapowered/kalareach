@@ -53,10 +53,24 @@ pub enum For {
     Plan,
 }
 
+/// The item of an ask about one run: the run's row has that item's id, and the phone shows the two
+/// as one line.
+pub fn row(method: &str, params: &Value) -> Option<String> {
+    let run = params["itemId"].as_str()?;
+    match method {
+        "item/commandExecution/requestApproval" => Some(format!("{run}/ask")),
+        // A change of files has a row for each file.
+        "item/fileChange/requestApproval" => Some(format!("{run}/0/ask")),
+        _ => None,
+    }
+}
+
 pub struct Waiting {
     pub cx: Cx,
     pub shared: Arc<Shared>,
     pub ask: String,
+    /// The conversation's item for it: the ask's id, or the row of the run that it is about.
+    pub item: String,
     pub title: String,
     pub detail: String,
     pub wanted: For,
@@ -71,7 +85,7 @@ impl Waiting {
             None => self.detail.clone(),
         };
         let what = What::Asked { ask: self.ask.clone(), title, detail, reply };
-        self.cx.put(self.ask.clone(), what);
+        self.cx.put(self.item.clone(), what);
     }
 
     /// Ends when somebody has answered, or when `answered` closes because nobody has to any more.

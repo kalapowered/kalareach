@@ -729,7 +729,7 @@ impl Follow {
             diff: None,
             always: Vec::new(),
         };
-        self.wait(PLAN.into(), format!("{PLAN}-{}", now()), what, For::Plan);
+        self.wait(PLAN.into(), format!("{PLAN}-{}", now()), None, what, For::Plan);
     }
 
     /// Somebody went on after a plan, at the desk or with words from a phone.
@@ -756,7 +756,8 @@ impl Follow {
         }
         let number = id.as_str().map_or_else(|| key.clone(), str::to_owned);
         let thread = params["threadId"].as_str().map(str::to_owned);
-        self.wait(key, number, what, For::Request { id, kind, thread });
+        let row = waiting::row(method, params);
+        self.wait(key, number, row, what, For::Request { id, kind, thread });
     }
 
     /// Questions that Codex asks while it goes on working.
@@ -765,7 +766,7 @@ impl Follow {
         for (number, title, what) in waiting::passing(item) {
             let question = asks::passing_id(id, number);
             let wanted = For::Passing { item: id.to_owned(), number, title };
-            self.wait(format!("q:{question}"), format!("{id}-{number}"), what, wanted);
+            self.wait(format!("q:{question}"), format!("{id}-{number}"), None, what, wanted);
         }
     }
 
@@ -801,7 +802,14 @@ impl Follow {
         self.card.look(&self.cx, &seen.rows, keys_to, "Codex", waits);
     }
 
-    fn wait(&mut self, key: String, number: String, what: AskWhat, wanted: For) {
+    fn wait(
+        &mut self,
+        key: String,
+        number: String,
+        row: Option<String>,
+        what: AskWhat,
+        wanted: For,
+    ) {
         let (title, detail) = match &what {
             AskWhat::Permission { title, detail, .. } => (title.clone(), detail.clone()),
             AskWhat::Question { questions } => (
@@ -812,10 +820,12 @@ impl Follow {
             AskWhat::Unknown => return,
         };
         let (send, answered) = mpsc::unbounded_channel();
+        let ask = format!("codex-{}-{number}", self.instance);
         let waiting = Waiting {
             cx: self.cx.clone(),
             shared: self.shared.clone(),
-            ask: format!("codex-{}-{number}", self.instance),
+            item: row.unwrap_or_else(|| ask.clone()),
+            ask,
             title,
             detail,
             wanted,
