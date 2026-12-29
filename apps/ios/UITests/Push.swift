@@ -115,6 +115,8 @@ final class PushRound: XCTestCase {
 
     /// Out of the way, so that the next round's outcome is its own.
     private func clear(_ notification: XCUIElement) {
+        // It can go before this reaches it, and a swipe at nothing fails the whole test.
+        guard notification.exists else { return }
         notification.swipeLeft()
         let clear = board.buttons["Clear"].firstMatch
         if clear.waitForExistence(timeout: 3) { clear.tap() }
