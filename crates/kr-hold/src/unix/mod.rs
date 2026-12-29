@@ -2,7 +2,6 @@
 
 //! macOS and Linux: the PTY, the socket, the processes.
 
-mod client;
 mod close;
 mod procs;
 mod pty;
@@ -10,7 +9,6 @@ mod run;
 mod socket;
 mod start;
 
-pub use client::{Conn, Sender};
 pub use run::run;
 pub use start::start;
 

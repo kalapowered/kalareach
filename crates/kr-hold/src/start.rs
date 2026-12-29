@@ -6,6 +6,7 @@
 use kr_wire::TermSize;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
+use std::io;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -59,6 +60,18 @@ pub enum Started {
     New,
     /// A holder with that id was there already.
     There,
+}
+
+/// What the one line of a new holder means.
+pub(crate) fn answered(line: &str) -> io::Result<Started> {
+    match line.trim_end() {
+        "ok" => Ok(Started::New),
+        "there" => Ok(Started::There),
+        other => {
+            let why = other.strip_prefix("error: ").unwrap_or("the session didn't start");
+            Err(io::Error::other(why.to_owned()))
+        }
+    }
 }
 
 /// Names and paths that need not be UTF-8: text where it is, bytes where it isn't.

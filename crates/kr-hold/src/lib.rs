@@ -6,6 +6,7 @@
 //! this is a crate of its own with few dependencies, threads instead of an async runtime, and
 //! messages that only ever get additions.
 
+mod client;
 pub mod holder;
 pub mod proto;
 mod ring;
@@ -13,14 +14,15 @@ mod start;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
-mod windows;
+pub mod windows;
 
+pub use client::{Conn, Sender};
 pub use proto::{Desk, Ended, From, Info};
 pub use start::{Start, Started};
 #[cfg(unix)]
-pub use unix::{Conn, Sender, User, run, start, user};
+pub use unix::{User, run, start, user};
 #[cfg(windows)]
-pub use windows::{run, start};
+pub use windows::{User, run, start, user};
 
 /// A name for a new session, short enough to type.
 pub fn new_id() -> String {

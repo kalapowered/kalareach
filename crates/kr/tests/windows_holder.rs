@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! A real `kr hold` on Windows: the pseudoconsole, the pipe and the shell in it.
+
+#![cfg(windows)]
+
+use kr_hold::proto::Msg;
+use kr_hold::windows::{console, spawn};
+use kr_hold::{Conn, Ended, From, Info, Sender, Start};
+use kr_wire::TermSize;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const SOON: Duration = Duration::from_secs(20);
+
+struct Session {
+    home: PathBuf,
+    socket: PathBuf,
+}
+
+impl Session {
+    fn new() -> Session {
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("kr-hold-{}-{number}", std::process::id()));
+        let socket = home.join("run").join("s").join("test");
+        std::fs::create_dir_all(&home).unwrap();
+        Session { home, socket }
+    }
+
+    /// Starts its holder as `kr` does, and says what the holder said.
+    fn start(&self) -> String {
+        let env = std::env::vars_os().collect();
+        let cmd = PathBuf::from(std::env::var_os("ComSpec").unwrap());
+        let mut start = Start::new("test", self.socket.clone(), cmd, self.home.clone(), env);
+        start.size = TermSize { cols: 80, rows: 25 };
+        let (record_out, mut record_in) = std::io::pipe().unwrap();
+        let (answer_out, answer_in) = std::io::pipe().unwrap();
+        let stdio =
+            spawn::Stdio { input: Some(&record_out), output: Some(&answer_in), errors: None };
+        let kr = PathBuf::from(env!("CARGO_BIN_EXE_kr"));
+        let env: Vec<_> = std::env::vars_os().collect();
+        spawn::detached(&kr, &["hold".as_ref()], &env, &self.home, stdio).unwrap();
+        drop((record_out, answer_in));
+        record_in.write_all(&serde_json::to_vec(&start).unwrap()).unwrap();
+        drop(record_in);
+        let mut line = String::new();
+        BufReader::new(answer_out).read_line(&mut line).unwrap();
+        line.trim_end().to_owned()
+    }
+
+    fn info(&self) -> Info {
+        Conn::connect(&self.socket, "look", false).unwrap().info().unwrap()
+    }
+
+    /// Asks until the answer is as wanted.
+    fn wait_for(&self, what: &str, wanted: impl Fn(&Info) -> bool) -> Info {
+        let start = Instant::now();
+        loop {
+            let info = self.info();
+            if wanted(&info) {
+                return info;
+            }
+            assert!(start.elapsed() < SOON, "never {what}: {info:?}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Ok(mut conn) = Conn::connect(&self.socket, "end", false) {
+            let _ = conn.close();
+        }
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+/// A screen that is attached.
+struct Screen {
+    sender: Sender,
+    number: u64,
+    messages: mpsc::Receiver<Msg>,
+    /// Everything that came out.
+    output: Vec<u8>,
+    size: Option<TermSize>,
+}
+
+impl Screen {
+    fn attach(session: &Session, id: &str) -> Screen {
+        let mut conn = Conn::connect(&session.socket, id, true).unwrap();
+        let sender = conn.sender().unwrap();
+        conn.attach(From::Start).unwrap();
+        let (tell, messages) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok(Some(msg)) = conn.receive() {
+                if tell.send(msg).is_err() {
+                    break;
+                }
+            }
+        });
+        Screen { sender, number: 0, messages, output: Vec::new(), size: None }
+    }
+
+    fn type_in(&mut self, text: &str) {
+        self.number += 1;
+        self.sender.input(self.number, text.as_bytes()).unwrap();
+    }
+
+    /// The next message, taken into account.
+    fn next(&mut self) -> Option<Ended> {
+        match self.messages.recv_timeout(SOON).unwrap_or_else(|_| {
+            panic!("nothing came after {:?}", String::from_utf8_lossy(&self.output))
+        }) {
+            Msg::Output { bytes, .. } => self.output.extend(bytes),
+            Msg::Size(size) => self.size = Some(size),
+            Msg::Ended(ended) => return Some(ended),
+            _ => {}
+        }
+        None
+    }
+
+    /// The text without escape sequences and spaces, because the pseudoconsole writes runs of
+    /// spaces as cursor moves.
+    fn text(&self) -> String {
+        let mut text = String::new();
+        let mut chars = std::str::from_utf8(&self.output).unwrap_or_default().chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\x1b' => match chars.next() {
+                    Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
+                    Some(']') => while chars.next().is_some_and(|c| c != '\x07') {},
+                    _ => {}
+                },
+                ' ' | '\r' | '\n' => {}
+                c => text.push(c),
+            }
+        }
+        text
+    }
+
+    fn until(&mut self, wanted: &str) {
+        while !self.text().contains(wanted) {
+            assert!(self.next().is_none(), "ended before {wanted:?}: {}", self.text());
+        }
+    }
+
+    fn until_ended(&mut self) -> Ended {
+        loop {
+            if let Some(ended) = self.next() {
+                return ended;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_session_runs_answers_and_ends() {
+    let session = Session::new();
+    assert_eq!(session.start(), "ok");
+    assert!(session.socket.exists());
+    let mut screen = Screen::attach(&session, "one");
+    screen.type_in("set /a 1234*1000+5\r");
+    screen.until("1234005");
+
+    let info = session.wait_for("alone", |info| info.alone);
+    assert_eq!(info.front, info.shell);
+
+    screen.type_in("ping -n 100 127.0.0.1\r");
+    let busy = session.wait_for("ping in front", |info| info.front != info.shell);
+    assert!(!busy.alone);
+    screen.type_in("\x03");
+    session.wait_for("Ctrl-C ending ping", |info| info.front == info.shell && info.alone);
+
+    // Another screen sees what happened before it came.
+    Screen::attach(&session, "two").until("1234005");
+
+    // The terminal takes a screen's size with what is typed there.
+    screen.sender.fits(TermSize { cols: 100, rows: 30 }, (0, 0)).unwrap();
+    screen.type_in("mode con\r");
+    screen.until("Columns:100");
+    assert_eq!(screen.size, Some(TermSize { cols: 100, rows: 30 }));
+
+    assert_eq!(session.start(), "there");
+
+    screen.type_in("exit 3\r");
+    assert_eq!(screen.until_ended().exit, Some(3));
+    let start = Instant::now();
+    while session.socket.exists() {
+        assert!(start.elapsed() < SOON, "the holder didn't leave");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn closing_ends_what_runs_in_it() {
+    let session = Session::new();
+    assert_eq!(session.start(), "ok");
+    let mut screen = Screen::attach(&session, "one");
+    screen.type_in("start /b ping -n 100 127.0.0.1 >nul\r");
+    let ping = session.wait_for("ping running", |info| info.front != info.shell).front;
+    assert!(console::processes().contains_key(&ping));
+    let shell = session.info().shell;
+
+    Conn::connect(&session.socket, "close", false).unwrap().close().unwrap();
+    screen.until_ended();
+    let start = Instant::now();
+    loop {
+        let all = console::processes();
+        if !all.contains_key(&ping) && !all.contains_key(&shell) {
+            break;
+        }
+        assert!(start.elapsed() < SOON, "still running after close");
+        thread::sleep(Duration::from_millis(50));
+    }
+}

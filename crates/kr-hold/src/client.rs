@@ -4,10 +4,14 @@
 //! over the same messages.
 
 use crate::proto::{self, From, Hello, Info, Msg, Reply, Request, Welcome};
+#[cfg(windows)]
+use crate::windows::pipe::Stream;
 use kr_wire::TermSize;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, RawFd};
-use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream as Stream;
 use std::path::Path;
 use std::time::Duration;
 
@@ -15,7 +19,7 @@ use std::time::Duration;
 const ANSWER: Duration = Duration::from_secs(5);
 
 pub struct Conn {
-    stream: UnixStream,
+    stream: Stream,
     pub welcome: Welcome,
     last: u64,
     /// Read and not yet taken apart.
@@ -24,7 +28,7 @@ pub struct Conn {
 
 impl Conn {
     pub fn connect(socket: &Path, client: &str, window: bool) -> io::Result<Conn> {
-        let mut stream = UnixStream::connect(socket)?;
+        let mut stream = Stream::connect(socket)?;
         stream.set_read_timeout(Some(ANSWER))?;
         let version = env!("CARGO_PKG_VERSION").into();
         let hello = Hello { client: client.into(), window, version };
@@ -78,6 +82,7 @@ impl Conn {
         Ok(got? > 0)
     }
 
+    #[cfg(unix)]
     pub fn fd(&self) -> RawFd {
         self.stream.as_raw_fd()
     }
@@ -123,7 +128,7 @@ impl Conn {
 }
 
 pub struct Sender {
-    stream: UnixStream,
+    stream: Stream,
     instance: u64,
 }
 

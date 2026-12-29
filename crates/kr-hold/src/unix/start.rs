@@ -37,14 +37,7 @@ fn launch(mut command: Command, record: &[u8]) -> io::Result<Started> {
     }
     // The process that we started leaves as soon as the holder has let go of us.
     let _ = child.wait();
-    match line.trim_end() {
-        "ok" => Ok(Started::New),
-        "there" => Ok(Started::There),
-        other => {
-            let why = other.strip_prefix("error: ").unwrap_or("the session didn't start");
-            Err(io::Error::other(why.to_owned()))
-        }
-    }
+    crate::start::answered(&line)
 }
 
 /// `systemd-run` for a scope of the person's own manager, when there is one that stays after they
