@@ -4,10 +4,11 @@
 //! an answer.
 
 use super::out::{self, Tone, clean, paint};
+use super::switch;
 use crate::hub::client::{self, Main};
 use crate::hub::{FromMain, Listed, Status, Staying, ToMain, now};
 use crate::link::Reach;
-use crate::{paths, update};
+use crate::{paths, system, update, window};
 use kr_wire::{Phone, Session, SessionKind, SessionState};
 use std::fmt::Write;
 use std::process::ExitCode;
@@ -15,6 +16,13 @@ use std::time::Duration;
 
 pub fn run(args: &[String]) -> ExitCode {
     let details = args.iter().any(|arg| arg == "--details");
+    if system::switched_off() && !system::answers() {
+        print!("{}", switch::off(window::running()));
+        if details {
+            println!("\nLog: {}", paths::log().display());
+        }
+        return ExitCode::SUCCESS;
+    }
     match fetch() {
         Ok(status) => {
             print!(

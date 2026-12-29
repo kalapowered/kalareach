@@ -44,6 +44,8 @@ function global:__kr_aliases {
 # A coding agent gets no Pushary, which would ask on the phone what KalaReach asks already. Only
 # for this command: at the next prompt the shell has what it had.
 function global:__kr_quiet([string]$line) {
+    # While KalaReach is off, Pushary stays.
+    if ([IO.File]::Exists('@ROOT@\off')) { return }
     # An alias or a function of the person's may be what starts it.
     $first = $line.Trim() -split '\s+' | Select-Object -First 1
     # With no name, `Alias:\` would be all of them.

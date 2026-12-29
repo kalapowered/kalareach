@@ -30,6 +30,8 @@ pub async fn follow(updating: impl Fn(bool) + Sync, waiting: impl Fn() -> bool +
     // A build from source that was set up comes this way too: uninstalling ends it by its number.
     // It never looks for updates, because `look` does nothing in such a build.
     if !versions::running_installed() {
+        // `kr stop` ends one that was never installed too, by its number.
+        let _announced = announce();
         return std::future::pending().await;
     }
     // Before anybody can know the number: an early SIGHUP must not end the process.
@@ -157,6 +159,14 @@ pub fn end(main: u32) {
     signal(main, libc::SIGTERM);
     #[cfg(windows)]
     crate::system::ask(main, "stop");
+}
+
+/// Ends a main process that no longer does what it is asked. It may be killed at any moment.
+pub fn kill(main: u32) {
+    #[cfg(unix)]
+    signal(main, libc::SIGKILL);
+    #[cfg(windows)]
+    crate::system::kill(main);
 }
 
 #[cfg(unix)]

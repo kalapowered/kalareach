@@ -50,9 +50,27 @@ pub fn remove_service() -> anyhow::Result<()> {
     }
 }
 
-/// Starts the main process if it isn't running, and waits until it answers.
+/// What a person reads while they have it switched off.
+pub const OFF: &str = "KalaReach is off. Turn it on with kr start.";
+
+pub fn switched_off() -> bool {
+    paths::off().exists()
+}
+
+/// Off stays off: after a restart of the computer and after an update too, because `kr main` and
+/// [`ensure_main`] look for this mark.
+pub fn switch(on: bool) -> anyhow::Result<()> {
+    if on {
+        return remove(paths::off());
+    }
+    super::private_folder(&paths::root())?;
+    std::fs::write(paths::off(), "").context("couldn't write that down")
+}
+
+/// Starts the main process if it isn't running, and waits until it answers. While KalaReach is
+/// off it starts nothing.
 pub fn ensure_main() -> anyhow::Result<()> {
-    if answers() {
+    if answers() || switched_off() {
         return Ok(());
     }
     // A test has a home of its own, which the installed service doesn't serve.
@@ -96,7 +114,7 @@ fn wait(for_at_most: Duration) -> bool {
     false
 }
 
-fn answers() -> bool {
+pub fn answers() -> bool {
     #[cfg(unix)]
     return std::os::unix::net::UnixStream::connect(paths::main_socket()).is_ok();
     #[cfg(windows)]

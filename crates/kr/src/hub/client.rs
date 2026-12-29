@@ -82,6 +82,9 @@ impl Main {
 impl Main {
     /// Starts the main process if it isn't running, and connects.
     pub fn start() -> anyhow::Result<Main> {
+        if crate::system::switched_off() && !crate::system::answers() {
+            anyhow::bail!(crate::system::OFF);
+        }
         crate::system::ensure_main()?;
         Main::running().map_err(|_| silent())
     }

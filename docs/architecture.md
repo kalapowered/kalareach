@@ -6,10 +6,10 @@ If there is a conflict between this and the code, change the code or the docs.
 
 **`kr`** is a single Rust binary on every computer. It acts as:
 
-- **A CLI tool**: `kr`, `kr status`, `kr pair`, `kr remove`, `kr close`, `kr open`, `kr update`, `kr uninstall`.
+- **A CLI tool**: `kr`, `kr status`, `kr pair`, `kr remove`, `kr close`, `kr open`, `kr update`, `kr uninstall`, `kr stop`, `kr start`.
 - **A session holder**, one for every session (`crates/kr-hold`). It holds the terminal that contains the user's shell, stores recent raw output (a few megabytes), and relays data. It is not aware of agents, keys or the internet. It cannot be updated in-place, and is therefore a separate crate that uses threads, `std` and `libc`, and has a small and append-only set of commands. It stores some data for the main process ("stash"), such that KalaReach's knowledge of the session exists only as long as the session, and is never persisted to disk.
 - **A window**, a session in a terminal on the desktop. The window communicates with the session holder directly via a local socket, so input is never delayed and it works even if the main process is not running.
-- **A main process** for each user. The main process handles the internet, paired phones, agents, pushes and updates. It may be stopped or updated at any moment; it will rediscover session holders and resume based on their stashes. So it may end, but it must not hang: a thread of its own asks it what a window asks, and when no answer comes for about half a minute, it writes down what hangs and starts anew.
+- **A main process** for each user. The main process handles the internet, paired phones, agents, pushes and updates. It may be stopped or updated at any moment; it will rediscover session holders and resume based on their stashes. So it may end, but it must not hang: a thread of its own asks it what a window asks, and when no answer comes for about half a minute, it writes down what hangs and starts anew. `kr stop` switches it off until `kr start`, also over restarts of the computer and updates: every `kr main` looks for a mark and leaves, and no new window starts a session. Sessions that run go on in their holders.
 
 **Apps** that are native (SwiftUI, Compose) on top of a shared Rust core, `crates/kr-core`. The core manages the connection, keys and state. The apps manage UI, notifications and an existing terminal view.
 

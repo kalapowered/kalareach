@@ -56,6 +56,9 @@ pub fn here() -> ExitCode {
     if !tty::on_a_terminal() {
         return complain("kr needs a terminal.");
     }
+    if crate::system::switched_off() {
+        return complain(crate::system::OFF);
+    }
     if more_rights_than_usual() {
         return complain(
             "This window runs as administrator, and KalaReach keeps those off your phone. Use a \
@@ -174,6 +177,11 @@ pub fn new(args: &[String]) -> ExitCode {
         println!("-");
         return ExitCode::SUCCESS;
     }
+    // The shell prints it and goes on as a normal terminal.
+    if crate::system::switched_off() {
+        println!("{}", crate::system::OFF);
+        return ExitCode::FAILURE;
+    }
     if let Some(session) = crate::system::claim_window() {
         println!("@{session}");
         return ExitCode::SUCCESS;
@@ -230,6 +238,11 @@ pub fn inside() -> bool {
 pub fn inside() -> bool {
     let here = kr_hold::windows::console::mine();
     holders().any(|mut holder| holder.info().is_ok_and(|info| here.contains(&info.shell)))
+}
+
+/// How many sessions run, asked of their holders, for when there is no main process to ask.
+pub fn running() -> usize {
+    holders().count()
 }
 
 fn holders() -> impl Iterator<Item = kr_hold::Conn> {

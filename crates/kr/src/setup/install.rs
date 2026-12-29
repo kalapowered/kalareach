@@ -102,7 +102,10 @@ pub fn run(args: &[String]) -> ExitCode {
     // also before the person opens another window of it.
     crate::system::remember_terminal();
     interrupt::hold_ctrl_c();
-    pair();
+    // A phone can't be added while it is off, and that was said already.
+    if !crate::system::switched_off() {
+        pair();
+    }
     // The last thing on the screen, also when nobody paired.
     next::say(fresh, &lines);
     ExitCode::SUCCESS
@@ -228,6 +231,8 @@ fn start() {
         update::ask(main);
     }
     match started {
+        // Installing again doesn't switch it on.
+        Ok(()) if crate::system::switched_off() => println!("{}", crate::system::OFF),
         // Alpine, a container and others without the person's systemd.
         #[cfg(target_os = "linux")]
         Ok(()) if !crate::system::starts_at_login() && crate::system::wsl_distro().is_none() => {
@@ -295,7 +300,7 @@ fn shown(path: &std::path::Path) -> String {
 }
 
 /// `sudo` keeps the person's home folder, and what root made there would not be theirs.
-fn under_sudo() -> bool {
+pub fn under_sudo() -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

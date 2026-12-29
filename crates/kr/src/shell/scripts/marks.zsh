@@ -31,7 +31,8 @@ __kr_quiet() {
   emulate -L zsh
   local agent='(^|[[:space:];&|(/])(claude|codex|opencode)($|[[:space:];&|)"'\''])'
   local MATCH MBEGIN MEND match mbegin mend
-  [[ $1 =~ $agent ]] || return 0
+  # While KalaReach is off, Pushary stays.
+  [[ $1 =~ $agent && ! -e @ROOT@/off ]] || return 0
   __kr_kept=("${PUSHARY_API_KEY-}" "${PUSHARY_CONFIG_FILE-}")
   unset PUSHARY_API_KEY
   export PUSHARY_CONFIG_FILE=@ROOT@/no-pushary

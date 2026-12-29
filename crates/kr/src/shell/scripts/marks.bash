@@ -68,7 +68,8 @@ __kr_quiet() {
   for name in claude codex opencode; do
     [[ " $1 " == *$before$name$after* ]] && found=1
   done
-  [[ -n $found ]] || return 0
+  # While KalaReach is off, Pushary stays.
+  [[ -n $found && ! -e @ROOT@/off ]] || return 0
   # Saved once: a line that names an agent twice comes through here twice.
   ((${#__kr_kept[@]})) || __kr_kept=("${PUSHARY_API_KEY-}" "${PUSHARY_CONFIG_FILE-}")
   unset PUSHARY_API_KEY

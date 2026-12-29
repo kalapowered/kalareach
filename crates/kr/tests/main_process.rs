@@ -975,3 +975,46 @@ fn a_hook_never_holds_up_its_agent() {
     let id = start(&home, "five");
     hook(&id);
 }
+
+/// What `kr` said, and whether it succeeded.
+fn said(home: &Home, args: &[&str]) -> (bool, String) {
+    let run = home.kr(args).stdin(Stdio::null()).output().unwrap();
+    let words = String::from_utf8_lossy(&run.stdout) + String::from_utf8_lossy(&run.stderr);
+    (run.status.success(), words.into_owned())
+}
+
+/// `kr start` leaves a main process of its own behind, also when a test fails.
+struct Stopped<'a>(&'a Home);
+
+impl Drop for Stopped<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.kr(&["stop"]).output();
+    }
+}
+
+#[test]
+fn kr_stop_keeps_it_off_until_kr_start() {
+    const OFF: &str = "KalaReach is off. Turn it on with kr start.";
+    let home = Home::new("off");
+    let mut main = Main::start(&home);
+    let id = start(&home, "one");
+
+    let (stopped, words) = said(&home, &["stop"]);
+    assert!(stopped && words.starts_with(OFF), "{words}");
+    until("the main process is gone", || main.0.try_wait().unwrap().is_some());
+    assert!(home.holder(&id).info().is_ok(), "the session goes on");
+    // Whoever starts it, the login or an update, finds it off.
+    assert!(home.kr(&["main"]).status().unwrap().success());
+    let (_, words) = said(&home, &["status"]);
+    assert!(words.starts_with(OFF) && words.contains("One session keeps running"), "{words}");
+    let (started, words) = said(&home, &["new", "--shell", "/bin/sh"]);
+    assert!(!started && words.trim() == OFF, "{words}");
+    assert!(said(&home, &["help"]).1.starts_with(OFF));
+    assert!(said(&home, &["stop"]).1.contains("off already"));
+
+    let _stopped = Stopped(&home);
+    let (started, words) = said(&home, &["start"]);
+    assert!(started && words.trim() == "KalaReach is on.", "{words}");
+    assert_eq!(status(&home)[0]["session"]["id"], id);
+    assert!(said(&home, &["start"]).1.contains("on already"));
+}

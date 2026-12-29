@@ -42,7 +42,9 @@ pub use names::{pager as is_pager, plain as plain_name, shell as is_shell};
 pub use service::replace_main;
 #[cfg(target_os = "linux")]
 pub use service::starts_at_login;
-pub use service::{ensure_main, install_service, remove_service};
+pub use service::{
+    OFF, answers, ensure_main, install_service, remove_service, switch, switched_off,
+};
 #[cfg(windows)]
 pub use task::refresh as refresh_task;
 pub use terminal::{
@@ -56,9 +58,9 @@ pub use unix::{
 };
 #[cfg(windows)]
 pub use windows::{
-    alive, append_private, ask, asked, end_with_us, environment, folder_of, forget_typed, let_go,
-    listeners, login_shell, make_private, parent_shell, private_folder, program, random, replace,
-    same_file,
+    alive, append_private, ask, asked, end_with_us, environment, folder_of, forget_typed, kill,
+    let_go, listeners, login_shell, make_private, parent_shell, private_folder, program, random,
+    replace, same_file,
 };
 #[cfg(target_os = "linux")]
 pub use wsl::distro as wsl_distro;

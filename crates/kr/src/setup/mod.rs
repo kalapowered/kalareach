@@ -12,7 +12,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::show_version;
 
-pub use install::run;
+pub use install::{run, under_sudo};
 pub use uninstall::run as uninstall;
 
 /// Says whether the person pressed Ctrl-C, without ending the program in the middle of a step.

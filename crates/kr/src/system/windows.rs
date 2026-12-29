@@ -46,8 +46,8 @@ use windows_sys::Win32::System::SystemInformation::{
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, INFINITE, OpenEventW, OpenProcess,
     OpenProcessToken, PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_VM_READ, QueryFullProcessImageNameW, SetEvent,
-    WaitForSingleObject,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROCESS_VM_READ, QueryFullProcessImageNameW, SetEvent,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
@@ -530,6 +530,15 @@ pub fn asked(what: &str) -> io::Result<mpsc::Receiver<()>> {
         }
     })?;
     Ok(told)
+}
+
+/// Ends `process`, which is one of ours and doesn't answer.
+pub fn kill(process: u32) {
+    // SAFETY: a plain system call.
+    if let Some(process) = owned(unsafe { OpenProcess(PROCESS_TERMINATE, 0, process) }) {
+        // SAFETY: a handle that lives.
+        unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+    }
 }
 
 /// Asks `process`, which is one of ours.

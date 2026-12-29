@@ -47,6 +47,7 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
     if let Some(plan) = args::plan(&args)
         && sys::on_a_terminal()
         && crate::window::inside()
+        && !crate::system::switched_off()
     {
         let sockets = Sockets::ours();
         // Before the runtime, which may start threads.

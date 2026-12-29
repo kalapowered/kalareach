@@ -42,8 +42,12 @@ fn main() -> std::process::ExitCode {
 
 /// The hooks and plugins of Pushary would ask on the phone what KalaReach asks already. The agent
 /// that we start, and what it starts, find no key and no file with one, so they do nothing. The
-/// person's settings and every other program are as before.
+/// person's settings and every other program are as before. While KalaReach is off, Pushary stays:
+/// it is then the only one that reaches the phone.
 fn without_pushary() {
+    if system::switched_off() {
+        return;
+    }
     // SAFETY: no other thread runs yet.
     unsafe {
         std::env::remove_var("PUSHARY_API_KEY");

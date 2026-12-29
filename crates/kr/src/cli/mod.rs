@@ -11,6 +11,7 @@ mod phones;
 mod programs;
 mod sessions;
 pub(crate) mod status;
+mod switch;
 
 use crate::{agents, hold, hub, setup, system, update, window};
 use std::io::IsTerminal;
@@ -28,6 +29,8 @@ KalaReach: remote control for your terminals.
   kr remove <phone>      take a phone's access away
   kr open <session>      show a running session in this terminal
   kr close <session>     end a session and what runs in it
+  kr stop                switch KalaReach off; open sessions keep running
+  kr start               switch KalaReach on again
   kr update              get the newest version
   kr plugins             the programs that phones get buttons for
   kr uninstall           remove KalaReach from this computer
@@ -43,6 +46,9 @@ pub fn run() -> ExitCode {
     let rest: Vec<String> = args.collect();
     // Asking what a command does must never do it.
     if let Some(about) = asked_about(command.as_deref(), &rest) {
+        if system::switched_off() {
+            println!("{}\n", system::OFF);
+        }
         print!("{}", help(about));
         return ExitCode::SUCCESS;
     }
@@ -74,6 +80,8 @@ pub fn run() -> ExitCode {
         Some("remove") => phones::remove(&rest),
         Some("open") => sessions::open(&rest),
         Some("close") => sessions::close(&rest),
+        Some("stop") => switch::stop(&rest),
+        Some("start") => switch::start(&rest),
         Some("update") => update::command(&rest),
         Some("plugins") => programs::run(&rest),
         Some("selftest") => update::selftest(),

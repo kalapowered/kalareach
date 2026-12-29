@@ -126,6 +126,10 @@ pub fn command(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     };
+    // A new version doesn't switch it on.
+    if crate::system::switched_off() {
+        say(crate::system::OFF);
+    }
     if details {
         let installed = versions::installed().unwrap_or_else(|| VERSION.to_owned());
         let channel = state::load().channel();

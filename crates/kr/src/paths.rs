@@ -119,3 +119,8 @@ pub fn terminal() -> PathBuf {
 pub fn log() -> PathBuf {
     root().join("kr.log")
 }
+
+/// There while the person has KalaReach switched off.
+pub fn off() -> PathBuf {
+    root().join("off")
+}

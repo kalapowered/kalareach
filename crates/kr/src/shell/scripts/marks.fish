@@ -14,6 +14,8 @@ if not set -q __kr_marks
     function __kr_quiet
         string match -qr -- '(^|[\s;&|(/])(claude|codex|opencode)($|[\s;&|)"\'])' "$argv[1]"
         or return 0
+        # While KalaReach is off, Pushary stays.
+        test -e @ROOT@/off; and return 0
         set -g __kr_kept
         for name in PUSHARY_API_KEY PUSHARY_CONFIG_FILE
             set -qg $name; and set -a __kr_kept $name=$$name

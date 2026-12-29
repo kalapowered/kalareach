@@ -87,7 +87,8 @@ fn print(value: &Value) -> Option<()> {
 
 fn again() -> Option<Main> {
     let start = Instant::now();
-    while start.elapsed() < AGAIN {
+    // After `kr stop` it won't come back, and the agent asks at the desk at once.
+    while start.elapsed() < AGAIN && !system::switched_off() {
         std::thread::sleep(Duration::from_millis(300));
         if let Ok(main) = Main::connect() {
             return Some(main);

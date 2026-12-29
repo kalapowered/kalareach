@@ -18,6 +18,11 @@ pub fn main() -> ExitCode {
     if std::env::args().any(|arg| arg == "--watch") {
         return super::watch::watch();
     }
+    // Off until `kr start`, whoever starts this: a login, a service, an update. Before anything
+    // else, so that it doesn't count as a failed start of a new version.
+    if system::switched_off() {
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -39,6 +44,10 @@ fn run() -> anyhow::Result<()> {
             return Err(error);
         }
     };
+    // Looked at again under the lock: `kr stop` writes the mark and then waits for the lock.
+    if system::switched_off() {
+        return Ok(());
+    }
     // Before anything else: a new version that can't start gives way to the old one. Only the one
     // that got the lock counts as a start.
     update::on_start();
