@@ -263,6 +263,9 @@ class Screens: XCTestCase {
         // The choices of its numbered menu are buttons with their own words.
         XCTAssertEqual(app.buttons["key-1"].label, "Yes, proceed")
         shot("48-dialog")
+        XCTAssertFalse(app.buttons["key-down"].exists, "the other keys are behind More")
+        tap("more-keys")
+        XCTAssertTrue(exists("ask-screen"))
         tap("key-down")
         Thread.sleep(forTimeInterval: 2)
         shot("48b-dialog-moved")

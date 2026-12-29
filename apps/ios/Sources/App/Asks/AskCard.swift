@@ -80,8 +80,13 @@ struct AskCard: View {
                     open: open, questions: questions, answering: answering,
                     limit: roomy ? .infinity : screenHeight == .compact ? 100 : 280)
             case .inTerminal(let text, let rows, let keys, let seen):
-                headline("\(open.ask.appName) \(keys.isEmpty ? "is waiting for you" : "waits for a key")")
-                if !text.isEmpty { Text(text).font(Type.name).lineLimit(2) }
+                // A numbered menu is asked in its own words, with its choices on buttons.
+                if !text.isEmpty, !menuChoices(rows: rows, keys: keys).isEmpty {
+                    headline(text)
+                } else {
+                    headline("\(open.ask.appName) \(keys.isEmpty ? "is waiting for you" : "waits for a key")")
+                    if !text.isEmpty { Text(text).font(Type.name).lineLimit(2) }
+                }
                 if keys.isEmpty {
                     Text("\(open.ask.appName) can only be answered in the terminal.")
                         .font(Type.second)

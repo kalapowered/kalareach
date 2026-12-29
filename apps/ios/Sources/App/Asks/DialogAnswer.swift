@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A dialog that only the program's screen shows: its rows as they stand, and a button for each key it
-// takes, or for each choice of its numbered menu. The card stays until the screen is back to normal.
+// A dialog that only the program's screen shows. With a numbered menu: what stands above it, and a
+// button for each choice; the screen and its other keys are behind "More". Without one: its rows as
+// they stand, and a button for each key. The card stays until the screen is back to normal.
 
 import SwiftUI
 
@@ -20,23 +21,42 @@ struct DialogAnswer: View {
     @State private var failure: String?
     /// Off for a moment after the screen shows something else: a key is for what was read.
     @State private var still = true
+    /// A numbered menu shows its choices; this shows the screen and the other keys as well.
+    @State private var more = false
+    @State private var wordsHeight: CGFloat = 0
 
     var body: some View {
         let choices = menuChoices(rows: rows, keys: keys)
+        let numbered = !choices.isEmpty
+        let others = keys.filter { key in !choices.contains { $0.key == key } }
         VStack(alignment: .leading, spacing: Space.s) {
-            if !rows.isEmpty { screen(menu: choices.isEmpty ? nil : menuRow) }
+            if numbered {
+                if let menuRow, case let words = words(above: menuRow), !words.isEmpty { question(words) }
+            } else if !rows.isEmpty {
+                screen(menu: nil, id: "ask-rows")
+            }
             VStack(spacing: Space.xs) {
                 ForEach(choices, id: \.key) { button($0) }
-                keypad(keys.filter { key in !choices.contains { $0.key == key } }, menu: !choices.isEmpty)
+                if !numbered { keypad(others, menu: false) }
             }
             .allowsHitTesting(still)
+            if numbered {
+                if more {
+                    screen(menu: menuRow, id: "ask-screen")
+                    keypad(others, menu: true).allowsHitTesting(still)
+                } else {
+                    Button("More") { more = true }
+                        .buttonStyle(.plainLink)
+                        .accessibilityIdentifier("more-keys")
+                }
+            }
             if let failure {
                 Label(failure, systemImage: "exclamationmark.triangle")
                     .font(Type.noteStrong)
                     .foregroundStyle(.danger)
                     .accessibilityIdentifier("answer-failed")
             }
-            if let openTerminal {
+            if let openTerminal, !numbered || more {
                 Button("Open Terminal", action: openTerminal)
                     .buttonStyle(.plainLink)
                     .accessibilityIdentifier("ask-terminal")
@@ -61,9 +81,40 @@ struct DialogAnswer: View {
         }
     }
 
+    /// What stands above the menu, as words: the frames and rules drawn around them say nothing.
+    private func words(above menu: Int) -> String {
+        var lines: [String] = []
+        for row in rows[..<menu] {
+            let line = row.trimmingCharacters(in: CharacterSet(charactersIn: " │┃║"))
+            let rule = !line.isEmpty && line.allSatisfy { "─━═╌╭╮╰╯┌┐└┘├┤▔▁ -".contains($0) }
+            // One blank row stands for a run of them, and none leads.
+            if rule || line.isEmpty && lines.last?.isEmpty != false { continue }
+            lines.append(line)
+        }
+        while lines.last?.isEmpty == true { lines.removeLast() }
+        return lines.joined(separator: "\n")
+    }
+
+    private func question(_ words: String) -> some View {
+        ScrollView {
+            Text(verbatim: words)
+                .font(Type.second)
+                .foregroundStyle(.inkSecond)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { wordsHeight = $0 }
+        }
+        // What stands nearest to the choices is what they answer.
+        .defaultScrollAnchor(.bottom)
+        .scrollBounceBehavior(.basedOnSize)
+        .fadingEdges()
+        .frame(height: min(wordsHeight == 0 ? 80 : wordsHeight, Self.window))
+        .accessibilityIdentifier("ask-rows")
+    }
+
     /// The rows line up as they do on the screen, so a long one scrolls sideways and doesn't wrap.
     /// `menu` is the row where a menu starts whose choices are on buttons.
-    private func screen(menu: Int?) -> some View {
+    private func screen(menu: Int?, id: String) -> some View {
         ScrollView([.horizontal, .vertical]) {
             Text(Ansi.attributed(rows.joined(separator: "\n")))
                 .font(Type.monoNote)
@@ -81,7 +132,7 @@ struct DialogAnswer: View {
         .frame(height: min(height == 0 ? 80 : height, Self.window))
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.block, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
-        .accessibilityIdentifier("ask-rows")
+        .accessibilityIdentifier(id)
     }
 
     /// What is asked stands above its menu, so the menu's start goes no higher than two thirds down,
