@@ -9,6 +9,7 @@ package to.kala.reach.ui.terminal
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -149,7 +151,12 @@ fun KeyRow(
         mods.used()
         key(bits, code)
     }
-    Row(Modifier.fillMaxWidth().background(p.fill).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    // In the dark the keys are outlined caps on the ground: a fill would hardly show against one.
+    val tray = if (p.dark) Modifier.background(p.ground).drawBehind {
+        val w = 1.dp.toPx()
+        drawLine(p.line, Offset(0f, w / 2), Offset(size.width, w / 2), w)
+    } else Modifier.background(p.fill)
+    Row(Modifier.fillMaxWidth().then(tray).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         val across = rememberScrollState()
         var window by remember { mutableStateOf<LayoutCoordinates?>(null) }
         val row = { window }
@@ -209,6 +216,7 @@ fun KeyRow(
                     .widthIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (keyboard) p.fillStrong else p.surface)
+                    .then(if (p.dark && !keyboard) Modifier.border(1.dp, p.line, RoundedCornerShape(10.dp)) else Modifier)
                     .pressable(toggleKeyboard, label = name)
                     .testTag("keyboard"),
                 contentAlignment = Alignment.Center,
@@ -264,6 +272,7 @@ private fun Cap(
                     Sticky.Once -> p.sageTint
                     Sticky.Locked -> p.sage
                 })
+            .then(if (p.dark && held == Sticky.Off) Modifier.border(1.dp, p.line, RoundedCornerShape(10.dp)) else Modifier)
             .then(touch)
             .semantics {
                 if (label != null) contentDescription = label

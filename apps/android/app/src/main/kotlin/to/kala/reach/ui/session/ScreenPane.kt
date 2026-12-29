@@ -138,7 +138,7 @@ fun ScreenPane(
             CommandRow(commands, working = false, bigStarts = false, openPalette) { keyElsewhere(it, editing) }
         }
         Row(
-            Modifier.fillMaxWidth().background(p.fill).padding(4.dp),
+            Modifier.fillMaxWidth().background(if (p.dark) p.ground else p.fill).padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val move = { code: Int ->

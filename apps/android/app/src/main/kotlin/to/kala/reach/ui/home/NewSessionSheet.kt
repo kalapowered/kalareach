@@ -155,6 +155,8 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
 @Composable
 private fun Machines(model: AppModel, selected: String?, onSelect: (String) -> Unit) {
     val p = kala
+    // In the dark the lighter fill hardly shows against the sheet.
+    val rest = if (p.dark) p.fillStrong else p.fill
     val res = androidx.compose.ui.platform.LocalContext.current.resources
     SectionLabel(stringResource(R.string.machine))
     Row(
@@ -167,8 +169,8 @@ private fun Machines(model: AppModel, selected: String?, onSelect: (String) -> U
             Column(
                 Modifier
                     .clip(RoundedCornerShape(Radius.card))
-                    .background(if (on) p.sageTint else p.fill)
-                    .border(BorderStroke(1.dp, if (on) p.sageText else p.fill), RoundedCornerShape(Radius.card))
+                    .background(if (on) p.sageTint else rest)
+                    .border(BorderStroke(1.dp, if (on) p.sageText else rest), RoundedCornerShape(Radius.card))
                     .selectable(on, enabled = ready, role = Role.RadioButton) { onSelect(card.machine.id) }
                     .heightIn(min = 52.dp)
                     .padding(horizontal = Space.m, vertical = Space.xs),
@@ -281,6 +283,7 @@ private data class Start(val id: String?, val name: String, val hint: String, va
 @Composable
 private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> Unit) {
     val p = kala
+    val rest = if (p.dark) p.fillStrong else p.fill
     var all by remember(card.machine.id) { mutableStateOf(false) }
     val terminal = Start(null, stringResource(R.string.terminal), "", new = false)
     // The machine's apps come with the most used first. A plain terminal is always among the six.
@@ -297,8 +300,8 @@ private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> 
                         Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(Radius.card))
-                            .background(if (on) p.sageTint else p.fill)
-                            .border(BorderStroke(1.dp, if (on) p.sageText else p.fill), RoundedCornerShape(Radius.card))
+                            .background(if (on) p.sageTint else rest)
+                            .border(BorderStroke(1.dp, if (on) p.sageText else rest), RoundedCornerShape(Radius.card))
                             .selectable(on, role = Role.RadioButton) { onSelect(id) }
                             .heightIn(min = 52.dp)
                             .padding(Space.xs),
