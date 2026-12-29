@@ -434,6 +434,8 @@ def pickers(r):
     def now(command, value):
         wait(f"{command} to be {value}", lambda: r.button(command)["does"].get("now") == value, 30)
 
+    # What Codex began with: it asks the person, or has its own reviewer do so.
+    assert r.button("codex/permissions")["does"].get("now") in ("default", "auto-review")
     model = r.button("codex/model")["does"]
     other = next(c["id"] for c in model["choices"] if c["id"] != model["now"])
     r.press("codex/model", other)
