@@ -116,7 +116,7 @@ impl Follow {
         } else if screen::list(rows) {
             Some("Claude Code shows its list of conversations.")
         } else {
-            Some(screen::dialog(rows).map_or("Claude Code waits for you.", |dialog| dialog.text))
+            Some(screen::dialog(rows).map_or("", |dialog| dialog.text))
         }
     }
 

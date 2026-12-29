@@ -26,7 +26,7 @@ pub fn name(rows: &[String]) -> Option<&'static str> {
         return None;
     }
     let known = KNOWN.iter().find(|(words, _)| shows(words));
-    Some(known.map_or("Codex waits for you.", |(_, called)| called))
+    Some(known.map_or("", |(_, called)| called))
 }
 
 #[cfg(test)]
@@ -39,9 +39,9 @@ mod tests {
         let update =
             rows("  Update available · 1 → 2\n› 1. Update now\n  3. Skip until next version");
         assert_eq!(name(&update), Some("Codex offers an update."));
-        assert_eq!(name(&rows("› 1. Something new\n")), Some("Codex waits for you."));
+        assert_eq!(name(&rows("› 1. Something new\n")), Some(""));
         let later = rows("Update available! 1 -> 2\n› 1. Something new\n");
-        assert_eq!(name(&later), Some("Codex waits for you."));
+        assert_eq!(name(&later), Some(""));
         assert_eq!(name(&rows("/ T R A N S C R I P T /\nhello")), None);
         assert_eq!(name(&rows("\n\n")), None);
     }

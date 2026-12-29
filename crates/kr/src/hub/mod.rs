@@ -154,7 +154,7 @@ fn waits_for(ask: &Ask) -> String {
             let first = questions.first().map(|question| question.text.as_str());
             format!("Asks you: {}", first.unwrap_or_default())
         }
-        AskWhat::InTerminal { text, .. } => text.clone(),
+        AskWhat::InTerminal { text, .. } => crate::push::in_words(text).to_owned(),
         AskWhat::Unknown => "Waits for you".to_owned(),
     }
 }

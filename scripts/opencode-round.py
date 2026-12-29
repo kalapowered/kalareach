@@ -449,7 +449,7 @@ def dialog(r):
     opened = time.time()
     ask = r.asked("in_terminal", 10)
     assert time.time() - opened < 3, "the card was slow"
-    assert ask["what"]["text"] == "OpenCode waits for you.", ask
+    assert ask["what"]["text"] == "", ask
     assert any("Search themes" in row for row in ask["what"]["rows"]), ask
     assert r.session()["state"]["is"] == "needs_you"
     r.answer(ask, {"is": "key", "key": "esc", "seen": ask["what"]["seen"]})

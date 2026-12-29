@@ -19,6 +19,7 @@ use crate::paths;
 use kr_net::IntroError;
 use kr_wire::push::{Note, NoteWhat};
 use kr_wire::{Ask, AskWhat, Event, Session, SessionKind, SessionState};
+pub use note::in_words;
 use send::{Out, Sealed};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;

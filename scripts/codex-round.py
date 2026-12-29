@@ -601,7 +601,11 @@ def card(r, says, seconds=30):
 
     def open_card():
         for ask in r.main.status()["asks"]:
-            if ask["what"]["is"] == "in_terminal" and says in ask["what"]["text"]:
+            # A menu that nothing more is known about has no words of its own.
+            if ask["what"]["is"] != "in_terminal":
+                continue
+            text = ask["what"]["text"]
+            if says in text if says else not text:
                 return ask
 
     ask = wait(f"the card: {says}", open_card, seconds)
@@ -624,7 +628,7 @@ def tap(r, ask, key):
 
 def mid_menus(r):
     """A menu that comes in the middle of a conversation reaches the phone too."""
-    menus = [("/resume", "list of conversations"), ("/hooks", "its hooks"), ("/model", "waits for you")]
+    menus = [("/resume", "list of conversations"), ("/hooks", "its hooks"), ("/model", "")]
     for command, says in menus:
         keys("C-u")
         keys(command)

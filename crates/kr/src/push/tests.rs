@@ -349,6 +349,17 @@ fn typed_ago(test: &Test, time: Duration) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_screen_with_no_words_of_its_own_is_pushed_with_some() {
+    let mut test = Test::new(&["p1"]).await;
+    let mut ask = own_screen("a1");
+    if let AskWhat::InTerminal { text, .. } = &mut ask.what {
+        text.clear();
+    }
+    let _ticket = test.pusher.hub.ask(ask);
+    assert_eq!(test.next().await.note.body, "Waits for a key in the terminal");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_screen_opened_at_the_desk_is_pushed_only_once_it_is_left_there() {
     let mut test = Test::new(&["p1"]).await;
     typed_ago(&test, Duration::from_secs(1));

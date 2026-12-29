@@ -269,7 +269,7 @@ impl Follow {
             (state.seen.clone(), working)
         };
         let waits = seen.full_screen && !working && !seen.takes_a_message();
-        let waits = waits.then_some("OpenCode waits for you.");
+        let waits = waits.then_some("");
         self.card.look(&self.cx, &seen.rows, (seen.app_cursor, group), "OpenCode", waits);
     }
 

@@ -47,6 +47,7 @@ pub enum AskWhat {
     /// Something in the terminal waits for a key, and no hook or interface of the program says
     /// what. A phone shows the piece of the screen as it is, and can press keys on it.
     InTerminal {
+        /// What waits, in a few words. Empty if nothing is known but that a key is waited for.
         text: String,
         /// That piece of the screen, line by line. Empty if only the terminal can answer.
         #[serde(default)]

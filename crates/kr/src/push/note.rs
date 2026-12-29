@@ -13,6 +13,11 @@ const TITLE: usize = 100;
 const BODY: usize = 600;
 const CHOICE: usize = 40;
 
+/// The words of a screen that waits for a key, where no card around them says that it does.
+pub fn in_words(text: &str) -> &str {
+    if text.is_empty() { "Waits for a key in the terminal" } else { text }
+}
+
 /// Something waits for a person.
 pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     let needs_you = || NoteWhat::NeedsYou { ask: ask.id.clone() };
@@ -42,7 +47,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
             }
             [] => ("Asks you something".to_owned(), needs_you()),
         },
-        AskWhat::InTerminal { text, .. } => (one_line(text), needs_you()),
+        AskWhat::InTerminal { text, .. } => (one_line(in_words(text)), needs_you()),
         AskWhat::Unknown => ("Waits for you".to_owned(), needs_you()),
     };
     // Nobody allows or answers what they can't read in full. `bytes` sees to what doesn't fit.
