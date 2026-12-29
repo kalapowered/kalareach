@@ -111,9 +111,13 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     // Only a window that has just been opened takes the place of a restored session, not one that
     // was there before this main process.
     let newcomer = left.is_none() && entry.is_none();
-    let shell = system::folder_of(info.shell).map(|folder| folder.to_string_lossy().into_owned());
-    let folder = shell
+    // What the phones saw last stands: a new main process changes nothing that a person sees. Where
+    // the shell's process is may be somewhere else, and PowerShell's never moves.
+    let shown = left.as_ref().map(|left| left.kept.folder.clone());
+    let folder = shown
+        .filter(|folder| !folder.is_empty())
         .or_else(|| entry.as_ref().map(|entry| entry.folder.clone()))
+        .or_else(|| system::folder_of(info.shell).map(|at| at.to_string_lossy().into_owned()))
         .unwrap_or_else(|| paths::home().to_string_lossy().into_owned());
     let (view, mut conversation, kept, resumed, lost) = match left {
         Some(mut left) => {

@@ -634,6 +634,7 @@ impl Hub {
                 state: live.state,
                 line: live.line.clone(),
                 title: live.info.title.clone(),
+                folder: live.info.folder.clone(),
                 ran: live.ran.clone(),
                 active: live.info.active,
                 number: live.number,

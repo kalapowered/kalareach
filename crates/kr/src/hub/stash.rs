@@ -37,6 +37,8 @@ pub struct Kept {
     pub state: SessionState,
     pub line: String,
     pub title: String,
+    /// As the phones saw it, which need not be where the shell's process is.
+    pub folder: String,
     pub ran: String,
     pub active: u64,
     pub number: u32,
@@ -66,6 +68,8 @@ struct Head {
     line: String,
     title: String,
     #[serde(default)]
+    folder: String,
+    #[serde(default)]
     ran: String,
     active: u64,
     number: u32,
@@ -90,6 +94,7 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         state: kept.state,
         line: kept.line,
         title: kept.title,
+        folder: kept.folder,
         ran: kept.ran,
         active: kept.active,
         number: kept.number,
@@ -156,6 +161,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             state: head.state,
             line: head.line,
             title: head.title,
+            folder: head.folder,
             ran: head.ran,
             active: head.active,
             number: head.number,

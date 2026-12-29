@@ -106,6 +106,15 @@ impl Main {
     }
 }
 
+impl Main {
+    /// Ends it as an update or a log-out does: it is asked, and saves what it knows.
+    fn stop(mut self) {
+        let asked = Command::new("kill").arg(self.0.id().to_string()).status().unwrap();
+        assert!(asked.success());
+        assert!(self.0.wait().unwrap().success());
+    }
+}
+
 impl Drop for Main {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -482,6 +491,50 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(status(&home).len(), 1);
     assert_eq!(status(&home)[0]["number"], 1);
+}
+
+/// An update ends one main process and starts the next one. A person sees no difference: not the
+/// name, the folder, the last command or the place in either list.
+#[test]
+fn a_new_main_process_changes_nothing_that_a_person_sees() {
+    let home = Home::new("same");
+    let main = Main::start(&home);
+    for id in ["said01", "ran001", "runs01"] {
+        home.window_session(id);
+        Socket::open(&home).ask(json!({ "to": "announce", "session": id }));
+    }
+    // A folder that the shell says, which is not where its process is, a command that ran, and
+    // one that runs. The marks are what a shell with our lines prints around them.
+    home.type_into("said01", "printf '\\033]7;file:///usr\\007'\r");
+    let mark = |id: &str, what: &str| format!("\\033]133;{what};aid={id}\\007");
+    let ran = ["C;cmdline_url=make", "D;0", "A"].map(|what| mark("ran001", what)).concat();
+    home.type_into("ran001", &format!("printf '{ran}'\r"));
+    let runs = mark("runs01", "C;cmdline_url=watch");
+    home.type_into("runs01", &format!("printf '{runs}'; sleep 90\r"));
+    let seen = || {
+        let listed = status(&home).into_iter().map(|listed| {
+            let session = &listed["session"];
+            let mut row = vec![listed["number"].clone()];
+            let keys = ["id", "title", "app", "folder", "detail", "state", "line", "active"];
+            row.extend(keys.iter().map(|key| session[key].clone()));
+            row
+        });
+        listed.collect::<Vec<_>>()
+    };
+    let settled = || {
+        let now = seen();
+        let has = |column: usize, value: &str| now.iter().any(|row| row[column] == value);
+        has(4, "/usr") && has(5, "make") && has(2, "watch") && !has(2, "make")
+    };
+    until("all have said it", settled);
+    std::thread::sleep(Duration::from_secs(2));
+    let before = seen();
+
+    main.stop();
+    let _main = Main::start(&home);
+    until("all are found", || status(&home).len() == 3);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(seen(), before);
 }
 
 #[test]
