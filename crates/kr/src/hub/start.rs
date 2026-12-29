@@ -167,15 +167,12 @@ pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
     due
 }
 
-/// A desktop's sessions start when the person has logged in, at the screen or from elsewhere, so
-/// that they can open things on the screen. A computer without a login screen starts them at once.
+/// A desktop's sessions start when the person has logged in, so that they can open things on the
+/// screen. Somebody who opens a session from elsewhere first is there too, and gets them without
+/// one. A computer without a login screen starts them at once.
 async fn somebody_there(hub: &Hub) {
-    while system::expects_screen() && !hub.has_window() {
-        let at_screen = tokio::task::spawn_blocking(system::can_open_windows).await;
-        if at_screen.unwrap_or(true) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+    while system::expects_screen() && !hub.has_session() && !hub.machine().can_show_windows {
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -187,12 +184,15 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
     somebody_there(&hub).await;
     let name = hub.machine().name;
     for entry in due {
-        if hub.session(&entry.id).is_some() {
+        // It may have been found running, and may even have ended since.
+        if hub.session(&entry.id).is_some() || hub.has_ended(&entry.id) {
+            hub.forget_later(&entry.id);
             continue;
         }
         // A window that the system opened again after the restart stands for one of them.
-        if let Some(window) = hub.window_session_in(&entry.folder).await {
-            hub.stand_for(&window);
+        if let Some(window) = hub.window_session_in(&entry.folder).await
+            && hub.stand_for(&window)
+        {
             hub.forget_later(&entry.id);
             continue;
         }
@@ -210,8 +210,7 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
         }
         // Or one opened while this one started.
         if let Some(window) = hub.window_session_in(&entry.folder).await
-            && hub.stand_for(&window)
-            && let Some(mail) = hub.mail_of(&entry.id)
+            && let Some(mail) = hub.stand_in(&window, &entry.id)
         {
             let (done, _) = tokio::sync::oneshot::channel();
             let _ = mail.try_send(session::Mail::Close { done });

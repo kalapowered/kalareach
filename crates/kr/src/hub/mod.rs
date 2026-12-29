@@ -532,13 +532,18 @@ impl Hub {
     ) -> Option<mpsc::Sender<session::Mail>> {
         let restored = self.folders_of(|live| live.restored && live.info.id != new);
         let id = same_place(folder, restored).await?;
+        self.stand_in(new, &id)
+    }
+
+    /// Lets the window's session stand for a restored one, and says how to close that one. Nothing
+    /// if it has been used meanwhile, or the window has taken a place already.
+    fn stand_in(&self, window: &str, restored: &str) -> Option<mpsc::Sender<session::Mail>> {
         let mut state = self.state();
-        // It may have been used meanwhile, and the window may have taken a place already.
-        let unused = state.sessions.get(&id).is_some_and(|live| live.restored);
-        if !unused || !state.stood_for.insert(new.to_owned()) {
+        let unused = state.sessions.get(restored).is_some_and(|live| live.restored);
+        if !unused || !state.stood_for.insert(window.to_owned()) {
             return None;
         }
-        let live = state.sessions.get_mut(&id)?;
+        let live = state.sessions.get_mut(restored)?;
         live.restored = false;
         self.list.notify_one();
         Some(live.mail.clone())
@@ -555,30 +560,30 @@ impl Hub {
         self.list.notify_one();
     }
 
-    /// Somebody has a terminal open here, at the screen or from elsewhere.
-    fn has_window(&self) -> bool {
-        self.state().sessions.values().any(|live| live.from_window)
+    fn has_session(&self) -> bool {
+        !self.state().sessions.is_empty()
     }
 
     /// The holder of a session went without saying that the shell ended. It may only have lost the
     /// connection, so it looks again before it lets the session go.
     fn lost(self: &Arc<Self>, session: &str) {
-        let Some(live) = self.state().sessions.remove(session) else { return };
-        let entry = list::Entry {
+        let mut state = self.state();
+        let Some(live) = state.sessions.remove(session) else { return };
+        // In the list from the start, so that no write leaves it out meanwhile. `add` takes it out
+        // again when it is found.
+        state.lost.push(list::Entry {
             id: session.to_owned(),
             number: live.number,
             folder: live.info.folder,
             restored: live.restored,
             start: false,
-        };
+        });
+        drop(state);
         self.send(Event::Ended { session: session.to_owned() });
         let (hub, session) = (self.clone(), session.to_owned());
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if !attach::attach(&hub, &session).await {
-                hub.state().lost.push(entry);
-                hub.list.notify_one();
-            }
+            attach::attach(&hub, &session).await;
         });
     }
 

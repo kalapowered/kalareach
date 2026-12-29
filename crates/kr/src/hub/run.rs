@@ -204,7 +204,9 @@ fn stop_asked() -> std::io::Result<impl Future<Output = ()>> {
 /// only where one can open.
 async fn follow_screen(hub: Arc<Hub>) {
     loop {
-        sleep(Duration::from_secs(10)).await;
+        // Sooner while nobody is logged in: sessions may wait for it.
+        let wait = if hub.machine().can_show_windows { 60 } else { 5 };
+        sleep(Duration::from_secs(wait)).await;
         if let Ok(shows) = tokio::task::spawn_blocking(system::can_open_windows).await {
             hub.update_machine(|machine| machine.can_show_windows = shows);
         }
