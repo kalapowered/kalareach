@@ -116,6 +116,7 @@ async fn serve() -> anyhow::Result<bool> {
     // Before anything is found: the sessions that are still to start keep their numbers.
     let due = start::due(&hub, saved);
     tokio::spawn(super::serve::accept(hub.clone(), listener));
+    super::guard::start(hub.clone());
 
     // Early, so that a fault further down can still be fixed by an update.
     let updating = hub.clone();
@@ -154,7 +155,7 @@ async fn serve() -> anyhow::Result<bool> {
         Some(link) => {
             tokio::spawn(async move {
                 link.listening().await;
-                update::healthy();
+                update::healthy(super::guard::answers_now);
             });
         }
         // Not passing the trial doesn't excuse the shells from loading what fits this version.

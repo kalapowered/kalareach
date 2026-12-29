@@ -36,8 +36,13 @@ fn open() -> io::Result<Stream> {
 impl Main {
     /// Fails if the main process isn't there or doesn't greet at once.
     pub fn connect() -> io::Result<Main> {
+        Main::greeted(GREETING)
+    }
+
+    /// The same, with its own time for the hello.
+    pub fn greeted(within: Duration) -> io::Result<Main> {
         let mut main = Main { stream: BufReader::new(open()?) };
-        main.wait_for(Some(GREETING))?;
+        main.wait_for(Some(within))?;
         match main.recv()? {
             FromMain::Hello { .. } => {
                 main.wait_for(Some(Duration::from_secs(20)))?;

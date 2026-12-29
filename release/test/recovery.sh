@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
 # The way back when a new version fails: with a full disk, while a download is under way, when
-# it runs but no phone could get in, and when update.json is damaged.
+# it runs but no phone could get in, when it hangs, and when update.json is damaged.
 #
 #   release/test/recovery.sh [<commit>]
 #
@@ -20,11 +20,11 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 remote=$BUILD_DIR/recovery-test
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
-good=0.1.90011 dies=0.1.90012 never=0.1.90013 later=0.1.90014 deaf=0.1.90015
+good=0.1.90011 dies=0.1.90012 never=0.1.90013 later=0.1.90014 deaf=0.1.90015 hangs=0.1.90016
 openssl genpkey -algorithm ed25519 -out "$work/key.pem"
 key=$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
 
-echo "== Building five versions"
+echo "== Building six versions"
 # The names are of this computer, so they are filled in here.
 # shellcheck disable=SC2029
 git -C "$repo" archive "${1:-HEAD}" |
@@ -68,7 +68,10 @@ broken() { # version file perl-substitution
 build $good
 build $later
 # Its main process dies three seconds after it said that it was healthy.
-broken $dies \$main 's/^( *)(update::healthy\(\);)/\$1\$2\n\$1if std::env::var_os("KR_HOME").is_none() { tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; std::process::abort() }); }/m'
+broken $dies \$main 's/^( *)(update::healthy\(.*\);)/\$1\$2\n\$1if std::env::var_os("KR_HOME").is_none() { tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; std::process::abort() }); }/m'
+# Its main process stops answering three seconds after it said that it was healthy: both of the
+# threads that everything runs on stop for good.
+broken $hangs \$main 's/^( *)(update::healthy\(.*\);)/\$1\$2\n\$1if std::env::var_os("KR_HOME").is_none() { for _ in 0..2 { tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; std::thread::park() }); } }/m'
 # No phone could get in: the connection for them fails to start.
 broken $deaf crates/kr/src/link/mod.rs 's/^(pub async fn start\(.*\n)/\$1    anyhow::ensure!(std::env::var_os("KR_HOME").is_some(), "broken on purpose");\n/m'
 # Its main process stops before it opens the door for phones, and so never says that it is.
@@ -76,7 +79,7 @@ broken $never \$main 's/^( *)(let phones = match link::start)/\$1if std::env::va
 EOF
 
 mkdir -p "$work/signed"
-for version in $good $dies $never $later $deaf; do
+for version in $good $dies $never $later $deaf $hangs; do
     scp -q "$BUILD_HOST:$remote/body/$version" "$work/body"
     { openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$work/body" | base64 | tr -d '\n'; printf '\n'; cat "$work/body"; } >"$work/signed/$version"
 done
@@ -144,6 +147,20 @@ for _ in \$(seq 100); do [ "\$(installed)" = $good ] && break; sleep 1; done
 [ "\$(installed)" = $good ] || fail "still on \$(installed)"
 wait_main $good
 echo "  after \$((SECONDS - since))s $good is back"
+
+echo "== A version whose main process hangs"
+start
+take $hangs
+wait_main $hangs
+since=\$SECONDS
+echo "  $hangs runs, and its main process stops answering"
+for _ in \$(seq 300); do [ "\$(installed)" = $good ] && break; sleep 1; done
+[ "\$(installed)" = $good ] || fail "still on \$(installed)"
+wait_main $good
+hung=\$(in_box 'grep -c "stopped answering" /root/.kalareach/kr.log')
+[ "\$hung" -ge 3 ] || fail "it noticed \$hung times"
+in_box "\$kr status >/dev/null" || fail "kr status"
+echo "  noticed \$hung times; after \$((SECONDS - since))s $good is back"
 
 echo "== A damaged update.json"
 start

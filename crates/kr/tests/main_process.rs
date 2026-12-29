@@ -681,6 +681,35 @@ fn closing_a_window_ends_its_session_after_a_long_command_too() {
     assert!(closed.elapsed() > Duration::from_secs(25), "it left too soon");
 }
 
+/// The main process takes a lock and never gives it back. It notices, writes down what hangs,
+/// starts anew where it stands, and the session that ran meanwhile is there again.
+#[test]
+fn a_main_process_that_hangs_starts_anew() {
+    let home = Home::new("hang");
+    std::fs::create_dir_all(home.0.join("bin")).unwrap();
+    std::os::unix::fs::symlink(KR, home.0.join("bin/kr")).unwrap();
+    let _main = Main::start(&home);
+    let id = start(&home, "one");
+    home.type_into(&id, "sleep 120\r");
+    until("it works", || status(&home)[0]["session"]["state"]["is"] == "working");
+    let before = status(&home);
+
+    let log = || std::fs::read_to_string(home.0.join("kr.log")).unwrap_or_default();
+    let hung = Instant::now();
+    std::fs::write(home.0.join("run/hang"), "").unwrap();
+    while !log().contains("stopped answering") {
+        assert!(hung.elapsed() < Duration::from_secs(60), "nobody noticed: {}", log());
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert!(hung.elapsed() > Duration::from_secs(30), "it gave up too soon: {}", log());
+    assert!(log().contains("the lock over the sessions is held, last taken at"), "{}", log());
+    until("it answers again", || {
+        UnixStream::connect(home.0.join("run/main")).is_ok() && status(&home).len() == 1
+    });
+    assert_eq!(status(&home)[0]["session"]["id"], before[0]["session"]["id"]);
+    assert_eq!(status(&home)[0]["session"]["state"], before[0]["session"]["state"]);
+}
+
 #[test]
 fn a_hook_never_holds_up_its_agent() {
     let home = Home::new("hook");

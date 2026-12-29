@@ -92,6 +92,11 @@ async fn answer(
     write: &mut WriteHalf<Stream>,
 ) -> io::Result<()> {
     match to {
+        ToMain::Ping => {
+            // Every lock that a window's question takes, and none of what may take long.
+            drop(hub.status());
+            say(write, &FromMain::Done).await
+        }
         ToMain::Status => {
             attach::all(hub).await;
             say(write, &FromMain::Status { status: hub.status() }).await

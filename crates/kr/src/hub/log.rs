@@ -44,6 +44,14 @@ impl Open {
     }
 }
 
+/// A line written straight to the file, by a process that is about to end: the lock of the log
+/// may be part of what hangs.
+pub fn last_words(text: &str) {
+    if let Ok(mut file) = File::options().append(true).open(paths::log()) {
+        let _ = file.write_all(format!("{} ERROR {text}\n", stamp()).as_bytes());
+    }
+}
+
 pub fn start() {
     let Ok(open) = open() else { return };
     // Fails only if there is one already.

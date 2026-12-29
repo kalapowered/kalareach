@@ -11,6 +11,7 @@ mod asks;
 mod attach;
 mod call;
 pub mod client;
+mod guard;
 mod list;
 #[cfg_attr(unix, path = "listen_unix.rs")]
 #[cfg_attr(windows, path = "listen_windows.rs")]
@@ -44,9 +45,10 @@ use kr_wire::{
     SessionState, TermSize, What,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::Location;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::Duration;
 use tokio::sync::{Notify, broadcast, mpsc, oneshot};
 use tokio::time::timeout;
@@ -74,6 +76,8 @@ pub struct Hub {
     /// One holder at a time is taken in.
     /// Whose turn it is to take a session in, for each one that somebody has asked about.
     attaching: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Where the lock over `state` was taken last, for what the guard writes down.
+    taker: Mutex<Option<&'static Location<'static>>>,
 }
 
 struct State {
@@ -286,11 +290,31 @@ impl Hub {
             // Until a phone says how it draws, as most terminals are.
             dark: AtomicBool::new(true),
             attaching: Mutex::default(),
+            taker: Mutex::default(),
         })
     }
 
+    #[track_caller]
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *self.taker.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(Location::caller());
+        state
+    }
+
+    /// Where the lock was taken, if somebody has it now.
+    fn held_by(&self) -> Option<&'static Location<'static>> {
+        let held = matches!(self.state.try_lock(), Err(TryLockError::WouldBlock));
+        held.then(|| *self.taker.lock().unwrap_or_else(|poisoned| poisoned.into_inner())).flatten()
+    }
+
+    /// The test switch: takes the lock and keeps it.
+    #[cfg(debug_assertions)]
+    fn hang(&self) {
+        let _held = self.state();
+        loop {
+            std::thread::park();
+        }
     }
 
     /// Everything as it is now, and every change after it, with nothing lost in between.
@@ -698,11 +722,13 @@ impl Hub {
         let _ = self.changes.send(event);
     }
 
+    #[track_caller]
     fn live<T>(&self, session: &str, look: impl FnOnce(&mut Live) -> T) -> Option<T> {
         self.state().sessions.get_mut(session).map(look)
     }
 
     /// Changes a session, and tells the phones if something that they see really changed.
+    #[track_caller]
     fn update(&self, session: &str, change: impl FnOnce(&mut Live)) {
         let mut state = self.state();
         let State { sessions, asks, .. } = &mut *state;

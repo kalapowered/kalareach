@@ -65,15 +65,19 @@ fn watch() {
     }
 }
 
-/// `kr main` listens and has found every session.
-pub fn healthy() {
+/// `kr main` listens and has found every session. `answers` asks it whether it still does.
+pub fn healthy(answers: fn() -> bool) {
     HEALTHY.store(true, Ordering::SeqCst);
     // What the shells load matches the version that runs, also after going back.
     if let Err(error) = crate::shell::write_files() {
         tracing::warn!("shell files: {error}");
     }
-    std::thread::spawn(|| {
+    std::thread::spawn(move || {
         std::thread::sleep(PROVEN);
+        // One that hangs by now is not proven. It is started anew, and that start counts.
+        while !answers() {
+            std::thread::sleep(Duration::from_secs(5));
+        }
         // Computers set up by an earlier version keep the task that it wrote.
         #[cfg(windows)]
         crate::system::refresh_task();

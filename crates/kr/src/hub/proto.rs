@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "to", rename_all = "snake_case")]
 pub enum ToMain {
     Status,
+    /// From the main process's own guard: is it still answering?
+    Ping,
     /// What a phone could ask for, from somebody at this computer.
     Call {
         call: Call,
