@@ -67,8 +67,11 @@ struct AskCard: View {
     }
 
     private func headline(_ text: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        // The mark's middle goes on the middle of the title's capitals.
+        let capital = UIFont.preferredFont(forTextStyle: roomy ? .body : .subheadline).capHeight
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
             Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
+                .alignmentGuide(.firstTextBaseline) { ($0.height + capital) / 2 }
             Text(text)
                 .font(roomy ? Type.name : Type.secondStrong)
                 .foregroundStyle(.ink)
