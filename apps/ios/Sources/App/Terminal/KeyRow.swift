@@ -165,8 +165,8 @@ private struct Arrows: View {
         }
         .buttonStyle(PressStyle(scale: 0.92))
         .gesture(Hold(
-            began: { begin(direction) },
-            moved: move,
+            began: { _ in begin(direction) },
+            moved: { move($1) },
             ended: { end(direction, lifted: $0) }))
         .accessibilityLabel(name)
     }
@@ -213,47 +213,5 @@ private struct Arrows: View {
         if lifted, !sent, dragged == nil { terminal.press(direction) }
         released = .now
         held = false
-    }
-}
-
-/// A short hold, then wherever the finger goes. Once it has begun, the scroll view can't take over;
-/// a finger that moves first is left to the scroll view.
-private struct Hold: UIGestureRecognizerRepresentable {
-    let began: () -> Void
-    let moved: (CGSize) -> Void
-    /// False when the system took the touch away.
-    let ended: (Bool) -> Void
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var from = CGPoint.zero
-
-        // The button under the finger has a recogniser of its own, which would hold this one back.
-        func gestureRecognizer(
-            _: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer
-        ) -> Bool { true }
-    }
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
-        let press = UILongPressGestureRecognizer()
-        press.delegate = context.coordinator
-        press.minimumPressDuration = 0.25
-        press.allowableMovement = 8
-        return press
-    }
-
-    func handleUIGestureRecognizerAction(_ press: UILongPressGestureRecognizer, context: Context) {
-        let at = press.location(in: press.view?.window)
-        switch press.state {
-        case .began:
-            context.coordinator.from = at
-            began()
-        case .changed:
-            moved(CGSize(width: at.x - context.coordinator.from.x, height: at.y - context.coordinator.from.y))
-        case .ended: ended(true)
-        case .cancelled, .failed: ended(false)
-        default: break
-        }
     }
 }

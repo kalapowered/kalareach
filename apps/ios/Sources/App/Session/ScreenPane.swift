@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// A full-screen program such as nano as its text: a tap moves the cursor there, and pulling past
-// the top or the bottom scrolls the program.
+// A full-screen program such as nano as its text: a tap moves the cursor there, a hold picks it up so
+// that it follows the finger, and pulling past the top or the bottom scrolls the program.
 
 import SwiftUI
 
@@ -13,6 +13,9 @@ struct ScreenPane: View {
     @Environment(AppModel.self) private var model
     @AppStorage(TerminalText.key) private var textSize = TerminalText.usual
     @ScaledMetric(relativeTo: .footnote) private var scale: CGFloat = 1
+    /// The place the cursor was last sent to while a finger holds it.
+    @State private var held: Spot?
+    @State private var holds = 0
 
     private var font: UIFont { .monospacedSystemFont(ofSize: textSize * scale, weight: .regular) }
     private var cell: CGSize {
@@ -43,7 +46,17 @@ struct ScreenPane: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .contentShape(Rectangle())
-                .onTapGesture(coordinateSpace: .local) { point in tap(point, cell: cell) }
+                .onTapGesture(coordinateSpace: .local) { point in
+                    if let spot = spot(point, cell: cell) { move(to: spot) }
+                }
+                .gesture(Hold(
+                    began: { point in
+                        holds += 1
+                        drag(to: point, cell: cell)
+                    },
+                    moved: { point, _ in drag(to: point, cell: cell) },
+                    ended: { _ in held = nil }))
+                .sensoryFeedback(.impact(weight: .light), trigger: holds)
                 .padding(Space.s)
             }
             .defaultScrollAnchor(.topLeading)
@@ -70,11 +83,22 @@ struct ScreenPane: View {
         .background(Color.tty)
     }
 
-    private func tap(_ point: CGPoint, cell: CGSize) {
-        guard let front = session?.front, point.x >= 0, point.y >= 0 else { return }
+    private func spot(_ point: CGPoint, cell: CGSize) -> Spot? {
+        guard point.x >= 0, point.y >= 0 else { return nil }
+        return Spot(row: UInt32(point.y / cell.height), col: UInt32(point.x / cell.width))
+    }
+
+    /// Only when the finger reaches another place: each one is a keystroke or several at the computer.
+    private func drag(to point: CGPoint, cell: CGSize) {
+        guard let spot = spot(point, cell: cell), spot != held else { return }
+        held = spot
+        move(to: spot)
+    }
+
+    private func move(to spot: Spot) {
+        guard let front = session?.front else { return }
         model.core.moveCursor(
-            machine: store.ref.machine, session: store.ref.session, front: front,
-            row: UInt32(point.y / cell.height), col: UInt32(point.x / cell.width))
+            machine: store.ref.machine, session: store.ref.session, front: front, row: spot.row, col: spot.col)
     }
 
     private func pulled(_ geometry: ScrollGeometry, cell: CGSize) {
