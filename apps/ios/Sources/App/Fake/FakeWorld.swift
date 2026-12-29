@@ -17,6 +17,8 @@ final class FakeWorld {
     private var pinned: [String] = []
     private var hidden: Set<String> = []
     private var screen = FakeData.screen
+    /// Whether the phone is told when an agent has finished.
+    var whenDone = true
     private(set) var phones = [
         Phone(id: "this", name: "This iPhone", paired: FakeData.ago(86_400 * 3), seen: nil, here: true, this: true),
         Phone(id: "ipad", name: "Riley's iPad", paired: FakeData.ago(86_400 * 40),

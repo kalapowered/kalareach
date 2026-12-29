@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(\.scenePhase) private var phase
     @AppStorage(TerminalText.key) private var textSize = TerminalText.usual
     @State private var notifications: UNAuthorizationStatus?
+    @State private var whenDone = true
 
     var body: some View {
         List {
@@ -45,6 +46,12 @@ struct SettingsView: View {
                         Button("Try again") { Task { await Notifications.refresh(core: model.core) } }
                     } else {
                         LabeledContent("When something needs you", value: "On")
+                        // Kept on the phone at once; a computer that is away hears it later.
+                        Toggle("When work finishes", isOn: Binding(get: { whenDone }, set: { on in
+                            whenDone = on
+                            Task { try? await model.core.setNotifyFinished(on: on) }
+                        }))
+                        .accessibilityIdentifier("notify-finished")
                         ForEach(unreached) { card in
                             Text(card.link == .connected
                                 ? "\(card.machine.name) can't send notifications yet."
@@ -114,7 +121,10 @@ struct SettingsView: View {
         return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
     }
 
-    private func check() async { notifications = await Notifications.status() }
+    private func check() async {
+        whenDone = model.core.notifiesFinished()
+        notifications = await Notifications.status()
+    }
 
     private func openSystemSettings() {
         if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
