@@ -63,7 +63,12 @@ struct RootView: View {
             model.offerIfNew()
         }
         .onChange(of: model.join) { _, _ in showAsks() }
-        .onChange(of: model.justPaired) { _, _ in showAsks() }
+        .onChange(of: model.joinUp) { _, _ in showAsks() }
+        .onChange(of: model.comparing) { _, _ in showAsks() }
+        .onChange(of: model.justPaired) { _, _ in
+            showAsks()
+            model.offerIfNew()
+        }
         .onChange(of: model.offerNotifications) { _, _ in showAsks() }
         .onChange(of: model.typing) { _, _ in
             showAsks()

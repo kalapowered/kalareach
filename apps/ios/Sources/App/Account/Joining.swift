@@ -35,8 +35,9 @@ extension AppModel {
 
     /// A computer or a newer phone that joined rises by itself, once. What needs an answer comes first.
     func offerIfNew() {
+        // Not right after pairing either: the offer of notifications comes first then.
         guard join == nil, !accountShown, pairing == nil, newSession == nil, !offerNotifications,
-              !typing, !askUp, !asksToShow.contains(where: { !hasCard($0) }),
+              !justPaired, !typing, !askUp, !asksToShow.contains(where: { !hasCard($0) }),
               let device = account.devices.first(where: {
             !$0.here && ($0.computer || $0.newer) && !declined.contains($0.id) && !offeredNow.contains($0.id)
         }) else { return }

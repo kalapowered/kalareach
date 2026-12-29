@@ -31,10 +31,14 @@ struct JoinSheet: View {
         .presentationCornerRadius(Radius.sheet)
         .background(Color.sheet.ignoresSafeArea())
         .animation(Motion.either(Motion.quick, reduce: reduce), value: step)
-        .onAppear { if !request.offered { start() } }
+        .onAppear {
+            model.joinUp = true
+            if !request.offered { start() }
+        }
         .onDisappear {
             joining?.stop()
             model.comparing = false
+            model.joinUp = false
         }
         .sensoryFeedback(.success, trigger: step) { _, now in
             if case .done = now { true } else { false }

@@ -50,7 +50,6 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
-import to.kala.reach.ui.account.AccountEnd
 import to.kala.reach.model.Prefs
 import to.kala.reach.push.PushSetup
 import to.kala.reach.ui.home.PageTitle
@@ -89,7 +88,6 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
                 }
             }
         }
-        if (model.account.email != null) item { AccountEnd(model) }
 
         // The machines themselves are on the first screen.
         item { SectionLabel(stringResource(R.string.machines)) }

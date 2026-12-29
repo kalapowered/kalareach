@@ -25,7 +25,6 @@ struct SettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("settings-account")
-                if model.signedIn { AccountEnd() }
             }
 
             Section("Machines") {

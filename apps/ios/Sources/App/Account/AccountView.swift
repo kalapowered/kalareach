@@ -182,7 +182,7 @@ struct AccountView: View {
     }
 }
 
-/// Sign out and Delete account, side by side: on the account page and in Settings.
+/// Sign out and Delete account, side by side, at the end of the account page.
 struct AccountEnd: View {
     @Environment(AppModel.self) private var model
     @State private var busy = false

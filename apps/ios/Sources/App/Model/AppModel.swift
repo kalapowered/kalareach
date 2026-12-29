@@ -94,8 +94,10 @@ final class AppModel {
     var join: JoinRequest?
     /// What rose or was started since the app opened. It does not rise again until the next time.
     @ObservationIgnored var offeredNow: Set<String> = []
+    /// The sheet of `join` is on the screen, not only asked for.
+    var joinUp = false
     /// Numbers are being compared, so nothing comes up over them.
-    @ObservationIgnored var comparing = false
+    var comparing = false
     /// The sheet that asks for an answer is up, and no other sheet can come over it.
     @ObservationIgnored var askUp = false
     /// The account page, from the first screen.

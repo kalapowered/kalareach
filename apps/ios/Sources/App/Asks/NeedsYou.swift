@@ -15,6 +15,8 @@ final class NeedsYouPresenter {
         // Never in front of pairing or typing, and not for what the session on screen already shows.
         guard active, sheet == nil, model.pairing == nil, !model.typing,
               !model.justPaired, !model.offerNotifications, !model.comparing,
+              // A sheet that is asked for and not up yet would never come: this one is in its way.
+              model.join == nil || model.joinUp,
               model.asksToShow.contains(where: { !model.hasCard($0) }), let top = Self.top()
         else { return }
         let host = UIHostingController(rootView: AnyView(EmptyView()))
@@ -46,6 +48,8 @@ final class NeedsYouPresenter {
             presentation.preferredCornerRadius = Radius.sheet
         }
         top.present(host, animated: true)
+        // Nothing comes up over an alert, and then nothing else is waiting for this sheet to go.
+        guard host.presentingViewController != nil else { return }
         sheet = host
         model.askUp = true
     }
