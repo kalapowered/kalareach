@@ -1021,6 +1021,69 @@ def dialogs(r):
     r.claude()
 
 
+# Claude Code asks this once, and only an account from before the change. It can't be called up, so
+# this draws it as 2.1.358 words it, under Claude Code's name, and takes a key as it does.
+NOTICE = r"""#!/usr/bin/env python3
+import sys, termios, tty
+old = termios.tcgetattr(0)
+tty.setraw(0)
+asks = ["Autocompact now defaults to 400k tokens", "",
+        "Auto will now compact near 400k tokens instead of 1M. Quality should stay the same for",
+        "most tasks at lower usage and cost, especially on long sessions. You can change your",
+        "model's compaction threshold at any time with /autocompact.", "",
+        "\u276f 1. Apply (all models)", "  2. Apply for the current model only",
+        "  3. Keep current settings", "", "Enter to confirm \u00b7 Esc to cancel"]
+prompt = ["\u2500" * 90, "\u276f ", "\u2500" * 90, "  manual mode on \u00b7 ? for shortcuts"]
+
+def draw(rows):
+    sys.stdout.write("\x1b[2J\x1b[H" + "".join(row + "\r\n" for row in rows))
+    sys.stdout.flush()
+
+try:
+    sys.stdout.write("\x1b[?2004h")
+    draw(asks)
+    while sys.stdin.read(1) not in ("1", "2", "3", "\r", "\x1b"):
+        pass
+    draw(prompt)
+    while sys.stdin.read(1) != "\x03":
+        pass
+finally:
+    sys.stdout.write("\x1b[?2004l")
+    termios.tcsetattr(0, termios.TCSADRAIN, old)
+"""
+
+
+def autocompact_notice(r):
+    """The one-time question about compaction that stands on the screen at a start: the card shows
+    it with its words and keys, and a tap answers it."""
+    stand_in = os.path.join(r.scratch, "stand-in", "claude")
+    os.makedirs(os.path.dirname(stand_in), exist_ok=True)
+    with open(stand_in, "w") as file:
+        file.write(NOTICE)
+    os.chmod(stand_in, 0o755)
+    r.desk("ctrl+c")
+    r.desk("ctrl+c")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    time.sleep(1)
+    r.desk(*stand_in, "enter")
+    started = time.time()
+    r.wait("the card", lambda: r.asks(), 10)
+    print(f"      the card was up after {time.time() - started:.1f}s")
+    what = r.asks()[0]["what"]
+    print("      card:", json.dumps(what))
+    check(what["is"] == "in_terminal" and "summarise" in what["text"], what)
+    check(any("Autocompact now defaults to 400k tokens" in row for row in what["rows"]), what)
+    check(all(key in what["keys"] for key in ("1", "2", "3", "enter", "esc")), what["keys"])
+    check(r.state() == "needs_you", f"needs you, not {r.state()}")
+    got = r.answer(r.asks()[0], **{"is": "key", "key": "3", "seen": what["seen"]})
+    check(got["got"] == "done", got)
+    r.wait("no card", lambda: not r.asks(), 10)
+    r.desk("ctrl+c")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    time.sleep(1)
+    r.claude()
+
+
 def killed_midway(r):
     """Claude Code dies while a message is typed into it, twenty times over: the shell behind it
     gets none of it."""
@@ -1079,7 +1142,7 @@ def quit(r):
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
          question, edits, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
-         killed_midway, quit]
+         autocompact_notice, killed_midway, quit]
 
 
 def main():
