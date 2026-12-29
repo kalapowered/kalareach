@@ -49,10 +49,12 @@ pub struct Fake {
     connections: Mutex<Vec<Connection>>,
     events: broadcast::Sender<Event>,
     output: broadcast::Sender<()>,
-    /// Drop the connection once the next say has been done, before the reply.
-    pub drop_after_say: AtomicBool,
+    /// Drop the connection once the next message or answer has been done, before the reply.
+    pub drop_before_reply: AtomicBool,
     /// Drop the connection once this many bytes of an upload have come.
     pub drop_upload_at: AtomicUsize,
+    /// Drop the connection once this many bytes of a download have gone.
+    pub drop_download_at: AtomicUsize,
     /// Answer nothing on the control streams that are open now.
     deaf: Mutex<HashSet<usize>>,
 }
@@ -73,8 +75,9 @@ impl Fake {
             connections: Mutex::default(),
             events: broadcast::channel(256).0,
             output: broadcast::channel(256).0,
-            drop_after_say: AtomicBool::new(false),
+            drop_before_reply: AtomicBool::new(false),
             drop_upload_at: AtomicUsize::new(0),
+            drop_download_at: AtomicUsize::new(0),
             deaf: Mutex::default(),
         });
         tokio::spawn(fake.clone().accept());
@@ -228,7 +231,7 @@ impl Fake {
                     Ok(Some(Open::Upload { name, size, .. })) => {
                         fake.upload(connection, to, from, name, size).await
                     }
-                    Ok(Some(Open::Download { path })) => fake.download(to, path).await,
+                    Ok(Some(Open::Download { path })) => fake.download(connection, to, path).await,
                     Ok(Some(Open::Forward { port })) => fake.forward(to, from, port).await,
                     _ => {}
                 }
@@ -263,8 +266,8 @@ impl Fake {
                         continue;
                     }
                     let (got, then) = self.answer(&request);
-                    if matches!(request.call, Call::Say { .. })
-                        && self.drop_after_say.swap(false, Ordering::SeqCst)
+                    if matches!(request.call, Call::Say { .. } | Call::Answer { .. })
+                        && self.drop_before_reply.swap(false, Ordering::SeqCst)
                     {
                         connection.close(0u32.into(), b"");
                         return;
@@ -425,7 +428,7 @@ impl Fake {
     }
 
     /// Any uploaded file can be downloaded by its path.
-    async fn download(&self, mut to: SendStream, path: String) {
+    async fn download(&self, connection: Connection, mut to: SendStream, path: String) {
         let found = self.done(|done| {
             done.uploads.iter().find(|(name, _)| path == format!("/tmp/{name}")).cloned()
         });
@@ -437,6 +440,13 @@ impl Fake {
         };
         let file = FileRef { path, name, size: bytes.len() as u64, mime: String::new() };
         if send(&mut to, &Opened::Sending { file }).await.is_ok() {
+            let drop_at = self.drop_download_at.swap(0, Ordering::SeqCst);
+            if drop_at != 0 {
+                let _ = to.write_all(&bytes[..drop_at]).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                connection.close(0u32.into(), b"");
+                return;
+            }
             let _ = to.write_all(&bytes).await;
             let _ = to.finish();
         }

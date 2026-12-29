@@ -248,7 +248,7 @@ async fn nothing_is_lost_or_done_twice() {
     let _talk = core.watch_conversation(fake.id.clone(), SESSION.into(), screen.clone());
 
     // The connection breaks after the machine did it and before it could say so.
-    fake.drop_after_say.store(true, Ordering::SeqCst);
+    fake.drop_before_reply.store(true, Ordering::SeqCst);
     phone.say(&fake, "once");
     wait("the item", || said(screen) == ["once"]).await;
     wait("nothing left to send", || screen.sending.lock().unwrap().is_empty()).await;
@@ -271,11 +271,25 @@ async fn nothing_is_lost_or_done_twice() {
     // A file that breaks off half way is sent again.
     let (path, bytes) = phone.file(5_000_000);
     fake.drop_upload_at.store(1_000_000, Ordering::SeqCst);
-    phone.upload(&fake, path).await.expect("uploaded");
+    let file = phone.upload(&fake, path).await.expect("uploaded");
     fake.done(|d| {
         assert_eq!(d.uploads.len(), 1);
         assert!(d.uploads[0].1 == bytes);
     });
+
+    // A download that breaks off half way starts again.
+    fake.drop_download_at.store(2_000_000, Ordering::SeqCst);
+    let here = core.download(fake.id.clone(), file.file.path, screen.clone()).await;
+    assert!(std::fs::read(here.expect("downloaded")).expect("there") == bytes);
+    assert_eq!(fake.drop_download_at.load(Ordering::SeqCst), 0);
+
+    // An answer that arrived, when the connection broke before the machine could say so.
+    fake.ask("a9");
+    wait("the ask", || screen.cards.lock().unwrap()[0].asks.len() == 1).await;
+    fake.drop_before_reply.store(true, Ordering::SeqCst);
+    let allow = Answer::Allow { always: None };
+    core.answer(fake.id.clone(), "a9".into(), allow).await.expect("answered");
+    assert_eq!(fake.done(|d| d.answered.len()), 1);
 
     // A connection that goes silent is noticed and replaced.
     fake.go_deaf();
