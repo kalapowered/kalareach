@@ -27,6 +27,8 @@ pub use awake::{Awake, keep_awake, on_battery_now};
 #[cfg(unix)]
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
+#[cfg(target_os = "linux")]
+pub use linux::name_process;
 #[cfg(windows)]
 pub use service::replace_main;
 pub use service::{ensure_main, install_service, remove_service};

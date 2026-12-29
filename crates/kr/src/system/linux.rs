@@ -2,8 +2,10 @@
 
 //! What only Linux does.
 
+use std::ffi::CString;
 use std::fs;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 /// The processes of a process group.
 pub fn members(group: u32) -> Vec<u32> {
@@ -47,6 +49,16 @@ pub fn args(pid: u32) -> Vec<String> {
     let line = fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
     let line = line.strip_suffix(&[0]).unwrap_or(&line);
     line.split(|byte| *byte == 0).map(|arg| String::from_utf8_lossy(arg).into_owned()).collect()
+}
+
+/// Gives this process the name of `program` where the kernel's name for it is shown, as in a tab
+/// of Konsole. The name is otherwise that of the program's file, however it was started.
+pub fn name_process(program: &Path) {
+    let name = program.file_name().and_then(|name| CString::new(name.as_bytes()).ok());
+    if let Some(name) = name {
+        // SAFETY: the name ends in a zero byte, and the kernel copies at most 16 bytes of it.
+        unsafe { libc::prctl(libc::PR_SET_NAME, name.as_ptr()) };
+    }
 }
 
 pub fn cwd(pid: u32) -> Option<PathBuf> {
