@@ -1,0 +1,437 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// A core that talks to no machine: it answers from the demo data, with the small delays that a
+// real one has, so that every screen and state can be seen and tried.
+
+package to.kala.reach.fake
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.Handler
+import android.os.Looper
+import kotlinx.coroutines.delay
+import uniffi.kr_core.Conversation
+import uniffi.kr_core.ConversationListener
+import uniffi.kr_core.CoreInterface
+import uniffi.kr_core.MachineCard
+import uniffi.kr_core.MachineLink
+import uniffi.kr_core.MachinesListener
+import uniffi.kr_core.NoHandle
+import uniffi.kr_core.PairListener
+import uniffi.kr_core.PairStep
+import uniffi.kr_core.PushToken
+import uniffi.kr_core.RemoteTerminal
+import uniffi.kr_core.Sending
+import uniffi.kr_core.TerminalScreen
+import uniffi.kr_core.TransferProgress
+import uniffi.kr_core.Trouble
+import uniffi.kr_core.Watch
+import uniffi.kr_core.WebApp
+import uniffi.kr_wire.Answer
+import uniffi.kr_core.Attachment
+import uniffi.kr_wire.FileRef
+import uniffi.kr_wire.Item
+import uniffi.kr_wire.MachineSettings
+import uniffi.kr_wire.PaletteCommand
+import uniffi.kr_core.PaletteEntry
+import uniffi.kr_wire.Phone
+import uniffi.kr_wire.ScreenText
+import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.SessionState
+import uniffi.kr_wire.Spot
+import uniffi.kr_wire.TermSize
+import uniffi.kr_wire.What
+import uniffi.kr_wire.When
+import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.UUID
+import kotlin.concurrent.thread
+
+class FakeCore(private val context: Context, scenario: String) : CoreInterface {
+    private val main = Handler(Looper.getMainLooper())
+    private var cards = FakeData.scenario(scenario)
+    private val machinesListeners = mutableListOf<MachinesListener>()
+    private val items = HashMap<String, MutableList<Item>>()
+    private val conversations = HashMap<String, MutableList<ConversationListener>>()
+    private var screen: ScreenText = FakeData.screen()
+    private val pinned = mutableListOf("claude/model")
+    private val hidden = mutableSetOf<String>()
+    private var made = 0
+
+    private fun later(millis: Long = 0, work: () -> Unit) {
+        main.postDelayed(work, millis)
+    }
+
+    private fun tell() = later {
+        for (listener in machinesListeners.toList()) listener.machines(cards)
+    }
+
+    private fun change(machine: String, edit: (MachineCard) -> MachineCard) {
+        cards = cards.map { if (it.machine.id == machine) edit(it) else it }
+        tell()
+    }
+
+    private fun session(machine: String, id: String, edit: (Session) -> Session) {
+        change(machine) { card -> card.copy(sessions = card.sessions.map { if (it.id == id) edit(it) else it }) }
+        later {
+            val now = cards.firstOrNull { it.machine.id == machine }?.sessions?.firstOrNull { it.id == id } ?: return@later
+            for (listener in conversations["$machine/$id"].orEmpty()) listener.session(now)
+        }
+    }
+
+    private fun itemsOf(machine: String, session: String) =
+        items.getOrPut("$machine/$session") { FakeData.items(session).toMutableList() }
+
+    private fun add(machine: String, session: String, what: What) {
+        val list = itemsOf(machine, session)
+        val n = (list.maxOfOrNull { it.place.toInt() } ?: 0) + 1
+        val item = FakeData.item(n, what, 0).copy(id = "new-${++made}")
+        list.add(item)
+        later {
+            for (listener in conversations["$machine/$session"].orEmpty()) listener.items(listOf(item), false, false)
+        }
+    }
+
+    override fun active(active: Boolean) {}
+
+    override fun networkChanged() {}
+
+    override fun machines(): List<MachineCard> = cards
+
+    override fun watchMachines(listener: MachinesListener): Watch {
+        machinesListeners.add(listener)
+        later { listener.machines(cards) }
+        return object : Watch(NoHandle) {
+            override fun stop() {
+                machinesListeners.remove(listener)
+            }
+        }
+    }
+
+    override fun watchConversation(machine: String, session: String, listener: ConversationListener): Conversation {
+        val key = "$machine/$session"
+        conversations.getOrPut(key) { mutableListOf() }.add(listener)
+        later(60) {
+            val card = cards.firstOrNull { it.machine.id == machine } ?: return@later
+            listener.link(card.link)
+            val now = card.sessions.firstOrNull { it.id == session }
+            if (now == null) {
+                listener.ended()
+                return@later
+            }
+            listener.session(now)
+            listener.items(itemsOf(machine, session), true, false)
+            if (now.kind == SessionKind.SCREEN) listener.screen(screen)
+        }
+        return object : Conversation(NoHandle) {
+            override fun cancel(sending: String) = listener.sending(emptyList())
+            override suspend fun older() {}
+            override suspend fun output(item: String): String {
+                delay(300)
+                return (1..120).joinToString("\n") { "   Compiling crate-$it v0.1.0" }
+            }
+            override fun retry(sending: String) {}
+            override fun seen() {}
+            override fun stop() {
+                conversations[key]?.remove(listener)
+            }
+        }
+    }
+
+    override suspend fun answer(machine: String, ask: String, answer: Answer) {
+        delay(600)
+        val waiting = cards.firstOrNull { it.machine.id == machine }?.asks?.firstOrNull { it.id == ask }
+            ?: throw Trouble.Refused(uniffi.kr_wire.Why.GONE, "That is no longer waiting.")
+        change(machine) { card -> card.copy(asks = card.asks.filter { it.id != ask }) }
+        val word = when (answer) {
+            is Answer.Allow -> "Allowed"
+            is Answer.Deny -> "Denied"
+            else -> "Answered"
+        }
+        add(machine, waiting.session, What.Asked(ask, "Run a command", "", word))
+        session(machine, waiting.session) { it.copy(state = SessionState.Working(FakeData.ago(0)), line = "Carrying on") }
+    }
+
+    override fun say(machine: String, session: String, front: ULong, text: String, files: List<Attachment>, `when`: When) {
+        val listeners = { conversations["$machine/$session"].orEmpty() }
+        val sending = Sending("s-${++made}", text, files, null)
+        later { for (l in listeners()) l.sending(listOf(sending)) }
+        later(500) {
+            for (l in listeners()) l.sending(emptyList())
+            val card = cards.firstOrNull { it.machine.id == machine }
+            val shell = card?.sessions?.firstOrNull { it.id == session }?.kind == SessionKind.SHELL
+            if (shell) {
+                add(machine, session, What.Ran(text, "", uniffi.kr_wire.RunState.GOOD, "done\n", false, 0, 120uL, null))
+            } else {
+                add(machine, session, What.Said(text, files.map { it.file }, `when` == When.QUEUE))
+                later(900) { add(machine, session, What.Wrote("Noted. I will do that next.", false)) }
+            }
+        }
+    }
+
+    override fun press(machine: String, session: String, front: ULong, keys: List<String>) {
+        if ("esc" in keys || "ctrl+c" in keys) {
+            change(machine) { card -> card.copy(asks = card.asks.filter { it.session != session }) }
+            add(machine, session, What.Note("Stopped", false))
+            session(machine, session) { it.copy(state = SessionState.Idle, line = "") }
+            return
+        }
+        val spot = screen.cursor ?: return
+        var row = spot.row.toInt()
+        var col = spot.col.toInt()
+        for (key in keys) {
+            when (key) {
+                "up" -> row--
+                "down" -> row++
+                "left" -> col--
+                "right" -> col++
+            }
+        }
+        moveCursor(machine, session, front, row.coerceAtLeast(0).toUInt(), col.coerceAtLeast(0).toUInt())
+    }
+
+    override fun moveCursor(machine: String, session: String, front: ULong, row: UInt, col: UInt) {
+        screen = screen.copy(cursor = Spot(row, col))
+        later { for (l in conversations["$machine/$session"].orEmpty()) l.screen(screen) }
+    }
+
+    override fun scroll(machine: String, session: String, front: ULong, rows: Int) {}
+
+    override suspend fun run(machine: String, session: String, front: ULong, command: String, value: String?) {
+        delay(300)
+        val app = command.substringBefore('/')
+        if (app == "start") {
+            val started = command.substringAfter('/')
+            val name = mapOf("claude" to "Claude Code", "codex" to "Codex", "nano" to "nano", "docker" to "zsh")[started] ?: started
+            session(machine, session) {
+                it.copy(
+                    title = name, app = started.takeIf { s -> s != "docker" }, commands = FakeData.commands(started),
+                    kind = if (started == "nano") SessionKind.SCREEN else if (started == "docker") SessionKind.SHELL else SessionKind.AGENT,
+                )
+            }
+            return
+        }
+        add(machine, session, What.Note(command.substringAfter('/') + (value?.let { " $it" } ?: ""), false))
+    }
+
+    override suspend fun start(machine: String, app: String?, folder: String?, window: Boolean): String {
+        delay(500)
+        val id = "new-${++made}"
+        val name = when (app) {
+            "claude" -> "Claude Code"
+            "codex" -> "Codex"
+            null -> "zsh"
+            else -> app
+        }
+        val card = cards.first { it.machine.id == machine }
+        val kind = if (app == null) SessionKind.SHELL else if (app == "nano") SessionKind.SCREEN else SessionKind.AGENT
+        val new = FakeData.session(
+            id, name, app, folder ?: card.machine.home, SessionState.Idle, kind = kind, canQueue = app == "codex")
+        change(machine) { it.copy(sessions = listOf(new) + it.sessions) }
+        return id
+    }
+
+    override suspend fun close(machine: String, session: String) {
+        delay(300)
+        change(machine) { card ->
+            card.copy(sessions = card.sessions.filter { it.id != session }, asks = card.asks.filter { it.session != session })
+        }
+        later { for (l in conversations["$machine/$session"].orEmpty()) l.ended() }
+    }
+
+    override fun appSeen(machine: String, app: String) {}
+
+    override suspend fun folders(machine: String, like: String): List<String> {
+        delay(150)
+        val home = cards.first { it.machine.id == machine }.machine.home
+        return listOf("$home/work/shop", "$home/work/api", "$home/work/site", "$home/Downloads", "$home/Documents")
+            .filter { it.contains(like.removePrefix("~"), ignoreCase = true) }
+    }
+
+    override fun palette(machine: String, session: String): List<PaletteEntry> {
+        val commands = cards.firstOrNull { it.machine.id == machine }?.sessions?.firstOrNull { it.id == session }?.commands.orEmpty()
+        fun entry(c: PaletteCommand) = PaletteEntry(c, c.id in pinned, c.id in hidden)
+        val first = pinned.mapNotNull { id -> commands.firstOrNull { it.id == id } }
+        return (first + commands.filter { it.id !in pinned }).map(::entry)
+    }
+
+    override fun pin(command: String, pinned: Boolean) {
+        this.pinned.remove(command)
+        if (pinned) this.pinned.add(command)
+    }
+
+    override fun hide(command: String, hidden: Boolean) {
+        if (hidden) this.hidden.add(command) else this.hidden.remove(command)
+    }
+
+    override fun movePin(command: String, to: UInt) {
+        if (pinned.remove(command)) pinned.add(to.toInt().coerceAtMost(pinned.size), command)
+    }
+
+    override suspend fun pair(code: String, listener: PairListener): String {
+        listener.step(PairStep.Looking)
+        delay(500)
+        listener.step(PairStep.Connecting)
+        delay(500)
+        if (code.startsWith("bad")) throw Trouble.BadCode("That code didn’t work. Check it and try again.")
+        listener.step(PairStep.Checking)
+        delay(400)
+        val base = FakeData.scenario("demo")[0]
+        val id = "paired-${++made}"
+        listener.step(PairStep.Done(id, "Home Mac"))
+        cards = cards + base.copy(machine = base.machine.copy(id = id, name = "Home Mac"), sessions = emptyList(), asks = emptyList())
+        tell()
+        return id
+    }
+
+    override suspend fun removeMachine(machine: String) {
+        delay(300)
+        cards = cards.filter { it.machine.id != machine }
+        tell()
+    }
+
+    override suspend fun renameMachine(machine: String, name: String) {
+        delay(300)
+        change(machine) { it.copy(machine = it.machine.copy(name = name)) }
+    }
+
+    override suspend fun setSettings(machine: String, settings: MachineSettings) {
+        delay(200)
+        change(machine) { it.copy(machine = it.machine.copy(settings = settings)) }
+    }
+
+    override suspend fun phones(machine: String): List<Phone> {
+        delay(300)
+        val day = 86_400L
+        return listOf(
+            Phone("p1", "Riley’s Pixel", FakeData.ago(12 * day), FakeData.ago(5), true, true),
+            Phone("p2", "Riley’s iPad", FakeData.ago(3 * day), FakeData.ago(2 * 3600), false, false),
+        )
+    }
+
+    override suspend fun removePhone(machine: String, phone: String) {
+        delay(300)
+    }
+
+    override suspend fun setPushToken(token: PushToken?) {}
+
+    override suspend fun download(machine: String, path: String, progress: TransferProgress): String {
+        for (i in 1..5) {
+            delay(120)
+            if (!progress.progress((i * 20).toULong(), 100uL)) throw Trouble.Here("Stopped.")
+        }
+        val dir = File(context.filesDir, "core/downloads/${UUID.randomUUID()}").apply { mkdirs() }
+        val file = File(dir, path.substringAfterLast('/'))
+        if (path.endsWith(".png")) picture(file) else file.writeText(
+            "export function Checkout() {\n  const [code, setCode] = useState(\"\");\n  return <Summary code={code} />;\n}\n")
+        return file.path
+    }
+
+    private fun picture(file: File) {
+        val bitmap = Bitmap.createBitmap(900, 600, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.rgb(240, 239, 235))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 40f }
+        listOf("Cart", "Code", "Total").forEachIndexed { i, word ->
+            paint.color = if (i == 1) Color.rgb(253, 179, 51) else Color.rgb(68, 112, 95)
+            canvas.drawRoundRect(80f + i * 270, 230f, 290f + i * 270, 370f, 24f, 24f, paint)
+            paint.color = Color.WHITE
+            canvas.drawText(word, 130f + i * 270, 315f, paint)
+        }
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    override suspend fun upload(machine: String, session: String, path: String, name: String, progress: TransferProgress): Attachment {
+        val size = File(path).length()
+        for (i in 1..5) {
+            delay(150)
+            if (!progress.progress((i * 20).toULong(), 100uL)) throw Trouble.Here("Stopped.")
+        }
+        return Attachment(name, FileRef("${FakeData.HOME}/.kr/files/$name", name, size.toULong(), "application/octet-stream"))
+    }
+
+    /** A tiny page on this phone, standing in for the web app of a machine. */
+    override suspend fun openWebApp(machine: String, port: UShort): WebApp {
+        delay(200)
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        thread(isDaemon = true) {
+            val page = "<!doctype html><meta name=viewport content='width=device-width'><title>Shop</title>" +
+                "<body style='font:17px system-ui;margin:24px'><h1>Shop</h1><p>Total: €42.00</p>" +
+                "<input placeholder='Discount code' style='font:inherit;padding:10px;width:100%'>" +
+                "<p><a href='/about'>About this shop</a></p>"
+            while (!server.isClosed) {
+                runCatching {
+                    server.accept().use { socket ->
+                        socket.getInputStream().bufferedReader().readLine()
+                        val body = page.toByteArray()
+                        socket.getOutputStream().apply {
+                            write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write(body)
+                            flush()
+                        }
+                    }
+                }
+            }
+        }
+        return object : WebApp(NoHandle) {
+            override fun url() = "http://localhost:${server.localPort}/"
+            override fun stop() {
+                runCatching { server.close() }
+            }
+        }
+    }
+
+    override fun terminal(machine: String, session: String, fits: TermSize, screen: TerminalScreen): RemoteTerminal {
+        var size = TermSize(96u, 30u)
+        val worker = Handler(android.os.HandlerThread("fake-terminal").apply { start() }.looper)
+        worker.postDelayed({
+            screen.link(MachineLink.Connected)
+            screen.size(size)
+            screen.clear()
+            screen.draw(FakeData.terminal.toByteArray())
+        }, 120)
+        return object : RemoteTerminal(NoHandle) {
+            private var wanted = fits
+            private val line = StringBuilder()
+
+            override fun fits(size: TermSize) {
+                wanted = size
+            }
+
+            override fun typeIn(bytes: ByteArray) {
+                worker.post {
+                    // The terminal takes the phone's size with its input.
+                    if (wanted != size) {
+                        size = wanted
+                        screen.size(size)
+                    }
+                    for (byte in bytes) {
+                        when (byte.toInt()) {
+                            13 -> {
+                                screen.draw("\r\n${line.ifEmpty { "" }}${if (line.isEmpty()) "" else ": done\r\n"}riley@studio ~/work/shop % ".toByteArray())
+                                line.setLength(0)
+                            }
+                            127 -> if (line.isNotEmpty()) {
+                                line.setLength(line.length - 1)
+                                screen.draw("\b \b".toByteArray())
+                            }
+                            else -> {
+                                line.append(byte.toInt().toChar())
+                                screen.draw(byteArrayOf(byte))
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun stop() {
+                worker.looper.quitSafely()
+            }
+        }
+    }
+}

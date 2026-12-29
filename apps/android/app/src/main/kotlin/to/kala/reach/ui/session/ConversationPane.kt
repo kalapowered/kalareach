@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The conversation, and under it, in one stack that nothing can push away: what waits for an
+// answer, the row of commands, and the bar.
+
+package to.kala.reach.ui.session
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import to.kala.reach.R
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.ButtonKind
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.ConversationStore
+import to.kala.reach.model.isAgent
+import to.kala.reach.model.working
+import to.kala.reach.ui.ProblemLine
+import to.kala.reach.ui.asks.AskCard
+import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.What
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ConversationPane(
+    model: AppModel,
+    store: ConversationStore,
+    session: Session,
+    commands: Commands,
+    openPalette: () -> Unit,
+    home: String,
+    modifier: Modifier = Modifier,
+) {
+    val list = rememberLazyListState()
+    val shell = session.kind == SessionKind.SHELL
+    var following by remember { mutableStateOf(true) }
+    // Newest first, so that the end stays put when the keyboard or a card takes room.
+    val items = store.items.asReversed()
+    val folders = remember(store.items) {
+        // For each command, the folder the one before it ran in.
+        var last: String? = null
+        store.items.associate { item ->
+            val before = last
+            (item.what as? What.Ran)?.folder?.let { last = it }
+            item.id to before
+        }
+    }
+    LaunchedEffect(list) {
+        snapshotFlow { list.isScrollInProgress to (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 80) }
+            .collect { (scrolling, atEnd) -> if (scrolling) following = atEnd else if (atEnd) following = true }
+    }
+    LaunchedEffect(store.changes, store.sending.size) {
+        if (following && list.layoutInfo.totalItemsCount > 0) list.scrollToItem(0)
+    }
+    val nearTop by remember {
+        derivedStateOf {
+            val last = list.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            last >= list.layoutInfo.totalItemsCount - 3
+        }
+    }
+    LaunchedEffect(nearTop, store.older, store.items.size) { if (nearTop) store.loadOlder() }
+    LaunchedEffect(store.changes) { store.seen() }
+
+    Column(modifier) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (store.loaded && store.items.isEmpty() && store.sending.isEmpty()) {
+                Empty(session, commands)
+            } else {
+                LazyColumn(
+                    Modifier.fillMaxSize().testTag("conversation"),
+                    state = list,
+                    reverseLayout = true,
+                    verticalArrangement = Arrangement.spacedBy(Space.s, Alignment.Top),
+                    contentPadding = PaddingValues(vertical = Space.s),
+                ) {
+                    items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
+                    items(items, key = { it.id }, contentType = { it.what::class }) { item ->
+                        ItemView(model, store, item, shell, home, folders[item.id])
+                    }
+                    if (store.older) {
+                        item("older") {
+                            Text(
+                                stringResource(R.string.earlier), Modifier.fillMaxWidth(), style = Type.caption,
+                                color = kala.inkThird, textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val cards = model.cards(store.ref)
+        cards.firstOrNull()?.let { AskCard(model, it, Modifier.padding(bottom = Space.xs)) }
+        if (cards.size > 1) {
+            Text(
+                stringResource(R.string.and_more_waiting, cards.size - 1),
+                Modifier.fillMaxWidth(), style = Type.caption, color = kala.inkThird, textAlign = TextAlign.Center,
+            )
+        }
+        ProblemLine(model)
+        // The row folds away while reading back, and comes back at the end.
+        AnimatedVisibility(
+            following || WindowInsets.isImeVisible,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            CommandRow(commands, session.working && cards.isEmpty(), openPalette)
+        }
+        Composer(
+            store,
+            placeholder = when {
+                shell -> stringResource(R.string.type_command)
+                session.isAgent -> stringResource(R.string.message_to, session.title)
+                else -> stringResource(R.string.type_here)
+            },
+            mono = shell,
+            working = session.working && session.isAgent,
+            canQueue = session.canQueue,
+        )
+    }
+}
+
+/** Nothing yet: an empty shell offers to start things, two in a row. */
+@Composable
+private fun Empty(session: Session, commands: Commands) {
+    val starts = commands.starts
+    Column(
+        Modifier.fillMaxSize().padding(Space.page),
+        verticalArrangement = Arrangement.Bottom,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(
+            stringResource(if (session.isAgent) R.string.say_what_to_do else R.string.type_or_start),
+            style = Type.secondary, color = kala.inkThird, textAlign = TextAlign.Center,
+            modifier = Modifier.padding(bottom = Space.m),
+        )
+        if (session.kind == SessionKind.SHELL) {
+            Column(Modifier.widthIn(max = 520.dp), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                for (pair in starts.chunked(2)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                        for (command in pair) {
+                            KalaButton(
+                                command.name, { commands.run(command) },
+                                Modifier.weight(1f).heightIn(min = 52.dp).testTag("start-${command.id}"),
+                                kind = ButtonKind.Quiet, height = 52.dp, style = Type.secondaryStrong,
+                            )
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}

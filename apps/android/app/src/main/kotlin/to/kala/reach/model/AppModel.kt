@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// What the whole app knows: the machines as the core last told, the asks that wait, and where the
+// person is asked to go next. One for the process, so that it outlives the screens.
+
+package to.kala.reach.model
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+import to.kala.reach.R
+import to.kala.reach.push.Notifications
+import uniffi.kr_core.CoreInterface
+import uniffi.kr_core.MachineCard
+import uniffi.kr_core.Trouble
+import uniffi.kr_wire.Answer
+import uniffi.kr_wire.Ask
+import uniffi.kr_wire.AskOver
+import uniffi.kr_wire.Machine
+import uniffi.kr_wire.Session
+
+data class SessionRef(val machine: String, val session: String)
+
+/** An ask that somebody else ended first, shown a moment longer so that the person learns who. */
+data class Overtaken(val open: OpenAsk, val by: String?, val reply: String)
+
+/** An ask together with where it comes from. */
+data class OpenAsk(val machine: Machine, val session: Session?, val ask: Ask) {
+    val id get() = ask.id
+    val ref get() = SessionRef(machine.id, ask.session)
+}
+
+/** An answer on its way, or confirmed a moment ago. */
+data class Answering(val open: OpenAsk, val allows: Boolean, val word: Int, val state: State, val problem: String? = null) {
+    enum class State { Sending, Done, Failed }
+}
+
+sealed interface Go {
+    data class Open(val ref: SessionRef) : Go
+    data class Machine(val id: String) : Go
+    data class Pair(val scan: Boolean, val link: String? = null) : Go
+    data class Web(val machine: String, val port: Int) : Go
+    data class File(val machine: String, val path: String, val name: String, val mime: String) : Go
+    data object Licences : Go
+    data object Back : Go
+    data object Home : Go
+}
+
+class AppModel(
+    private val context: Context,
+    val core: CoreInterface,
+    val prefs: Prefs,
+    val scope: CoroutineScope,
+) {
+    /** The last list the core gave, shown at once from the state of the last run. */
+    var machines by mutableStateOf(core.machines())
+        private set
+
+    private val going = Channel<Go>(Channel.BUFFERED)
+    val gone = going.receiveAsFlow()
+    fun go(to: Go) {
+        going.trySend(to)
+    }
+
+    /** A line that tells what went wrong with the last thing done. */
+    var problem by mutableStateOf<String?>(null)
+
+    /** Asks the person put aside; they stay on their session's row and in its conversation. */
+    var putAside by mutableStateOf(setOf<String>())
+        private set
+
+    /** Asks that are answered or void, until the machine takes them off its list. */
+    var withdrawn by mutableStateOf(setOf<String>())
+        private set
+
+    val answering = mutableStateMapOf<String, Answering>()
+
+    /** How each ask that ended did so, so that a screen showing it can say who was faster. */
+    val ended = mutableStateMapOf<String, AskOver>()
+
+    /** The session on screen, whose asks show in its conversation already. */
+    var onScreen by mutableStateOf<SessionRef?>(null)
+        private set
+
+    fun look(ref: SessionRef?) {
+        onScreen = ref
+        // Its notification has been seen.
+        ref?.let { Notifications.seen(context, it) }
+    }
+
+    /** The new-session sheet, and the machine it starts on. */
+    var newSession by mutableStateOf<NewSession?>(null)
+
+    /** Set after the first machine is paired, if the system has never been asked. */
+    var offerNotifications by mutableStateOf(false)
+
+    /** Asks that somebody else answered a moment ago. */
+    val overtaken = mutableStateMapOf<String, Overtaken>()
+
+    /** A session to show in its terminal view when it opens. */
+    var wantTerminal by mutableStateOf<SessionRef?>(null)
+
+    private val stores = HashMap<SessionRef, ConversationStore>()
+
+    private val watch = core.watchMachines(
+        MachinesRelay(
+            list = { machines = it },
+            over = ::askOver,
+        ),
+    )
+
+    /** This comes before the list that no longer has the ask. */
+    private fun askOver(@Suppress("UNUSED_PARAMETER") machine: String, ask: String, over: AskOver) {
+        ended[ask] = over
+        if (over !is AskOver.Answered || answering.containsKey(ask)) return
+        val open = openAsks.firstOrNull { it.id == ask } ?: return
+        overtaken[ask] = Overtaken(open, over.`by`, over.reply)
+        scope.launch {
+            delay(2_500)
+            overtaken.remove(ask)
+        }
+    }
+
+    // Looking things up.
+
+    val hasMachines get() = machines.isNotEmpty()
+
+    fun card(machine: String): MachineCard? = machines.firstOrNull { it.machine.id == machine }
+
+    fun session(ref: SessionRef): Session? = card(ref.machine)?.sessions?.firstOrNull { it.id == ref.session }
+
+    /** Every session in the order of the first screen, for moving from one to the next. */
+    val allSessions: List<SessionRef>
+        get() = machines.flatMap { card -> card.sessions.map { SessionRef(card.machine.id, it.id) } }
+
+    /** Every ask that waits, the one that has waited longest first. */
+    val openAsks: List<OpenAsk>
+        get() = machines.flatMap { card ->
+            card.asks.filter { it.id !in withdrawn }.map { ask ->
+                OpenAsk(card.machine, card.sessions.firstOrNull { it.id == ask.session }, ask)
+            }
+        }.sortedWith(compareBy({ it.ask.since }, { it.id }))
+
+    /** The asks that should come up by themselves. */
+    val asksToShow: List<OpenAsk>
+        get() = openAsks.filter { it.id !in putAside && it.ref != onScreen }
+
+    fun putAside(ask: String) {
+        putAside = putAside + ask
+    }
+
+    /** Coming back to the app shows again what was put aside. */
+    fun bringBackAll() {
+        putAside = emptySet()
+    }
+
+    /** The cards to draw in a conversation: what waits, and what is being answered and is about to go. */
+    fun cards(ref: SessionRef): List<OpenAsk> {
+        val cards = openAsks.filter { it.ref == ref }.toMutableList()
+        val held = answering.values.filter { it.state != Answering.State.Failed }.map { it.open } +
+            overtaken.values.map { it.open }
+        for (open in held) {
+            if (open.ref == ref && cards.none { it.id == open.id }) cards.add(0, open)
+        }
+        return cards
+    }
+
+    // Answers.
+
+    fun answer(open: OpenAsk, answer: Answer) {
+        val (allows, word) = when (answer) {
+            is Answer.Allow -> true to R.string.allowed
+            is Answer.Deny -> false to R.string.denied
+            else -> true to R.string.sent
+        }
+        answering[open.id] = Answering(open, allows, word, Answering.State.Sending)
+        scope.launch {
+            try {
+                core.answer(open.machine.id, open.ask.id, answer)
+                Notifications.seen(context, open.ref)
+                answering[open.id] = Answering(open, allows, word, Answering.State.Done)
+                delay(900)
+                withdrawn = withdrawn + open.id
+                answering.remove(open.id)
+            } catch (e: Trouble) {
+                answering[open.id] = Answering(open, allows, word, Answering.State.Failed, words(e))
+            }
+        }
+    }
+
+    /**
+     * Interrupting makes what waits in that session void, so its cards go at once. Should the
+     * machine still wait a moment later, they come back.
+     */
+    fun interrupt(ref: SessionRef) {
+        val ids = openAsks.filter { it.ref == ref }.map { it.id }.toSet()
+        withdrawn = withdrawn + ids
+        scope.launch {
+            delay(5_000)
+            withdrawn = withdrawn - ids
+        }
+    }
+
+    // Conversations: one per session, so that coming back shows what was there at once.
+
+    fun conversation(ref: SessionRef): ConversationStore =
+        stores.getOrPut(ref) { ConversationStore(core, ref, session(ref), scope) }
+
+    fun forget(ref: SessionRef) {
+        stores.remove(ref)?.stop()
+    }
+
+    // Actions.
+
+    /** What ending a session would stop, or nothing if nothing runs in it. */
+    fun wouldStop(session: Session): String? {
+        val name = Words.name(context.resources, session)
+        if (session.isAgent) return name
+        if (!session.working) return null
+        return session.line.ifEmpty { name }
+    }
+
+    fun end(ref: SessionRef) {
+        if (onScreen == ref) go(Go.Back)
+        attempt {
+            core.close(ref.machine, ref.session)
+            forget(ref)
+        }
+    }
+
+    /** Does something that can fail, and says so in one line if it does. */
+    fun attempt(work: suspend () -> Unit) {
+        scope.launch {
+            try {
+                work()
+            } catch (e: Trouble) {
+                problem = words(e)
+            }
+        }
+    }
+
+    /** A web address that isn't the machine's own goes to the browser. */
+    fun openWeb(url: String) {
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(view) }
+    }
+
+    fun words(e: Throwable): String = troubleWords(e) ?: context.getString(R.string.didnt_work)
+}
+
+data class NewSession(val machine: String?, val app: String? = null)
+
+/** The core's errors are whole sentences for the person. */
+fun troubleWords(e: Throwable): String? = when (e) {
+    is Trouble.Refused -> e.text
+    is Trouble.NoAnswer -> e.text
+    is Trouble.NotPaired -> e.text
+    is Trouble.BadCode -> e.text
+    is Trouble.Here -> e.text
+    else -> null
+}

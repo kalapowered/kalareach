@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+package to.kala.reach
+
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import to.kala.reach.brand.Brand
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+import to.kala.reach.model.SessionRef
+import to.kala.reach.ui.Root
+import to.kala.reach.ui.Failed
+import to.kala.reach.model.troubleWords
+
+class MainActivity : ComponentActivity() {
+    private var model: AppModel? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val app = application as ReachApp
+        val made = runCatching { app.model(intent.getStringExtra("fake")) }
+        model = made.getOrNull()
+        setContent {
+            val model = model
+            if (model != null) Root(model) else Failed(made.exceptionOrNull()?.let(::troubleWords))
+        }
+        if (savedInstanceState == null) handle(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handle(intent)
+    }
+
+    private fun handle(intent: Intent) {
+        val model = model ?: return
+        val link = intent.data?.takeIf { it.scheme == Brand.PAIR_SCHEME }
+        val machine = intent.getStringExtra(OPEN_MACHINE)
+        val session = intent.getStringExtra(OPEN_SESSION)
+        when {
+            link != null -> model.go(Go.Pair(scan = false, link = link.toString()))
+            machine != null && session != null -> model.go(Go.Open(SessionRef(machine, session)))
+            machine != null -> model.go(Go.Machine(machine))
+            else -> CoreFactory.start(intent, model)
+        }
+    }
+
+    companion object {
+        const val OPEN_MACHINE = "open.machine"
+        const val OPEN_SESSION = "open.session"
+    }
+}

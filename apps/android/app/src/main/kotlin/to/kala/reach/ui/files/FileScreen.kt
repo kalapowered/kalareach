@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// A file from a machine: brought over, shown if it is a picture, text or a PDF, and handed to the
+// system to open, share or save.
+
+package to.kala.reach.ui.files
+
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import to.kala.reach.BuildConfig
+import to.kala.reach.R
+import to.kala.reach.design.IconAction
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+import to.kala.reach.model.TransferRelay
+import java.io.File
+
+/** Text beyond this is left to another app. */
+private const val MOST_TEXT = 512 * 1024
+
+private sealed interface Shown {
+    data class Picture(val file: File) : Shown
+    data class Lines(val lines: List<String>) : Shown
+    data class Pdf(val file: File) : Shown
+    data object Other : Shown
+}
+
+private fun look(file: File, mime: String): Shown = when {
+    mime.startsWith("image/") && mime != "image/svg+xml" -> Shown.Picture(file)
+    mime == "application/pdf" -> Shown.Pdf(file)
+    else -> {
+        val bytes = if (file.length() <= MOST_TEXT) file.readBytes() else null
+        if (bytes == null || bytes.any { it == 0.toByte() }) Shown.Other
+        else Shown.Lines(bytes.toString(Charsets.UTF_8).split('\n'))
+    }
+}
+
+@Composable
+fun FileScreen(model: AppModel, machine: String, path: String, name: String, mime: String) {
+    val p = kala
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var file by remember { mutableStateOf<File?>(null) }
+    var done by remember { mutableFloatStateOf(0f) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    val transfer = remember(attempt) { TransferRelay { done = it } }
+    LaunchedEffect(attempt) {
+        failed = null
+        try {
+            file = File(model.core.download(machine, path, transfer))
+        } catch (e: Exception) {
+            failed = model.words(e)
+        }
+    }
+    DisposableEffect(transfer) { onDispose { transfer.stop() } }
+
+    val type = mime.ifBlank { "application/octet-stream" }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(type)) { to: Uri? ->
+        val from = file ?: return@rememberLauncherForActivityResult
+        if (to == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            runCatching { context.contentResolver.openOutputStream(to)!!.use { out -> from.inputStream().use { it.copyTo(out) } } }
+                .onFailure { model.problem = context.getString(R.string.didnt_save) }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space.xxs), verticalAlignment = Alignment.CenterVertically) {
+            IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), { model.go(Go.Back) })
+            Column(Modifier.weight(1f)) {
+                Text(name, Modifier.semantics { heading() }, style = Type.bodyStrong, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Text(
+                    stringResource(R.string.on_machine, model.card(machine)?.machine?.name.orEmpty()),
+                    style = Type.caption, color = p.inkThird, maxLines = 1,
+                )
+            }
+            file?.let { local ->
+                IconAction(Icons.Rounded.Download, stringResource(R.string.save_to_phone), { save.launch(name) })
+                IconAction(Icons.Rounded.OpenInNew, stringResource(R.string.open_with), { openWith(context, model, local, type) })
+                IconAction(Icons.Rounded.IosShare, stringResource(R.string.share), { share(context, local, type) })
+            }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val local = file
+            val problem = failed
+            when {
+                problem != null -> Middle {
+                    Text(problem, style = Type.body, textAlign = TextAlign.Center)
+                    KalaButton(stringResource(R.string.try_again), { attempt++ }, Modifier.padding(top = Space.m), height = 48.dp)
+                }
+                local == null -> Middle {
+                    Text(stringResource(R.string.bringing), style = Type.secondary, color = p.inkSecond)
+                    LinearProgressIndicator(
+                        { done }, Modifier.widthIn(max = 320.dp).fillMaxWidth().padding(top = Space.s),
+                        color = p.sageText, trackColor = p.fill,
+                    )
+                }
+                else -> {
+                    val shown by produceState<Shown?>(null, local) { value = withContext(Dispatchers.IO) { look(local, type) } }
+                    when (val s = shown) {
+                        null -> {}
+                        is Shown.Picture -> Picture(s.file, name)
+                        is Shown.Lines -> Lines(s.lines)
+                        is Shown.Pdf -> Pages(s.file, name)
+                        Shown.Other -> Middle {
+                            Text(stringResource(R.string.no_preview), style = Type.body, textAlign = TextAlign.Center)
+                            KalaButton(
+                                stringResource(R.string.open_with), { openWith(context, model, local, type) },
+                                Modifier.padding(top = Space.m), height = 48.dp,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Middle(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().padding(Space.xl),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) { content() }
+}
+
+/** A picture, as large as fits, that two fingers make larger. */
+@Composable
+private fun Picture(file: File, name: String) {
+    val image by produceState<android.graphics.Bitmap?>(null, file) {
+        value = withContext(Dispatchers.IO) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 4096) sample *= 2
+            BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }
+    }
+    var scale by remember { mutableFloatStateOf(1f) }
+    var at by remember { mutableStateOf(Offset.Zero) }
+    image?.let {
+        Image(
+            it.asImageBitmap(), name,
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        scale = (scale * zoom).coerceIn(1f, 8f)
+                        at = if (scale == 1f) Offset.Zero else at + pan
+                    }
+                }
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = at.x
+                    translationY = at.y
+                }
+                .testTag("picture"),
+            contentScale = ContentScale.Fit,
+        )
+    }
+}
+
+@Composable
+private fun Lines(lines: List<String>) {
+    val p = kala
+    val digits = lines.size.toString().length
+    SelectionContainer {
+        LazyColumn(Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).testTag("text")) {
+            itemsIndexed(lines) { i, line ->
+                Text(
+                    "${(i + 1).toString().padStart(digits)}  $line",
+                    Modifier.padding(horizontal = Space.s), style = Type.monoSmall, color = p.ink, softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+/** The first pages of a PDF, drawn by the system. */
+@Composable
+private fun Pages(file: File, name: String) {
+    val width = with(androidx.compose.ui.platform.LocalWindowInfo.current) { containerSize.width }.coerceAtMost(2000)
+    val pages by produceState(emptyList<android.graphics.Bitmap>(), file) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                    PdfRenderer(fd).use { pdf ->
+                        (0 until minOf(pdf.pageCount, 30)).map { n ->
+                            pdf.openPage(n).use { page ->
+                                val height = width * page.height / page.width.coerceAtLeast(1)
+                                val bitmap = android.graphics.Bitmap.createBitmap(width, height.coerceAtLeast(1), android.graphics.Bitmap.Config.ARGB_8888)
+                                bitmap.eraseColor(AndroidColor.WHITE)
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                bitmap
+                            }
+                        }
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        itemsIndexed(pages) { i, page ->
+            Image(
+                page.asImageBitmap(), stringResource(R.string.page_of, i + 1, name),
+                Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth,
+            )
+        }
+    }
+}
+
+private fun uri(context: Context, file: File): Uri =
+    FileProvider.getUriForFile(context, "${BuildConfig.APPLICATION_ID}.files", file)
+
+private fun share(context: Context, file: File, mime: String) {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType(mime)
+        .putExtra(Intent.EXTRA_STREAM, uri(context, file))
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(Intent.createChooser(send, null))
+}
+
+private fun openWith(context: Context, model: AppModel, file: File, mime: String) {
+    val view = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri(context, file), mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(Intent.createChooser(view, null))
+    } catch (_: ActivityNotFoundException) {
+        model.problem = context.getString(R.string.no_app_for_it)
+    }
+}

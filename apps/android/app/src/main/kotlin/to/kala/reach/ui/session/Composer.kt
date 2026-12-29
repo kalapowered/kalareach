@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The bar: text, pasted and attached files, and sending.
+
+package to.kala.reach.ui.session
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import to.kala.reach.R
+import to.kala.reach.design.ButtonKind
+import to.kala.reach.design.IconAction
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.Radius
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.ConversationStore
+import to.kala.reach.model.PendingFile
+import uniffi.kr_wire.When
+import java.io.File
+import java.util.UUID
+
+/** Copies what the person chose or pasted into the app's cache, and starts bringing it over. */
+suspend fun attach(context: Context, store: ConversationStore, uri: Uri) {
+    val file = withContext(Dispatchers.IO) {
+        runCatching {
+            var name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            if (name.isNullOrBlank()) {
+                val type = context.contentResolver.getType(uri).orEmpty()
+                name = "file." + type.substringAfter('/', "bin")
+            }
+            val dir = File(context.cacheDir, "outgoing/${UUID.randomUUID()}").apply { mkdirs() }
+            val out = File(dir, name.replace('/', '_'))
+            context.contentResolver.openInputStream(uri)!!.use { input -> out.outputStream().use(input::copyTo) }
+            out to name
+        }.getOrNull()
+    } ?: return
+    store.attach(file.first, file.second)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Composer(
+    store: ConversationStore,
+    placeholder: String,
+    mono: Boolean,
+    working: Boolean,
+    canQueue: Boolean,
+) {
+    val p = kala
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val field = rememberTextFieldState(store.draft)
+    Sync(store, field)
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        scope.launch { uris.forEach { attach(context, store, it) } }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Attachments(store)
+        FileSuggestions(store, field)
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space.xs, vertical = Space.xxs), verticalAlignment = Alignment.Bottom) {
+            IconAction(Icons.Rounded.AttachFile, stringResource(R.string.attach), { pick.launch(arrayOf("*/*")) }, ground = p.fill)
+            Spacer(Modifier.width(6.dp))
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(p.surface)
+                    .border(1.dp, p.line, RoundedCornerShape(24.dp))
+                    .padding(horizontal = Space.m, vertical = 12.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                BasicTextField(
+                    state = field,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("bar")
+                        .semantics { contentDescription = placeholder }
+                        .contentReceiver { content ->
+                            content.consume { item ->
+                                val uri = item.uri ?: return@consume false
+                                scope.launch { attach(context, store, uri) }
+                                true
+                            }
+                        },
+                    textStyle = (if (mono) Type.mono else Type.body).copy(color = p.ink),
+                    cursorBrush = SolidColor(p.sageText),
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = if (mono) KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
+                        autoCorrectEnabled = !mono,
+                    ),
+                    decorator = { inner ->
+                        if (field.text.isEmpty()) Text(placeholder, style = if (mono) Type.mono else Type.body, color = p.inkThird, maxLines = 1)
+                        inner()
+                    },
+                )
+            }
+            val two = working && canQueue && store.draft.isNotBlank()
+            if (!two) {
+                Spacer(Modifier.width(6.dp))
+                IconAction(
+                    Icons.Rounded.ArrowUpward, stringResource(if (working) R.string.interrupt_and_send else R.string.send),
+                    { store.send(When.NOW) }, Modifier.testTag("send"),
+                    ground = if (store.canSend) p.sage else p.fill,
+                    tint = if (store.canSend) p.onSage else p.inkThird,
+                    enabled = store.canSend,
+                )
+            }
+        }
+        if (working && canQueue && store.draft.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = Space.s, vertical = Space.xxs),
+                horizontalArrangement = Arrangement.spacedBy(Space.xs, Alignment.End),
+            ) {
+                KalaButton(
+                    stringResource(R.string.interrupt_and_send), { store.send(When.NOW) },
+                    Modifier.testTag("send-now"), kind = ButtonKind.Quiet, height = 48.dp, style = Type.secondaryStrong,
+                    enabled = store.canSend,
+                )
+                KalaButton(
+                    stringResource(R.string.add_to_queue), { store.send(When.QUEUE) },
+                    Modifier.testTag("queue"), height = 48.dp, style = Type.secondaryStrong, enabled = store.canSend,
+                )
+            }
+        }
+    }
+}
+
+/** Keeps the field and the draft the same: the draft outlives the screen. */
+@Composable
+private fun Sync(store: ConversationStore, field: TextFieldState) {
+    LaunchedEffect(store, field) {
+        snapshotFlow { field.text.toString() }.drop(1).collect { if (it != store.draft) store.draft = it }
+    }
+    LaunchedEffect(store, field) {
+        snapshotFlow { store.draft }.collect { if (it != field.text.toString()) field.setTextAndPlaceCursorAtEnd(it) }
+    }
+}
+
+@Composable
+private fun Attachments(store: ConversationStore) {
+    val p = kala
+    if (store.files.isEmpty()) return
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (file in store.files) {
+            val failed = file.state is PendingFile.State.Failed
+            Column(
+                Modifier
+                    .clip(RoundedCornerShape(Radius.card))
+                    .background(p.fill)
+                    .widthIn(max = 240.dp),
+            ) {
+                Row(Modifier.padding(start = Space.s).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Description, null, Modifier.size(18.dp), tint = p.inkSecond)
+                    Column(Modifier.padding(horizontal = Space.xs).weight(1f, fill = false)) {
+                        Text(file.name, style = Type.footnoteStrong, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                        (file.state as? PendingFile.State.Failed)?.let {
+                            Text(it.why, style = Type.caption, color = p.danger, maxLines = 2)
+                        }
+                    }
+                    if (failed) IconAction(Icons.Rounded.Refresh, stringResource(R.string.try_again), { store.upload(file.key) }, iconSize = 18.dp)
+                    IconAction(
+                        Icons.Rounded.Close, stringResource(R.string.remove_named, file.name), { store.remove(file.key) },
+                        iconSize = 18.dp,
+                    )
+                }
+                (file.state as? PendingFile.State.Uploading)?.let {
+                    LinearProgressIndicator({ it.part }, Modifier.fillMaxWidth(), color = p.sageText, trackColor = p.fillStrong)
+                }
+            }
+        }
+    }
+}
+
+/** Typing `[` offers the attached files. */
+@Composable
+private fun FileSuggestions(store: ConversationStore, field: TextFieldState) {
+    val p = kala
+    val cursor = field.selection.end
+    val before = field.text.substring(0, cursor.coerceIn(0, field.text.length))
+    val open = before.lastIndexOf('[')
+    if (open < 0 || before.indexOf(']', open) >= 0) return
+    val typed = before.substring(open + 1)
+    val names = store.files.map { it.name }.filter { it.startsWith(typed, ignoreCase = true) }
+    if (names.isEmpty()) return
+    Column(Modifier.padding(horizontal = Space.s).clip(RoundedCornerShape(Radius.card)).background(p.surface).border(1.dp, p.lineSoft, RoundedCornerShape(Radius.card))) {
+        Text(stringResource(R.string.attached_files), Modifier.padding(start = Space.m, top = Space.xs), style = Type.footnoteStrong, color = p.inkThird)
+        for (name in names) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        field.edit {
+                            replace(open, cursor, "[$name] ")
+                        }
+                    }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = Space.m),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Description, null, Modifier.size(18.dp), tint = p.inkSecond)
+                Text(name, Modifier.padding(start = Space.s), style = Type.mono)
+            }
+        }
+    }
+}

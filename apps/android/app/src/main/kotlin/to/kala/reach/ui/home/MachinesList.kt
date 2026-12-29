@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Every machine with what runs on it: needs you first, then working, then the rest.
+
+package to.kala.reach.ui.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import to.kala.reach.R
+import to.kala.reach.design.IconAction
+import to.kala.reach.design.Signal
+import to.kala.reach.design.SignalMark
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.Wordmark
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+import to.kala.reach.model.NewSession
+import to.kala.reach.model.SessionRef
+import to.kala.reach.model.Words
+import to.kala.reach.ui.Confirm
+import to.kala.reach.ui.rememberNow
+import uniffi.kr_core.MachineCard
+import uniffi.kr_core.MachineLink
+import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionState
+
+private const val FOLD_OVER = 5
+
+private fun quiet(session: Session) = session.state is SessionState.Idle || session.state is SessionState.Finished
+
+@Composable
+fun MachinesList(model: AppModel, modifier: Modifier) {
+    val now = rememberNow()
+    var opened by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var ending by remember { mutableStateOf<Pair<SessionRef, String>?>(null) }
+
+    LazyColumn(modifier, contentPadding = PaddingValues(bottom = 96.dp)) {
+        item("title") { PageTitle(stringResource(R.string.machines), summary(model)) }
+        for (card in model.machines) {
+            val id = card.machine.id
+            item("m-$id") { MachineHeader(model, card, now) }
+            if (card.link is MachineLink.Away || card.link == MachineLink.Removed || card.link == MachineLink.UpdateApp) continue
+            val fold = card.sessions.size > FOLD_OVER && card.sessions.count(::quiet) > 1
+            val open = id in opened
+            val shown = if (fold && !open) card.sessions.filterNot(::quiet) else card.sessions
+            if (card.sessions.isEmpty() && card.link == MachineLink.Connected) {
+                item("e-$id") {
+                    Text(
+                        stringResource(R.string.nothing_runs),
+                        Modifier.padding(start = Space.page, end = Space.page, top = Space.xs, bottom = Space.s),
+                        style = Type.secondary, color = kala.inkThird,
+                    )
+                }
+            }
+            items(shown, key = { "s-$id-${it.id}" }) { session ->
+                val ref = SessionRef(id, session.id)
+                Swipeable(
+                    onEnd = {
+                        val stops = model.wouldStop(session)
+                        if (stops == null) model.end(ref) else ending = ref to stops
+                    },
+                ) {
+                    SessionRow(
+                        session, card.asks.firstOrNull { it.session == session.id }, card.machine.home, now,
+                        { model.go(Go.Open(ref)) }, selected = model.onScreen == ref,
+                    )
+                }
+                HorizontalDivider(Modifier.padding(start = Space.rowText + 8.dp), color = kala.lineSoft)
+            }
+            if (fold) {
+                item("f-$id") {
+                    val count = card.sessions.count(::quiet)
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { opened = if (open) opened - id else opened + id }
+                            .heightIn(min = 48.dp)
+                            .padding(start = Space.rowText + 8.dp, end = Space.page),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            pluralStringResource(R.plurals.idle_or_finished, count, count),
+                            Modifier.weight(1f), style = Type.secondary, color = kala.inkSecond,
+                        )
+                        Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = kala.inkThird)
+                    }
+                }
+            }
+        }
+        item("add") {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = Space.l)
+                    .clickable { model.go(Go.Pair(scan = true)) }
+                    .heightIn(min = 56.dp)
+                    .padding(horizontal = Space.page),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(stringResource(R.string.add_machine), Modifier.weight(1f), style = Type.bodyStrong, color = kala.sageText)
+                Icon(Icons.Rounded.Add, null, tint = kala.sageText)
+            }
+        }
+    }
+
+    ending?.let { (ref, stops) ->
+        Confirm(
+            stringResource(R.string.end_session_title),
+            stringResource(R.string.end_session_stops, stops),
+            stringResource(R.string.end_session),
+            onDismiss = { ending = null },
+        ) { model.end(ref) }
+    }
+}
+
+/** "1 needs you, 2 working", and nothing when there is nothing to say. */
+@Composable
+private fun summary(model: AppModel): String? {
+    val sessions = model.machines.flatMap { it.sessions }
+    val needs = sessions.count { it.state is SessionState.NeedsYou }
+    val working = sessions.count { it.state is SessionState.Working }
+    val parts = listOfNotNull(
+        if (needs > 0) pluralStringResource(R.plurals.count_needs_you, needs, needs) else null,
+        if (working > 0) pluralStringResource(R.plurals.count_working, working, working) else null,
+    )
+    return parts.joinToString(", ").ifEmpty { null }
+}
+
+@Composable
+fun PageTitle(title: String, note: String? = null) {
+    Column(Modifier.fillMaxWidth().padding(start = Space.page, end = Space.page, top = Space.xs, bottom = Space.xs)) {
+        Wordmark()
+        Text(title, Modifier.padding(top = Space.xs).semantics { heading() }, style = Type.pageTitle)
+        if (note != null) Text(note, style = Type.secondary, color = kala.inkSecond)
+    }
+}
+
+/** How a machine stands, in one line. */
+@Composable
+fun machineStanding(card: MachineCard, now: Long): String {
+    val res = LocalContext.current.resources
+    return when (val link = card.link) {
+        MachineLink.Connected -> Words.os(res, card.machine.os)
+        is MachineLink.Connecting -> stringResource(R.string.connecting)
+        is MachineLink.Away -> stringResource(R.string.away_since, Words.ago(res, link.since, now))
+        MachineLink.Removed -> stringResource(R.string.removed_there)
+        MachineLink.UpdateApp -> stringResource(R.string.update_app)
+    }
+}
+
+@Composable
+private fun MachineHeader(model: AppModel, card: MachineCard, now: Long) {
+    val p = kala
+    val away = card.link is MachineLink.Away
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = Space.m)
+            .clickable { model.go(Go.Machine(card.machine.id)) }
+            .heightIn(min = 56.dp)
+            .padding(start = Space.page, end = Space.s)
+            .testTag("machine-${card.machine.name}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    card.machine.name,
+                    Modifier.weight(1f, fill = false).semantics { heading() },
+                    style = Type.title, color = if (away) p.inkThird else p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = p.inkThird)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (away) SignalMark(Signal.Offline, null)
+                Text(
+                    machineStanding(card, now), style = Type.footnote,
+                    color = if (card.link == MachineLink.Removed) p.danger else p.inkThird,
+                )
+            }
+        }
+        if (card.link == MachineLink.Connected) {
+            IconAction(
+                Icons.Rounded.Add, stringResource(R.string.new_session_on, card.machine.name),
+                { model.newSession = NewSession(card.machine.id) },
+                ground = p.fill, size = 48.dp, tint = p.sageText,
+            )
+        }
+    }
+}
+
+/** Swiping a row to the left ends its session. TalkBack offers the same as an action. */
+@Composable
+private fun Swipeable(onEnd: () -> Unit, content: @Composable () -> Unit) {
+    val p = kala
+    val state = rememberSwipeToDismissBoxState()
+    val end = stringResource(R.string.end_session)
+    LaunchedEffect(state.currentValue) {
+        if (state.currentValue == SwipeToDismissBoxValue.EndToStart) {
+            onEnd()
+            state.reset()
+        }
+    }
+    SwipeToDismissBox(
+        state = state,
+        enableDismissFromStartToEnd = false,
+        modifier = Modifier.semantics {
+            customActions = listOf(CustomAccessibilityAction(end) { onEnd(); true })
+        },
+        backgroundContent = {
+            Row(
+                Modifier.fillMaxSize().background(p.fillStrong).padding(end = Space.page),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.Close, null, Modifier.size(20.dp), tint = p.danger)
+                Spacer(Modifier.width(Space.xs))
+                Text(end, style = Type.secondaryStrong, color = p.danger)
+            }
+        },
+    ) { content() }
+}

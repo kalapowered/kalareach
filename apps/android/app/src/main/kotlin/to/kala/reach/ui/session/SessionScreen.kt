@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// One session: its name and the way to other sessions, the switch between the conversation and the
+// terminal, and the view.
+
+package to.kala.reach.ui.session
+
+import androidx.activity.compose.ReportDrawnWhen
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import to.kala.reach.R
+import to.kala.reach.design.IconAction
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.Motion
+import to.kala.reach.design.Segmented
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+import to.kala.reach.model.SessionRef
+import to.kala.reach.model.Words
+import to.kala.reach.ui.Confirm
+import to.kala.reach.ui.terminal.TerminalPane
+import uniffi.kr_core.MachineLink
+import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionKind
+
+@Composable
+fun SessionScreen(model: AppModel, ref: SessionRef) {
+    val p = kala
+    val store = model.conversation(ref)
+    val card = model.card(ref.machine)
+    val session = model.session(ref) ?: store.session
+    var terminal by rememberSaveable(ref.session) { mutableStateOf(false) }
+    LaunchedEffect(model.wantTerminal) {
+        if (model.wantTerminal == ref) {
+            terminal = true
+            model.wantTerminal = null
+        }
+    }
+    DisposableEffect(ref) { onDispose { store.seen() } }
+    ReportDrawnWhen { store.loaded }
+
+    Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        TopBar(model, ref, session, card?.machine?.name.orEmpty(), terminal) { terminal = it }
+        LinkLine(card?.link ?: store.link, card?.machine?.name.orEmpty())
+        if (session == null || store.ended) {
+            Ended(model)
+            return@Column
+        }
+        val commands = remember(ref) { Commands(model, ref) }
+        LaunchedEffect(session.commands, session.front) { commands.reload() }
+        var palette by rememberSaveable { mutableStateOf(false) }
+        Crossfade(terminal, Modifier.weight(1f), animationSpec = tween(Motion.SWAP_MS), label = "view") { shown ->
+            val fill = Modifier.fillMaxSize()
+            when {
+                shown -> TerminalPane(model, ref, session, commands, fill)
+                session.kind == SessionKind.SCREEN -> ScreenPane(model, store, session, commands, fill)
+                else -> ConversationPane(model, store, session, commands, { palette = true }, card?.machine?.home.orEmpty(), fill)
+            }
+        }
+        if (palette) PaletteSheet(commands, Words.name(LocalContext.current.resources, session)) { palette = false }
+        CommandQuestions(commands)
+    }
+}
+
+@Composable
+private fun TopBar(
+    model: AppModel,
+    ref: SessionRef,
+    session: Session?,
+    machine: String,
+    terminal: Boolean,
+    show: (Boolean) -> Unit,
+) {
+    val p = kala
+    val res = LocalContext.current.resources
+    var menu by remember { mutableStateOf(false) }
+    var ending by remember { mutableStateOf<String?>(null) }
+    val screen = model.conversation(ref).screen
+    val name = session?.let { Words.name(res, it) } ?: stringResource(R.string.session)
+    // A full-screen program is known by its file.
+    val isScreen = session?.kind == SessionKind.SCREEN
+    val title = if (isScreen && !screen?.title.isNullOrBlank()) screen!!.title else name
+    val note = if (isScreen) stringResource(R.string.program_on, name, machine)
+    else listOfNotNull(session?.folder?.let(Words::lastPart), machine.ifEmpty { null }).joinToString(" · ")
+    val others = model.allSessions
+
+    fun step(by: Int) {
+        val at = others.indexOf(ref)
+        if (at < 0 || others.size < 2) return
+        model.go(Go.Open(others[(at + by + others.size) % others.size]))
+    }
+    val next = stringResource(R.string.next_session)
+    val previous = stringResource(R.string.previous_session)
+
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.xxs), verticalAlignment = Alignment.CenterVertically) {
+        IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), { model.go(Go.Back) })
+        Box(Modifier.weight(1f)) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .pointerInput(ref, others) {
+                        var moved = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { moved = 0f },
+                            onDragEnd = {
+                                if (moved < -48.dp.toPx()) step(1) else if (moved > 48.dp.toPx()) step(-1)
+                            },
+                        ) { _, amount -> moved += amount }
+                    }
+                    .clickable { menu = true }
+                    .semantics {
+                        customActions = listOf(
+                            CustomAccessibilityAction(next) { step(1); true },
+                            CustomAccessibilityAction(previous) { step(-1); true },
+                        )
+                    }
+                    .heightIn(min = 52.dp)
+                    .testTag("title"),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title, Modifier.weight(1f, fill = false).semantics { heading() }, style = Type.bodyStrong,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Icon(Icons.Rounded.ExpandMore, null, tint = p.inkThird)
+                }
+                Text(note, style = Type.caption, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            DropdownMenu(menu, { menu = false }) {
+                for (other in others.filter { it != ref }.take(12)) {
+                    val s = model.session(other) ?: continue
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(Words.name(res, s), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    Words.lastPart(s.folder) + " · " + model.card(other.machine)?.machine?.name.orEmpty(),
+                                    style = Type.caption, color = p.inkThird,
+                                )
+                            }
+                        },
+                        onClick = {
+                            menu = false
+                            model.go(Go.Open(other))
+                        },
+                    )
+                }
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.end_session), color = p.danger) },
+                    onClick = {
+                        menu = false
+                        val stops = session?.let(model::wouldStop)
+                        if (stops == null) model.end(ref) else ending = stops
+                    },
+                )
+            }
+        }
+        Spacer(Modifier.width(Space.xs))
+        Segmented(
+            listOf(stringResource(R.string.conversation), stringResource(R.string.terminal)),
+            if (terminal) 1 else 0,
+            { show(it == 1) },
+            Modifier.padding(end = Space.xs),
+        )
+    }
+    HorizontalDivider(color = p.lineSoft)
+    ending?.let { stops ->
+        Confirm(
+            stringResource(R.string.end_session_title),
+            stringResource(R.string.end_session_stops, stops),
+            stringResource(R.string.end_session),
+            onDismiss = { ending = null },
+        ) { model.end(ref) }
+    }
+}
+
+/** A quiet line when the machine isn't there. */
+@Composable
+private fun LinkLine(link: MachineLink, machine: String) {
+    val words = when (link) {
+        MachineLink.Connected -> return
+        is MachineLink.Connecting -> stringResource(R.string.reconnecting)
+        is MachineLink.Away -> stringResource(R.string.asleep_showing_last, machine)
+        MachineLink.Removed -> stringResource(R.string.removed_there)
+        MachineLink.UpdateApp -> stringResource(R.string.update_app)
+    }
+    Text(
+        words,
+        Modifier.fillMaxWidth().background(kala.fill).padding(horizontal = Space.page, vertical = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        style = Type.footnote, color = kala.inkSecond, textAlign = TextAlign.Center,
+    )
+}
+
+@Composable
+private fun Ended(model: AppModel) {
+    Column(
+        Modifier.fillMaxSize().padding(Space.xl),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(stringResource(R.string.session_ended), style = Type.body, textAlign = TextAlign.Center)
+        KalaButton(stringResource(R.string.back), { model.go(Go.Back) }, Modifier.padding(top = Space.m), height = 48.dp)
+    }
+}

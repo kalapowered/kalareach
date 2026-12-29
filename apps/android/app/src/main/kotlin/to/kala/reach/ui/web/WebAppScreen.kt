@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// A web app that runs on one of the person's machines, shown here. Its port is reachable on the
+// phone only while this screen is open.
+
+package to.kala.reach.ui.web
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import to.kala.reach.R
+import to.kala.reach.design.IconAction
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+import uniffi.kr_core.WebApp
+
+private val LOCAL = setOf("localhost", "127.0.0.1", "[::1]", "::1")
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun WebAppScreen(model: AppModel, machine: String, port: Int) {
+    val p = kala
+    var app by remember { mutableStateOf<WebApp?>(null) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var attempt by remember { mutableStateOf(0) }
+    var view by remember { mutableStateOf<WebView?>(null) }
+    var address by remember { mutableStateOf("localhost:$port") }
+    var loading by remember { mutableStateOf(true) }
+    var canGoBack by remember { mutableStateOf(false) }
+    val name = model.card(machine)?.machine?.name.orEmpty()
+
+    LaunchedEffect(machine, port, attempt) {
+        failed = null
+        try {
+            app = model.core.openWebApp(machine, port.toUShort())
+        } catch (e: Exception) {
+            failed = model.words(e)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            view?.destroy()
+            app?.stop()
+        }
+    }
+    BackHandler(canGoBack) { view?.goBack() }
+
+    Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space.xxs), verticalAlignment = Alignment.CenterVertically) {
+            IconAction(Icons.Rounded.Close, stringResource(R.string.close), { model.go(Go.Back) })
+            Column(
+                Modifier.weight(1f).heightIn(min = 40.dp).clip(RoundedCornerShape(20.dp)).background(p.fill)
+                    .padding(horizontal = Space.m, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(address, style = Type.monoSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("address"))
+                Text(stringResource(R.string.on_machine, name), style = Type.caption, color = p.inkThird, maxLines = 1)
+            }
+            IconAction(
+                Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back_one_page), { view?.goBack() },
+                enabled = canGoBack, tint = if (canGoBack) p.ink else p.line,
+            )
+            IconAction(Icons.Rounded.Refresh, stringResource(R.string.reload), {
+                if (failed != null) attempt++ else view?.reload()
+            })
+        }
+        if (loading && failed == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = p.sageText, trackColor = p.fill)
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            val problem = failed
+            val open = app
+            if (problem != null) {
+                Column(
+                    Modifier.fillMaxSize().padding(Space.xl),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(problem, style = Type.body, textAlign = TextAlign.Center)
+                    KalaButton(stringResource(R.string.try_again), { attempt++ }, Modifier.padding(top = Space.m), height = 48.dp)
+                }
+            } else if (open != null) {
+                AndroidView(
+                    factory = { context ->
+                        WebView(context).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                    if (request.url.host in LOCAL) return false
+                                    // Elsewhere is for the browser.
+                                    model.openWeb(request.url.toString())
+                                    return true
+                                }
+
+                                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                                    loading = true
+                                }
+
+                                override fun onPageFinished(view: WebView, url: String) {
+                                    loading = false
+                                }
+
+                                override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                                    canGoBack = view.canGoBack()
+                                    val shown = android.net.Uri.parse(url)
+                                    address = "localhost:$port" + (shown.path.orEmpty().takeIf { it != "/" }.orEmpty())
+                                }
+
+                                override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+                                    if (request.isForMainFrame) failed = context.getString(R.string.page_didnt_load)
+                                }
+                            }
+                            view = this
+                            loadUrl(open.url())
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize().testTag("web"),
+                )
+            }
+        }
+    }
+}

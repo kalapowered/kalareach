@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception -->
+<!-- Only what was brought over from a machine can be handed to another app. -->
+<paths>
+    <files-path name="downloads" path="core/downloads/" />
+</paths>

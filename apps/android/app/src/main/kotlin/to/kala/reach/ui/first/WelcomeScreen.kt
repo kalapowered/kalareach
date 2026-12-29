@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Nothing paired yet: what this is, the line to run, and two ways to pair.
+
+package to.kala.reach.ui.first
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import to.kala.reach.R
+import to.kala.reach.brand.Brand
+import to.kala.reach.design.ButtonKind
+import to.kala.reach.design.CodeBlock
+import to.kala.reach.design.DoorScene
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.Space
+import to.kala.reach.design.TextAction
+import to.kala.reach.design.Type
+import to.kala.reach.design.Wordmark
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+
+@Composable
+fun WelcomeScreen(model: AppModel) {
+    val p = kala
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+        // The picture takes at most a quarter, so both steps and both buttons show on a small phone.
+        val art = maxHeight * 0.24f
+        Column(Modifier.fillMaxSize().padding(horizontal = Space.page)) {
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                DoorScene(Modifier.padding(top = Space.xs).heightIn(max = art).height(art))
+                Wordmark(size = 34.sp, mark = false)
+                Text(
+                    stringResource(R.string.tagline),
+                    Modifier.padding(top = Space.xs, bottom = Space.l),
+                    style = Type.secondary, color = p.inkSecond, textAlign = TextAlign.Center,
+                )
+                Column(Modifier.widthIn(max = 520.dp)) {
+                    Step(1, stringResource(R.string.run_on_computer))
+                    InstallLine()
+                    Spacer(Modifier.height(Space.l))
+                    Step(2, stringResource(R.string.scan_shown_code))
+                    Text(
+                        stringResource(R.string.or_type_it),
+                        Modifier.padding(start = 30.dp), style = Type.secondary, color = p.inkSecond,
+                    )
+                    Spacer(Modifier.height(Space.m))
+                }
+            }
+            Column(
+                Modifier.fillMaxWidth().padding(bottom = Space.xs),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                KalaButton(
+                    stringResource(R.string.scan_code),
+                    { model.go(Go.Pair(scan = true)) },
+                    Modifier.fillMaxWidth().widthIn(max = 520.dp),
+                    icon = Icons.Rounded.QrCodeScanner,
+                )
+                TextAction(stringResource(R.string.type_the_code), { model.go(Go.Pair(scan = false)) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun Step(number: Int, text: String) {
+    Row(Modifier.padding(bottom = Space.xxs).semantics(mergeDescendants = true) { heading() }) {
+        Text("$number", Modifier.width(30.dp), style = Type.title, color = kala.sageText)
+        Text(text, style = Type.bodyStrong, modifier = Modifier.padding(top = 3.dp))
+    }
+}
+
+/** The line that installs KalaReach, for either kind of computer, with copy and share. */
+@Composable
+private fun InstallLine() {
+    val p = kala
+    var windows by rememberSaveable { mutableIntStateOf(0) }
+    val command = if (windows == 1) Brand.INSTALL_WINDOWS else Brand.INSTALL_UNIX
+    val context = LocalContext.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+
+    Column(Modifier.padding(start = 30.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+            listOf(R.string.mac_or_linux, R.string.windows).forEachIndexed { i, name ->
+                val on = windows == i
+                Text(
+                    stringResource(name),
+                    Modifier
+                        .selectable(on, role = Role.Tab) { windows = i }
+                        .heightIn(min = 40.dp)
+                        .padding(top = 10.dp)
+                        .drawBehind {
+                            if (on) drawLine(p.sageText, Offset(0f, size.height + 4.dp.toPx()), Offset(size.width, size.height + 4.dp.toPx()), 2.dp.toPx())
+                        },
+                    style = Type.footnoteStrong,
+                    color = if (on) p.ink else p.inkThird,
+                )
+            }
+        }
+        Spacer(Modifier.height(Space.xs))
+        CodeBlock(Modifier.fillMaxWidth(), scroll = false) {
+            // Never broken before "| sh": the address starts its own line.
+            val cut = command.indexOf("https://")
+            Column {
+                listOf(command.substring(0, cut).trim(), command.substring(cut)).forEach { line ->
+                    BasicText(
+                        line,
+                        style = Type.mono.copy(color = p.blockText),
+                        maxLines = 1,
+                        softWrap = false,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 14.sp),
+                    )
+                }
+            }
+        }
+        Text(stringResource(R.string.one_line), Modifier.padding(top = Space.xxs), style = Type.caption, color = p.inkThird)
+        Row {
+            TextAction(stringResource(R.string.send_to_computer), { share(context, command) }, icon = Icons.Rounded.Share)
+            Spacer(Modifier.width(Space.s))
+            TextAction(
+                stringResource(if (copied) R.string.copied else R.string.copy),
+                {
+                    scope.launch {
+                        clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("install", command)))
+                        copied = true
+                        delay(2000)
+                        copied = false
+                    }
+                },
+                icon = Icons.Rounded.ContentCopy,
+            )
+        }
+    }
+}
+
+private fun share(context: Context, text: String) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    context.startActivity(Intent.createChooser(send, null))
+}

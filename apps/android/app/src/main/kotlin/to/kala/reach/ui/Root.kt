@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Where the person is: the screens on their way back to the first one, and the sheets over them.
+
+package to.kala.reach.ui
+
+import android.net.Uri
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import to.kala.reach.R
+import to.kala.reach.design.KalaTheme
+import to.kala.reach.design.LocalReducedMotion
+import to.kala.reach.design.Motion
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.Wordmark
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+import to.kala.reach.model.SessionRef
+import to.kala.reach.ui.asks.NeedsYouHost
+import to.kala.reach.ui.files.FileScreen
+import to.kala.reach.ui.home.HomeScreen
+import to.kala.reach.ui.home.MachineScreen
+import to.kala.reach.ui.home.NewSessionSheet
+import to.kala.reach.ui.pair.PairScreen
+import to.kala.reach.ui.session.SessionScreen
+import to.kala.reach.ui.settings.LicencesScreen
+import to.kala.reach.ui.settings.NotificationOffer
+import to.kala.reach.ui.web.WebAppScreen
+
+private fun enc(s: String) = Uri.encode(s)
+
+private const val SESSION = "session/{machine}/{session}"
+
+private fun NavBackStackEntry.arg(name: String) = arguments?.getString(name).orEmpty()
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun Root(model: AppModel) {
+    KalaTheme {
+        val nav = rememberNavController()
+        val entry by nav.currentBackStackEntryAsState()
+        val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+        val wide = width >= 840.dp
+        val start = if (wide) "empty" else "home"
+
+        LaunchedEffect(nav) {
+            model.gone.collect { follow(nav, it) }
+        }
+        LaunchedEffect(entry) {
+            val e = entry
+            model.look(if (e?.destination?.route == SESSION) SessionRef(e.arg("machine"), e.arg("session")) else null)
+        }
+
+        Surface(Modifier.fillMaxSize(), color = kala.ground, contentColor = kala.ink) {
+            if (wide) {
+                Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.width(400.dp).fillMaxHeight()) { HomeScreen(model) }
+                    VerticalDivider(color = kala.lineSoft)
+                    Box(Modifier.weight(1f)) { Screens(model, nav, start) }
+                }
+            } else {
+                Screens(model, nav, start)
+            }
+        }
+
+        val route = entry?.destination?.route.orEmpty()
+        if (!route.startsWith("pair") && !WindowInsets.isImeVisible) NeedsYouHost(model)
+        model.newSession?.let { NewSessionSheet(model, it) }
+        if (model.offerNotifications) NotificationOffer(model)
+    }
+}
+
+@Composable
+private fun Screens(model: AppModel, nav: NavHostController, start: String) {
+    val reduced = LocalReducedMotion.current
+    val slide = tween<androidx.compose.ui.unit.IntOffset>(Motion.PUSH_MS, easing = Motion.push)
+    val fade = tween<Float>(Motion.REDUCED_MS)
+    val forward: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition =
+        { if (reduced) fadeIn(fade) else slideInHorizontally(slide) { it } }
+    val under: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition =
+        { if (reduced) fadeOut(fade) else slideOutHorizontally(slide) { -(it * Motion.UNDER).toInt() } }
+    val uncovered: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition =
+        { if (reduced) fadeIn(fade) else slideInHorizontally(slide) { -(it * Motion.UNDER).toInt() } }
+    val away: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition =
+        { if (reduced) fadeOut(fade) else slideOutHorizontally(slide) { it } }
+
+    NavHost(
+        nav,
+        startDestination = start,
+        modifier = Modifier.fillMaxSize().background(kala.ground),
+        enterTransition = forward,
+        exitTransition = under,
+        popEnterTransition = uncovered,
+        popExitTransition = away,
+    ) {
+        composable("home") { HomeScreen(model) }
+        composable("empty") { Nothing() }
+        composable("machine/{machine}") { MachineScreen(model, it.arg("machine")) }
+        composable(SESSION) { SessionScreen(model, SessionRef(it.arg("machine"), it.arg("session"))) }
+        composable(
+            "pair?scan={scan}&link={link}",
+            arguments = listOf(
+                navArgument("scan") { type = NavType.BoolType; defaultValue = true },
+                navArgument("link") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) {
+            PairScreen(model, it.arguments?.getBoolean("scan") ?: true, it.arguments?.getString("link"))
+        }
+        composable("web/{machine}/{port}") {
+            WebAppScreen(model, it.arg("machine"), it.arg("port").toIntOrNull() ?: 0)
+        }
+        composable(
+            "file?machine={machine}&path={path}&name={name}&mime={mime}",
+        ) {
+            FileScreen(model, it.arg("machine"), it.arg("path"), it.arg("name"), it.arg("mime"))
+        }
+        composable("licences") { LicencesScreen(model) }
+    }
+}
+
+private fun follow(nav: NavHostController, go: Go) {
+    val current = nav.currentBackStackEntry?.destination?.route
+    when (go) {
+        is Go.Open -> {
+            val route = "session/${enc(go.ref.machine)}/${enc(go.ref.session)}"
+            // Moving from one session to another keeps the way back as it was.
+            nav.navigate(route) {
+                if (current == SESSION) popUpTo(SESSION) { inclusive = true }
+            }
+        }
+        is Go.Machine -> nav.navigate("machine/${enc(go.id)}") { launchSingleTop = true }
+        is Go.Pair -> nav.navigate("pair?scan=${go.scan}" + (go.link?.let { "&link=${enc(it)}" } ?: "")) {
+            launchSingleTop = true
+        }
+        is Go.Web -> nav.navigate("web/${enc(go.machine)}/${go.port}")
+        is Go.File -> nav.navigate(
+            "file?machine=${enc(go.machine)}&path=${enc(go.path)}&name=${enc(go.name)}&mime=${enc(go.mime)}")
+        Go.Licences -> nav.navigate("licences")
+        Go.Back -> if (nav.previousBackStackEntry != null) nav.popBackStack()
+        Go.Home -> nav.popBackStack(nav.graph.startDestinationId, inclusive = false)
+    }
+}
+
+/** The detail side of a wide screen before anything is chosen. */
+@Composable
+private fun Nothing() {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Text(stringResource(R.string.pick_a_session), style = Type.secondary, color = kala.inkThird)
+    }
+}
+
+/** The core couldn't start: say so in one line. */
+@Composable
+fun Failed(why: String?) {
+    KalaTheme {
+        Surface(Modifier.fillMaxSize(), color = kala.ground) {
+            Column(
+                Modifier.fillMaxSize().padding(Space.xl),
+                verticalArrangement = Arrangement.spacedBy(Space.m, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Wordmark()
+                Text(why ?: stringResource(R.string.didnt_start), style = Type.body, textAlign = TextAlign.Center)
+            }
+        }
+    }
+}

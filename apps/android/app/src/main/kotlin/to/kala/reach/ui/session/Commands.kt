@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The palette of one session: the row above the bar, the whole palette, and what running a command
+// needs first (a choice, or a line of text).
+
+package to.kala.reach.ui.session
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RadioButtonChecked
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import to.kala.reach.R
+import to.kala.reach.design.Chip
+import to.kala.reach.design.IconAction
+import to.kala.reach.design.SectionLabel
+import to.kala.reach.design.Space
+import to.kala.reach.design.TextAction
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.SessionRef
+import to.kala.reach.model.isAgent
+import uniffi.kr_core.PaletteEntry
+import uniffi.kr_wire.Does
+import uniffi.kr_wire.PaletteCommand
+
+@Stable
+class Commands(private val model: AppModel, val ref: SessionRef) {
+    var entries by mutableStateOf(model.core.palette(ref.machine, ref.session))
+        private set
+
+    /** The command waiting for its line of text, or for one of its choices. */
+    var filling by mutableStateOf<PaletteCommand?>(null)
+    var picking by mutableStateOf<PaletteCommand?>(null)
+
+    fun reload() {
+        entries = model.core.palette(ref.machine, ref.session)
+    }
+
+    val shown get() = entries.filter { !it.hidden }
+
+    /** Commands that start a program, shown as big buttons in an empty shell. */
+    val starts get() = shown.map { it.command }.filter { it.id.startsWith("start/") }
+
+    fun run(command: PaletteCommand, value: String? = null) {
+        if (value == null && command.does is Does.Fill) {
+            filling = command
+            return
+        }
+        if (value == null && command.does is Does.Pick) {
+            picking = command
+            return
+        }
+        val front = model.session(ref)?.front ?: model.conversation(ref).session?.front ?: return
+        model.attempt {
+            model.core.run(ref.machine, ref.session, front, command.id, value)
+            reload()
+        }
+    }
+
+    fun stop() {
+        val session = model.session(ref) ?: return
+        model.interrupt(ref)
+        model.core.press(ref.machine, ref.session, session.front, listOf(if (session.isAgent) "esc" else "ctrl+c"))
+    }
+
+    fun pin(command: PaletteCommand, pinned: Boolean) {
+        model.core.pin(command.id, pinned)
+        reload()
+    }
+
+    fun hide(command: PaletteCommand, hidden: Boolean) {
+        model.core.hide(command.id, hidden)
+        reload()
+    }
+
+    /** Moves a pinned command to a place among the pinned ones. */
+    fun movePin(command: PaletteCommand, to: Int) {
+        model.core.movePin(command.id, to.coerceAtLeast(0).toUInt())
+        reload()
+    }
+}
+
+/** Stop while something works, then the commands by use, and at the end the whole palette. */
+@Composable
+fun CommandRow(commands: Commands, working: Boolean, openAll: () -> Unit) {
+    val p = kala
+    val chips = commands.shown.map { it.command }.filter { !it.id.startsWith("start/") }
+    Row(Modifier.fillMaxWidth().padding(start = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+        if (working) {
+            Chip(stringResource(R.string.stop), commands::stop, Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true)
+        }
+        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(chips, key = { it.id }) { command ->
+                Chip(command.name, { commands.run(command) }, Modifier.testTag("command-${command.id}"))
+            }
+        }
+        IconAction(
+            Icons.Rounded.Apps, stringResource(R.string.all_commands), openAll,
+            Modifier.padding(horizontal = 4.dp).testTag("all-commands"), ground = p.fill, size = 40.dp,
+        )
+    }
+}
+
+private val Int.dp get() = androidx.compose.ui.unit.Dp(toFloat())
+
+/** Every command: pinned first, then by use, then the hidden ones. A long press pins and moves. */
+@Composable
+fun PaletteSheet(commands: Commands, title: String, onDismiss: () -> Unit) {
+    val p = kala
+    val pinned = commands.entries.filter { it.pinned && !it.hidden }
+    val rest = commands.entries.filter { !it.pinned && !it.hidden }
+    val hidden = commands.entries.filter { it.hidden }
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(), containerColor = p.sheet) {
+        LazyColumn(Modifier.navigationBarsPadding()) {
+            item {
+                Column(Modifier.padding(horizontal = Space.page)) {
+                    Text(stringResource(R.string.program_commands, title), Modifier.semantics { heading() }, style = Type.sheetTitle)
+                    Text(stringResource(R.string.hold_to_change), style = Type.footnote, color = p.inkThird)
+                }
+            }
+            fun group(label: Int, list: List<PaletteEntry>) {
+                if (list.isEmpty()) return
+                item(label) { SectionLabel(stringResource(label)) }
+                items(list, key = { "$label-${it.command.id}" }) { entry ->
+                    PaletteRow(commands, entry, pinned, onDismiss)
+                }
+            }
+            group(R.string.pinned, pinned)
+            group(R.string.most_used, rest)
+            group(R.string.hidden, hidden)
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PaletteRow(commands: Commands, entry: PaletteEntry, pinned: List<PaletteEntry>, onDismiss: () -> Unit) {
+    val p = kala
+    val command = entry.command
+    var menu by remember { mutableStateOf(false) }
+    val at = pinned.indexOfFirst { it.command.id == command.id }
+    val pinState = stringResource(if (entry.pinned) R.string.pinned else R.string.not_pinned)
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onLongClickLabel = stringResource(R.string.change),
+                    onLongClick = { menu = true },
+                    onClick = {
+                        onDismiss()
+                        commands.run(command)
+                    },
+                )
+                .heightIn(min = 52.dp)
+                .padding(start = Space.page, end = Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(vertical = Space.xs)) {
+                Text(command.name, style = Type.bodyStrong)
+                if (command.hint.isNotBlank()) Text(command.hint, style = Type.footnote, color = p.inkThird)
+            }
+            Spacer(Modifier.width(Space.xs))
+            IconAction(
+                Icons.Rounded.PushPin, stringResource(if (entry.pinned) R.string.unpin else R.string.pin),
+                { commands.pin(command, !entry.pinned) },
+                Modifier.semantics { stateDescription = pinState },
+                tint = if (entry.pinned) p.sageText else p.line,
+                iconSize = 18.dp,
+            )
+        }
+        DropdownMenu(menu, { menu = false }) {
+            DropdownMenuItem(
+                { Text(stringResource(if (entry.pinned) R.string.unpin else R.string.pin)) },
+                { menu = false; commands.pin(command, !entry.pinned) },
+            )
+            if (at > 0) DropdownMenuItem({ Text(stringResource(R.string.move_up)) }, { menu = false; commands.movePin(command, at - 1) })
+            if (at >= 0 && at < pinned.lastIndex) {
+                DropdownMenuItem({ Text(stringResource(R.string.move_down)) }, { menu = false; commands.movePin(command, at + 1) })
+            }
+            DropdownMenuItem(
+                { Text(stringResource(if (entry.hidden) R.string.show else R.string.hide)) },
+                { menu = false; commands.hide(command, !entry.hidden) },
+            )
+        }
+    }
+    HorizontalDivider(Modifier.padding(start = Space.page), color = p.lineSoft)
+}
+
+/** The choices of a command that picks, or the line that a command fills in. */
+@Composable
+fun CommandQuestions(commands: Commands) {
+    val p = kala
+    commands.picking?.let { command ->
+        val pick = command.does as? Does.Pick ?: return@let
+        ModalBottomSheet(onDismissRequest = { commands.picking = null }, containerColor = p.sheet) {
+            Column(Modifier.navigationBarsPadding()) {
+                Text(command.name, Modifier.padding(horizontal = Space.page).semantics { heading() }, style = Type.sheetTitle)
+                if (command.hint.isNotBlank()) {
+                    Text(command.hint, Modifier.padding(horizontal = Space.page), style = Type.footnote, color = p.inkThird)
+                }
+                LazyColumn(Modifier.padding(top = Space.s)) {
+                    items(pick.choices, key = { it.id }) { choice ->
+                        val on = choice.id == pick.now
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    commands.picking = null
+                                    commands.run(command, choice.id)
+                                }
+                                .heightIn(min = 56.dp)
+                                .padding(horizontal = Space.page),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (on) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
+                                if (on) stringResource(R.string.chosen) else null,
+                                tint = if (on) p.sageText else p.inkThird,
+                            )
+                            Column(Modifier.padding(start = Space.m)) {
+                                Text(choice.name, style = Type.bodyStrong)
+                                if (choice.detail.isNotBlank()) Text(choice.detail, style = Type.footnote, color = p.inkThird)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    commands.filling?.let { command ->
+        var text by remember(command.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { commands.filling = null },
+            title = { Text(command.name) },
+            text = {
+                OutlinedTextField(
+                    text, { text = it }, Modifier.testTag("fill"), singleLine = true,
+                    placeholder = { Text((command.does as? Does.Fill)?.hint.orEmpty()) },
+                )
+            },
+            confirmButton = {
+                TextAction(command.name, {
+                    val value = text.trim()
+                    commands.filling = null
+                    if (value.isNotEmpty()) commands.run(command, value)
+                })
+            },
+            dismissButton = { TextAction(stringResource(R.string.cancel), { commands.filling = null }) },
+        )
+    }
+}

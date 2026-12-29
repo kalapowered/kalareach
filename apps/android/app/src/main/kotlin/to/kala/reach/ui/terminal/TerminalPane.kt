@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The session's terminal. The grid is as big as the machine says it is; a grid wider or taller
+// than the screen is panned. The machine takes this phone's size only when the phone types.
+
+package to.kala.reach.ui.terminal
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.Looper
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.res.ResourcesCompat
+import org.connectbot.terminal.Terminal
+import org.connectbot.terminal.TerminalEmulator
+import org.connectbot.terminal.TerminalEmulatorFactory
+import to.kala.reach.R
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.SessionRef
+import to.kala.reach.model.isAgent
+import to.kala.reach.model.onMain
+import to.kala.reach.ui.ProblemLine
+import to.kala.reach.ui.session.ANSI_DARK
+import to.kala.reach.ui.session.ANSI_LIGHT
+import to.kala.reach.ui.session.Commands
+import uniffi.kr_core.MachineLink
+import uniffi.kr_core.RemoteTerminal
+import uniffi.kr_core.TerminalScreen
+import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.TermSize
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+private const val SMALLEST = 8f
+private const val LARGEST = 24f
+
+/** The terminal of one session: what the core draws into and what is typed back. */
+@Stable
+private class Remote(val mods: Modifiers) : TerminalScreen {
+    var size by mutableStateOf<TermSize?>(null)
+    var drawn by mutableStateOf(false)
+    var gone by mutableStateOf(false)
+    var link: RemoteTerminal? = null
+    lateinit var emulator: TerminalEmulator
+    private val filter = Osc8Filter()
+
+    override fun clear() {
+        filter.reset()
+        // A full reset (RIS): screen, scrollback and modes.
+        emulator.writeInput("\u001bc\u001b[3J".toByteArray())
+    }
+
+    override fun draw(bytes: ByteArray) {
+        val shown = filter.filter(bytes)
+        if (shown.isNotEmpty()) emulator.writeInput(shown)
+        if (!drawn) onMain { drawn = true }
+    }
+
+    override fun size(size: TermSize) {
+        // At once, so that what is drawn next wraps at the right place.
+        emulator.resize(size.rows.toInt(), size.cols.toInt())
+        onMain { this.size = size }
+    }
+
+    override fun link(link: MachineLink) {}
+
+    override fun ended() = onMain { gone = true }
+
+    fun type(bytes: ByteArray) {
+        link?.typeIn(bytes)
+    }
+}
+
+/** Width and height of one cell, measured as the terminal view measures them. */
+private fun cell(typeface: Typeface, px: Float): Pair<Float, Float> {
+    val paint = Paint().apply {
+        this.typeface = typeface
+        textSize = px
+    }
+    val metrics = paint.fontMetrics
+    return paint.measureText("M") to ceil(metrics.descent - metrics.ascent)
+}
+
+@Composable
+fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: Commands, modifier: Modifier) {
+    val p = kala
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val typeface = remember { ResourcesCompat.getFont(context, R.font.mono_regular) ?: Typeface.MONOSPACE }
+    val mods = remember(ref) { Modifiers() }
+    var textSize by remember { mutableFloatStateOf(model.prefs.terminalTextSize.toFloat()) }
+    var keyboard by rememberSaveable { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+
+    val remote = remember(ref) {
+        Remote(mods).also { remote ->
+            remote.emulator = TerminalEmulatorFactory.create(
+                looper = Looper.getMainLooper(),
+                initialRows = 24,
+                initialCols = 80,
+                defaultForeground = p.ttyText,
+                defaultBackground = p.tty,
+                onKeyboardInput = { remote.type(mods.apply(it)) },
+                onClipboardCopy = { text ->
+                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", text))
+                },
+                autoDetectUrls = true,
+                maxScrollbackLines = 5000,
+            )
+        }
+    }
+    val emulator = remote.emulator
+    LaunchedEffect(emulator, p.dark) {
+        emulator.setAnsiPalette((if (p.dark) ANSI_DARK else ANSI_LIGHT).map { it.toArgb() }.toIntArray())
+        emulator.setDefaultColors(p.ttyText.toArgb(), p.tty.toArgb())
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val (cellWidth, cellHeight) = cell(typeface, with(density) { textSize.sp.toPx() })
+        // What would fit, leaving the key row its place.
+        val pad = with(density) { 8.dp.toPx() }
+        val keys = with(density) { 56.dp.toPx() }
+        val cols = floor((constraints.maxWidth - pad) / cellWidth).toInt().coerceIn(20, 500)
+        val rows = floor((constraints.maxHeight - keys) / cellHeight).toInt().coerceIn(5, 300)
+        val fits = TermSize(cols.toUShort(), rows.toUShort())
+
+        DisposableEffect(ref) {
+            remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
+            onDispose {
+                remote.link?.stop()
+                remote.link = null
+                model.prefs.terminalTextSize = textSize.roundToInt()
+            }
+        }
+        LaunchedEffect(fits) { remote.link?.fits(fits) }
+
+        Column(Modifier.fillMaxSize()) {
+            val size = remote.size
+            val gridRows = size?.rows?.toInt() ?: rows
+            val gridCols = size?.cols?.toInt() ?: cols
+            val across = rememberScrollState()
+            val down = rememberScrollState()
+            val wide = gridCols > cols
+            val tall = gridRows > rows
+            // A full-screen program on the machine draws its own history, so a drag there is for it.
+            val theirs = session.kind == SessionKind.SCREEN
+            // A tall grid starts at its end, where the typing is.
+            LaunchedEffect(gridRows, rows, remote.drawn) { down.scrollTo(down.maxValue) }
+            val description = stringResource(R.string.terminal)
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(p.tty)
+                    .clipToBounds()
+                    .pointerInput(theirs, wide, tall, cellHeight) {
+                        dragAndPinch(
+                            pan = if (wide) across else null,
+                            lift = if (tall) down else null,
+                            program = if (theirs) { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) } else null,
+                            line = cellHeight,
+                            zoom = { textSize = (textSize * it).coerceIn(SMALLEST, LARGEST) },
+                        )
+                    }
+                    .padding(horizontal = 4.dp)
+                    .horizontalScroll(across, enabled = false)
+                    .testTag("terminal")
+                    .semantics { contentDescription = description },
+            ) {
+                Terminal(
+                    terminalEmulator = emulator,
+                    // Exactly the grid: the view takes its rows and columns from its size. (Forcing
+                    // them instead draws a frame around the grid.)
+                    modifier = Modifier
+                        .wrapContentSize(Alignment.TopStart, unbounded = true)
+                        .size(
+                            width = with(density) { (ceil(cellWidth * gridCols) + 1).toDp() },
+                            height = with(density) { (cellHeight * gridRows + 1).toDp() }),
+                    typeface = typeface,
+                    initialFontSize = textSize.sp,
+                    minFontSize = textSize.sp,
+                    maxFontSize = textSize.sp,
+                    backgroundColor = p.tty,
+                    foregroundColor = p.ttyText,
+                    keyboardEnabled = true,
+                    showSoftKeyboard = keyboard,
+                    focusRequester = focus,
+                    onTerminalTap = { keyboard = true },
+                    onImeVisibilityChanged = { keyboard = it },
+                    onHyperlinkClick = { url -> to.kala.reach.ui.session.openLink(model, ref, url) },
+                    onPasteRequest = { paste(context, emulator) },
+                    // These would otherwise go out as escape codes that not every program asked for.
+                    onInterceptKey = { event ->
+                        if (event.type != KeyEventType.KeyDown) {
+                            false
+                        } else when {
+                            event.isCtrlPressed && event.key == Key.J -> { remote.type("\n".toByteArray()); true }
+                            event.isCtrlPressed && event.key == Key.I -> { remote.type("\t".toByteArray()); true }
+                            event.isShiftPressed && event.key == Key.Enter -> {
+                                remote.type((if (session.isAgent) "\u001b\r" else "\r").toByteArray())
+                                true
+                            }
+                            else -> false
+                        }
+                    },
+                )
+                if (!remote.drawn) {
+                    Text(
+                        stringResource(R.string.connecting_terminal), Modifier.align(Alignment.Center),
+                        style = Type.secondary, color = p.inkThird, textAlign = TextAlign.Center,
+                    )
+                }
+            }
+            ProblemLine(model)
+            KeyRow(
+                mods,
+                agent = session.isAgent,
+                keyboard = keyboard,
+                send = remote::type,
+                key = { bits, code -> emulator.dispatchKey(bits, code) },
+                toggleKeyboard = {
+                    keyboard = !keyboard
+                    if (keyboard) focus.requestFocus()
+                },
+            )
+        }
+    }
+}
+
+private fun paste(context: android.content.Context, emulator: TerminalEmulator) {
+    val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
+    clip?.getItemAt(0)?.coerceToText(context)?.let { emulator.pasteText(it.toString()) }
+}
+
+/**
+ * What the terminal view doesn't do: it claims a drag or a pinch before the view sees it. A drag
+ * pans a grid larger than the screen; up and down in a full-screen program scrolls the program;
+ * two fingers change the size of the text.
+ */
+private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.dragAndPinch(
+    pan: ScrollState?,
+    lift: ScrollState?,
+    program: ((Int) -> Unit)?,
+    line: Float,
+    zoom: (Float) -> Unit,
+) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var x = 0f
+        var y = 0f
+        var axis = 0
+        var rest = 0f
+        var spread = 0f
+        var fingers = 1
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val down = event.changes.filter { it.pressed }
+            if (down.isEmpty()) break
+            if (down.size >= 2) {
+                val apart = (down[0].position - down[1].position).getDistance()
+                val middle = (down[0].positionChange().y + down[1].positionChange().y) / 2
+                if (fingers == 2 && spread > 0f) {
+                    if (abs(apart - spread) > 2f) {
+                        zoom(apart / spread)
+                        down.forEach { it.consume() }
+                    } else if (program != null) {
+                        // Two fingers together scroll.
+                        rest += middle
+                        while (abs(rest) >= line) {
+                            program(if (rest > 0) -1 else 1)
+                            rest -= if (rest > 0) line else -line
+                        }
+                        down.forEach { it.consume() }
+                    }
+                }
+                spread = apart
+                fingers = 2
+                continue
+            }
+            if (fingers == 2) continue
+            val change = down.first()
+            val delta = change.positionChange()
+            x += delta.x
+            y += delta.y
+            if (axis == 0 && (abs(x) > viewConfiguration.touchSlop || abs(y) > viewConfiguration.touchSlop)) {
+                axis = if (abs(x) > abs(y)) 1 else 2
+            }
+            if (axis == 1 && pan != null) {
+                pan.dispatchRawDelta(-delta.x)
+                change.consume()
+            } else if (axis == 2 && program != null) {
+                rest += delta.y
+                while (abs(rest) >= line) {
+                    // A finger going down shows what is above.
+                    program(if (rest > 0) -1 else 1)
+                    rest -= if (rest > 0) line else -line
+                }
+                change.consume()
+            } else if (axis == 2 && lift != null) {
+                // The view itself scrolls back once the grid is at its top.
+                val used = -lift.dispatchRawDelta(-delta.y)
+                if (used != 0f) change.consume()
+            }
+        }
+    }
+}

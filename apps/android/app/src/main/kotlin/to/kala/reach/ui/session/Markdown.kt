@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// What an agent writes, as headings, lists, code and tables.
+
+package to.kala.reach.ui.session
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import org.commonmark.ext.gfm.strikethrough.Strikethrough
+import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
+import org.commonmark.ext.gfm.tables.TableBlock
+import org.commonmark.ext.gfm.tables.TableBody
+import org.commonmark.ext.gfm.tables.TableCell
+import org.commonmark.ext.gfm.tables.TableHead
+import org.commonmark.ext.gfm.tables.TableRow
+import org.commonmark.ext.gfm.tables.TablesExtension
+import org.commonmark.node.BlockQuote
+import org.commonmark.node.BulletList
+import org.commonmark.node.Code
+import org.commonmark.node.Emphasis
+import org.commonmark.node.FencedCodeBlock
+import org.commonmark.node.HardLineBreak
+import org.commonmark.node.Heading
+import org.commonmark.node.HtmlBlock
+import org.commonmark.node.HtmlInline
+import org.commonmark.node.Image
+import org.commonmark.node.IndentedCodeBlock
+import org.commonmark.node.Link
+import org.commonmark.node.ListItem
+import org.commonmark.node.Node
+import org.commonmark.node.OrderedList
+import org.commonmark.node.Paragraph
+import org.commonmark.node.SoftLineBreak
+import org.commonmark.node.StrongEmphasis
+import org.commonmark.node.Text as TextNode
+import org.commonmark.node.ThematicBreak
+import org.commonmark.parser.Parser
+import to.kala.reach.design.CodeBlock
+import to.kala.reach.design.Mono
+import to.kala.reach.design.Radius
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+
+private val parser: Parser = Parser.builder()
+    .extensions(listOf(TablesExtension.create(), StrikethroughExtension.create()))
+    .build()
+
+private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }
+
+@Composable
+fun Markdown(text: String, modifier: Modifier = Modifier, onLink: (String) -> Unit) {
+    val document = remember(text) { parser.parse(text) }
+    SelectionContainer {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+            for (node in document.children()) Block(node, onLink)
+        }
+    }
+}
+
+@Composable
+private fun Block(node: Node, onLink: (String) -> Unit) {
+    val p = kala
+    when (node) {
+        is Paragraph -> Inline(node, Type.body, onLink)
+        is Heading -> {
+            val style = when (node.level) {
+                1 -> Type.title
+                2 -> Type.title.copy(fontSize = Type.body.fontSize * 1.18f)
+                else -> Type.bodyStrong
+            }
+            Box(Modifier.padding(top = Space.xxs).semantics { heading() }) { Inline(node, style, onLink) }
+        }
+        is BulletList -> ListBlock(node, onLink) { "•" }
+        is OrderedList -> ListBlock(node, onLink) { i -> "${(node.markerStartNumber ?: 1) + i}." }
+        is FencedCodeBlock -> Code(node.literal)
+        is IndentedCodeBlock -> Code(node.literal)
+        is BlockQuote -> Row(Modifier.height(IntrinsicSize.Min)) {
+            Box(Modifier.width(3.dp).fillMaxHeight().background(p.line))
+            Column(Modifier.padding(start = Space.s), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+                for (child in node.children()) Block(child, onLink)
+            }
+        }
+        is ThematicBreak -> HorizontalDivider(color = p.line)
+        is TableBlock -> Table(node, onLink)
+        is HtmlBlock -> Text(node.literal.trim(), style = Type.monoSmall, color = p.inkSecond)
+        else -> for (child in node.children()) Block(child, onLink)
+    }
+}
+
+@Composable
+private fun ListBlock(list: Node, onLink: (String) -> Unit, mark: (Int) -> String) {
+    Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+        list.children().filterIsInstance<ListItem>().forEachIndexed { i, item ->
+            Row {
+                Text(mark(i), Modifier.widthIn(min = 22.dp).padding(end = 4.dp), style = Type.body, color = kala.inkSecond)
+                Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                    for (child in item.children()) Block(child, onLink)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Code(literal: String) {
+    CodeBlock(Modifier.fillMaxWidth()) {
+        Text(literal.trimEnd('\n'), style = Type.monoSmall, color = kala.blockText, softWrap = false)
+    }
+}
+
+@Composable
+private fun Table(table: TableBlock, onLink: (String) -> Unit) {
+    val p = kala
+    val rows = table.children().flatMap { section ->
+        val head = section is TableHead
+        if (section is TableHead || section is TableBody) section.children().filterIsInstance<TableRow>().map { head to it }
+        else emptySequence()
+    }.toList()
+    Box(Modifier.horizontalScroll(rememberScrollState())) {
+        Column(Modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill).width(IntrinsicSize.Max)) {
+            for ((head, row) in rows) {
+                Row(Modifier.padding(horizontal = Space.s, vertical = 6.dp)) {
+                    for (cell in row.children().filterIsInstance<TableCell>()) {
+                        Box(Modifier.width(140.dp).padding(end = Space.s)) {
+                            Inline(cell, if (head) Type.secondaryStrong else Type.secondary, onLink)
+                        }
+                    }
+                }
+                HorizontalDivider(color = p.lineSoft)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Inline(node: Node, style: TextStyle, onLink: (String) -> Unit) {
+    val p = kala
+    val link = TextLinkStyles(SpanStyle(color = p.sageText, textDecoration = TextDecoration.Underline))
+    val code = SpanStyle(fontFamily = Mono, background = p.fill, fontSize = style.fontSize * 0.88f)
+    val text = buildAnnotatedString { inline(node, link, code, onLink) }
+    Text(text, style = style, color = p.ink)
+}
+
+private fun AnnotatedString.Builder.inline(node: Node, link: TextLinkStyles, code: SpanStyle, onLink: (String) -> Unit) {
+    for (child in node.children()) {
+        when (child) {
+            is TextNode -> append(child.literal)
+            is SoftLineBreak -> append(' ')
+            is HardLineBreak -> append('\n')
+            is Code -> withStyle(code) { append(child.literal) }
+            is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { inline(child, link, code, onLink) }
+            is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { inline(child, link, code, onLink) }
+            is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { inline(child, link, code, onLink) }
+            is Link -> {
+                val url = child.destination
+                withLink(LinkAnnotation.Clickable(url, link) { onLink(url) }) { inline(child, link, code, onLink) }
+            }
+            is Image -> inline(child, link, code, onLink)
+            is HtmlInline -> append(child.literal)
+            else -> inline(child, link, code, onLink)
+        }
+    }
+}

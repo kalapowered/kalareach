@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception -->
+<!-- The few colours the system needs before the app draws. The rest are in design/Tokens.kt. -->
+<resources>
+    <color name="ground">#FAFAF8</color>
+    <color name="notification">#44705F</color>
+</resources>

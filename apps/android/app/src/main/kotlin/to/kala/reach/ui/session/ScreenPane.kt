@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// A full-screen program such as nano: its screen as text, its own commands as buttons, arrows, and
+// the bar to type into it. A tap moves the cursor there.
+
+package to.kala.reach.ui.session
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import to.kala.reach.R
+import to.kala.reach.design.Chip
+import to.kala.reach.design.IconAction
+import to.kala.reach.design.Space
+import to.kala.reach.design.TextAction
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.ConversationStore
+import to.kala.reach.model.Words
+import to.kala.reach.ui.ProblemLine
+import to.kala.reach.ui.asks.AskCard
+import uniffi.kr_wire.ScreenText
+import uniffi.kr_wire.Session
+
+@Composable
+fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, commands: Commands, modifier: Modifier) {
+    val p = kala
+    val screen = store.screen
+    val front = session.front
+    fun press(key: String) = model.core.press(store.ref.machine, store.ref.session, front, listOf(key))
+    Column(modifier) {
+        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+            if (screen != null) {
+                Rows(model, store, front, screen)
+            } else {
+                // Until the program's text arrives, say so and offer the terminal, which has it now.
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(stringResource(R.string.screen_coming), style = Type.secondary, color = p.inkThird)
+                    TextAction(stringResource(R.string.open_terminal), { model.wantTerminal = store.ref })
+                }
+            }
+        }
+        screen?.status?.takeIf { it.isNotBlank() }?.let {
+            Text(
+                it, Modifier.fillMaxWidth().background(p.fill).padding(horizontal = Space.m, vertical = 4.dp),
+                style = Type.monoSmall, color = p.inkSecond, textAlign = TextAlign.Center, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        model.cards(store.ref).firstOrNull()?.let { AskCard(model, it, Modifier.padding(bottom = Space.xs)) }
+        ProblemLine(model)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Space.xs),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (entry in commands.shown) {
+                Chip(entry.command.name, { commands.run(entry.command) }, Modifier.testTag("command-${entry.command.id}"))
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space.xs), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.left), { press("left") }, ground = p.fill)
+            IconAction(Icons.Rounded.ArrowUpward, stringResource(R.string.up), { press("up") }, ground = p.fill)
+            IconAction(Icons.Rounded.ArrowDownward, stringResource(R.string.down), { press("down") }, ground = p.fill)
+            IconAction(Icons.AutoMirrored.Rounded.ArrowForward, stringResource(R.string.right), { press("right") }, ground = p.fill)
+            Spacer(Modifier.weight(1f))
+            Chip(stringResource(R.string.previous_word), { press("ctrl+left") })
+            Chip(stringResource(R.string.next_word), { press("ctrl+right") })
+        }
+        val name = screen?.title?.takeIf { it.isNotBlank() } ?: Words.name(LocalContext.current.resources, session)
+        Composer(store, stringResource(R.string.type_into, name), mono = true, working = false, canQueue = false)
+    }
+}
+
+/** The program's lines with their numbers; the cursor's line is tinted and the cursor shown. */
+@Composable
+private fun Rows(model: AppModel, store: ConversationStore, front: ULong, screen: ScreenText) {
+    val p = kala
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = Space.xs)) {
+        val last = screen.rows.indexOfLast { it.isNotBlank() }.coerceAtLeast(screen.cursor?.row?.toInt() ?: 0)
+        screen.rows.take(last + 1).forEachIndexed { row, raw ->
+            val cursor = screen.cursor?.takeIf { it.row.toInt() == row }
+            var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+            Row(Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground)) {
+                Text(
+                    "${row + 1}", Modifier.widthIn(min = 40.dp).padding(end = 8.dp), style = Type.monoSmall,
+                    color = p.inkSecond, textAlign = TextAlign.End,
+                )
+                val styled = ansi(raw, p.dark, p.ink, p.ground)
+                val text = if (cursor == null) styled else buildAnnotatedString {
+                    val col = cursor.col.toInt()
+                    append(styled)
+                    while (length < col + 1) append(' ')
+                    addStyle(androidx.compose.ui.text.SpanStyle(background = p.sageText, color = p.ground), col, col + 1)
+                }
+                Text(
+                    text,
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 20.dp)
+                        .pointerInput(row, front) {
+                            detectTapGestures { at ->
+                                val offset = layout?.getOffsetForPosition(at) ?: return@detectTapGestures
+                                model.core.moveCursor(store.ref.machine, store.ref.session, front, row.toUInt(), offset.toUInt())
+                            }
+                        },
+                    style = Type.mono, onTextLayout = { layout = it },
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Starting a session: where, in which folder, what, and whether a window opens there too.
+
+package to.kala.reach.ui.home
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import to.kala.reach.R
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.Radius
+import to.kala.reach.design.SectionLabel
+import to.kala.reach.design.Space
+import to.kala.reach.design.TextAction
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+import to.kala.reach.model.NewSession
+import to.kala.reach.model.SessionRef
+import to.kala.reach.model.Words
+import uniffi.kr_core.MachineCard
+import uniffi.kr_core.MachineLink
+
+@Composable
+fun NewSessionSheet(model: AppModel, request: NewSession) {
+    val p = kala
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val connected = model.machines.filter { it.link == MachineLink.Connected }
+    var machine by remember(request) { mutableStateOf(request.machine ?: connected.firstOrNull()?.machine?.id) }
+    // What was asked for, else what was started here last (the empty string is the shell), else the first agent.
+    var app by remember(request, machine) {
+        val last = machine?.let(model.prefs::lastApp)
+        val usual = if (last != null) last.ifEmpty { null } else machine?.let(model::card)?.apps?.firstOrNull()?.id
+        mutableStateOf(request.app ?: usual)
+    }
+    var folder by remember(machine) { mutableStateOf(machine?.let(model.prefs::lastFolder)) }
+    var window by remember { mutableStateOf(false) }
+    var starting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val card = machine?.let(model::card)
+    val chosen = card?.apps?.firstOrNull { it.id == app }
+
+    ModalBottomSheet(onDismissRequest = { model.newSession = null }, sheetState = sheet, containerColor = p.sheet) {
+        Column(Modifier.navigationBarsPadding()) {
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Text(
+                    stringResource(R.string.new_session),
+                    Modifier.padding(horizontal = Space.page).semantics { heading() }, style = Type.sheetTitle,
+                )
+                if (connected.isEmpty()) {
+                    Text(stringResource(R.string.no_machine_reachable), Modifier.padding(Space.page), style = Type.body)
+                } else {
+                    Machines(model, machine) { machine = it }
+                    if (card != null) {
+                        Folders(model, card, folder) { folder = it }
+                        SectionLabel(stringResource(R.string.start))
+                        Starts(card, app) { app = it }
+                        if (card.machine.canShowWindows) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.s),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.open_window), style = Type.body)
+                                    Text(
+                                        stringResource(R.string.open_window_note, card.machine.name),
+                                        style = Type.footnote, color = p.inkThird,
+                                    )
+                                }
+                                Switch(window, { window = it })
+                            }
+                        }
+                    }
+                }
+            }
+            val id = machine
+            if (card != null && id != null) {
+                KalaButton(
+                    stringResource(R.string.start_named, chosen?.name ?: stringResource(R.string.shell)),
+                    {
+                        starting = true
+                        scope.launch {
+                            try {
+                                val session = model.core.start(id, app, folder, window)
+                                folder?.let { model.prefs.setLastFolder(id, it) }
+                                model.prefs.setLastApp(id, app.orEmpty())
+                                model.newSession = null
+                                model.go(Go.Open(SessionRef(id, session)))
+                            } catch (e: uniffi.kr_core.Trouble) {
+                                model.problem = model.words(e)
+                                model.newSession = null
+                            }
+                        }
+                    },
+                    Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.s).testTag("start"),
+                    enabled = !starting,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Machines(model: AppModel, selected: String?, onSelect: (String) -> Unit) {
+    val p = kala
+    val res = androidx.compose.ui.platform.LocalContext.current.resources
+    SectionLabel(stringResource(R.string.machine))
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.page),
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        for (card in model.machines) {
+            val on = card.machine.id == selected
+            val ready = card.link == MachineLink.Connected
+            Column(
+                Modifier
+                    .clip(RoundedCornerShape(Radius.card))
+                    .background(if (on) p.sageTint else p.fill)
+                    .border(BorderStroke(1.dp, if (on) p.sageText else p.fill), RoundedCornerShape(Radius.card))
+                    .selectable(on, enabled = ready, role = Role.RadioButton) { onSelect(card.machine.id) }
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = Space.m, vertical = Space.xs),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(card.machine.name, style = Type.secondaryStrong, color = if (ready) p.ink else p.inkThird, maxLines = 1)
+                Text(
+                    if (ready) Words.os(res, card.machine.os) else stringResource(R.string.asleep),
+                    style = Type.caption, color = p.inkThird,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSelect: (String?) -> Unit) {
+    val p = kala
+    val id = card.machine.id
+    var recent by remember(id) { mutableStateOf(listOfNotNull(model.prefs.lastFolder(id))) }
+    var typing by remember(id) { mutableStateOf(false) }
+    var like by remember(id) { mutableStateOf("") }
+    var found by remember(id) { mutableStateOf(listOf<String>()) }
+    LaunchedEffect(id) {
+        runCatching { model.core.folders(id, "") }.onSuccess { list ->
+            recent = (listOfNotNull(model.prefs.lastFolder(id)) + list).distinct().take(4)
+        }
+    }
+    LaunchedEffect(id, like) {
+        if (like.isBlank()) {
+            found = emptyList()
+            return@LaunchedEffect
+        }
+        delay(150)
+        runCatching { model.core.folders(id, like) }.onSuccess { found = it.take(6) }
+    }
+    SectionLabel(stringResource(R.string.folder))
+    val home = card.machine.home
+    // With nothing used here before, the home folder is where a session starts.
+    val usual = if (model.prefs.lastFolder(id) == null) listOf(home) else emptyList()
+    val rows = if (typing) found else (listOfNotNull(selected) + usual + recent).distinct().take(5)
+    if (typing) {
+        OutlinedTextField(
+            like, { like = it; onSelect(it.ifBlank { null }) },
+            Modifier.fillMaxWidth().padding(horizontal = Space.page).testTag("folder"),
+            textStyle = Type.mono, singleLine = true,
+            placeholder = { Text(stringResource(R.string.folder_hint), style = Type.mono) },
+        )
+    }
+    Column {
+        for (path in rows) {
+            val on = path == selected || (selected == null && !typing && path == home)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .selectable(on, role = Role.RadioButton) {
+                        onSelect(path)
+                        typing = false
+                    }
+                    .heightIn(min = 48.dp)
+                    .padding(horizontal = Space.page),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.width(28.dp)) { if (on) Icon(Icons.Rounded.Check, null, tint = p.sageText) }
+                Text(
+                    Words.folder(path, home), Modifier.weight(1f), style = Type.mono, maxLines = 1,
+                    overflow = TextOverflow.StartEllipsis,
+                )
+                if (path == model.prefs.lastFolder(id)) {
+                    Text(stringResource(R.string.used_last), style = Type.footnote, color = p.inkThird)
+                }
+            }
+            HorizontalDivider(Modifier.padding(start = Space.page + 28.dp), color = p.lineSoft)
+        }
+    }
+    if (!typing) {
+        TextAction(
+            stringResource(R.string.another_folder), { typing = true; like = "" },
+            Modifier.padding(horizontal = Space.s), icon = Icons.Rounded.Folder,
+        )
+    }
+}
+
+/** The programs of this machine, two in a row, with nothing off screen. */
+@Composable
+private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> Unit) {
+    val p = kala
+    val shell = stringResource(R.string.shell)
+    val choices = card.apps.map { it.id as String? to it.name } + (null to shell)
+    Column(Modifier.padding(horizontal = Space.page), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
+        for (pair in choices.chunked(2)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                for ((id, name) in pair) {
+                    val on = id == selected
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(Radius.card))
+                            .background(if (on) p.sageTint else p.fill)
+                            .border(BorderStroke(1.dp, if (on) p.sageText else p.fill), RoundedCornerShape(Radius.card))
+                            .selectable(on, role = Role.RadioButton) { onSelect(id) }
+                            .heightIn(min = 52.dp)
+                            .padding(Space.xs),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(name, style = Type.secondaryStrong, maxLines = 2)
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}

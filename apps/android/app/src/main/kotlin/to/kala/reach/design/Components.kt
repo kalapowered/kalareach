@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The parts every screen is made of.
+
+package to.kala.reach.design
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+
+/** Press feedback at once: the thing gives a little under the finger. */
+@Composable
+fun Modifier.pressable(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    role: Role = Role.Button,
+    label: String? = null,
+    onLongClick: (() -> Unit)? = null,
+    scale: Float = 0.97f,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    val down by source.collectIsPressedAsState()
+    val reduced = LocalReducedMotion.current
+    val size by animateFloatAsState(
+        if (down && !reduced) scale else 1f, tween(Motion.PRESS_MS, easing = Motion.out), label = "press")
+    @OptIn(ExperimentalFoundationApi::class)
+    return this
+        .graphicsLayer {
+            scaleX = size
+            scaleY = size
+        }
+        .combinedClickable(
+            interactionSource = source,
+            indication = ripple(),
+            enabled = enabled,
+            role = role,
+            onClickLabel = label,
+            onLongClick = onLongClick,
+            onClick = onClick,
+        )
+}
+
+enum class ButtonKind { Primary, Quiet, Plain, Danger }
+
+@Composable
+fun KalaButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    kind: ButtonKind = ButtonKind.Primary,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    height: Dp = 54.dp,
+    style: TextStyle = Type.bodyStrong,
+) {
+    val p = kala
+    val (ground, ink) = when (kind) {
+        ButtonKind.Primary -> if (enabled) p.sage to p.onSage else p.fillStrong to p.inkThird
+        ButtonKind.Quiet -> p.fillStrong to (if (enabled) p.ink else p.inkThird)
+        ButtonKind.Plain -> Color.Transparent to (if (enabled) p.sageText else p.inkThird)
+        ButtonKind.Danger -> p.fill to p.danger
+    }
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(ground)
+            .pressable(onClick, enabled = enabled)
+            .heightIn(min = height)
+            .padding(horizontal = Space.m, vertical = Space.xs),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(20.dp), tint = ink)
+            Spacer(Modifier.width(Space.xs))
+        }
+        Text(text, style = style, color = ink, textAlign = TextAlign.Center)
+    }
+}
+
+/** A short word that does something: 48 dp tall wherever it is. */
+@Composable
+fun TextAction(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    color: Color = kala.sageText,
+    icon: ImageVector? = null,
+    style: TextStyle = Type.secondaryStrong,
+    enabled: Boolean = true,
+) {
+    Row(
+        modifier
+            .clip(RoundedCornerShape(Radius.small))
+            .pressable(onClick, enabled = enabled)
+            .heightIn(min = TouchTarget)
+            .widthIn(min = TouchTarget)
+            .padding(horizontal = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (icon != null) {
+            Icon(icon, null, Modifier.size(18.dp), tint = color)
+            Spacer(Modifier.width(Space.xxs))
+        }
+        Text(text, style = style, color = color)
+    }
+}
+
+/** A round 48 dp button with one picture, and a name for TalkBack. */
+@Composable
+fun IconAction(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = kala.ink,
+    ground: Color = Color.Transparent,
+    size: Dp = TouchTarget,
+    iconSize: Dp = 22.dp,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(ground)
+            .pressable(onClick, enabled = enabled, label = label, scale = 0.92f),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(iconSize), tint = if (enabled) tint else kala.inkThird)
+    }
+}
+
+/** A dark block of code or a command. */
+@Composable
+fun CodeBlock(
+    modifier: Modifier = Modifier,
+    scroll: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val p = kala
+    Box(
+        modifier
+            .clip(RoundedCornerShape(Radius.block))
+            .background(p.block)
+            .then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+            .padding(horizontal = Space.m, vertical = Space.s),
+    ) {
+        CompositionLocalProvider(LocalContentColor provides p.blockText, content = content)
+    }
+}
+
+/** A small word over a group. */
+@Composable
+fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        modifier
+            .padding(start = Space.page, end = Space.page, top = Space.l, bottom = Space.xs)
+            .semantics { heading() },
+        style = Type.footnoteStrong,
+        color = kala.inkThird,
+    )
+}
+
+/** The pill switch between two views of one thing. */
+@Composable
+fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val p = kala
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(p.fill)
+            .padding(3.dp),
+    ) {
+        options.forEachIndexed { i, name ->
+            val on = i == selected
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(if (on) p.segmentOn else Color.Transparent)
+                    .selectable(on, role = Role.Tab) { onSelect(i) }
+                    .heightIn(min = 42.dp)
+                    .padding(horizontal = Space.s),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(name, style = Type.footnoteStrong, color = if (on) p.ink else p.inkSecond, maxLines = 1)
+            }
+        }
+    }
+}
+
+/** A pill in a row of commands: 48 dp to the finger. */
+@Composable
+fun Chip(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    tinted: Boolean = false,
+    mono: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
+) {
+    val p = kala
+    Box(modifier.heightIn(min = TouchTarget), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .background(if (tinted) p.sageTint else p.fill)
+                .pressable(onClick, onLongClick = onLongClick)
+                .heightIn(min = 40.dp)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val ink = if (tinted) p.sageText else p.ink
+            if (icon != null) {
+                Icon(icon, null, Modifier.size(16.dp), tint = ink)
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                text,
+                style = if (mono) Type.monoSmall else Type.footnoteStrong,
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 220.dp),
+            )
+        }
+    }
+}
+
+/** A row of a list: words on the left, something on the right. */
+@Composable
+fun PlainRow(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = Space.page, vertical = Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) { content() }
+        if (trailing != null) {
+            Spacer(Modifier.width(Space.s))
+            trailing()
+        }
+    }
+}
+
+@Composable
+fun TitleAndNote(title: String, note: String?, titleColor: Color = kala.ink, mono: Boolean = false) {
+    Column {
+        Text(title, style = if (mono) Type.mono else Type.body, color = titleColor)
+        if (note != null) Text(note, style = Type.footnote, color = kala.inkThird)
+    }
+}

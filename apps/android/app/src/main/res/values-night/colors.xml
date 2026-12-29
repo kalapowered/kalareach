@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception -->
+<resources>
+    <color name="ground">#09141A</color>
+    <color name="notification">#8FB4A8</color>
+</resources>

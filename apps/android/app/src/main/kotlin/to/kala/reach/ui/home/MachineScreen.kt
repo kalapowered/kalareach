@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// One machine: what runs on it, the phones that can get in, and what to do with it.
+
+package to.kala.reach.ui.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import to.kala.reach.R
+import to.kala.reach.design.IconAction
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.PlainRow
+import to.kala.reach.design.SectionLabel
+import to.kala.reach.design.Space
+import to.kala.reach.design.TextAction
+import to.kala.reach.design.TitleAndNote
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.Go
+import to.kala.reach.model.NewSession
+import to.kala.reach.model.SessionRef
+import to.kala.reach.model.Words
+import to.kala.reach.ui.Confirm
+import to.kala.reach.ui.ProblemLine
+import to.kala.reach.ui.rememberNow
+import uniffi.kr_core.MachineLink
+import uniffi.kr_wire.MachineSettings
+import uniffi.kr_wire.Phone
+
+@Composable
+fun MachineScreen(model: AppModel, id: String) {
+    val card = model.card(id)
+    if (card == null) {
+        LaunchedEffect(Unit) { model.go(Go.Back) }
+        return
+    }
+    val p = kala
+    val res = LocalContext.current.resources
+    val now = rememberNow()
+    val connected = card.link == MachineLink.Connected
+    var phones by remember(id) { mutableStateOf<List<Phone>?>(null) }
+    var removingPhone by remember { mutableStateOf<Phone?>(null) }
+    var removing by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var adding by remember { mutableStateOf(false) }
+    var reload by remember { mutableStateOf(0) }
+
+    LaunchedEffect(id, connected, reload) {
+        if (connected) runCatching { model.core.phones(id) }
+            .onSuccess { phones = it }
+            .onFailure { model.problem = model.words(it) }
+    }
+
+    Column(Modifier.fillMaxSize().background(p.ground).statusBarsPadding()) {
+        Row(Modifier.padding(horizontal = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+            IconAction(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.back), { model.go(Go.Back) })
+        }
+        LazyColumn(Modifier.weight(1f)) {
+            item {
+                Column(Modifier.padding(horizontal = Space.page)) {
+                    Text(card.machine.name, Modifier.semantics { heading() }, style = Type.pageTitle)
+                    Text(
+                        if (connected) stringResource(R.string.on_and_reachable, Words.os(res, card.machine.os))
+                        else machineStanding(card, now),
+                        style = Type.secondary, color = p.inkSecond,
+                    )
+                }
+            }
+            if (card.link is MachineLink.Away) {
+                item {
+                    Text(
+                        stringResource(R.string.nothing_while_asleep),
+                        Modifier.padding(horizontal = Space.page, vertical = Space.m), style = Type.body,
+                    )
+                }
+            }
+            if (card.sessions.isNotEmpty()) {
+                item { SectionLabel(stringResource(if (connected) R.string.running else R.string.last_had)) }
+                items(card.sessions, key = { it.id }) { session ->
+                    SessionRow(
+                        session, card.asks.firstOrNull { it.session == session.id }, card.machine.home, now,
+                        { model.go(Go.Open(SessionRef(id, session.id))) }, faded = !connected,
+                    )
+                    HorizontalDivider(Modifier.padding(start = Space.rowText), color = p.lineSoft)
+                }
+            }
+            if (connected) {
+                item { SectionLabel(stringResource(R.string.phones_that_control)) }
+                items(phones.orEmpty(), key = { "p-${it.id}" }) { phone ->
+                    PlainRow(
+                        trailing = if (phone.`this`) null else {
+                            { TextAction(stringResource(R.string.remove), { removingPhone = phone }, color = p.danger) }
+                        },
+                    ) {
+                        TitleAndNote(
+                            if (phone.`this`) stringResource(R.string.this_phone, phone.name) else phone.name,
+                            stringResource(R.string.added_ago, Words.ago(res, phone.paired, now)),
+                        )
+                    }
+                }
+                item {
+                    PlainRow(onClick = { adding = true }) {
+                        Text(stringResource(R.string.add_phone), style = Type.bodyStrong, color = p.sageText)
+                    }
+                }
+                item { SectionLabel(stringResource(R.string.this_machine)) }
+                item {
+                    PlainRow(
+                        trailing = {
+                            Switch(
+                                checked = card.machine.settings.awakeOnBattery,
+                                onCheckedChange = { on ->
+                                    model.attempt { model.core.setSettings(id, MachineSettings(on)) }
+                                },
+                            )
+                        },
+                    ) { TitleAndNote(stringResource(R.string.awake_on_battery), stringResource(R.string.awake_on_battery_note)) }
+                }
+                item {
+                    PlainRow(onClick = { renaming = card.machine.name }) {
+                        Text(stringResource(R.string.rename), style = Type.body)
+                    }
+                }
+            }
+            item {
+                TextAction(
+                    stringResource(R.string.remove_named, card.machine.name), { removing = true },
+                    Modifier.padding(horizontal = Space.s, vertical = Space.m), color = p.danger,
+                )
+            }
+        }
+        ProblemLine(model)
+        if (connected) {
+            KalaButton(
+                stringResource(R.string.new_session_on, card.machine.name),
+                { model.newSession = NewSession(id) },
+                Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.s),
+            )
+        }
+        Column(Modifier.navigationBarsPadding()) {}
+    }
+
+    if (removing) {
+        Confirm(
+            stringResource(R.string.remove_named, card.machine.name),
+            stringResource(R.string.remove_machine_body),
+            stringResource(R.string.remove),
+            onDismiss = { removing = false },
+        ) {
+            model.go(Go.Home)
+            model.attempt { model.core.removeMachine(id) }
+        }
+    }
+    removingPhone?.let { phone ->
+        Confirm(
+            stringResource(R.string.remove_named, phone.name),
+            stringResource(R.string.remove_phone_body, card.machine.name),
+            stringResource(R.string.remove),
+            onDismiss = { removingPhone = null },
+        ) {
+            model.attempt {
+                model.core.removePhone(id, phone.id)
+                reload++
+            }
+        }
+    }
+    renaming?.let { name ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text(stringResource(R.string.rename)) },
+            text = { OutlinedTextField(name, { renaming = it }, singleLine = true) },
+            confirmButton = {
+                TextAction(stringResource(R.string.save), {
+                    val next = name.trim()
+                    renaming = null
+                    if (next.isNotEmpty()) model.attempt { model.core.renameMachine(id, next) }
+                })
+            },
+            dismissButton = { TextAction(stringResource(R.string.cancel), { renaming = null }) },
+        )
+    }
+    if (adding) {
+        AlertDialog(
+            onDismissRequest = { adding = false },
+            title = { Text(stringResource(R.string.add_phone)) },
+            text = { Text(stringResource(R.string.add_phone_body, card.machine.name)) },
+            confirmButton = { TextAction(stringResource(R.string.ok), { adding = false }) },
+        )
+    }
+}

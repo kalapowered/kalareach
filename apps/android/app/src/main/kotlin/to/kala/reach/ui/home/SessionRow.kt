@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// One session in a list: its signal, its name and folder, how it stands, and what it last said.
+
+package to.kala.reach.ui.home
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import to.kala.reach.R
+import to.kala.reach.design.Beam
+import to.kala.reach.design.Signal
+import to.kala.reach.design.SignalMark
+import to.kala.reach.design.Space
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.design.washBrush
+import to.kala.reach.model.Words
+import uniffi.kr_wire.Ask
+import uniffi.kr_wire.AskWhat
+import uniffi.kr_wire.Session
+import uniffi.kr_wire.SessionState
+
+val Session.signal: Signal
+    get() = when (val s = state) {
+        is SessionState.NeedsYou -> Signal.NeedsYou
+        is SessionState.Working -> Signal.Working
+        is SessionState.Finished -> if (s.failed) Signal.Failed else Signal.Finished
+        is SessionState.Idle, is SessionState.Unknown -> Signal.Idle
+    }
+
+@Composable
+fun SessionRow(
+    session: Session,
+    ask: Ask?,
+    home: String,
+    now: Long,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    faded: Boolean = false,
+    selected: Boolean = false,
+) {
+    val p = kala
+    val res = LocalContext.current.resources
+    val needs = session.state is SessionState.NeedsYou && !faded
+    val words = if (faded) "" else Words.state(res, session, now)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(if (selected) p.fill else p.ground)
+            .then(if (needs) Modifier.background(washBrush()) else Modifier)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 64.dp)
+            .padding(end = Space.s)
+            .testTag("session-${session.id}")
+            .alpha(if (faded) 0.6f else 1f),
+    ) {
+        Box(Modifier.width(Space.rowText + 8.dp).padding(top = 12.dp), contentAlignment = Alignment.TopCenter) {
+            if (needs) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    SignalMark(Signal.NeedsYou, stringResource(R.string.needs_you))
+                    Beam(Modifier.height(36.dp))
+                }
+            } else {
+                Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
+                    SignalMark(if (faded) Signal.Offline else session.signal, words)
+                }
+            }
+        }
+        Column(Modifier.weight(1f).padding(vertical = Space.s)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // The name and the folder share what the state leaves.
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        Words.name(res, session),
+                        style = Type.bodyStrong, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(Space.xs))
+                    Text(
+                        Words.folder(session.folder, home),
+                        style = Type.monoSmall, color = p.inkThird, maxLines = 1, overflow = TextOverflow.StartEllipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                Spacer(Modifier.width(Space.xs))
+                Text(
+                    words,
+                    style = if (needs) Type.footnoteStrong else Type.footnote,
+                    color = if (needs) p.amberText else p.inkSecond,
+                    maxLines = 1,
+                )
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(20.dp), tint = p.inkThird)
+            }
+            when {
+                needs && ask != null -> {
+                    Text(
+                        stringResource(R.string.waiting_line, askShort(ask), Words.span(res, now - ask.since.toLong())),
+                        style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    val detail = (ask.what as? AskWhat.Permission)?.detail
+                    if (!detail.isNullOrBlank()) {
+                        Text(detail, style = Type.monoSmall, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                session.line.isNotBlank() && session.state is SessionState.Working -> Text(
+                    session.line.trim(),
+                    style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun askShort(ask: Ask): String = when (val what = ask.what) {
+    is AskWhat.Permission -> stringResource(R.string.wants_permission)
+    is AskWhat.Question -> what.questions.firstOrNull()?.text.orEmpty()
+    is AskWhat.InTerminal -> stringResource(R.string.asks_in_terminal)
+    AskWhat.Unknown -> stringResource(R.string.needs_you)
+}

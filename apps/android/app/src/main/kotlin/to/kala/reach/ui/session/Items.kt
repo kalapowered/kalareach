@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The things of a conversation: what was said, what an agent did, commands and their output, files,
+// web apps.
+
+package to.kala.reach.ui.session
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.IndeterminateCheckBox
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import to.kala.reach.R
+import to.kala.reach.design.Radius
+import to.kala.reach.design.Signal
+import to.kala.reach.design.SignalMark
+import to.kala.reach.design.Space
+import to.kala.reach.design.TextAction
+import to.kala.reach.design.TouchTarget
+import to.kala.reach.design.Type
+import to.kala.reach.design.kala
+import to.kala.reach.model.AppModel
+import to.kala.reach.model.ConversationStore
+import to.kala.reach.model.Go
+import to.kala.reach.model.SessionRef
+import to.kala.reach.model.Words
+import uniffi.kr_core.Sending
+import uniffi.kr_wire.FileRef
+import uniffi.kr_wire.Item
+import uniffi.kr_wire.RunState
+import uniffi.kr_wire.TodoState
+import uniffi.kr_wire.What
+
+/** Lines of output shown before "show all". */
+private const val SHORT = 12
+
+@Composable
+fun ItemView(
+    model: AppModel,
+    store: ConversationStore,
+    item: Item,
+    shell: Boolean,
+    home: String,
+    /** The folder the last command before this one ran in. */
+    before: String?,
+) {
+    val p = kala
+    val open: (String) -> Unit = { url -> openLink(model, store.ref, url) }
+    Box(Modifier.fillMaxWidth().padding(horizontal = Space.page)) {
+        when (val what = item.what) {
+            is What.Said -> Said(model, store.ref, what.text, what.files, if (what.queued) stringResource(R.string.queued) else null)
+            is What.Wrote -> Column {
+                Markdown(if (what.writing) what.text + " ▍" else what.text, onLink = open)
+            }
+            is What.Thought -> Folded(stringResource(R.string.thought)) {
+                Text(what.text, style = Type.secondary, color = p.inkSecond)
+            }
+            is What.Ran -> {
+                val folder = what.folder
+                Column {
+                    if (folder != null && before != null && folder != before) FolderDivider(Words.folder(folder, home))
+                    if (shell) Command(model, store, item, what) else Tool(store, item, what)
+                }
+            }
+            is What.Edited -> Edited(model, store.ref, what)
+            is What.File -> FileCard(model, store.ref, what.file)
+            is What.Link -> Card(
+                icon = Icons.Outlined.Language,
+                title = what.title.ifBlank { stringResource(R.string.web_app) },
+                note = "localhost:${what.port}" + if (what.up) "" else " · " + stringResource(R.string.stopped),
+                action = stringResource(R.string.open),
+                enabled = what.up,
+            ) { model.go(Go.Web(store.ref.machine, what.port.toInt())) }
+            is What.Plan -> Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(Radius.card)).background(p.fill).padding(Space.m),
+            ) {
+                Text(stringResource(R.string.plan), style = Type.footnoteStrong, color = p.inkThird)
+                Markdown(what.text, onLink = open)
+            }
+            is What.Todo -> Column(verticalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                for (entry in what.entries) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.semantics(mergeDescendants = true) {}) {
+                        val (icon, word) = when (entry.state) {
+                            TodoState.DONE -> Icons.Rounded.CheckBox to R.string.done
+                            TodoState.DOING -> Icons.Rounded.IndeterminateCheckBox to R.string.doing
+                            else -> Icons.Rounded.CheckBoxOutlineBlank to R.string.to_do
+                        }
+                        Icon(icon, stringResource(word), Modifier.size(18.dp), tint = if (entry.state == TodoState.DONE) p.ok else p.inkThird)
+                        Text(
+                            entry.text, Modifier.padding(start = Space.xs), style = Type.secondary,
+                            color = if (entry.state == TodoState.DONE) p.inkThird else p.ink,
+                        )
+                    }
+                }
+            }
+            is What.Asked -> Text(
+                listOf(what.reply ?: stringResource(R.string.waiting), what.title, what.detail)
+                    .filter { it.isNotBlank() }.joinToString(" · "),
+                style = Type.footnote, color = p.inkThird, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            is What.Note -> Text(
+                what.text, Modifier.fillMaxWidth(), style = Type.footnote,
+                color = if (what.bad) p.danger else p.inkThird, textAlign = TextAlign.Center,
+            )
+            What.Unknown -> {}
+        }
+    }
+}
+
+fun openLink(model: AppModel, ref: SessionRef, url: String) {
+    val uri = android.net.Uri.parse(url)
+    val local = uri.host in setOf("localhost", "127.0.0.1", "0.0.0.0", "::1")
+    if (local) {
+        model.go(Go.Web(ref.machine, if (uri.port > 0) uri.port else 80))
+    } else if (uri.scheme == "http" || uri.scheme == "https") {
+        model.openWeb(url)
+    }
+}
+
+/** My own words, on the right. */
+@Composable
+private fun Said(model: AppModel, ref: SessionRef, text: String, files: List<FileRef>, note: String?) {
+    val p = kala
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        if (text.isNotBlank()) {
+            SelectionContainer {
+                Text(
+                    text,
+                    Modifier
+                        .widthIn(max = 320.dp)
+                        .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+                        .background(p.fill)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    style = Type.body,
+                )
+            }
+        }
+        for (file in files) {
+            TextAction(file.name, { model.go(Go.File(ref.machine, file.path, file.name, file.mime)) }, icon = Icons.Outlined.Description)
+        }
+        if (note != null) Text(note, style = Type.caption, color = p.inkThird)
+    }
+}
+
+/** A message on its way, or one that didn't get through. */
+@Composable
+fun SendingView(store: ConversationStore, sending: Sending) {
+    val p = kala
+    Column(Modifier.fillMaxWidth().padding(horizontal = Space.page), horizontalAlignment = Alignment.End) {
+        Text(
+            sending.text.ifBlank { sending.files.joinToString { it.name } },
+            Modifier
+                .widthIn(max = 320.dp)
+                .clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp))
+                .background(p.fill)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            style = Type.body, color = if (sending.failed == null) p.inkSecond else p.ink,
+        )
+        val failed = sending.failed
+        if (failed == null) {
+            Text(stringResource(R.string.sending), style = Type.caption, color = p.inkThird)
+        } else {
+            Text(failed.text, style = Type.footnote, color = p.danger, textAlign = TextAlign.End)
+            Row {
+                TextAction(stringResource(R.string.delete), { store.cancel(sending.id) }, color = p.inkSecond)
+                TextAction(stringResource(R.string.try_again), { store.retry(sending.id) })
+            }
+        }
+    }
+}
+
+/** A heading that opens what is under it. */
+@Composable
+private fun Folded(title: String, content: @Composable () -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.animateContentSize()) {
+        Row(
+            Modifier.clickable { open = !open }.heightIn(min = TouchTarget).fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(title, style = Type.secondary, color = kala.inkThird)
+            Icon(
+                if (open) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                null, Modifier.size(18.dp), tint = kala.inkThird,
+            )
+        }
+        if (open) content()
+    }
+}
+
+/** One thing an agent did, in one row that opens. */
+@Composable
+private fun ToolRow(
+    icon: ImageVector,
+    title: String,
+    detail: String?,
+    trailing: @Composable () -> Unit,
+    content: (@Composable () -> Unit)?,
+) {
+    val p = kala
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.animateContentSize()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(if (content != null) Modifier.clickable(role = Role.Button) { open = !open } else Modifier)
+                .heightIn(min = TouchTarget),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, Modifier.size(18.dp), tint = p.inkThird)
+            Spacer(Modifier.width(Space.s))
+            Text(title, style = Type.secondaryStrong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (!detail.isNullOrBlank()) {
+                Text(
+                    detail, Modifier.padding(start = 6.dp).weight(1f), style = Type.monoSmall, color = p.inkSecond,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Spacer(Modifier.width(Space.xs))
+            trailing()
+            if (content != null) {
+                Icon(
+                    if (open) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    null, Modifier.size(18.dp), tint = p.inkThird,
+                )
+            }
+        }
+        if (open) content?.invoke()
+    }
+}
+
+@Composable
+private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
+    val p = kala
+    val res = LocalContext.current.resources
+    when (state) {
+        RunState.RUNNING -> SignalMark(Signal.Working, stringResource(R.string.running_now))
+        RunState.FAILED -> Text(
+            if (took != null) stringResource(R.string.failed_after, Words.took(res, took))
+            else stringResource(R.string.failed),
+            style = Type.footnoteStrong, color = p.danger,
+        )
+        RunState.STOPPED -> Text(stringResource(R.string.stopped), style = Type.footnote, color = p.inkThird)
+        RunState.GOOD, RunState.UNKNOWN -> Text(took?.let { Words.took(res, it) }.orEmpty(), style = Type.footnote, color = p.inkThird)
+    }
+}
+
+@Composable
+private fun Tool(store: ConversationStore, item: Item, ran: What.Ran) {
+    ToolRow(
+        Icons.Outlined.PlayCircle, ran.title, ran.detail.takeIf { it != ran.title },
+        trailing = { RunMark(ran.state, ran.exit, ran.took) },
+        content = if (ran.output.isBlank() && !ran.more) null else {
+            { Output(store, item.id, ran.output, ran.more) }
+        },
+    )
+}
+
+/** A command and what it printed. */
+@Composable
+private fun Command(model: AppModel, store: ConversationStore, item: Item, ran: What.Ran) {
+    val p = kala
+    val context = LocalContext.current
+    val failed = ran.state == RunState.FAILED
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        if (failed) Box(Modifier.width(3.dp).fillMaxHeight().background(p.danger))
+        Column(Modifier.weight(1f).padding(start = if (failed) Space.xs else 0.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                SelectionContainer(Modifier.weight(1f)) {
+                    Text(ran.title, style = Type.mono.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+                }
+                Spacer(Modifier.width(Space.xs))
+                if (ran.state == RunState.GOOD) Icon(Icons.Rounded.Check, stringResource(R.string.done), Modifier.size(14.dp), tint = p.ok)
+                Spacer(Modifier.width(4.dp))
+                RunMark(ran.state, ran.exit, ran.took)
+                Spacer(Modifier.width(Space.xs))
+                Text(Words.clock(context, item.at), style = Type.caption, color = p.inkThird)
+            }
+            if (ran.output.isNotBlank() || ran.more) Output(store, item.id, ran.output, ran.more)
+        }
+    }
+}
+
+/** Long output folds to "48 lines, show all". */
+@Composable
+private fun Output(store: ConversationStore, item: String, output: String, more: Boolean) {
+    val p = kala
+    var all by rememberSaveable(item) { mutableStateOf(false) }
+    var full by remember(item) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val text = full ?: output
+    val lines = text.trimEnd('\n').split('\n')
+    val folded = !all && lines.size > SHORT
+    val shown = if (folded) lines.takeLast(SHORT).joinToString("\n") else lines.joinToString("\n")
+    Column(Modifier.animateContentSize()) {
+        if (folded || more && full == null) {
+            TextAction(
+                if (folded) pluralStringResource(R.plurals.lines_show_all, lines.size, lines.size)
+                else stringResource(R.string.show_all),
+                {
+                    all = true
+                    if (more && full == null) scope.launch { full = runCatching { store.output(item) }.getOrNull() }
+                },
+            )
+        }
+        val styled = remember(shown, p.dark) { ansi(shown, p.dark, p.inkSecond, p.ground) }
+        SelectionContainer {
+            Text(
+                styled,
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = Space.xxs),
+                style = Type.monoSmall, color = p.inkSecond, softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderDivider(folder: String) {
+    val p = kala
+    Row(Modifier.fillMaxWidth().padding(vertical = Space.xs), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(16.dp).height(1.dp).background(p.line))
+        Text(folder, Modifier.padding(horizontal = Space.xs), style = Type.monoSmall, color = p.inkThird, maxLines = 1)
+        Box(Modifier.weight(1f).height(1.dp).background(p.line))
+    }
+}
+
+@Composable
+private fun Edited(model: AppModel, ref: SessionRef, edited: What.Edited) {
+    val p = kala
+    ToolRow(
+        Icons.Outlined.Edit,
+        stringResource(if (edited.created) R.string.created else R.string.edited),
+        edited.file.name,
+        trailing = {
+            Text("+${edited.added} −${edited.removed}", style = Type.footnote, color = p.inkSecond)
+        },
+        content = {
+            Column {
+                if (edited.diff.isNotBlank()) DiffView(edited.diff, Modifier.fillMaxWidth().heightIn(max = 360.dp))
+                TextAction(stringResource(R.string.open_file), {
+                    model.go(Go.File(ref.machine, edited.file.path, edited.file.name, edited.file.mime))
+                })
+            }
+        },
+    )
+}
+
+@Composable
+private fun FileCard(model: AppModel, ref: SessionRef, file: FileRef) {
+    val context = LocalContext.current
+    val image = file.mime.startsWith("image/")
+    Card(
+        icon = if (image) Icons.Outlined.Image else Icons.Outlined.Description,
+        title = file.name,
+        note = stringResource(if (image) R.string.image_size else R.string.file_size, Words.size(context, file.size)),
+        action = stringResource(R.string.open),
+        enabled = true,
+    ) { model.go(Go.File(ref.machine, file.path, file.name, file.mime)) }
+}
+
+@Composable
+private fun Card(icon: ImageVector, title: String, note: String, action: String, enabled: Boolean, onClick: () -> Unit) {
+    val p = kala
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.card))
+            .background(p.fill)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(Space.s)
+            .heightIn(min = TouchTarget),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(44.dp).clip(RoundedCornerShape(Radius.small)).background(p.surface).border(1.dp, p.lineSoft, RoundedCornerShape(Radius.small)),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, null, tint = p.inkSecond) }
+        Column(Modifier.weight(1f).padding(horizontal = Space.s)) {
+            Text(title, style = Type.secondaryStrong, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(note, style = Type.footnote, color = p.inkThird, maxLines = 1)
+        }
+        Text(action, style = Type.secondaryStrong, color = if (enabled) p.sageText else p.inkThird)
+    }
+}
