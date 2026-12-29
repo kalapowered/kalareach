@@ -69,7 +69,8 @@ jobs:
   # built on the Intel Mac, with that one's older Xcode, and `retry` starts the job above again.
   iphone-intel:
     needs: iphone
-    if: ${{ !cancelled() && needs.iphone.result == 'cancelled' }}
+    # GitHub calls a job that no machine took "abandoned" here, and "cancelled" everywhere else.
+    if: ${{ !cancelled() && contains(fromJSON('["abandoned", "cancelled"]'), needs.iphone.result) }}
     runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
@@ -217,6 +218,6 @@ jobs:
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
           jq -e '
-              (if .iphone.result == "cancelled" and ."iphone-intel".result == "success"
+              (if (.iphone.result | IN("abandoned", "cancelled")) and ."iphone-intel".result == "success"
                then del(.iphone) else . end)
               | [.[].result] | all(. == "success" or . == "skipped")' <<<"$NEEDS" >/dev/null
