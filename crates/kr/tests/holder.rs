@@ -107,7 +107,17 @@ impl Screen {
 
     /// The next message, with the output collected in `seen`.
     fn hear(&mut self) -> Msg {
-        let msg = self.conn.receive().unwrap().expect("the holder went away");
+        let msg = loop {
+            if let Some(msg) = self.conn.buffered().unwrap() {
+                break msg;
+            }
+            // A holder that says nothing fails the test instead of hanging it.
+            let mut ready = libc::pollfd { fd: self.conn.fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: a pointer to one of them.
+            let got = unsafe { libc::poll(&mut ready, 1, SOON.as_millis() as i32) };
+            assert!(got > 0, "the holder says nothing");
+            assert!(self.conn.fill().unwrap(), "the holder went away");
+        };
         match &msg {
             Msg::Output { offset, bytes } => {
                 assert_eq!(*offset, self.next, "output is missing");
