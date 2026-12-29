@@ -52,6 +52,8 @@ impl Follow {
         }
         commands.push(self.mode_picker(4));
         commands.push(button("claude/compact", "Summarise", "/compact", Does::Run, 5));
+        commands.push(button("claude/review", "Review changes", "/review", Does::Run, 6));
+        commands.push(button("claude/init", "Init", "/init", Does::Run, 7));
         for (number, own) in self.catalog.commands.iter().enumerate() {
             let does = if own.takes.is_empty() {
                 Does::Run
@@ -122,6 +124,8 @@ impl Follow {
         let typed = match command {
             "claude/new" => "/clear".to_owned(),
             "claude/compact" => "/compact".to_owned(),
+            "claude/review" => "/review".to_owned(),
+            "claude/init" => "/init".to_owned(),
             "claude/resume" if self.past.iter().any(|one| one.id == value) => {
                 format!("/resume {value}")
             }

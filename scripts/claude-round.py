@@ -715,7 +715,7 @@ def pickers(r):
     r.finished()
     have = r.wait("the model list", lambda: "claude/model" in r.commands() and r.commands(), 30)
     for wanted in ("claude/new", "claude/mode", "claude/effort", "claude/compact",
-                   "claude/cmd/magic"):
+                   "claude/review", "claude/init", "claude/cmd/magic"):
         check(wanted in have, f"{wanted} in {sorted(have)}")
 
     def chooses(picker, value, shown=None):
@@ -731,6 +731,25 @@ def pickers(r):
     chooses("claude/model", "haiku")
     bad = [i["what"] for i in r.items() if i["what"]["is"] == "note" and i["what"].get("bad")]
     check(not bad, bad)
+
+
+def init(r):
+    """Claude Code's own /init, from its button."""
+    r.run("claude/init")
+
+    def written():
+        if r.asks():
+            r.answer(r.asks()[0], **{"is": "allow"})
+        return r.exists("CLAUDE.md")
+
+    r.wait("CLAUDE.md", written, 240)
+
+    def over():
+        if r.asks():
+            r.answer(r.asks()[0], **{"is": "allow"})
+        return r.state() == "finished" and not r.asks()
+
+    r.wait("the end of /init", over, 240)
 
 
 def own_command(r):
@@ -1179,7 +1198,7 @@ def quit(r):
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
          question, edits, made_files, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
-         own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
+         own_command, init, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
          autocompact_notice, killed_midway, quit]
 
 
