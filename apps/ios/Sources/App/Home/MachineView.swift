@@ -81,7 +81,7 @@ struct MachineView: View {
 
             if card.asleep {
                 Section {
-                    Text("Nothing to show while it sleeps. It reconnects by itself when it wakes.")
+                    Text("It reconnects by itself when it is back online.")
                         .font(Type.second)
                         .foregroundStyle(.inkSecond)
                         .accessibilityIdentifier("asleep")

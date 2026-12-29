@@ -114,7 +114,7 @@ struct PairView: View {
                 ? "Only go on if you just ran the line on your own computer."
                 : typing || !Scanner.hasCamera
                     ? "The 8 characters on your computer's screen.\nIt connects by itself after the eighth."
-                    : "Your computer shows the code at the end of the install, or when you type kr pair.")
+                    : "To show a code, type kr pair on your computer.")
                 .font(Type.second)
                 .foregroundStyle(.inkSecond)
         }

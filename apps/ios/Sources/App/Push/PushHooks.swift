@@ -53,7 +53,7 @@ enum PushHooks {
         let more = BackgroundTime("answer") {
             // The system is about to stop the app. With no word from the machine, nobody knows.
             guard !press.spoke else { return }
-            let words = outcome("Your answer may not have arrived. Open the app to check.", on: press.request, failed: true)
+            let words = outcome("It may not have arrived. Open the app to check.", on: press.request, failed: true)
             UNUserNotificationCenter.current().add(words)
         }
         await run(response, press)

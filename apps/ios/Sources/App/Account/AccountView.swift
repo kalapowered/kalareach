@@ -68,7 +68,7 @@ struct AccountView: View {
                 Button("Sign in") { signIn(mailed) }
                     .disabled(busy || code.filter(\.isNumber).count < 6)
                     .accessibilityIdentifier("sign-in")
-                Button("Use another address") {
+                Button("Start again") {
                     self.mailed = nil
                     code = ""
                     problem = nil

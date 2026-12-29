@@ -99,7 +99,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
     private static func unopened(_ content: UNNotificationContent) -> UNMutableNotificationContent {
         let fixed = UNMutableNotificationContent()
         fixed.title = "KalaReach"
-        fixed.body = "Something on one of your machines needs you."
+        fixed.body = "Open KalaReach to check your computers."
         fixed.sound = .default
         fixed.interruptionLevel = content.interruptionLevel
         return fixed
