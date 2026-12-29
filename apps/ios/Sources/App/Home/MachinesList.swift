@@ -60,7 +60,7 @@ struct MachinesList: View {
                 }
 
                 if card.sessions.isEmpty, card.link.isConnected {
-                    Text("Nothing runs here. Tap + to start something.")
+                    Text("Nothing runs here yet.")
                         .font(Type.second)
                         .foregroundStyle(.inkThird)
                         .padding(.horizontal, Space.page)

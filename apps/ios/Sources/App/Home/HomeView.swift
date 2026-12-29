@@ -74,7 +74,7 @@ private struct HomeBar: View {
 
             Spacer(minLength: 0)
 
-            if model.hasMachines {
+            if model.hasMachines, model.tab == .machines {
                 Button {
                     let only = model.machines.count == 1 ? model.machines.first?.machine.id : nil
                     model.newSession = NewSessionRequest(machine: only)
