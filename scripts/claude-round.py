@@ -1294,7 +1294,9 @@ def killed_midway(r):
     def in_front():
         """The Claude Code that reads a terminal now."""
         if WINDOWS:
-            newest = "(Get-Process claude | Sort-Object StartTime | Select-Object -Last 1).Id"
+            # The one that the shell started: Claude Code has helpers of its own by the same name.
+            newest = ("(Get-Process claude | Where-Object { $_.Parent.ProcessName -eq 'pwsh' } | "
+                      "Sort-Object StartTime | Select-Object -Last 1).Id")
             found = subprocess.run(["pwsh" if shutil.which("pwsh") else "powershell", "-NoProfile",
                                     "-Command", newest], capture_output=True, text=True)
             return int(found.stdout) if found.stdout.strip() else None
@@ -1329,8 +1331,14 @@ def killed_midway(r):
             cut += 1
         r.wait("shell", lambda: r.info().get("app") == "shell", 20)
         time.sleep(1.5)
-        rows = [row.strip() for row in r.screen().splitlines() if row.strip()]
-        check(rows[-1] == "$", f"{trial}: at the prompt: {rows[-1][:120]!r}")
+        if WINDOWS:
+            # The prompt is written over what is left of Claude Code's screen, so what the input
+            # line holds shows only when it is run: the history below would have it.
+            r.desk("enter")
+            time.sleep(1)
+        else:
+            rows = [row.strip() for row in r.screen().splitlines() if row.strip()]
+            check(rows[-1] == "$", f"{trial}: at the prompt: {rows[-1][:120]!r}")
         r.desk(*(f"Get-History | % CommandLine > '{history}'" if WINDOWS
                  else f"fc -ln 1 > {history}"), "enter")
         time.sleep(1)
