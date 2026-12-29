@@ -46,6 +46,12 @@ class MainActivity : ComponentActivity() {
         val machine = intent.getStringExtra(OPEN_MACHINE)
         val session = intent.getStringExtra(OPEN_SESSION)
         val ask = intent.getStringExtra(OPEN_ASK)
+        // Something joined the account: the first screen shows it.
+        if (intent.getBooleanExtra(OPEN_ACCOUNT, false) || intent.hasExtra("kr_joined")) {
+            model.go(Go.Home)
+            model.attempt { model.core.refreshAccount() }
+            return
+        }
         when {
             link != null -> model.go(Go.Pair(scan = false, link = link.toString()))
             machine != null && session != null -> {
@@ -61,5 +67,6 @@ class MainActivity : ComponentActivity() {
         const val OPEN_MACHINE = "open.machine"
         const val OPEN_SESSION = "open.session"
         const val OPEN_ASK = "open.ask"
+        const val OPEN_ACCOUNT = "open.account"
     }
 }

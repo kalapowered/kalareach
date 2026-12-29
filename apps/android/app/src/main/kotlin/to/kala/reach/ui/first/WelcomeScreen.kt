@@ -47,6 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -111,6 +112,14 @@ fun WelcomeScreen(model: AppModel) {
                     icon = Icons.Rounded.QrCodeScanner,
                 )
                 TextAction(stringResource(R.string.type_the_code), { model.go(Go.Pair(scan = false)) })
+                // The code comes first; an account is for those who want one.
+                TextAction(
+                    model.account.email?.let { stringResource(R.string.signed_in_named, it) }
+                        ?: stringResource(R.string.sign_in),
+                    { model.go(Go.Account) },
+                    Modifier.testTag("open-account"),
+                    color = p.inkSecond,
+                )
             }
         }
     }

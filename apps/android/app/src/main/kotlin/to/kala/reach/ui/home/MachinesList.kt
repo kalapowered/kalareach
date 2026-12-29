@@ -61,6 +61,7 @@ import to.kala.reach.design.KalaButton
 import to.kala.reach.design.Radius
 import to.kala.reach.design.Signal
 import to.kala.reach.design.SignalMark
+import to.kala.reach.design.TextAction
 import to.kala.reach.design.Space
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
@@ -68,6 +69,9 @@ import to.kala.reach.design.Wordmark
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
+import to.kala.reach.model.JoinKind
+import to.kala.reach.model.JoinRequest
+import to.kala.reach.model.newComputers
 import to.kala.reach.model.NewSession
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
@@ -148,6 +152,23 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
                         Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = kala.inkThird)
                     }
                 }
+            }
+        }
+        items(model.newComputers, key = { "a-${it.id}" }) { device ->
+            Row(
+                Modifier.fillMaxWidth().padding(top = Space.m).heightIn(min = 56.dp)
+                    .padding(start = Space.page, end = Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(device.name, style = Type.title, color = kala.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(stringResource(R.string.signed_in_to_your_account), style = Type.footnote, color = kala.inkThird)
+                }
+                TextAction(
+                    stringResource(R.string.add),
+                    { model.join = JoinRequest(JoinKind.Computer(device)) },
+                    Modifier.testTag("add-account-${device.name}"),
+                )
             }
         }
         item("add") {

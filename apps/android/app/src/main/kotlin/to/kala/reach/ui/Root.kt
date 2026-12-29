@@ -59,6 +59,8 @@ import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
+import to.kala.reach.ui.account.AccountScreen
+import to.kala.reach.ui.account.JoinSheet
 import to.kala.reach.ui.asks.NeedsYouHost
 import to.kala.reach.ui.files.FileScreen
 import to.kala.reach.ui.home.HomeScreen
@@ -114,7 +116,10 @@ fun Root(model: AppModel) {
         }
 
         val route = entry?.destination?.route.orEmpty()
-        if (!route.startsWith("pair") && !WindowInsets.isImeVisible) NeedsYouHost(model)
+        // What waits for an answer comes before an offer to add something.
+        val join = model.join?.takeIf { !it.offered || model.asksToShow.isEmpty() }
+        if (!route.startsWith("pair") && !WindowInsets.isImeVisible && join == null) NeedsYouHost(model)
+        join?.let { JoinSheet(model, it) }
         model.newSession?.let { NewSessionSheet(model, it) }
         if (model.offerNotifications) NotificationOffer(model)
     }
@@ -169,6 +174,7 @@ private fun Screens(model: AppModel, nav: NavHostController, wide: Boolean) {
             FileScreen(model, it.arg("machine"), it.arg("path"), it.arg("name"), it.arg("mime"))
         }
         composable("licences") { LicencesScreen(model) }
+        composable("account") { AccountScreen(model) }
     }
 }
 
@@ -190,6 +196,7 @@ private fun follow(nav: NavHostController, go: Go) {
         is Go.File -> nav.navigate(
             "file?machine=${enc(go.machine)}&path=${enc(go.path)}&name=${enc(go.name)}&mime=${enc(go.mime)}")
         Go.Licences -> nav.navigate("licences")
+        Go.Account -> nav.navigate("account") { launchSingleTop = true }
         Go.Back -> if (nav.previousBackStackEntry != null) nav.popBackStack()
         Go.Home -> nav.popBackStack(nav.graph.startDestinationId, inclusive = false)
     }

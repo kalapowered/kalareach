@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import to.kala.reach.R
 import to.kala.reach.push.Notifications
+import uniffi.kr_core.AccountCard
 import uniffi.kr_core.CoreInterface
 import uniffi.kr_core.MachineCard
 import uniffi.kr_core.Trouble
@@ -59,6 +60,7 @@ sealed interface Go {
     data class Web(val machine: String, val port: Int, val path: String = "") : Go
     data class File(val machine: String, val path: String, val name: String, val mime: String) : Go
     data object Licences : Go
+    data object Account : Go
     data object Back : Go
     data object Home : Go
 }
@@ -127,6 +129,23 @@ class AppModel(
     var wantTerminal by mutableStateOf<SessionRef?>(null)
 
     private val stores = HashMap<SessionRef, ConversationStore>()
+
+    /** The account as the core last told it. */
+    var account by mutableStateOf(AccountCard(null, emptyList(), emptyList()))
+        private set
+
+    /** The account page is up. */
+    var accountShown = false
+
+    /** The comparison sheet. */
+    var join by mutableStateOf<JoinRequest?>(null)
+
+    private val accountWatch = core.watchAccount(
+        AccountRelay {
+            account = it
+            offerIfNew()
+        },
+    )
 
     private val watch = core.watchMachines(
         MachinesRelay(

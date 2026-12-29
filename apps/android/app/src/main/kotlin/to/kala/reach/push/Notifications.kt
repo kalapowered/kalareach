@@ -161,6 +161,25 @@ object Notifications {
         }
     }
 
+    /** A computer or a phone joined the account. No names: our server has them, a push doesn't. */
+    fun joined(context: Context, computer: Boolean, push: String) {
+        channels(context)
+        val intent = Intent(context, MainActivity::class.java)
+            .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .setData(Uri.Builder().scheme("kr").authority("account").build())
+            .putExtra(MainActivity.OPEN_ACCOUNT, true)
+        val open = PendingIntent.getActivity(
+            context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = builder(context)
+            .setContentTitle(context.getString(R.string.app_name))
+            .setContentText(context.getString(if (computer) R.string.computer_joined else R.string.phone_joined))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        post(context, id(push), notification)
+    }
+
     /** The ask a note is about, as it is kept: under its machine and its id. */
     private fun askOf(note: Note): String? = when (val what = note.what) {
         is NoteWhat.Permission -> what.ask

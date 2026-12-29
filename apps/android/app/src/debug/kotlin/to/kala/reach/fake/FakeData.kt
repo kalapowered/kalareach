@@ -4,6 +4,8 @@
 
 package to.kala.reach.fake
 
+import uniffi.kr_core.AccountCard
+import uniffi.kr_core.AccountDevice
 import uniffi.kr_core.MachineCard
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Ask
@@ -153,6 +155,15 @@ object FakeData {
             listOf(session("old", "zsh", null, HOME, SessionState.Idle, kind = SessionKind.SHELL)),
             emptyList(), apps,
         ),
+    )
+
+    fun account() = AccountCard(
+        "riley@example.com",
+        listOf(
+            AccountDevice("mini", "Riley’s Mac mini", computer = true, here = false, newer = true),
+            AccountDevice("ipad", "Riley’s iPad", computer = false, here = false, newer = false),
+        ),
+        emptyList(),
     )
 
     fun scenario(name: String): List<MachineCard> {

@@ -6,7 +6,11 @@ package to.kala.reach.model
 
 import android.os.Handler
 import android.os.Looper
+import uniffi.kr_core.AccountCard
+import uniffi.kr_core.AccountListener
 import uniffi.kr_core.ConversationListener
+import uniffi.kr_core.JoinListener
+import uniffi.kr_core.JoinStep
 import uniffi.kr_core.MachineCard
 import uniffi.kr_core.MachineLink
 import uniffi.kr_core.MachinesListener
@@ -51,6 +55,14 @@ class ConversationRelay(private val take: (ConversationEvent) -> Unit) : Convers
     override fun screen(screen: ScreenText?) = send(ConversationEvent.Screen(screen))
     override fun link(link: MachineLink) = send(ConversationEvent.Link(link))
     override fun ended() = send(ConversationEvent.Ended)
+}
+
+class AccountRelay(private val take: (AccountCard) -> Unit) : AccountListener {
+    override fun account(account: AccountCard) = onMain { take(account) }
+}
+
+class JoinRelay(private val reached: (JoinStep) -> Unit) : JoinListener {
+    override fun step(step: JoinStep) = onMain { reached(step) }
 }
 
 class PairRelay(private val reached: (PairStep) -> Unit) : PairListener {

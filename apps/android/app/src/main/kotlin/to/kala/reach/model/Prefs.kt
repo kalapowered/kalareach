@@ -46,6 +46,11 @@ class Prefs(context: Context) {
         get() = file.getStringSet("webMachines", null).orEmpty().toSet()
         set(value) = file.edit { putStringSet("webMachines", value) }
 
+    /** New things on the account that the person said "Not now" to. */
+    var declined: Set<String>
+        get() = file.getStringSet("declined", emptySet()).orEmpty()
+        set(value) = file.edit { putStringSet("declined", value) }
+
     fun lastFolder(machine: String): String? = file.getString("folder.$machine", null)
     fun setLastFolder(machine: String, folder: String) = file.edit { putString("folder.$machine", folder) }
     fun lastApp(machine: String): String? = file.getString("app.$machine", null)

@@ -7,6 +7,7 @@ package to.kala.reach
 
 import android.content.Context
 import android.content.Intent
+import android.system.Os
 import to.kala.reach.fake.FakeCore
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
@@ -16,12 +17,17 @@ import uniffi.kr_core.CoreInterface
 import uniffi.kr_core.OpenedNote
 import uniffi.kr_wire.Note
 import uniffi.kr_wire.NoteWhat
+import java.io.File
 
 object CoreFactory {
     fun prepare(context: Context) = RealCore.prepare(context)
 
-    fun create(context: Context, fake: String?): CoreInterface =
-        if (fake != null) FakeCore(context.applicationContext, fake) else RealCore.create(context)
+    fun create(context: Context, fake: String?): CoreInterface {
+        // Tests point a debug build at another server with a file in the app's folder.
+        val api = File(context.filesDir, "test-api")
+        if (api.exists()) Os.setenv("KR_TEST_API", api.readText().trim(), true)
+        return if (fake != null) FakeCore(context.applicationContext, fake) else RealCore.create(context)
+    }
 
     /** For the pictures and tests: the extra "go" opens a screen at once. */
     fun start(context: Context, intent: Intent, model: AppModel) {

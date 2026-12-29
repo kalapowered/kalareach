@@ -14,6 +14,15 @@ import to.kala.reach.ReachApp
 /** Data messages only: the app opens each note and writes the notification itself. */
 class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
+        message.data["kr_joined"]?.let { kind ->
+            // Looks at once if the app is up; the person opens it otherwise.
+            onMain {
+                val model = (application as ReachApp).model(null)
+                model.attempt { model.core.refreshAccount() }
+            }
+            Notifications.joined(this, computer = kind == "machine", push = message.data["id"] ?: kind)
+            return
+        }
         val sealed = message.data["kr"] ?: return
         Log.i("kalareach", "push received")
         val push = message.data["id"] ?: sealed.takeLast(24)

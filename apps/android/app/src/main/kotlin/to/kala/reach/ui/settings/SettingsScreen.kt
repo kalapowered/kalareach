@@ -51,6 +51,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
+import to.kala.reach.ui.account.AccountEnd
 import to.kala.reach.model.Prefs
 import to.kala.reach.push.PushSetup
 import to.kala.reach.ui.home.PageTitle
@@ -78,6 +79,19 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
     fun tryAgain() = PushSetup.refresh(context, model)
     LazyColumn(modifier.testTag("settings"), contentPadding = PaddingValues(bottom = Space.xl)) {
         item { PageTitle(stringResource(R.string.settings)) }
+
+        item { SectionLabel(stringResource(R.string.account)) }
+        item {
+            PlainRow(Modifier.testTag("settings-account"), onClick = { model.go(Go.Account) }, trailing = { Arrow() }) {
+                val email = model.account.email
+                if (email == null) {
+                    Text(stringResource(R.string.sign_in), style = Type.body, color = p.sageText)
+                } else {
+                    TitleAndNote(email, stringResource(R.string.signed_in_as))
+                }
+            }
+        }
+        if (model.account.email != null) item { AccountEnd(model) }
 
         item { SectionLabel(stringResource(R.string.machines)) }
         items(model.machines, key = { it.machine.id }) { card ->

@@ -13,7 +13,13 @@ import android.graphics.Paint
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.delay
+import uniffi.kr_core.AccountCard
+import uniffi.kr_core.AccountListener
+import uniffi.kr_core.AccountWatch
 import uniffi.kr_core.Conversation
+import uniffi.kr_core.JoinListener
+import uniffi.kr_core.JoinStep
+import uniffi.kr_core.Joining
 import uniffi.kr_core.ConversationListener
 import uniffi.kr_core.CoreInterface
 import uniffi.kr_core.MachineCard
@@ -62,6 +68,8 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
     private val pinned = mutableListOf("claude/model")
     private val hidden = mutableSetOf<String>()
     private var made = 0
+    private var account = if (scenario == "account") FakeData.account() else AccountCard(null, emptyList(), emptyList())
+    private val accountListeners = mutableListOf<AccountListener>()
 
     private fun later(millis: Long = 0, work: () -> Unit) {
         main.postDelayed(work, millis)
@@ -98,6 +106,68 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
     }
 
     override fun active(active: Boolean) {}
+
+    private fun nowAccount(card: AccountCard) {
+        account = card
+        later { for (listener in accountListeners.toList()) listener.account(account) }
+    }
+
+    override fun watchAccount(listener: AccountListener): AccountWatch {
+        accountListeners.add(listener)
+        later { listener.account(account) }
+        return object : AccountWatch(NoHandle) {
+            override fun stop() {
+                accountListeners.remove(listener)
+            }
+        }
+    }
+
+    override suspend fun sendCode(email: String) = delay(300)
+
+    override suspend fun signIn(email: String, code: String): AccountCard {
+        delay(300)
+        if (code != "123456") throw Trouble.BadCode("That isn't the code. Try again.")
+        val signed = FakeData.account().copy(email = email)
+        nowAccount(signed)
+        return signed
+    }
+
+    override suspend fun signOut() = nowAccount(AccountCard(null, emptyList(), emptyList()))
+
+    override suspend fun deleteAccount() = signOut()
+
+    override suspend fun refreshAccount() {}
+
+    override suspend fun removeDevice(device: String) =
+        nowAccount(account.copy(devices = account.devices.filterNot { it.id == device }))
+
+    override fun addComputer(device: String, listener: JoinListener) = compare(device, listener)
+
+    override fun addPhone(device: String, listener: JoinListener) = compare(device, listener)
+
+    override fun waitToBeAdded(listener: JoinListener) = compare(null, listener)
+
+    /** Shows three numbers, and says yes a moment after one is tapped. */
+    private fun compare(device: String?, listener: JoinListener): Joining {
+        val name = account.devices.firstOrNull { it.id == device }?.name ?: "Riley’s iPad"
+        var stopped = false
+        later { listener.step(JoinStep.Connecting) }
+        later(700) { if (!stopped) listener.step(JoinStep.Pick(name, listOf("408 113", "271 828", "930 562"))) }
+        return object : Joining(NoHandle) {
+            override fun pick(number: String) {
+                listener.step(JoinStep.Confirming)
+                later(1_000) {
+                    if (stopped) return@later
+                    nowAccount(account.copy(devices = account.devices.map { if (it.id == device) it.copy(here = true) else it }))
+                    listener.step(JoinStep.Done(name))
+                }
+            }
+
+            override fun stop() {
+                stopped = true
+            }
+        }
+    }
 
     override fun networkChanged() {}
 
