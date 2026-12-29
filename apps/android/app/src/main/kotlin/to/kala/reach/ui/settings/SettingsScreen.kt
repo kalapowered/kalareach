@@ -20,7 +20,6 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Remove
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,7 +54,6 @@ import to.kala.reach.ui.account.AccountEnd
 import to.kala.reach.model.Prefs
 import to.kala.reach.push.PushSetup
 import to.kala.reach.ui.home.PageTitle
-import to.kala.reach.ui.home.machineStanding
 import to.kala.reach.ui.rememberNow
 import uniffi.kr_core.MachineLink
 
@@ -93,13 +91,8 @@ fun SettingsScreen(model: AppModel, modifier: Modifier = Modifier) {
         }
         if (model.account.email != null) item { AccountEnd(model) }
 
+        // The machines themselves are on the first screen.
         item { SectionLabel(stringResource(R.string.machines)) }
-        items(model.machines, key = { it.machine.id }) { card ->
-            PlainRow(onClick = { model.go(Go.Machine(card.machine.id)) }, trailing = { Arrow() }) {
-                TitleAndNote(card.machine.name, machineStanding(card, now))
-            }
-            HorizontalDivider(Modifier.padding(start = Space.page), color = p.lineSoft)
-        }
         item {
             PlainRow(onClick = { model.go(Go.Pair(scan = true)) }) {
                 Text(stringResource(R.string.add_machine), style = Type.body, color = p.sageText)
