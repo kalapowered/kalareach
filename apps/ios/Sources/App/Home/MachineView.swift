@@ -68,7 +68,7 @@ struct MachineView: View {
                         Button {
                             model.open(SessionRef(machine: machine, session: session.id))
                         } label: {
-                            SessionRow(card: card, session: session)
+                            SessionRow(card: card, session: session, divided: false)
                         }
                         .buttonStyle(RowStyle())
                         .listRowInsets(EdgeInsets())
@@ -111,7 +111,8 @@ struct MachineView: View {
                     LabeledContent("System", value: card.machine.system)
                     LabeledContent("kr", value: card.machine.version)
                 }
-                Button("Remove \(card.machine.name)", role: .destructive) { removing = true }
+                Button("Remove \(card.machine.name)") { removing = true }
+                    .foregroundStyle(.danger)
                     .accessibilityIdentifier("remove-machine")
             }
         }

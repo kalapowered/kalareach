@@ -6,6 +6,8 @@ import SwiftUI
 struct SessionRow: View {
     let card: MachineCard
     let session: Session
+    /// Off inside a card, where the list draws the dividers.
+    var divided = true
     @Environment(\.dynamicTypeSize) private var type
 
     private var ask: Ask? { card.asks.first { $0.session == session.id } }
@@ -32,7 +34,7 @@ struct SessionRow: View {
         }
         .opacity(card.link.isConnected ? 1 : 0.55)
         .background { if needs { NeedsWash() } }
-        .hairline(.bottom, inset: Space.gutter)
+        .hairline(.bottom, inset: Space.gutter, color: divided ? .lineSoft : .clear)
         .accessibilityElement(children: .combine)
     }
 
