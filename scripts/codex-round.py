@@ -809,7 +809,8 @@ def phone_quits(r):
         gone(processes)
         wait("the shell", lambda: r.session()["app"] == "shell", 10)
         keys(f"echo left-{number}", "Enter")
-        wait("the shell to answer", lambda: f"\nleft-{number}" in screen(), 10)
+        # The command and then what it printed, which on Windows may stand in a wrapped line of old.
+        wait("the shell to answer", lambda: screen().count(f"left-{number}") >= 2, 10)
 
 
 def card(r, says, seconds=30):
