@@ -10,6 +10,7 @@ part that could replace it, and deletes the folder at the end.
 """
 
 import argparse
+import contextlib
 import http.server
 import json
 import os
@@ -742,8 +743,10 @@ def chosen_permissions(r):
         assert r.button("codex/permissions")["does"].get("now") == "read-only"
 
     allowed()
+    # An earlier step wrote MANGO too.
+    before = len(r.items())
     r.say("Reply with exactly one word: MANGO")
-    r.wrote("MANGO")
+    r.wrote("MANGO", before)
     r.idle()
     before = len(r.items())
     r.press("codex/new")
@@ -908,6 +911,10 @@ def main():
                 print(f"FAIL  {step.__name__}: {why!r}", flush=True)
                 failed.append(step.__name__)
                 print("\n".join(line for line in screen().splitlines() if line.strip()))
+                # Why a `codex` ran without us, if one did.
+                with contextlib.suppress(OSError), open(os.path.join(kr_home, "kr.log")) as log:
+                    for line in [line for line in log if "without KalaReach" in line][-3:]:
+                        print("    log", line.strip()[:300])
                 try:
                     for item in r.items()[-8:]:
                         print("    item", json.dumps(item)[:300])
