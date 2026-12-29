@@ -82,7 +82,6 @@ targets:
       path: Generated/KalaReach.entitlements
       properties:
         aps-environment: $(APS_ENVIRONMENT)
-        com.apple.developer.associated-domains: ["applinks:reach.kala.to"]
         com.apple.developer.usernotifications.time-sensitive: true
         keychain-access-groups:
           - $(AppIdentifierPrefix)to.kala.reach
