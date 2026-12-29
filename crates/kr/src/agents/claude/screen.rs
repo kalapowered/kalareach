@@ -85,7 +85,7 @@ const DIALOGS: [Dialog; 15] = [
         words: &["bypasspermissionsmode", "youacceptallresponsibility"],
         end: "entertoconfirm",
         trust: false,
-        text: "Claude Code asks before it runs without permissions.",
+        text: "Claude Code asks if it may run without asking.",
     },
     Dialog {
         words: &["backgroundworkisrunning", "exitandstoptasks"],
@@ -294,12 +294,7 @@ pub const MODES: [(&str, &str, &str, &str); 5] = [
     ("acceptEdits", "accepteditson", "Accept edits", "Changes files itself, asks before commands"),
     ("plan", "planmodeon", "Plan", "Only plans, changes nothing"),
     ("auto", "automodeon", "Auto", "Decides itself, asks rarely"),
-    (
-        "bypassPermissions",
-        "bypasspermissionson",
-        "No permissions",
-        "Does everything without asking",
-    ),
+    ("bypassPermissions", "bypasspermissionson", "Never asks", "Does everything without asking"),
 ];
 
 /// The mode that the footer shows, if it shows one. The footer is at the end of what is drawn,

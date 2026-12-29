@@ -74,7 +74,7 @@ impl Follow {
     }
 
     fn mode_picker(&self, order: u32) -> PaletteCommand {
-        // "No permissions" is only there in a Claude Code that was started with it.
+        // "Never asks" is only there in a Claude Code that was started with it.
         let modes = screen::MODES.iter().filter(|(id, ..)| {
             *id != "bypassPermissions" || self.mode == "bypassPermissions" || self.bypass
         });
