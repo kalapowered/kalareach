@@ -73,7 +73,7 @@ private struct NeedsYouView: View {
                             .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
                             .accessibilityIdentifier("already-answered")
                     } else {
-                        AskCard(open: shown, roomy: true, openTerminal: { openSession(shown) })
+                        AskCard(open: shown, roomy: true, openTerminal: { openSession(shown, terminal: true) })
                             .id(shown.id)
                         Button("Not now") {
                             model.putAside(shown.id)
@@ -119,10 +119,10 @@ private struct NeedsYouView: View {
         }
     }
 
-    private func openSession(_ open: OpenAsk) {
+    private func openSession(_ open: OpenAsk, terminal: Bool = false) {
         model.putAside(open.id)
         close()
-        model.open(open.ref)
+        if terminal { model.openTerminal(open.ref) } else { model.open(open.ref) }
     }
 
     private func advance() {

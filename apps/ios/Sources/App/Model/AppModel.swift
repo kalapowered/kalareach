@@ -67,6 +67,8 @@ final class AppModel {
     var onScreen: SessionRef?
     /// The keyboard is up for a session, so a sheet must not jump in front of the typing.
     var typing = false
+    /// The session whose Terminal was asked for, until its screen has turned to it.
+    var terminalWanted: SessionRef?
 
     /// What this phone just started, by session, until that program is in front there.
     private var starting: [SessionRef: String] = [:]
@@ -154,14 +156,15 @@ final class AppModel {
     // MARK: Going places
 
     func open(_ ref: SessionRef) {
-        if case .session(let current)? = path.last, current == ref { return }
+        // A swipe changes the session on screen and leaves the path as it was, so the screen decides.
+        if case .session? = path.last, onScreen == ref { return }
         path.append(.session(ref))
     }
 
-    /// Changes the session on screen without adding to the way back.
-    func move(to ref: SessionRef) {
-        guard case .session? = path.last else { return open(ref) }
-        path[path.count - 1] = .session(ref)
+    /// Opens a session on its Terminal, for what only the terminal can answer.
+    func openTerminal(_ ref: SessionRef) {
+        terminalWanted = ref
+        open(ref)
     }
 
     // MARK: Actions
@@ -190,7 +193,7 @@ final class AppModel {
     }
 
     func end(_ ref: SessionRef) {
-        if case .session(let current)? = path.last, current == ref { path.removeLast() }
+        if case .session? = path.last, onScreen == ref { path.removeLast() }
         Task {
             do {
                 try await core.close(machine: ref.machine, session: ref.session)
