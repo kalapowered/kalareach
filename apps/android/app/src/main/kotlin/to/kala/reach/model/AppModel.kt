@@ -125,7 +125,10 @@ class AppModel(
 
     private val watch = core.watchMachines(
         MachinesRelay(
-            list = { machines = it },
+            list = {
+                machines = it
+                WebStores.keepOnly(it.map { card -> card.machine.id }.toSet(), prefs)
+            },
             over = ::askOver,
         ),
     )

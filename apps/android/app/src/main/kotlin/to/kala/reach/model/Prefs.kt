@@ -41,6 +41,11 @@ class Prefs(context: Context) {
         get() = file.getBoolean("askedNotifications", false)
         set(value) = file.edit { putBoolean("askedNotifications", value) }
 
+    /** The machines whose web apps have stored something in this phone's web view. */
+    var webMachines: Set<String>
+        get() = file.getStringSet("webMachines", null).orEmpty().toSet()
+        set(value) = file.edit { putStringSet("webMachines", value) }
+
     fun lastFolder(machine: String): String? = file.getString("folder.$machine", null)
     fun setLastFolder(machine: String, folder: String) = file.edit { putString("folder.$machine", folder) }
     fun lastApp(machine: String): String? = file.getString("app.$machine", null)

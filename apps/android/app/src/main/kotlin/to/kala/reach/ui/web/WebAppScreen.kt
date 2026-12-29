@@ -7,6 +7,7 @@ package to.kala.reach.ui.web
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -55,6 +56,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
+import to.kala.reach.model.WebStores
 import uniffi.kr_core.WebApp
 
 private val LOCAL = setOf("localhost", "127.0.0.1", "[::1]", "::1")
@@ -131,6 +133,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                 AndroidView(
                     factory = { context ->
                         WebView(context).apply {
+                            WebStores.use(this, machine, model.prefs)
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.useWideViewPort = true
@@ -139,11 +142,19 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                             settings.displayZoomControls = false
                             webViewClient = object : WebViewClient() {
                                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                                    // Pages only: no file, content, intent or app address, whatever its host.
+                                    if (request.url.scheme !in setOf("http", "https")) return true
                                     if (request.url.host in LOCAL) return false
                                     // Elsewhere is for the browser, when the person asked to go there.
-                                    if (request.hasGesture() && request.url.scheme in setOf("http", "https")) {
-                                        model.openWeb(request.url.toString())
-                                    }
+                                    if (request.hasGesture()) model.openWeb(request.url.toString())
+                                    return true
+                                }
+
+                                // The page's process crashed or was stopped to free memory. Left
+                                // alone, the system would end the app with it.
+                                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                                    failed = context.getString(R.string.page_didnt_load)
+                                    app = null
                                     return true
                                 }
 
