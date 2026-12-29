@@ -54,13 +54,15 @@ pub fn close(args: &[String]) -> ExitCode {
 /// The session that was meant: its number, the start of its id, or its name.
 fn find(command: &str, args: &[String]) -> Result<(Status, Listed), ExitCode> {
     let mut status = status::fetch().map_err(|error| {
-        eprintln!("KalaReach is off. {error:#}");
+        eprintln!("{error:#}");
         ExitCode::FAILURE
     })?;
-    let Some(wanted) = args.first().map(|wanted| wanted.to_lowercase()) else {
-        eprintln!("Say which one, for example kr {command} 1. kr status shows the numbers.");
+    // All of it, so that nothing is left out unsaid: "1 2" is no session.
+    let wanted = args.join(" ").trim().to_lowercase();
+    if wanted.is_empty() {
+        eprintln!("Name one session, for example kr {command} 1. kr status shows the numbers.");
         return Err(ExitCode::from(2));
-    };
+    }
     let matches = |listed: &Listed| match wanted.parse::<u32>() {
         Ok(number) => listed.number == number,
         Err(_) => {

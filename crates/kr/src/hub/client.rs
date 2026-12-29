@@ -106,7 +106,7 @@ impl Main {
 /// What a person reads when the main process is there and says nothing.
 pub fn silent() -> anyhow::Error {
     let log = crate::paths::log();
-    anyhow::anyhow!("It started, but doesn't answer. Details are in {}", log.display())
+    anyhow::anyhow!("KalaReach runs, but doesn't answer. Details are in {}", log.display())
 }
 
 /// Tells the main process about a holder that was just started. If it isn't running it finds the

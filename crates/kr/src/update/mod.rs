@@ -23,7 +23,7 @@ mod selftest;
 pub mod state;
 pub mod versions;
 
-pub use command::command;
+pub use command::{HELP, command};
 pub use guard::{healthy, on_start, stopped};
 pub use install::{check, put_on_trial};
 pub use run::{ask, end, follow, main_process, nudge, restart};

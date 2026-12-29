@@ -18,7 +18,7 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("KalaReach is off. {error:#}");
+            eprintln!("{error:#}");
             ExitCode::FAILURE
         }
     }
@@ -28,7 +28,7 @@ pub fn fetch() -> anyhow::Result<Status> {
     let mut main = Main::start()?;
     match main.ask(&ToMain::Status).map_err(|_| client::silent())? {
         FromMain::Status { status } => Ok(status),
-        _ => anyhow::bail!("It answered with something that this version can't read."),
+        _ => anyhow::bail!("KalaReach answered with something that this version can't read."),
     }
 }
 
@@ -42,12 +42,8 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
         let _ = writeln!(text, "\nNo phone can get in yet. Type kr pair to add one.");
     } else {
         let _ = writeln!(text, "\nPhones that can get in");
-        let names: Vec<String> = status.phones.iter().map(|phone| clean(&phone.name)).collect();
-        let width = names.iter().map(|name| name.chars().count()).max().unwrap_or(0).min(40);
-        for (phone, name) in status.phones.iter().zip(&names) {
-            let seen = paint(&seen(phone, now), Tone::Faint, colours);
-            let _ = writeln!(text, "  {name:width$}   {seen}");
-        }
+        let all: Vec<usize> = (0..status.phones.len()).collect();
+        text.push_str(&phone_rows(&status.phones, &all, now, colours));
     }
 
     if status.sessions.is_empty() {
@@ -92,9 +88,23 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
         let system = clean(&machine.system);
         let _ = writeln!(text, "kr {}{source} on {system}", machine.version);
         if !machine.id.is_empty() {
-            let _ = writeln!(text, "This computer's key: {}", machine.id);
+            let _ = writeln!(text, "This computer's id: {}", machine.id);
         }
         let _ = writeln!(text, "Log: {}", paths::log().display());
+    }
+    text
+}
+
+/// A line for each of these phones, with the number that `kr remove` takes.
+pub fn phone_rows(phones: &[Phone], which: &[usize], now: u64, colours: bool) -> String {
+    let names: Vec<String> = which.iter().map(|&at| clean(&phones[at].name)).collect();
+    let width = names.iter().map(|name| name.chars().count()).max().unwrap_or(0).min(40);
+    let digits = phones.len().to_string().len();
+    let mut text = String::new();
+    for (&at, name) in which.iter().zip(&names) {
+        let number = at + 1;
+        let seen = paint(&seen(&phones[at], now), Tone::Faint, colours);
+        let _ = writeln!(text, "  {number:>digits$}  {name:width$}   {seen}");
     }
     text
 }
@@ -137,7 +147,11 @@ fn doing(session: &Session, now: u64) -> String {
         SessionState::Working { since } if agent => format!("working{}", for_long(since, 10_000)),
         SessionState::Working { since } => format!("running{}", for_long(since, 10_000)),
         SessionState::NeedsYou { since } => {
-            let what = line.strip_prefix("Waits for you: ").unwrap_or(&line);
+            // "Needs you" says it already.
+            let what = ["Waits for you: ", "Asks you: "]
+                .iter()
+                .find_map(|said| line.strip_prefix(said))
+                .unwrap_or(&line);
             let colon = if what.is_empty() { "" } else { ": " };
             format!("needs you{}{colon}{what}", for_long(since, 10_000))
         }
@@ -260,7 +274,7 @@ mod tests {
 KalaReach is on.
 
 Phones that can get in
-  Riley's iPhone   connected now
+  1  Riley's iPhone   connected now
 
 Sessions
   1  Claude Code  ~/code/shop  needs you for 40 s: npm install

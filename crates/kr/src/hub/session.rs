@@ -825,7 +825,10 @@ impl Task {
         // was meant for it must not reach the shell behind it.
         self.look_in_front().await;
         if front != self.number {
-            let _ = done.send(agents::no(Why::NotNow, "Another program is in front now."));
+            let _ = done.send(agents::no(
+                Why::NotNow,
+                "The program changed before this arrived, so nothing was done.",
+            ));
             return;
         }
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);

@@ -18,6 +18,7 @@ KalaReach: remote control for your terminals.
 
   kr                     start a session here
   kr status              what runs here, and which phones can get in
+  kr status --details    the same, with ids, sizes and where the log is
   kr pair                add a phone
   kr remove <phone>      take a phone's access away
   kr open <session>      show a running session in this terminal
@@ -26,13 +27,19 @@ KalaReach: remote control for your terminals.
   kr uninstall           remove KalaReach from this computer
   kr help                this list
 
-Sessions and phones have numbers in `kr status`.
+A session is a terminal that keeps running, also when its window is closed.
+kr status shows the number of each session and phone.
 ";
 
 pub fn run() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let command = args.next();
     let rest: Vec<String> = args.collect();
+    // Asking what a command does must never do it.
+    if let Some(about) = asked_about(command.as_deref(), &rest) {
+        print!("{}", help(about));
+        return ExitCode::SUCCESS;
+    }
     match command.as_deref() {
         None => match window::from_lines() {
             Some(args) => {
@@ -62,10 +69,6 @@ pub fn run() -> ExitCode {
         Some("selftest") => update::selftest(),
         Some("setup") => setup::run(&rest),
         Some("uninstall") => setup::uninstall(&rest),
-        Some("help" | "--help" | "-h") => {
-            print!("{HELP}");
-            ExitCode::SUCCESS
-        }
         Some("version" | "--version" | "-V") => {
             println!("kr {}{}", update::VERSION, update::FROM_SOURCE);
             ExitCode::SUCCESS
@@ -78,6 +81,33 @@ pub fn run() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Whether help is wanted, and about which command. `--help` after `--` is for another program.
+fn asked_about<'a>(command: Option<&'a str>, rest: &'a [String]) -> Option<Option<&'a str>> {
+    let flag = |arg: &str| matches!(arg, "--help" | "-h");
+    let command = command?;
+    if command == "help" || flag(command) {
+        return Some(rest.first().map(String::as_str));
+    }
+    let mut ours = rest.iter().take_while(|arg| *arg != "--");
+    ours.any(|arg| flag(arg)).then_some(Some(command))
+}
+
+/// The lines of the list that are about this command, or else the whole list.
+fn help(command: Option<&str>) -> String {
+    if command == Some("update") {
+        return format!("{}\n", update::HELP);
+    }
+    let about: String = HELP
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| {
+            line.strip_prefix("kr ").is_some_and(|rest| rest.split(' ').next() == command)
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    if about.is_empty() { HELP.to_owned() } else { about }
 }
 
 /// `kr` alone.

@@ -38,6 +38,7 @@ use kr_wire::{
     SessionState, TermSize,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -128,8 +129,8 @@ impl Live {
 
 fn waits_for(ask: &Ask) -> String {
     match &ask.what {
-        AskWhat::Permission { detail, .. } => {
-            format!("Waits for you: {}", detail.lines().next().unwrap_or_default())
+        AskWhat::Permission { title, detail, .. } => {
+            format!("Waits for you: {}", wanted(title, detail))
         }
         AskWhat::Question { questions } => {
             let first = questions.first().map(|question| question.text.as_str());
@@ -137,6 +138,33 @@ fn waits_for(ask: &Ask) -> String {
         }
         AskWhat::InTerminal { text } => text.clone(),
         AskWhat::Unknown => "Waits for you".to_owned(),
+    }
+}
+
+/// What it wants to do, in few words and those of the card on the phone: a command says it itself,
+/// a file is named with what happens to it.
+fn wanted(title: &str, detail: &str) -> String {
+    let mut lines = detail.lines();
+    let first = lines.next().unwrap_or_default();
+    if title == "Run a command" && !first.is_empty() {
+        return first.to_owned();
+    }
+    let file = Path::new(first);
+    if let Some((verb, "a file" | "files" | "a notebook")) = title.split_once(' ')
+        && file.is_absolute()
+        && let Some(name) = file.file_name()
+    {
+        let more = match lines.count() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        return format!("{verb} {}{more}", name.to_string_lossy());
+    }
+    // A title that asks says enough.
+    if first.is_empty() || title.ends_with('?') {
+        title.to_owned()
+    } else {
+        format!("{title}: {first}")
     }
 }
 
@@ -587,5 +615,19 @@ impl Hub {
 
     fn frozen(&self) -> bool {
         self.frozen.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::wanted;
+
+    #[test]
+    fn what_it_wants_in_few_words() {
+        assert_eq!(wanted("Run a command", "npm install\nnpm test"), "npm install");
+        assert_eq!(wanted("Write a file", "/home/riley/notes.txt"), "Write notes.txt");
+        assert_eq!(wanted("Edit files", "/w/a.rs\n/w/b.rs"), "Edit a.rs and 1 more");
+        assert_eq!(wanted("Start on this plan?", "1. Look\n2. Do"), "Start on this plan?");
+        assert_eq!(wanted("Search the web", "rust"), "Search the web: rust");
     }
 }

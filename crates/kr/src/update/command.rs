@@ -7,7 +7,7 @@ use super::{VERSION, fetch, run, state, versions};
 use std::process::ExitCode;
 use std::time::Duration;
 
-const HELP: &str = "\
+pub const HELP: &str = "\
 kr update            get the newest version now
 kr update --test     also get test versions, which are newer and less tried
 kr update --stable   go back to the tried versions

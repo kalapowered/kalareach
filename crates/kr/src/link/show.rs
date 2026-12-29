@@ -99,9 +99,11 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>) -> ExitCode {
 }
 
 /// The command that removes a phone. Its name is whatever the phone said, so one that a shell
-/// would read as more than a name is not put into a command.
-pub fn how_to_remove(name: &str, id: &str) -> String {
-    let plain = !name.contains(['"', '$', '`', '\\', '!', '%']);
+/// would read as more than a name is not put into a command, nor one that `kr remove` would read
+/// as the number of another phone.
+fn how_to_remove(name: &str, id: &str) -> String {
+    let plain =
+        !name.contains(['"', '$', '`', '\\', '!', '%']) && name.trim().parse::<u64>().is_err();
     format!("kr remove \"{}\"", if plain { name } else { id })
 }
 
