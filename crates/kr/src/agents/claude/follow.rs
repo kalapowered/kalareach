@@ -679,6 +679,14 @@ impl Follow {
             self.load(path, kept.read);
             self.past = self.path.as_deref().map(past::conversations).unwrap_or_default();
             self.palette();
+            // Until the next message no hook would say where it runs, and the buttons for the
+            // model and the effort need that.
+            if let Some(folder) = self.cx.info().map(|info| info.folder)
+                && !folder.is_empty()
+            {
+                self.asked_catalog = true;
+                self.ask_catalog(PathBuf::from(folder));
+            }
         }
     }
 

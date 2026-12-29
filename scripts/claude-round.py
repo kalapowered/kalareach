@@ -669,6 +669,13 @@ def restart(r):
     check(got["got"] == "done", f"allow: {got}")
     r.wait("file", lambda: r.exists("restart.txt"), 20)
     r.finished()
+    # The buttons are all back without another message.
+    r.stop_main()
+    r.start_main()
+    try:
+        r.wait("the model and effort buttons", lambda: "claude/model" in r.commands(), 30)
+    except Failed as why:
+        raise Failed(f"{why}: {sorted(r.commands())} {r.info()}")
 
 
 def resume(r):
