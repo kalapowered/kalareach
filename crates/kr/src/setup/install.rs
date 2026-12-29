@@ -226,6 +226,11 @@ fn start() {
         update::ask(main);
     }
     match started {
+        // Alpine, a container and others without the person's systemd.
+        #[cfg(target_os = "linux")]
+        Ok(()) if !crate::system::starts_at_login() && crate::system::wsl_distro().is_none() => {
+            println!("It runs now. After a restart of this computer, type kr to start it again.")
+        }
         Ok(()) => println!("It runs now and starts by itself when you log in."),
         Err(error) => println!("It isn't running yet: {error:#}"),
     }
