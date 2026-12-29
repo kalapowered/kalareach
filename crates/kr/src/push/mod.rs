@@ -316,6 +316,8 @@ impl<O: Out> Pusher<O> {
     ) -> (String, Done) {
         let end = Instant::now() + kind.tries;
         let mut wait = FIRST_WAIT;
+        // The log says once why a push didn't go out, however often it is tried.
+        let mut said = false;
         loop {
             // Looked up each time: the phone may be removed, or have a new pass by now.
             let found = self.out.phones().into_iter().find(|other| other.phone == phone);
@@ -355,7 +357,11 @@ impl<O: Out> Pusher<O> {
                     tracing::warn!("a notification for {}: {error}", to.name);
                     return (phone, Done::Yes);
                 }
-                Err(error) => tracing::debug!("a notification for {}: {error}", to.name),
+                Err(error) if !said => {
+                    said = true;
+                    tracing::info!("a notification for {} waits to be sent: {error}", to.name);
+                }
+                Err(_) => {}
             }
             if Instant::now() >= end {
                 return (phone, Done::Yes);
