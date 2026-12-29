@@ -283,7 +283,9 @@ struct NewSessionSheet: View {
     }
 
     private func use(_ path: String) {
-        var full = path.hasPrefix("~") ? (card?.machine.home ?? "~") + path.dropFirst() : path
+        // A whole path typed after the "~/" that the field starts with is that path.
+        let typed = path.hasPrefix("~//") ? path.dropFirst(2) : path[...]
+        var full = typed.hasPrefix("~") ? (card?.machine.home ?? "~") + typed.dropFirst() : String(typed)
         while full.count > 1, full.hasSuffix("/") { full.removeLast() }
         guard !full.isEmpty else { return }
         folder = full
