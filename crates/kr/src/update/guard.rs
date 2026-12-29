@@ -74,6 +74,9 @@ pub fn healthy() {
     }
     std::thread::spawn(|| {
         std::thread::sleep(PROVEN);
+        // Computers set up by an earlier version keep the task that it wrote.
+        #[cfg(windows)]
+        crate::system::refresh_task();
         let Ok(Some(lock)) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else {
             return;
         };

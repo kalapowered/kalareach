@@ -72,6 +72,17 @@ pub fn install() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Writes the task again where there is one, so that an update can change how it starts `kr`.
+pub fn refresh() {
+    // The task isn't for the home of a test.
+    if std::env::var_os("KR_HOME").is_none()
+        && quiet(schtasks().args(["/query", "/tn", &name()]))
+        && let Err(error) = install()
+    {
+        tracing::warn!("{error:#}");
+    }
+}
+
 /// Starts it now. It runs only where the person is signed in at the screen or by remote desktop.
 pub fn run() -> bool {
     quiet(schtasks().args(["/run", "/tn", &name()]))

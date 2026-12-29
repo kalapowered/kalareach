@@ -41,6 +41,8 @@ pub use service::replace_main;
 #[cfg(target_os = "linux")]
 pub use service::starts_at_login;
 pub use service::{ensure_main, install_service, remove_service};
+#[cfg(windows)]
+pub use task::refresh as refresh_task;
 pub use terminal::{
     can_open_windows, claim_window, expects_screen, forget_window, open_window, open_window_file,
     opening_a_window, remember_terminal,
