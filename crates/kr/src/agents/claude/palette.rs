@@ -60,7 +60,9 @@ impl Follow {
             } else {
                 Does::Fill { hint: own.takes.clone() }
             };
-            let id = format!("claude/cmd/{}", own.name);
+            // The apps list skills in a group of their own.
+            let kind = if own.skill { "skill" } else { "cmd" };
+            let id = format!("claude/{kind}/{}", own.name);
             let hint = format!("/{}", own.name);
             commands.push(button(&id, &own.name, &hint, does, OWN + number as u32));
         }
@@ -124,6 +126,7 @@ impl Follow {
             tokio::spawn(async move { screen.type_in(&cx, b"\x1b").await });
             return Got::Done;
         }
+        let own = ["claude/cmd/", "claude/skill/"].iter().find_map(|id| command.strip_prefix(id));
         let typed = match command {
             "claude/new" => "/clear".to_owned(),
             "claude/compact" => "/compact".to_owned(),
@@ -132,7 +135,7 @@ impl Follow {
             "claude/resume" if self.past.iter().any(|one| one.id == value) => {
                 format!("/resume {value}")
             }
-            _ => match command.strip_prefix("claude/cmd/") {
+            _ => match own {
                 Some(name) if self.catalog.commands.iter().any(|own| own.name == name) => {
                     format!("/{name} {value}").trim_end().to_owned()
                 }
@@ -147,7 +150,7 @@ impl Follow {
         let note = match command {
             "claude/review" => Some("Review changes"),
             "claude/init" => Some("Init"),
-            _ => command.strip_prefix("claude/cmd/"),
+            _ => own,
         };
         if let Some(note) = note {
             self.note(note.to_owned());

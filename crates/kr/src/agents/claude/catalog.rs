@@ -29,6 +29,8 @@ pub struct Own {
     pub name: String,
     /// What it takes after its name, if anything.
     pub takes: String,
+    /// A skill or a plugin's, not a command that the person wrote.
+    pub skill: bool,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -38,7 +40,8 @@ pub struct Catalog {
     pub commands: Vec<Own>,
 }
 
-pub async fn fetch(program: Program, folder: &Path) -> Option<Catalog> {
+/// `config` is Claude Code's own folder, where the person's commands for every project are.
+pub async fn fetch(program: Program, folder: &Path, config: &Path) -> Option<Catalog> {
     let mut command = Command::new(&program.path);
     // Installed with npm, it is a script that node runs.
     let runtime = program.path.file_stem().is_some_and(|name| name == "node" || name == "bun");
@@ -74,7 +77,19 @@ pub async fn fetch(program: Program, folder: &Path) -> Option<Catalog> {
         }
         None
     };
-    timeout(Duration::from_secs(20), ask).await.ok()?
+    let mut catalog: Catalog = timeout(Duration::from_secs(20), ask).await.ok()??;
+    for own in &mut catalog.commands {
+        own.skill = !written(&own.name, folder, config);
+    }
+    Some(catalog)
+}
+
+/// Whether this is a command that somebody wrote: it is a file in a `commands` folder. Claude
+/// Code's list doesn't say which of them are skills.
+fn written(name: &str, folder: &Path, config: &Path) -> bool {
+    let file = format!("{}.md", name.replace(':', "/"));
+    let mut places = folder.ancestors().map(|above| above.join(".claude")).chain([config.into()]);
+    places.any(|place| place.join("commands").join(&file).is_file())
 }
 
 /// Takes the lists out of the answer. The rest of it is about the account, and stays there.
@@ -100,7 +115,11 @@ fn read(reply: &Value) -> Catalog {
             let plugin = source.is_none() && command.get("builtin").is_none();
             plugin || matches!(source, Some("user" | "project"))
         })
-        .map(|command| Own { name: text(&command["name"]), takes: text(&command["argumentHint"]) })
+        .map(|command| Own {
+            name: text(&command["name"]),
+            takes: text(&command["argumentHint"]),
+            skill: false,
+        })
         .filter(|command| !command.name.is_empty())
         .collect();
     Catalog { models, commands }

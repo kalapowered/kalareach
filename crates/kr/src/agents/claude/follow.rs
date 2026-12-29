@@ -408,8 +408,12 @@ impl Follow {
         // Claude Code.
         let program = system::program(self.program.pid).unwrap_or_else(|| self.program.clone());
         let me = self.me.clone();
+        let mut config = self.moved.config.clone();
+        if config.as_os_str().is_empty() {
+            config = std::env::home_dir().unwrap_or_default().join(".claude");
+        }
         tokio::spawn(async move {
-            if let Some(catalog) = catalog::fetch(program, &folder).await
+            if let Some(catalog) = catalog::fetch(program, &folder, &config).await
                 && let Some(me) = me.upgrade()
             {
                 let _ = me.send(Msg::Catalog(catalog));
