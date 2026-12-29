@@ -366,6 +366,8 @@ impl Task {
         let mut resume = None;
         let mut kept = None;
         let mut left_over = None;
+        // So that a move while no main process looked is still seen.
+        let mut prompt_in = None;
         if let Some(resumed) = start.resumed {
             kept = Some(resumed.program);
             if let Some(blob) = resumed.shell {
@@ -382,6 +384,7 @@ impl Task {
             });
             resume = resumed.over;
             left_over = resumed.startup;
+            prompt_in = resumed.prompt_in.map(PathBuf::from);
         }
         shell.shown(&cx, &start.view);
         let startup = start.startup.or(left_over);
@@ -410,7 +413,7 @@ impl Task {
             startup_at,
             last_output: now,
             look: Some(now),
-            prompt_in: None,
+            prompt_in,
             // One that was there before has printed its prompt, and may print nothing more.
             settled: (kept.is_some() && !marked).then(|| now + PROMPT),
             overdue: (!marked).then(|| now + OVERDUE),
@@ -974,6 +977,8 @@ impl Task {
             shell: self.shell.stash(),
             over,
             startup: self.startup.clone(),
+            // A folder whose name isn't text can't be written down as it is.
+            prompt_in: self.prompt_in.as_ref().map(|at| at.to_string_lossy().into_owned()),
         };
         if let Some(blob) = self.cx.hub.pack(&self.cx.session, parts) {
             let _ = self.cx.hold.stash(stash::NAME, blob).await;

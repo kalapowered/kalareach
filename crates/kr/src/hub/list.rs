@@ -35,6 +35,8 @@ pub struct Entry {
     pub had_window: bool,
     /// Started again after a reboot and not used since.
     pub restored: bool,
+    /// How many restarts it has come back through like that.
+    pub unused: u32,
     /// Its holder is still to be started, after a reboot.
     pub start: bool,
 }
@@ -64,7 +66,12 @@ pub fn write(saved: &Saved) -> std::io::Result<()> {
 pub fn save(hub: &Hub) {
     static WRITING: Mutex<()> = Mutex::new(());
     let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Err(error) = write(&hub.listed()) {
+    let listed = hub.listed();
+    // Stopped by now: what has ended since is to stay in the list.
+    if hub.frozen() {
+        return;
+    }
+    if let Err(error) = write(&listed) {
         tracing::warn!("couldn't write the list of sessions: {error}");
     }
 }

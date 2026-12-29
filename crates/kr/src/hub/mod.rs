@@ -139,6 +139,8 @@ struct Live {
     had_window: bool,
     /// Started again after a reboot, and not used since.
     restored: bool,
+    /// How many restarts it has come back through like that.
+    unused: u32,
     /// Another main process had it, and its program has reported nothing to this one.
     taken_over: bool,
 }
@@ -496,7 +498,10 @@ impl Hub {
         let mut state = self.state();
         state.recent.clone_from(&saved.recent);
         state.before.clone_from(&saved.sessions);
-        state.stood_for = saved.stood_for.iter().cloned().collect();
+        // Ids of an earlier start of the computer may come again, on new sessions.
+        if saved.boot == system::boot_id() {
+            state.stood_for = saved.stood_for.iter().cloned().collect();
+        }
     }
 
     fn entry(&self, session: &str) -> Option<list::Entry> {
@@ -519,6 +524,7 @@ impl Hub {
                 folder: live.info.folder.clone(),
                 had_window: live.had_window,
                 restored: live.restored,
+                unused: live.unused,
                 start: false,
             })
             .collect();
@@ -655,6 +661,7 @@ impl Hub {
             folder: live.info.folder,
             had_window: live.had_window,
             restored: live.restored,
+            unused: live.unused,
             start: false,
         });
         drop(state);
@@ -680,6 +687,7 @@ impl Hub {
                 ran: live.ran.clone(),
                 active: live.info.active,
                 number: live.number,
+                restored: Some(live.restored),
             }
         };
         stash::pack(&parts, kept)
@@ -815,6 +823,7 @@ impl Hub {
             number: 0,
             from_window: true,
             had_window: true,
+            unused: 0,
             restored: false,
             taken_over: false,
             info,

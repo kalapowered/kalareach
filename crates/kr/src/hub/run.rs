@@ -103,6 +103,8 @@ async fn serve() -> anyhow::Result<bool> {
     let listener = super::listen::bind()?;
     let saved = list::load();
     hub.remember(&saved);
+    // Before anything is found: the sessions that are still to start keep their numbers.
+    let due = start::due(&hub, saved);
     tokio::spawn(super::serve::accept(hub.clone(), listener));
 
     // Early, so that a fault further down can still be fixed by an update.
@@ -116,7 +118,6 @@ async fn serve() -> anyhow::Result<bool> {
         tokio::spawn(attach::keep_trying(hub.clone(), missing));
     }
     // What was open before the computer restarted starts again, without holding up the phones.
-    let due = start::due(&hub, saved);
     tokio::spawn(start::restore(hub.clone(), due));
     tokio::spawn(list::keep(hub.clone()));
     hub.list.notify_one();

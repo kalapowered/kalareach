@@ -29,6 +29,8 @@ pub struct Parts {
     pub over: Option<(String, Vec<u8>)>,
     /// What is still to be typed at the first prompt.
     pub startup: Option<String>,
+    /// Where the shell's process was at its last prompt.
+    pub prompt_in: Option<String>,
 }
 
 /// What the hub knows about it.
@@ -42,6 +44,8 @@ pub struct Kept {
     pub ran: String,
     pub active: u64,
     pub number: u32,
+    /// Started again after a reboot and not used since. Nothing from an earlier version.
+    pub restored: Option<bool>,
 }
 
 /// What the next task goes on with.
@@ -53,6 +57,7 @@ pub struct Resumed {
     pub shell: Option<Vec<u8>>,
     pub over: Option<(String, Vec<u8>)>,
     pub startup: Option<String>,
+    pub prompt_in: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -75,6 +80,10 @@ struct Head {
     number: u32,
     #[serde(default)]
     startup: Option<String>,
+    #[serde(default)]
+    restored: Option<bool>,
+    #[serde(default)]
+    prompt_in: Option<String>,
     talk: Talk,
     /// The lengths of what follows the head.
     snapshot: usize,
@@ -99,6 +108,8 @@ pub fn pack(parts: &Parts, kept: Kept) -> Option<Vec<u8>> {
         active: kept.active,
         number: kept.number,
         startup: parts.startup.clone(),
+        restored: kept.restored,
+        prompt_in: parts.prompt_in.clone(),
         talk: kept.talk,
         snapshot: parts.snapshot.len(),
         shell: parts.shell.as_ref().map(Vec::len),
@@ -165,6 +176,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             ran: head.ran,
             active: head.active,
             number: head.number,
+            restored: head.restored,
         },
         resumed: Resumed {
             front: head.front,
@@ -174,6 +186,7 @@ pub fn unpack(blob: &[u8]) -> Option<Unpacked> {
             shell,
             over,
             startup: head.startup,
+            prompt_in: head.prompt_in,
         },
     })
 }

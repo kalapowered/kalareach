@@ -240,6 +240,9 @@ pub fn expand(folder: &str) -> PathBuf {
     }
 }
 
+/// How many restarts a session comes back through while nobody looks at it.
+const CHANCES: u32 = 3;
+
 /// After a new start of the computer: the sessions that were open get new ids and wait in the list
 /// until `restore` starts them.
 ///
@@ -248,8 +251,17 @@ pub fn expand(folder: &str) -> PathBuf {
 pub fn due(hub: &Hub, mut saved: list::Saved) -> Vec<list::Entry> {
     if saved.boot != system::boot_id() {
         saved.boot = system::boot_id();
-        // What came back last time and was never looked at doesn't come back again.
-        saved.sessions.retain(|entry| !entry.restored || entry.start);
+        // What nobody has looked at since it came back gets two more chances: updates that
+        // restart the computer come in rounds.
+        saved.sessions.retain_mut(|entry| {
+            entry.unused = match (entry.restored, entry.start) {
+                (false, _) => 0,
+                // Not started before the computer went down again, so nobody could look.
+                (true, true) => entry.unused,
+                (true, false) => entry.unused + 1,
+            };
+            entry.unused < CHANCES
+        });
         for entry in &mut saved.sessions {
             // Made from the old one, so that a main process that couldn't write it down arrives at
             // the same and starts nothing twice.
@@ -299,8 +311,14 @@ pub async fn restore(hub: Arc<Hub>, due: Vec<list::Entry>) {
         }
         let note = format!("Started again after {name} restarted.");
         let note = Some(note);
-        let (number, had_window) = (entry.number, entry.had_window);
-        let pending = Pending { note, restored: true, number, had_window, ..Pending::default() };
+        let pending = Pending {
+            note,
+            restored: true,
+            unused: entry.unused,
+            number: entry.number,
+            had_window: entry.had_window,
+            ..Pending::default()
+        };
         hub.pending(&entry.id, pending);
         let there = PathBuf::from(&entry.folder);
         let folder = system::aside(move || there.is_dir().then_some(there)).await.flatten();

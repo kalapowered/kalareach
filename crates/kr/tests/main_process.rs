@@ -468,7 +468,7 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(status(&home).len(), 2);
 
-    // At the next one, only what somebody used comes back.
+    // At the next ones, what somebody used comes back, and what nobody did gets two more chances.
     let used = back[0]["session"]["id"].as_str().unwrap();
     call(&home, json!({ "do": "seen", "session": used }), None);
     until("the list notes it", || {
@@ -476,21 +476,30 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
         let entries = list["sessions"].as_array().unwrap();
         entries.iter().filter(|entry| entry["restored"] == true).count() == 1
     });
-    drop(second);
-    for listed in &back {
-        let id = listed["session"]["id"].as_str().unwrap();
-        home.holder(id).close().unwrap();
-        until("the holder is gone", || !home.socket(id).exists());
+    let mut main = second;
+    for (boot, left) in [("two", 2), ("three", 2), ("four", 1)] {
+        let ids: Vec<Value> =
+            status(&home).iter().map(|one| one["session"]["id"].clone()).collect();
+        drop(main);
+        for id in ids.iter().filter_map(Value::as_str) {
+            home.holder(id).close().unwrap();
+            until("the holder is gone", || !home.socket(id).exists());
+        }
+        let mut list = home.list();
+        list["boot"] = json!(boot);
+        std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+        main = Main::start(&home);
+        until("they are back and written down", || {
+            let list = home.list();
+            let entries = list["sessions"].as_array().unwrap();
+            list["boot"] != boot
+                && entries.len() == left
+                && entries.iter().all(|one| one["restored"] == true && one["start"] == false)
+                && status(&home).len() == left
+        });
     }
-    let mut list = home.list();
-    list["boot"] = json!("yet another one");
-    std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
-
-    let _main = Main::start(&home);
-    until("one is back", || status(&home).len() == 1);
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(status(&home).len(), 1);
-    assert_eq!(status(&home)[0]["number"], 1);
+    assert_eq!(status(&home)[0]["number"], 1, "the one that was used");
+    drop(main);
 }
 
 /// Terminal apps open their windows again after a restart, all at once. Each takes the place of a
@@ -548,6 +557,9 @@ fn windows_opened_after_a_restart_take_the_places_of_sessions_that_had_one() {
         std::thread::sleep(Duration::from_secs(2));
         let now = status(&home);
         assert!(taken(&now), "{now:?}");
+        // The one from a phone, which no window stands for, has the number that it had.
+        let phones = now.iter().find(|one| !again.iter().any(|id| one["session"]["id"] == *id));
+        assert_eq!(phones.unwrap()["number"], 1, "{now:?}");
 
         // Another window there takes nothing: what is left never had one.
         home.window_session("again3");

@@ -29,6 +29,8 @@ pub struct Pending {
     pub restored: bool,
     /// The restored session had a window before the restart.
     pub had_window: bool,
+    /// And how many restarts it has come back through without use.
+    pub unused: u32,
     pub number: u32,
     /// This main process makes the session itself, so no other one has answered its programs.
     pub made_here: bool,
@@ -116,6 +118,8 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     // What the phones saw last stands: a new main process changes nothing that a person sees. Where
     // the shell's process is may be somewhere else, and PowerShell's never moves.
     let shown = left.as_ref().map(|left| left.kept.folder.clone());
+    // The list may be a moment older than this, when the person logged out right after a use.
+    let used = left.as_ref().is_some_and(|left| left.kept.restored == Some(false));
     let folder = shown
         .filter(|folder| !folder.is_empty())
         .or_else(|| entry.as_ref().map(|entry| entry.folder.clone()))
@@ -157,7 +161,8 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         .unwrap_or(0);
     // One that a window shows now is in use, whatever was written down before.
     let restored = !info.desk.window
-        && (pending.restored || entry.as_ref().is_some_and(|entry| entry.restored));
+        && (pending.restored || !used && entry.as_ref().is_some_and(|entry| entry.restored));
+    let unused = pending.unused.max(entry.as_ref().map_or(0, |entry| entry.unused));
     let had_window = info.from_window
         || info.own_window
         || info.desk.window
@@ -198,6 +203,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         from_window: info.from_window,
         had_window,
         restored,
+        unused,
         taken_over: !newcomer,
     });
     let cx = Cx::new(hub.clone(), id.to_owned(), client);
