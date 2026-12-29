@@ -128,16 +128,16 @@ impl Client {
 
     /// Types these bytes for one program, and waits until it has read them.
     pub async fn type_to(&self, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
-        self.typed_for(program, false, bytes).await
+        self.typed_for("type", program, bytes).await
     }
 
     /// The same, and only while the terminal doesn't show what is typed.
     pub async fn type_unshown(&self, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
-        self.typed_for(program, true, bytes).await
+        self.typed_for("type_unshown", program, bytes).await
     }
 
-    async fn typed_for(&self, program: u32, unshown: bool, bytes: &[u8]) -> Result<Typed, Closed> {
-        let request = Request { program: Some(program), unshown, ..Request::op(0, "type") };
+    async fn typed_for(&self, op: &str, program: u32, bytes: &[u8]) -> Result<Typed, Closed> {
+        let request = Request { program: Some(program), ..Request::op(0, op) };
         let (reply, _) = self.call(request, bytes.to_vec()).await?;
         Ok(match reply.error.as_deref() {
             None => Typed::Read,

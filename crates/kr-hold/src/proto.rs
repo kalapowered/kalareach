@@ -68,8 +68,8 @@ pub struct Welcome {
     pub session: String,
 }
 
-/// `op` is "attach", "info", "stash", "stashed", "close", "type" or "forget". Later versions add
-/// more.
+/// `op` is "attach", "info", "stash", "stashed", "close", "type", "type_unshown" or "forget". Later
+/// versions add more.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Request {
@@ -87,12 +87,12 @@ pub struct Request {
     /// `type`: the blob is typed for this process and no other. The reply comes once it has read
     /// all of it, or says "gone": then what it didn't read is thrown away, so that a shell behind
     /// it never runs it.
+    ///
+    /// `type_unshown`: the same, only while the terminal doesn't show what is typed, as for a
+    /// password. Once it shows it again nothing more is typed, and the reply says "gone". It is an
+    /// operation of its own so that a holder from before it types nothing: it says "unsupported".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub program: Option<u32>,
-    /// `type` with `program`: only while the terminal doesn't show what is typed, as for a
-    /// password. Once it shows it again nothing more is typed, and the reply says "gone".
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub unshown: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

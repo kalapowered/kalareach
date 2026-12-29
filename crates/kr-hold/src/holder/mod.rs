@@ -286,9 +286,10 @@ impl Holder {
                 }
             }
             "close" | "forget" => {}
-            "type" => {
+            "type" | "type_unshown" => {
                 if let Some(program) = request.program {
-                    let only = Only { program, unshown: request.unshown, conn, id: request.id };
+                    let unshown = request.op == "type_unshown";
+                    let only = Only { program, unshown, conn, id: request.id };
                     state.input_for(only, blob);
                     self.typing.notify_all();
                     // Whoever writes into the terminal answers.
