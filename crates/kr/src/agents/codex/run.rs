@@ -13,6 +13,7 @@ use super::sock::Listener;
 use super::sys::{self, Stops, Terminal, Tree, Watch};
 use crate::agents::which::real_program;
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -22,9 +23,12 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
-/// How long our part may take to start before plain Codex runs instead. The first start on Windows
-/// can sit in a virus scan for seconds.
-const READY: Duration = Duration::from_secs(if cfg!(windows) { 10 } else { 2 });
+/// How long our part may take to start before plain Codex runs instead. An old computer just after
+/// a restart is slow, and so is a first start that a virus scanner looks at. A Codex that runs
+/// without us is one that a phone can't talk to.
+const READY: Duration = Duration::from_secs(10);
+/// After this long, the terminal says that something is going on.
+const QUIET: Duration = Duration::from_secs(2);
 /// How long the screen or the server may take to end when asked.
 const LEAVE: Duration = Duration::from_secs(2);
 /// Undoes what the Codex screen switches on in the terminal, for a screen that we ended.
@@ -156,11 +160,35 @@ async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Opt
         while !output.next_line().await.ok()??.contains("kr-ready") {}
         Some(())
     };
-    if timeout(READY, answered).await.ok().flatten().is_none() {
+    let ready = async {
+        tokio::select! {
+            ready = answered => ready,
+            // A wrapper that has ended may have left its pipes to another process.
+            _ = server.wait() => None,
+        }
+    };
+    if saying("Starting Codex ...", timeout(READY, ready)).await.ok().flatten().is_none() {
         tree.leave();
         return None;
     }
     Some((server, tree, input, output))
+}
+
+/// Shows `words` in the terminal if `work` takes a while, and takes them away again.
+async fn saying<T>(words: &str, work: impl Future<Output = T>) -> T {
+    let mut work = std::pin::pin!(work);
+    if let Ok(done) = timeout(QUIET, &mut work).await {
+        return done;
+    }
+    let show = |text: &str| {
+        let mut terminal = std::io::stdout();
+        let _ = terminal.write_all(text.as_bytes()).and_then(|()| terminal.flush());
+    };
+    show(words);
+    let done = work.await;
+    // Spaces, which every terminal understands.
+    show(&format!("\r{:width$}\r", "", width = words.len()));
+    done
 }
 
 /// `tui.resume_cwd` of the person's configuration.
