@@ -23,6 +23,8 @@ mod windows;
 #[cfg(windows)]
 use windows::owned;
 
+#[cfg(target_os = "linux")]
+pub use awake::login_screen_sleeps;
 pub use awake::{Awake, keep_awake, on_battery_now};
 #[cfg(unix)]
 pub use env::environment;

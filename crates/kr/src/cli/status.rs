@@ -11,12 +11,16 @@ use crate::{paths, update};
 use kr_wire::{Phone, Session, SessionKind, SessionState};
 use std::fmt::Write;
 use std::process::ExitCode;
+use std::time::Duration;
 
 pub fn run(args: &[String]) -> ExitCode {
     let details = args.iter().any(|arg| arg == "--details");
     match fetch() {
         Ok(status) => {
-            print!("{}", draw(&status, details, now(), out::colours()));
+            print!(
+                "{}",
+                draw(&status, login_screen_sleeps(&status), details, now(), out::colours())
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -34,7 +38,23 @@ pub fn fetch() -> anyhow::Result<Status> {
     }
 }
 
-fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
+/// Said only where it applies: a phone can get in, and the computer goes to sleep on it.
+fn login_screen_sleeps(status: &Status) -> Option<Duration> {
+    #[cfg(target_os = "linux")]
+    if !status.phones.is_empty() {
+        return crate::system::login_screen_sleeps();
+    }
+    let _ = status;
+    None
+}
+
+fn draw(
+    status: &Status,
+    sleeps: Option<Duration>,
+    details: bool,
+    now: u64,
+    colours: bool,
+) -> String {
     let mut text = String::new();
     let machine = &status.machine;
     // That it is on is no use to somebody whose phone can't get here, so that is said instead.
@@ -72,6 +92,14 @@ fn draw(status: &Status, details: bool, now: u64, colours: bool) -> String {
         let line =
             format!("Somebody tried a pairing code that was used already, {}.", ago(at, now));
         let _ = writeln!(text, "{}", paint(&line, Tone::Look, colours));
+    }
+    if let Some(after) = sleeps {
+        let _ = writeln!(
+            text,
+            "Your phones lose this computer if nobody logs in within {} of a restart: \
+             reach.kala.to/support",
+            out::length(u64::try_from(after.as_millis()).unwrap_or(u64::MAX)),
+        );
     }
 
     if status.sessions.is_empty() {
@@ -335,10 +363,10 @@ Sessions
 
 Answer on your phone, or type kr open 1.
 ";
-        assert_eq!(draw(&status, false, NOW, false), expected);
+        assert_eq!(draw(&status, None, false, NOW, false), expected);
 
         status.reach = Reach::NoNetwork { since: NOW - 180_000 };
-        let text = draw(&status, false, NOW, false);
+        let text = draw(&status, None, false, NOW, false);
         assert_eq!(
             text.lines().next().unwrap(),
             "Your phones can't reach this computer right now. It has had no network for 3 min."

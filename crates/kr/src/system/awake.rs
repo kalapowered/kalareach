@@ -4,6 +4,8 @@
 //! ends by itself when the main process does, so a crash never leaves the computer awake for good.
 
 use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::{fs, time::Duration};
 
 const WHY: &str = "So that your phone can reach this computer";
 
@@ -83,6 +85,50 @@ impl Gnome {
             .stderr(Stdio::null());
         self.tool = tool.spawn().ok();
     }
+}
+
+/// How long GNOME's login screen waits for somebody before it puts the computer to sleep, out of
+/// a phone's reach. `kr` can't hold that off without root, so it can only be said. `None` where it
+/// doesn't happen after a restart.
+#[cfg(target_os = "linux")]
+pub fn login_screen_sleeps() -> Option<Duration> {
+    let manager = fs::read_link("/etc/systemd/system/display-manager.service").ok()?;
+    // GNOME never does it on a virtual machine.
+    if !manager.file_name()?.to_str()?.starts_with("gdm")
+        || super::service::quiet(Command::new("systemd-detect-virt").arg("--quiet"))
+        || logs_in_by_itself()
+    {
+        return None;
+    }
+    let setting = |key| {
+        let out = Command::new("gsettings")
+            .args(["get", "org.gnome.settings-daemon.plugins.power", key])
+            // What the login screen reads, and none of this person's own settings.
+            .env("DCONF_PROFILE", "gdm")
+            .env("XDG_CONFIG_HOME", "/nonexistent")
+            .env("XDG_CURRENT_DESKTOP", "GNOME")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let sleeps = ["'suspend'", "'hibernate'", "'shutdown'"];
+    if !sleeps.contains(&setting("sleep-inactive-ac-type")?.as_str()) {
+        return None;
+    }
+    let seconds = setting("sleep-inactive-ac-timeout")?.parse().ok().filter(|&after| after > 0)?;
+    Some(Duration::from_secs(seconds))
+}
+
+/// Then a restart never leaves it at the login screen.
+#[cfg(target_os = "linux")]
+fn logs_in_by_itself() -> bool {
+    let files = ["/etc/gdm/custom.conf", "/etc/gdm3/custom.conf", "/etc/gdm3/daemon.conf"];
+    files.iter().filter_map(|file| fs::read_to_string(file).ok()).any(|text| {
+        text.lines().filter_map(|line| line.split_once('=')).any(|(key, value)| {
+            key.trim() == "AutomaticLoginEnable" && value.trim().eq_ignore_ascii_case("true")
+        })
+    })
 }
 
 /// The caller looks with `on_battery_now` whether that is wanted. The Mac's tool sees to it too,
