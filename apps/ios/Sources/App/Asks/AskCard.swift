@@ -14,8 +14,13 @@ struct AskCard: View {
 
     @Environment(AppModel.self) private var model
     @State private var commandHeight: CGFloat = 52
+    /// A card that has just appeared takes no taps: it may have come up under a finger that was on its
+    /// way to the one before.
+    @State private var settled = false
+    @State private var whole = false
 
     private var answering: Answering? { model.answering[open.id] }
+    private var commandLimit: CGFloat { roomy ? 240 : 112 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
@@ -29,7 +34,16 @@ struct AskCard: View {
                     }
                     if let diff, !diff.isEmpty { DiffView(diff: diff) }
                 }
-                PermissionAnswer(open: open, always: always, answering: answering)
+                let cut = commandHeight > commandLimit || roomy && diff.map(DiffView.isCut) == true
+                if cut {
+                    Text("Too long to show here").font(Type.noteStrong).foregroundStyle(.amberText)
+                }
+                PermissionAnswer(
+                    open: open, always: always, answering: answering, showAll: cut ? { whole = true } : nil)
+                    .sheet(isPresented: $whole) {
+                        WholeAsk(
+                            open: open, title: wants(title), detail: detail, why: why, diff: diff, always: always)
+                    }
             case .question(let questions):
                 QuestionAnswer(open: open, questions: questions, answering: answering)
             case .inTerminal(let text):
@@ -56,6 +70,11 @@ struct AskCard: View {
         .sensoryFeedback(.success, trigger: answering?.state) { _, new in new == .done }
         .sensoryFeedback(.error, trigger: answering?.state) { _, new in
             if case .failed = new { true } else { false }
+        }
+        .allowsHitTesting(settled)
+        .task {
+            try? await Task.sleep(for: .milliseconds(500))
+            settled = true
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ask-card")
@@ -85,10 +104,46 @@ struct AskCard: View {
             CommandBlock(text: detail)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { commandHeight = $0 }
         }
-        .frame(height: min(commandHeight, roomy ? 240 : 112))
+        .frame(height: min(commandHeight, commandLimit))
         .scrollBounceBehavior(.basedOnSize)
         .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
         .accessibilityIdentifier("ask-command")
+    }
+}
+
+/// The whole of what is asked, with the answer at its end: Allow is reached only past all of it.
+private struct WholeAsk: View {
+    let open: OpenAsk
+    let title: String
+    let detail: String
+    let why: String?
+    let diff: String?
+    let always: [Choice]
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.m) {
+                    Text(title).font(Type.name).fixedSize(horizontal: false, vertical: true)
+                    CommandBlock(text: detail)
+                    if let why, !why.isEmpty { Text(why).font(Type.second).foregroundStyle(.inkSecond) }
+                    if let diff, !diff.isEmpty { DiffView(diff: diff, most: .max) }
+                    PermissionAnswer(open: open, always: always, answering: model.answering[open.id])
+                }
+                .padding(Space.page)
+            }
+            .navigationTitle(open.machine.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+            }
+        }
+        .presentationBackground(Color.sheet)
     }
 }
 
@@ -96,6 +151,8 @@ private struct PermissionAnswer: View {
     let open: OpenAsk
     let always: [Choice]
     let answering: Answering?
+    /// Set when the card can't show all of it: that comes first, and allowing from there.
+    var showAll: (() -> Void)? = nil
 
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var type
@@ -122,9 +179,16 @@ private struct PermissionAnswer: View {
                 button("Deny", allows: false, kind: .strong) {
                     model.answer(open, with: .deny(say: telling && !say.isEmpty ? say : nil))
                 }
-                button(telling ? "Deny and send" : "Allow", allows: !telling, kind: telling ? .strong : .primary) {
-                    model.answer(open, with: telling
-                        ? .deny(say: say.isEmpty ? nil : say) : .allow(always: nil))
+                if !telling, let showAll {
+                    Button("Show all", action: showAll)
+                        .buttonStyle(CapsuleStyle(kind: .primary, height: 46))
+                        .disabled(busy)
+                        .accessibilityIdentifier("show-whole")
+                } else {
+                    button(telling ? "Deny and send" : "Allow", allows: !telling, kind: telling ? .strong : .primary) {
+                        model.answer(open, with: telling
+                            ? .deny(say: say.isEmpty ? nil : say) : .allow(always: nil))
+                    }
                 }
                 more
             }
@@ -157,7 +221,7 @@ private struct PermissionAnswer: View {
 
     private var more: some View {
         Menu {
-            ForEach(always, id: \.id) { choice in
+            ForEach(showAll == nil ? always : [], id: \.id) { choice in
                 Button(choice.name, systemImage: "checkmark.circle") {
                     model.answer(open, with: .allow(always: choice.id))
                 }

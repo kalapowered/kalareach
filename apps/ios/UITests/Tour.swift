@@ -37,6 +37,8 @@ class Screens: XCTestCase {
             XCTFail("no \(id)", file: file, line: line)
             return false
         }
+        // A card takes no taps for a moment after it appears.
+        if ["allow", "deny", "more-answers", "show-whole"].contains(id) { Thread.sleep(forTimeInterval: 0.7) }
         element.tap()
         return true
     }
