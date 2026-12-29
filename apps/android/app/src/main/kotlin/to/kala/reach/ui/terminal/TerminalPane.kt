@@ -89,7 +89,7 @@ private const val LARGEST = 24f
 
 /** The terminal of one session: what the core draws into and what is typed back. */
 @Stable
-private class Remote(val mods: Modifiers) : TerminalScreen {
+private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen {
     var size by mutableStateOf<TermSize?>(null)
     var drawn by mutableStateOf(false)
     var gone by mutableStateOf(false)
@@ -116,6 +116,8 @@ private class Remote(val mods: Modifiers) : TerminalScreen {
     }
 
     override fun link(link: MachineLink) {}
+
+    override fun problem(text: String) = onMain { model.problem = text }
 
     override fun ended() = onMain { gone = true }
 
@@ -146,7 +148,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
     val focus = remember { FocusRequester() }
 
     val remote = remember(ref) {
-        Remote(mods).also { remote ->
+        Remote(model, mods).also { remote ->
             remote.emulator = TerminalEmulatorFactory.create(
                 looper = Looper.getMainLooper(),
                 initialRows = 24,

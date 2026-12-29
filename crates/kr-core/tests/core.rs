@@ -39,6 +39,7 @@ struct Screen {
     items: Mutex<Vec<Item>>,
     sending: Mutex<Vec<Sending>>,
     drawn: Mutex<Vec<u8>>,
+    problems: Mutex<Vec<String>>,
     progress: Mutex<u64>,
     steps: Mutex<Vec<PairStep>>,
 }
@@ -84,6 +85,9 @@ impl TerminalScreen for Screen {
     }
     fn size(&self, _size: TermSize) {}
     fn link(&self, _link: MachineLink) {}
+    fn problem(&self, text: String) {
+        self.problems.lock().unwrap().push(text);
+    }
     fn ended(&self) {}
 }
 
@@ -472,4 +476,66 @@ async fn what_was_said_survives_the_end_of_the_app() {
     wait("all there", || said(&phone.screen) == ["keep me", "only once", "after"]).await;
     wait("confirmed", || phone.screen.sending.lock().unwrap().is_empty()).await;
     assert_eq!(fake.done(|d| d.said.clone()), ["keep me", "only once", "after"]);
+}
+
+impl Phone {
+    fn terminal(&self, fake: &Fake) -> Arc<RemoteTerminal> {
+        let size = TermSize { cols: 80, rows: 24 };
+        let screen = self.screen.clone();
+        self.core.terminal(fake.id.clone(), SESSION.into(), size, screen)
+    }
+
+    async fn away(&self) {
+        self.core.active(false);
+        wait("idle", || self.core.machines()[0].link != MachineLink::Connected).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_typed_offline_arrives_whole_or_not_at_all() {
+    let fake = Fake::start().await;
+    let phone = paired("typing", &fake).await;
+    phone.away().await;
+    let terminal = phone.terminal(&fake);
+    terminal.type_in(vec![b'x'; 300 * 1024]);
+    terminal.type_in(b"\r".to_vec());
+    // More than is kept: none of it, and the person is told.
+    terminal.type_in(vec![b'y'; 2 * 1024 * 1024]);
+    phone.core.active(true);
+    wait("typed", || fake.done(|d| d.typed.last() == Some(&b'\r'))).await;
+    assert_eq!(fake.done(|d| d.typed.len()), 300 * 1024 + 1);
+    wait("told", || phone.screen.problems.lock().unwrap().len() == 1).await;
+
+    // What waited too long is not typed into whatever runs by then.
+    phone.away().await;
+    terminal.type_in(b"rm old\r".to_vec());
+    tokio::time::sleep(Duration::from_millis(10_300)).await;
+    terminal.type_in(b"z".to_vec());
+    phone.core.active(true);
+    wait("the fresh key", || fake.done(|d| d.typed.last() == Some(&b'z'))).await;
+    assert_eq!(fake.done(|d| d.typed.len()), 300 * 1024 + 2);
+    wait("told again", || phone.screen.problems.lock().unwrap().len() == 2).await;
+}
+
+// Holding the lock is what makes the screen slow.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_screen_loses_no_output_over_a_reconnect() {
+    let fake = Fake::start().await;
+    let phone = paired("slow", &fake).await;
+    let _terminal = phone.terminal(&fake);
+    fake.print(b"a");
+    wait("first draw", || fake.done(|d| d.seen == 1)).await;
+    // The screen takes nothing for a while, and the connection breaks meanwhile.
+    let held = phone.screen.drawn.lock().unwrap();
+    for &byte in b"bcdefghij" {
+        fake.print(&[byte]);
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    fake.drop_connections();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(held);
+    fake.print(b"k");
+    wait("the last", || phone.screen.drawn.lock().unwrap().last() == Some(&b'k')).await;
+    assert_eq!(*phone.screen.drawn.lock().unwrap(), b"abcdefghijk");
 }

@@ -26,7 +26,9 @@ struct TerminalPane: View {
         .background(Color.tty)
         .onAppear {
             if terminal == nil {
-                terminal = TerminalController(core: model.core, ref: ref, front: session?.front ?? 0)
+                terminal = TerminalController(core: model.core, ref: ref, front: session?.front ?? 0) {
+                    model.problem = $0
+                }
             }
         }
         .onDisappear { terminal?.stop() }

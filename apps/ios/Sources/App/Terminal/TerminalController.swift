@@ -25,8 +25,11 @@ final class TerminalController {
     @ObservationIgnored private var delegate: Delegate?
     @ObservationIgnored private var fits = TermSize(cols: 0, rows: 0)
     @ObservationIgnored private var lastTap: (key: String, at: Date)?
+    /// Says something to the person.
+    @ObservationIgnored fileprivate let tell: (String) -> Void
 
-    init(core: any CoreProtocol, ref: SessionRef, front: UInt64) {
+    init(core: any CoreProtocol, ref: SessionRef, front: UInt64, tell: @escaping (String) -> Void) {
+        self.tell = tell
         self.core = core
         self.ref = ref
         self.front = front
@@ -168,6 +171,7 @@ final class TerminalController {
         func size(size: TermSize) { onScreen { $0.sized(size) } }
         // The session's screen shows both of these from what the machine list says.
         func link(link: MachineLink) {}
+        func problem(text: String) { onScreen { $0.tell(text) } }
         func ended() {}
     }
 
