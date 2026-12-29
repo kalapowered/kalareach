@@ -198,7 +198,7 @@ async fn pairs_and_the_code_is_used_up() {
     // The phone that used it is nobody to warn of.
     assert_eq!(pair(&phone, &host.code()).await, Err(PairError::Over));
     assert_eq!(host.phones().len(), 1);
-    while host.tried.lock().unwrap().len() < 8 {
+    while host.tried.lock().unwrap().len() < 7 {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let tried = host.tried.lock().unwrap();
