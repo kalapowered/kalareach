@@ -65,13 +65,20 @@ impl Cutter {
                 self.held.push(0x1b);
                 self.state = In::Escape;
             }
+            // In a terminal ESC also ends a sequence that isn't whole, and starts the next.
+            if byte == 0x1b && matches!(self.state, In::Escape | In::Control) {
+                self.done(&mut take);
+                self.held.push(byte);
+                self.state = In::Escape;
+                plain = i + 1;
+                continue;
+            }
             self.held.push(byte);
             self.state = match self.state {
                 In::Escape => match byte {
                     b'[' => In::Control,
                     b']' | b'P' | b'_' | b'^' | b'X' => In::String,
                     0x20..=0x2f => In::Escape,
-                    0x1b => In::Escape,
                     _ => In::Plain,
                 },
                 In::Control => match byte {

@@ -8,7 +8,15 @@ use super::cut::Control;
 /// Whether drawing this sequence makes a terminal answer.
 pub fn asks(sequence: &[u8]) -> bool {
     match sequence.get(1) {
-        Some(b'[') => Control::of(sequence).is_some_and(|control| control_asks(&control)),
+        Some(b'[') => {
+            // A terminal obeys a control byte inside a sequence and goes on with the sequence.
+            let bytes = sequence.iter().enumerate();
+            let whole: Vec<u8> = bytes
+                .filter(|&(at, &byte)| at == 0 || (byte >= 0x20 && byte != 0x7f))
+                .map(|(_, &byte)| byte)
+                .collect();
+            Control::of(&whole).is_some_and(|control| control_asks(&control))
+        }
         // Colour and clipboard queries.
         Some(b']') => parts(sequence).skip(1).any(|part| part == b"?"),
         // Capability and setting queries, and graphics queries.
@@ -67,6 +75,8 @@ mod tests {
             "\x1b]52;c;?\x07",
             "\x1bP+q544e\x1b\\",
             "\x1bZ",
+            "\x1b[\r18t",
+            "\x1b[6\x00n",
         ] {
             assert!(asks(question.as_bytes()), "{question:?}");
         }
