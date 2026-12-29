@@ -979,6 +979,11 @@ impl Task {
         // for a program that has ended must not reach the shell behind it, and what it means for
         // the shell must not reach a program that has its own ways. A command that the shell's
         // line had already started is where it belongs.
+        // Not looked since the main process started: what was in front may have ended since, and
+        // the number that the phone has would still pass.
+        if self.kept.is_some() {
+            self.look_in_front().await;
+        }
         let (number, program, over) = (self.number, self.program.clone(), self.over.is_some());
         self.look_in_front().await;
         let gone = program.is_some() && program != self.program;
