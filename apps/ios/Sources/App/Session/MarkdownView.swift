@@ -70,6 +70,7 @@ private struct CodeBlock: View {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .fadingEdges()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
         .contextMenu {
@@ -101,6 +102,7 @@ private struct TableBlock: View {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .fadingEdges()
         .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
     }
 }

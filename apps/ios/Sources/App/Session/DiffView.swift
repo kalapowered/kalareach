@@ -42,6 +42,7 @@ struct DiffView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
                 .scrollIndicators(.hidden)
                 .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .fadingEdges()
             }
             if lines.count > most {
                 Text("\(lines.count - most) more lines")

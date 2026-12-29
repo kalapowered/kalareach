@@ -535,6 +535,7 @@ struct OutputText: View {
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .fadingEdges()
     }
 }
 
