@@ -37,8 +37,8 @@ final class ConversationStore {
     var files: [PendingFile] = []
     /// Words typed while a command ran, which may have asked for a password: they aren't shown.
     private(set) var concealed: Set<String> = []
-    /// What was in front when this draft was begun, for as long as there is a draft.
-    @ObservationIgnored private var begunOver: (app: String?, front: UInt64)?
+    /// The number of what was in front when this draft was begun, for as long as there is a draft.
+    @ObservationIgnored private var begunOver: UInt64?
 
     @ObservationIgnored private let core: any CoreProtocol
     @ObservationIgnored private var handle: Conversation?
@@ -63,6 +63,8 @@ final class ConversationStore {
     func stop() {
         handle?.stop()
         handle = nil
+        // A program that leaves while nobody looks says nothing. Its screen is sent again if it stayed.
+        screen = nil
     }
 
     private func take(_ event: ConversationEvent) {
@@ -185,21 +187,22 @@ final class ConversationStore {
         return !uploading && (!text.isEmpty || files.contains { if case .ready = $0.state { true } else { false } })
     }
 
-    /// Notes what a draft is written over. While a program is still starting, nothing is noted.
+    /// Notes what a draft is written over. While an app that was started isn't in front yet, the draft
+    /// is for that app and nothing is noted.
     func noteDraft(over screen: Session?, ready: Bool) {
         if draft.isEmpty, files.isEmpty {
             begunOver = nil
-        } else if begunOver == nil, ready, let screen {
-            begunOver = (screen.app, screen.front)
+        } else if begunOver == nil, let screen, ready || screen.isAgent {
+            begunOver = screen.front
         }
     }
 
-    /// Clears the bar at once; the core shows the message as on its way. It goes to the program the
-    /// screen shows. A draft begun over another kind of program goes to that one, which has left: the
-    /// computer says so, and "Send again" is then a choice made seeing what is there now.
+    /// Clears the bar at once; the core shows the message as on its way. It goes to the program it was
+    /// written over. If that one has left, the computer says so, and "Send again" is then a choice made
+    /// seeing what is there now.
     func send(when: When, to screen: Session?) {
         guard canSend, let screen else { return }
-        let front = begunOver.map { $0.app != nil && $0.app == screen.app ? screen.front : $0.front } ?? screen.front
+        let front = begunOver ?? screen.front
         begunOver = nil
         let attached = files.compactMap { file -> Attachment? in
             if case .ready(let attachment) = file.state { return attachment }

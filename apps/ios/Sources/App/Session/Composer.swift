@@ -74,7 +74,7 @@ struct Composer: View {
         .photosPicker(isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: 8, matching: .images)
         // Text that was set from outside, such as a draft coming back, has the cursor at its end.
         .onAppear { cursor = (store.draft as NSString).length }
-        .onChange(of: [store.draft.isEmpty, store.files.isEmpty, ready], initial: true) { _, _ in
+        .onChange(of: [store.draft.isEmpty, store.files.isEmpty, ready, session?.isAgent == true], initial: true) { _, _ in
             store.noteDraft(over: session, ready: ready)
         }
         .onChange(of: photos) { _, new in
