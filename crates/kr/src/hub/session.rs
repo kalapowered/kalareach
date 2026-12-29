@@ -821,10 +821,15 @@ impl Task {
     }
 
     async fn act(&mut self, front: u64, act: Act, done: Done) {
-        // The program that the phone means may have ended without our having looked yet, and what
-        // was meant for it must not reach the shell behind it.
+        // Our look at the program in front may be a moment behind what the phone saw. What it means
+        // for a program that has ended must not reach the shell behind it, and what it means for
+        // the shell must not reach a program that has its own ways. A command that the shell's
+        // line had already started is where it belongs.
+        let (number, program, over) = (self.number, self.program.clone(), self.over.is_some());
         self.look_in_front().await;
-        if front != self.number {
+        let gone = program.is_some() && program != self.program;
+        let taken = !over && self.over.is_some();
+        if front != number || gone || taken {
             let _ = done.send(agents::no(
                 Why::NotNow,
                 "The program changed before this arrived, so nothing was done.",
