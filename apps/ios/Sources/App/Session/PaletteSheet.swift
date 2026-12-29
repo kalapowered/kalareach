@@ -25,13 +25,15 @@ struct PaletteSheet: View {
             List {
                 let pinned = commands.pinned.filter(matches)
                 if !pinned.isEmpty {
-                    Section("Pinned") {
+                    Section {
                         ForEach(pinned, id: \.command.id) { row($0) }
                             .onMove { from, to in
                                 guard let first = from.first else { return }
                                 commands.movePin(pinned[first].command, to: to > first ? to - 1 : to)
                             }
                             .moveDisabled(!find.isEmpty)
+                    } header: {
+                        SectionTitle("Pinned")
                     }
                 }
                 let rest = commands.shown.filter { !$0.pinned && matches($0) }
@@ -43,19 +45,23 @@ struct PaletteSheet: View {
                 }
                 let skills = rest.filter(\.command.isSkill)
                 if !skills.isEmpty {
-                    Section("Skills") {
+                    Section {
                         ForEach(skills, id: \.command.id) { row($0) }
+                    } header: {
+                        SectionTitle("Skills")
                     }
                 }
                 let aliases = rest.filter(\.command.isAlias)
                 if !aliases.isEmpty {
-                    Section("Your aliases") {
+                    Section {
                         ForEach(aliases, id: \.command.id) { row($0) }
+                    } header: {
+                        SectionTitle("Your aliases")
                     }
                 }
                 let hidden = commands.entries.filter { $0.hidden && matches($0) }
                 if !hidden.isEmpty {
-                    Section("Hidden") {
+                    Section {
                         ForEach(hidden, id: \.command.id) { entry in
                             HStack {
                                 Text(entry.command.name).foregroundStyle(.inkSecond)
@@ -65,6 +71,8 @@ struct PaletteSheet: View {
                                     .frame(minHeight: 44)
                             }
                         }
+                    } header: {
+                        SectionTitle("Hidden")
                     }
                 }
             }

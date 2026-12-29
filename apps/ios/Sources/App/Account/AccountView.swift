@@ -88,11 +88,12 @@ struct AccountView: View {
                     .accessibilityIdentifier("send-code")
             }
         } header: {
-            Text(mailed.map { "We mailed a code to \($0)" } ?? "Sign in")
+            SectionTitle(mailed.map { "We mailed a code to \($0)" } ?? "Sign in")
         } footer: {
             VStack(alignment: .leading, spacing: Space.xs) {
                 if let problem { Text(problem).foregroundStyle(.danger) }
                 Text("Sign in with the same address on your computer and this phone, and your computers show up here by themselves. Nothing gets in until you compare numbers.")
+                    .foregroundStyle(.inkSecond)
             }
             .font(Type.note)
         }
@@ -100,17 +101,21 @@ struct AccountView: View {
 
     @ViewBuilder
     private func signedIn(_ address: String) -> some View {
-        Section("Signed in as") {
+        Section {
             Text(address)
+        } header: {
+            SectionTitle("Signed in as")
         }
         stillToHear
         let computers = model.account.devices.filter(\.computer)
-        Section("Computers") {
+        Section {
             if computers.isEmpty {
                 Text(model.account.looking ? "Looking for your computer" : "None yet. Type kr sign-in on your computer.")
                     .foregroundStyle(.inkSecond)
             }
             ForEach(computers) { device in row(device) }
+        } header: {
+            SectionTitle("Computers")
         }
         let phones = model.account.devices.filter { !$0.computer }
         if !phones.isEmpty {
@@ -121,7 +126,7 @@ struct AccountView: View {
                         .accessibilityIdentifier("wait-to-be-added")
                 }
             } header: {
-                Text("Phones")
+                SectionTitle("Phones")
             }
         }
         Section {

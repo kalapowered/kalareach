@@ -117,6 +117,8 @@ struct SectionTitle: View {
         Text(text)
             .font(Type.noteStrong)
             .foregroundStyle(.inkThird)
+            // As written, also where a list would set its headings in capitals.
+            .textCase(nil)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
     }

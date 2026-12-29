@@ -33,9 +33,10 @@ struct MachineView: View {
                 Color.ground
             }
         }
+        // The name heads the page itself, so the bar stays empty.
         .navigationTitle(card?.machine.name ?? "")
-        .navigationSubtitle(card.map(standing) ?? Text(""))
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) } }
         .onAppear { if card == nil { dismiss() } }
         .onChange(of: card == nil) { _, gone in if gone { dismiss() } }
     }
@@ -54,6 +55,27 @@ struct MachineView: View {
 
     private func list(_ card: MachineCard) -> some View {
         List {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(card.machine.name).font(Type.pageTitle).accessibilityAddTraits(.isHeader)
+                standing(card).font(Type.second).foregroundStyle(.inkSecond)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Space.page - Space.m)
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.ground)
+            .listSectionSeparator(.hidden)
+
+            // Nothing runs there yet: the agent used last starts in one tap.
+            if card.link.isConnected, card.sessions.isEmpty, let agent = agent(card) {
+                Section {
+                    StartButton(machine: machine, app: agent)
+                        .buttonStyle(.primary)
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .accessibilityIdentifier("start-agent")
+                }
+            }
+
             if card.asleep {
                 Section {
                     Text("Nothing to show while it sleeps. It reconnects by itself when it wakes.")
@@ -64,7 +86,7 @@ struct MachineView: View {
             }
 
             if !card.sessions.isEmpty, !card.gone {
-                Section(card.asleep ? "Last time it had" : "Running") {
+                Section {
                     ForEach(card.sessions) { session in
                         Button {
                             model.open(SessionRef(machine: machine, session: session.id))
@@ -74,11 +96,13 @@ struct MachineView: View {
                         .buttonStyle(RowStyle())
                         .listRowInsets(EdgeInsets())
                     }
+                } header: {
+                    SectionTitle(card.asleep ? "Last time it had" : "Running")
                 }
             }
 
             if card.link.isConnected {
-                Section("Phones that can get in") {
+                Section {
                     if let phones {
                         ForEach(phones) { phone in
                             phoneRow(phone)
@@ -90,6 +114,8 @@ struct MachineView: View {
                     }
                     Button("Add a phone") { adding = true }
                         .foregroundStyle(.sageText)
+                } header: {
+                    SectionTitle("Phones that can get in")
                 }
 
                 Section {
@@ -119,24 +145,15 @@ struct MachineView: View {
                     .accessibilityIdentifier("remove-machine")
             }
         }
+        // The name stands where the other pages' titles do.
+        .contentMargins(.horizontal, Space.m, for: .scrollContent)
+        .contentMargins(.top, 0, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .background(Color.ground)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: Space.xs) {
                 ProblemLine()
-                if card.link.isConnected, let agent = agent(card) {
-                    // The agent used last starts in one tap, in reach of the thumb.
-                    VStack(spacing: Space.xxs) {
-                        StartButton(machine: machine, app: agent)
-                            .buttonStyle(.primary)
-                            .accessibilityIdentifier("start-agent")
-                        Button("Start something else") { model.newSession = NewSessionRequest(machine: machine) }
-                            .buttonStyle(.plainLink)
-                            .accessibilityIdentifier("new-session-here")
-                    }
-                    .padding(.horizontal, Space.page)
-                    .padding(.bottom, Space.xxs)
-                } else if card.link.isConnected {
+                if card.link.isConnected {
                     Button("New session on \(card.machine.name)") {
                         model.newSession = NewSessionRequest(machine: machine)
                     }

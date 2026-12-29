@@ -16,7 +16,7 @@ struct SettingsView: View {
                 .listRowBackground(Color.ground)
                 .listSectionSeparator(.hidden)
 
-            Section("Account") {
+            Section {
                 NavigationLink(value: Route.account) {
                     if let email = model.account.email {
                         LabeledContent("Signed in", value: email)
@@ -25,15 +25,19 @@ struct SettingsView: View {
                     }
                 }
                 .accessibilityIdentifier("settings-account")
+            } header: {
+                SectionTitle("Account")
             }
 
-            Section("Machines") {
+            Section {
                 Button("Add a machine", systemImage: "plus.viewfinder") {
                     model.pairing = PairingRequest(start: .camera)
                 }
+            } header: {
+                SectionTitle("Machines")
             }
 
-            Section("Notifications") {
+            Section {
                 switch notifications {
                 case .authorized, .provisional, .ephemeral:
                     if let failure = Registration.shared.failure {
@@ -63,12 +67,16 @@ struct SettingsView: View {
                         }
                     }
                 }
+            } header: {
+                SectionTitle("Notifications")
             }
 
-            Section("Terminal") {
+            Section {
                 Stepper(value: $textSize, in: TerminalText.range, step: 1) {
                     LabeledContent("Text size", value: "\(Int(textSize))")
                 }
+            } header: {
+                SectionTitle("Terminal")
             }
 
             Section {
@@ -77,7 +85,7 @@ struct SettingsView: View {
                 Link("Source code", destination: Brand.source)
                 NavigationLink("Licences") { LicencesView() }
             } header: {
-                Text("About")
+                SectionTitle("About")
             } footer: {
                 Text("\(Brand.name) \(version). Free and open source, no account needed.")
                     .font(Type.note)
