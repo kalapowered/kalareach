@@ -105,6 +105,7 @@ async fn serve() -> anyhow::Result<bool> {
     // From here on the list of sessions stays as it is, whatever ends now.
     if !new_version {
         hub.freeze();
+        update::stopped();
     }
     hub.save_all().await;
     if let Some(link) = hub.link() {

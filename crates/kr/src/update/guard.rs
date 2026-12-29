@@ -38,7 +38,9 @@ pub fn on_start() {
         trial.starts += 1;
         (trial.starts > TRIES).then(|| trial.previous.clone())
     });
-    if let Ok(Some(previous)) = worn_out {
+    // Where the start can't be counted, on a full disk for one, a broken version would be started
+    // for ever. So the proven one comes back.
+    if let Some(previous) = worn_out.unwrap_or_else(|_| on_trial()) {
         go_back(&previous);
     }
     // Early, and in a process of its own: whatever is broken further on, the next version gets in.
@@ -46,8 +48,10 @@ pub fn on_start() {
     if on_trial().is_some() {
         std::thread::spawn(|| {
             std::thread::sleep(PATIENCE);
-            if let Some(previous) = on_trial() {
+            // Until it is back: a download can keep the way back waiting for a while.
+            while let Some(previous) = on_trial().filter(|_| !HEALTHY.load(Ordering::SeqCst)) {
                 go_back(&previous);
+                std::thread::sleep(Duration::from_secs(10));
             }
         });
     }
@@ -74,6 +78,15 @@ pub fn healthy() {
     });
 }
 
+/// `kr main` ends because it was asked to. That start says nothing against a version on trial.
+pub fn stopped() {
+    let _ = state::change(|state| {
+        if let Some(trial) = state.trial.as_mut().filter(|trial| trial.version == VERSION) {
+            trial.starts = trial.starts.saturating_sub(1);
+        }
+    });
+}
+
 /// The version before this one, while this one is on trial.
 fn on_trial() -> Option<String> {
     let trial = state::load().trial?;
@@ -90,13 +103,14 @@ fn go_back(previous: &str) {
     {
         return;
     }
-    // Marked first: whatever happens after this, it isn't installed again.
-    let marked = state::change(|state| {
+    // Noted first, so that it isn't installed again. If that can't be written, the old one still
+    // comes back: a kr that runs matters more.
+    let _ = state::change(|state| {
         if !state.bad.iter().any(|version| version == VERSION) {
             state.bad.push(VERSION.to_owned());
         }
     });
-    if marked.is_err() || versions::point_to(previous).is_err() {
+    if versions::point_to(previous).is_err() {
         return;
     }
     let _ = state::change(|state| state.trial = None);
