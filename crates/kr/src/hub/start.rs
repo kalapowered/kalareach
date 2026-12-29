@@ -36,8 +36,10 @@ pub async fn start(
         None => paths::home(),
     };
     let there = folder.clone();
-    if system::aside(move || there.is_dir()).await != Some(true) {
-        return no(Why::Gone, "That folder isn't there.");
+    match system::aside(move || there.is_dir()).await {
+        Some(true) => {}
+        Some(false) => return no(Why::Gone, "That folder isn't there."),
+        None => return no(Why::Other, "This computer didn't let KalaReach look at that folder."),
     }
     let startup = match app.as_deref() {
         None | Some("shell") => None,
