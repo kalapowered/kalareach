@@ -106,6 +106,8 @@ struct Follow {
     ports: Links,
     /// The asks that are open, by what they are for.
     asks: HashMap<String, mpsc::UnboundedSender<Answered>>,
+    /// Questions asked in passing that the turn before left open.
+    left_open: Vec<String>,
     waiting: JoinSet<String>,
     tasks: JoinSet<()>,
     news: mpsc::UnboundedSender<News>,
@@ -141,6 +143,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         group,
         ports: Links::default(),
         asks: HashMap::new(),
+        left_open: Vec::new(),
         waiting: JoinSet::new(),
         tasks: JoinSet::new(),
         news,
@@ -682,8 +685,17 @@ impl Follow {
         self.flush();
         self.going.clear();
         self.desk.clear();
-        // Codex's screen lets go of the questions that it asked in passing, and so do we.
-        self.asks.retain(|key, _| !key.starts_with("q:"));
+        // A question asked in passing stays on the phone after its turn: an answer only has to start
+        // the next one, and a phone may not have been looked at yet. One more turn, and it goes.
+        for key in std::mem::take(&mut self.left_open) {
+            self.asks.remove(&key);
+        }
+        if turn["status"] == "completed" {
+            let passing = self.asks.keys().filter(|key| key.starts_with("q:"));
+            self.left_open = passing.cloned().collect();
+        } else {
+            self.asks.retain(|key, _| !key.starts_with("q:"));
+        }
         match turn["status"].as_str().unwrap_or_default() {
             "interrupted" => {
                 self.ended = SessionState::Idle;
