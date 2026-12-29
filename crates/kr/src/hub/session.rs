@@ -448,6 +448,10 @@ pub(super) struct Task {
     look: Option<Instant>,
     /// Where the shell's process was at its prompt.
     prompt_in: Option<PathBuf>,
+    /// The shell's process, once it has been looked at.
+    shell_pid: u32,
+    /// A program was found in front while the mark of its command was still to be read.
+    early: bool,
     /// Once the output has stopped. A shell without our marks says no other way that a command
     /// started or ended.
     settled: Option<Instant>,
@@ -539,6 +543,8 @@ impl Task {
             last_output: now,
             look: Some(now),
             prompt_in,
+            shell_pid: 0,
+            early: false,
             // One that was there before has printed its prompt, and may print nothing more.
             settled: (kept.is_some() && !marked).then(|| now + PROMPT),
             overdue: (!marked).then(|| now + OVERDUE),
@@ -739,9 +745,13 @@ impl Task {
                     // A retry that waits for the command before this one is too late for this one.
                     self.look = None;
                     self.describe();
+                    if std::mem::take(&mut self.early) {
+                        self.settle();
+                    }
                 }
                 Mark::Ended { exit } => {
                     self.asked_no_more();
+                    self.early = false;
                     if let Some(command) = self.command.take() {
                         // A person may have been answering what it asked. An answer that comes
                         // late mustn't reach the shell, which would run it.
@@ -764,6 +774,9 @@ impl Task {
                 Mark::Prompt => {
                     self.marked = true;
                     self.command = None;
+                    if self.shell_pid != 0 {
+                        self.prompt_in = system::folder_of(self.shell_pid);
+                    }
                     self.cx.hub.update(&self.cx.session, |live| {
                         if matches!(
                             live.state,
@@ -1089,6 +1102,7 @@ impl Task {
         if let Front::Shell(shell) = &mut self.shell {
             shell.runs_in(info.shell);
         }
+        self.shell_pid = info.shell;
         let program = (info.front != 0 && info.front != info.shell)
             .then(|| system::program(info.front))
             .flatten()
@@ -1104,7 +1118,11 @@ impl Task {
                 let folder = folder.to_string_lossy().into_owned();
                 self.cx.hub.update(&self.cx.session, |live| live.info.folder = folder);
             }
-            self.prompt_in = at;
+            // A shell with our lines says when it is at its prompt. A look that comes later may
+            // find it moved on already, by a command whose mark hasn't been read yet.
+            if !self.marked || self.prompt_in.is_none() {
+                self.prompt_in = at;
+            }
         }
         // A command of a shell inside the session's shell leaves that shell the one to type into.
         let inner = program.as_ref().filter(|program| system::is_shell(&program.name));
@@ -1155,6 +1173,7 @@ impl Task {
             }
         }
         if !same {
+            self.early = self.marked && self.command.is_none() && program.is_some();
             self.program = program;
             if !as_before {
                 self.number += 1;
