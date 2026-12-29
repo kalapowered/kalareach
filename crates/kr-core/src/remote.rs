@@ -15,10 +15,13 @@ use kr_wire::{Call, Event, Failure, Hello, Open, Why, closed};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{Instant, sleep_until, timeout};
+use tokio::time::{Instant, interval, sleep_until, timeout};
 
 /// For each step of connecting.
 const STEP: Duration = Duration::from_secs(8);
+/// A try sends its first packets further and further apart, so one that began while the computer
+/// slept can be slow to see that it woke. This long into a try, a second one starts beside it.
+const SECOND: Duration = Duration::from_secs(4);
 /// How long a reply may take before the connection is asked whether it still works.
 const QUIET: Duration = Duration::from_secs(4);
 /// The longest pause between two tries, short enough that a computer which woke up is there again
@@ -28,6 +31,11 @@ const PAUSE: Duration = Duration::from_secs(1);
 const SETTLED: Duration = Duration::from_secs(5);
 /// A try this old gives way to a new one when there is something to send.
 const OLD_TRY: Duration = Duration::from_secs(2);
+/// The connection is kept open with a packet that the computer answers, so something arrives at
+/// least this often. After this long with nothing at all, the computer is asked whether it is still
+/// there: one that went to sleep says no goodbye, and the connection would look fine for half a
+/// minute more.
+const SILENT: Duration = kr_net::KEEP_ALIVE.saturating_add(Duration::from_secs(2));
 
 pub(crate) enum Tell {
     Call(Waiting),
@@ -259,6 +267,8 @@ impl Actor {
         let mut heard = Instant::now();
         let mut asked: Option<Instant> = None;
         let mut arrived = 0;
+        let mut beat = interval(Duration::from_secs(1));
+        let mut received = (0, Instant::now());
         let mut end = None;
         // The machine moves to another relay then, and a new connection finds it there.
         let relay = connection.clone();
@@ -280,18 +290,18 @@ impl Actor {
                 event = events.next::<Event>() => match event {
                     // The machine lost track of what it had told us: it starts over.
                     Ok(Some(welcome @ Event::Welcome { .. })) => {
-                        heard = Instant::now();
+                        (heard, arrived) = (Instant::now(), 0);
                         if !self.welcomed_again(&mut to, welcome).await {
                             end = Some(End::Lost);
                         }
                     }
                     Ok(Some(event)) => {
-                        heard = Instant::now();
+                        (heard, arrived) = (Instant::now(), 0);
                         asked = None;
                         self.hear(event);
                     }
                     // A message that can't be read is skipped, as one of a later kind is.
-                    Err(FrameError::Bad) => heard = Instant::now(),
+                    Err(FrameError::Bad) => (heard, arrived) = (Instant::now(), 0),
                     _ => end = Some(End::Lost),
                 },
                 tell = self.inbox.recv() => {
@@ -332,6 +342,19 @@ impl Actor {
                 _ = self.generation.changed() => end = Some(End::Restart),
                 () = until(deadline) => self.expire(),
                 _ = &mut gone => end = Some(End::Lost),
+                _ = beat.tick() => {
+                    let datagrams = connection.stats().udp_rx.datagrams;
+                    if datagrams != received.0 {
+                        received = (datagrams, Instant::now());
+                    } else if self.calls.waiting_since().is_none()
+                        && received.1.elapsed() >= SILENT
+                        // From here the rule for a late reply takes over, which asks once more
+                        // before it gives up: a network that is gone for ten seconds drops nothing.
+                        && !self.ping(&mut to).await
+                    {
+                        end = Some(End::Lost);
+                    }
+                }
                 () = until(quiet) => {
                     // A long reply that is still on its way is a sign of life too.
                     if events.arrived() != arrived {
@@ -341,10 +364,8 @@ impl Actor {
                     } else if asked.is_some() {
                         end = Some(End::Lost);
                     } else {
-                        let waiting = Waiting::new(Call::Ping, None, Done::Nothing);
-                        let id = self.calls.add(waiting);
                         asked = Some(Instant::now());
-                        if !self.write(&mut to, id).await {
+                        if !self.ping(&mut to).await {
                             end = Some(End::Lost);
                         }
                     }
@@ -377,6 +398,12 @@ impl Actor {
             }
         }
         true
+    }
+
+    /// Asks the machine whether the connection still works. False if it can't even be asked.
+    async fn ping(&mut self, to: &mut SendStream) -> bool {
+        let id = self.calls.add(Waiting::new(Call::Ping, None, Done::Nothing));
+        self.write(to, id).await
     }
 
     async fn write(&mut self, to: &mut SendStream, id: u64) -> bool {
@@ -485,13 +512,27 @@ async fn until(at: Option<Instant>) {
     }
 }
 
+/// A connection to the machine. The first try keeps its full time for a slow network.
+async fn reach(endpoint: &Endpoint, machine: EndpointId) -> Option<Connection> {
+    let knock = || endpoint.connect(kr_net::address(machine), kr_wire::ALPN);
+    let first = knock();
+    tokio::pin!(first);
+    if let Ok(done) = timeout(SECOND, &mut first).await {
+        return done.ok();
+    }
+    let both = async {
+        tokio::select! {
+            Ok(connection) = &mut first => Some(connection),
+            Ok(connection) = knock() => Some(connection),
+            else => None,
+        }
+    };
+    timeout(STEP - SECOND, both).await.ok().flatten()
+}
+
 async fn connect(shared: Arc<Shared>, machine: EndpointId) -> Result<Line, End> {
     let endpoint = shared.net.endpoint().await.map_err(|_| End::Lost)?;
-    let connecting = endpoint.connect(kr_net::address(machine), kr_wire::ALPN);
-    let connection = match timeout(STEP, connecting).await {
-        Ok(Ok(connection)) => connection,
-        _ => return Err(End::Lost),
-    };
+    let connection = reach(&endpoint, machine).await.ok_or(End::Lost)?;
     let hello = Hello {
         wire: kr_wire::WIRE,
         app: shared.setup.version.clone(),

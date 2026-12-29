@@ -10,7 +10,10 @@ use iroh::endpoint::{
     BindError, Connection, ConnectionError, QuicTransportConfig, VarInt, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayProtocolVersion, SecretKey};
+use std::time::Duration;
 
+/// How often a quiet connection sends a packet that the other side has to answer.
+pub const KEEP_ALIVE: Duration = Duration::from_secs(5);
 /// What one stream takes before the reader has read it. iroh's own 1.25 MB would hold terminal
 /// output and files to about 5 MB/s across an ocean.
 const STREAM_WINDOW: u32 = 4 * 1024 * 1024;
@@ -25,6 +28,7 @@ const STREAMS: u32 = 100;
 /// Accepts connections for the protocols in `accept`. Phones pass none.
 pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, BindError> {
     let transport = QuicTransportConfig::builder()
+        .keep_alive_interval(KEEP_ALIVE)
         .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
         // Every stream goes both ways.
         .max_concurrent_uni_streams(VarInt::from_u32(0));
