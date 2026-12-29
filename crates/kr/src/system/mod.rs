@@ -34,6 +34,8 @@ pub use mac::{in_front, name_window, rename, window_name};
 pub use names::{pager as is_pager, shell as is_shell};
 #[cfg(windows)]
 pub use service::replace_main;
+#[cfg(target_os = "linux")]
+pub use service::starts_at_login;
 pub use service::{ensure_main, install_service, remove_service};
 pub use terminal::{
     can_open_windows, expects_screen, forget_window, open_window, remember_terminal,

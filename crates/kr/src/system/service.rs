@@ -240,6 +240,13 @@ fn unit() -> PathBuf {
     config.join("systemd/user").join(UNIT)
 }
 
+/// The person's systemd starts it at each login, and stops it after the last logout unless their
+/// services stay.
+#[cfg(target_os = "linux")]
+pub fn starts_at_login() -> bool {
+    quiet(Command::new("systemctl").args(["--user", "is-enabled", "--quiet", UNIT]))
+}
+
 fn install_systemd() -> anyhow::Result<()> {
     // Containers, WSL and Alpine have no systemd for the user. There `kr` starts it itself.
     if !quiet(Command::new("systemctl").args(["--user", "show-environment"])) {
@@ -254,8 +261,9 @@ fn install_systemd() -> anyhow::Result<()> {
     );
     write(&unit(), &content)?;
     let _ = quiet(Command::new("systemctl").args(["--user", "daemon-reload"]));
-    // So that it runs without a login. Allowed for oneself on an ordinary system.
-    let _ = quiet(Command::new("loginctl").arg("enable-linger"));
+    // So that it runs without a login. Allowed for oneself on an ordinary system, and where it
+    // isn't, nobody is asked for a password in the middle of the install.
+    let _ = quiet(Command::new("loginctl").args(["--no-ask-password", "enable-linger"]));
     if !quiet(Command::new("systemctl").args(["--user", "enable", "--now", UNIT])) {
         ensure_main()?;
     }

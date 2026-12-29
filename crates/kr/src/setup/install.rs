@@ -209,7 +209,7 @@ fn start() {
     #[cfg(target_os = "linux")]
     if let Some(user) = kr_hold::user()
         && !traces::lingers()
-        && std::path::Path::new("/run/systemd/system").exists()
+        && crate::system::starts_at_login()
     {
         println!(
             "When you log out, your phone can't reach this computer any more. To change that:\n  \
