@@ -8,11 +8,12 @@
 //! program in front.
 
 mod asks;
+mod call;
 mod session;
 mod talk;
 
 pub use asks::{AskTicket, Reply};
-pub use session::{Cx, Hook};
+pub use session::{Cx, Hook, Mail};
 
 use kr_wire::{App, Ask, Call, Event, Got, Item, Machine, Session};
 use std::collections::BTreeMap;
@@ -97,7 +98,7 @@ impl Hub {
 
     /// Does what a phone or `kr` asks for. Streams (terminal, files, ports) don't come through here.
     pub async fn call(self: &Arc<Self>, who: &Who, call: Call) -> Got {
-        session::call(self, who, call).await
+        call::call(self, who, call).await
     }
 
     fn send(&self, event: Event) {
@@ -114,6 +115,12 @@ impl Hub {
         if live.info != before {
             let session = live.info.clone();
             self.send(Event::Session { session });
+        }
+    }
+
+    fn ended(&self, session: &str) {
+        if self.state().sessions.remove(session).is_some() {
+            self.send(Event::Ended { session: session.to_owned() });
         }
     }
 

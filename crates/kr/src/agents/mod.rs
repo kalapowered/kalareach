@@ -21,6 +21,7 @@ pub use screen::Screen;
 pub use shell::Shell;
 
 use crate::hub::{Cx, Hook};
+use crate::system::Program;
 use crate::term::{Marked, View};
 use kr_wire::{Failure, Got, Spot, When, Why};
 
@@ -92,6 +93,11 @@ impl Front {
     pub fn stash(&self) -> Option<Vec<u8>> {
         each!(self, module => module.stash())
     }
+}
+
+/// The module for a program that has just come in front, or nothing for a command that only prints.
+pub fn for_program(_cx: &Cx, _program: &Program) -> Option<Front> {
+    None
 }
 
 pub fn no(why: Why, text: &str) -> Got {

@@ -3,6 +3,8 @@
 //! The programs that KalaReach has a button for. A button needs nothing but the program being
 //! installed.
 
+use crate::system::Program;
+
 /// A program that we know.
 pub struct Known {
     pub id: &'static str,
@@ -19,3 +21,8 @@ pub const KNOWN: &[Known] = &[
     Known { id: "opencode", name: "OpenCode", commands: &["opencode"], agent: true },
     Known { id: "nano", name: "nano", commands: &["nano"], agent: false },
 ];
+
+/// Which of them this is.
+pub fn known(program: &Program) -> Option<&'static Known> {
+    KNOWN.iter().find(|app| app.commands.contains(&program.name.as_str()))
+}

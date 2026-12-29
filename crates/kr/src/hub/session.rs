@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! One task per session. It follows the holder's output, knows which program is in front, and owns
-//! the module that turns that program into a conversation and a palette.
+//! the modules that turn that program into a conversation and a palette.
 
-use super::{AskTicket, Hub, Who};
-use crate::hold;
-use kr_wire::{
-    Ask, AskWhat, Call, Command, Failure, Got, Item, Session, Spot, State, What, When, Why,
-};
+use super::{AskTicket, Hub};
+use crate::agents::{self, Front, Shell};
+use crate::hold::{self, Client, Desk, News};
+use crate::system::{self, Program};
+use crate::term::{Marked, View, key_bytes};
+use kr_wire::{Ask, AskWhat, Command, Got, Item, Session, Size, Spot, State, What, When, Why};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::oneshot;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, sleep_until};
+
+/// How long after new output it looks which program is in front, and saves what it knows.
+const LOOK: Duration = Duration::from_millis(80);
+const SAVE: Duration = Duration::from_secs(5);
 
 /// What reaches a session's task.
 pub enum Mail {
@@ -18,35 +24,39 @@ pub enum Mail {
         text: String,
         files: Vec<String>,
         when: When,
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
     Run {
         command: String,
         value: Option<String>,
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
     Press {
         keys: Vec<String>,
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
     MoveCursor {
         to: Spot,
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
     Scroll {
         rows: i32,
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
     /// The whole output of a run.
     Output {
         item: String,
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
+    /// What a phone draws when it opens the terminal: an offset, and escape sequences.
+    Snapshot(oneshot::Sender<(u64, Size, Vec<u8>)>),
     Hook(Hook),
     Close {
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
 }
+
+pub type Done = oneshot::Sender<Got>;
 
 /// An agent's hook command (`kr hook <agent>`) passed this on and waits.
 pub struct Hook {
@@ -64,7 +74,7 @@ pub struct Hook {
 pub struct Cx {
     hub: Arc<Hub>,
     session: String,
-    hold: hold::Client,
+    hold: Client,
 }
 
 impl Cx {
@@ -114,27 +124,212 @@ impl Cx {
     }
 
     /// Types these bytes into the terminal, once.
-    pub async fn type_in(&self, bytes: &[u8]) -> anyhow::Result<()> {
-        Ok(self.hold.type_in(bytes).await?)
+    pub async fn type_in(&self, bytes: &[u8]) -> Result<(), hold::Closed> {
+        self.hold.type_in(bytes).await
     }
 
     /// Pastes text into the terminal, so that line breaks in it don't submit it.
-    pub async fn paste(&self, text: &str) -> anyhow::Result<()> {
+    pub async fn paste(&self, text: &str) -> Result<(), hold::Closed> {
         self.type_in(format!("\x1b[200~{text}\x1b[201~").as_bytes()).await
     }
 }
 
-/// See [`Hub::call`].
-pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call) -> Got {
-    match call {
-        Call::Answer { ask, answer } => hub.answer(who, &ask, answer),
-        Call::Ping => Got::Done,
-        _ => Got::No {
-            failure: Failure {
-                why: Why::Unsupported,
-                text: "This version of kr can't do that yet.".into(),
-            },
-        },
+/// Follows one session until it ends.
+pub struct Task {
+    cx: Cx,
+    news: mpsc::Receiver<News>,
+    mail: mpsc::Receiver<Mail>,
+    view: View,
+    size: Size,
+    desk: Desk,
+    /// The shell is always there. Programs come in front of it and go.
+    shell: Front,
+    over: Option<Front>,
+    program: Option<Program>,
+    look: Option<Instant>,
+    save: Option<Instant>,
+}
+
+impl Task {
+    pub fn new(
+        cx: Cx,
+        news: mpsc::Receiver<News>,
+        mail: mpsc::Receiver<Mail>,
+        view: View,
+        size: Size,
+        shell: Shell,
+    ) -> Task {
+        Task {
+            cx,
+            news,
+            mail,
+            view,
+            size,
+            desk: Desk::default(),
+            shell: Front::Shell(shell),
+            over: None,
+            program: None,
+            look: Some(Instant::now()),
+            save: None,
+        }
+    }
+
+    pub async fn run(mut self) {
+        loop {
+            tokio::select! {
+                news = self.news.recv() => match news {
+                    Some(News::Output { offset, bytes }) => self.output(offset, &bytes).await,
+                    Some(News::Size(size)) => self.resized(size),
+                    Some(News::Desk(desk)) => self.at_the_desk(desk),
+                    Some(News::Typed(_)) => {}
+                    Some(News::Ended) | None => break,
+                },
+                mail = self.mail.recv() => match mail {
+                    Some(mail) => self.mail(mail).await,
+                    None => break,
+                },
+                () = at(self.look) => {
+                    self.look = None;
+                    self.look_in_front().await;
+                }
+                () = at(self.save) => {
+                    self.save = None;
+                    self.save().await;
+                }
+            }
+        }
+        self.cx.hub.ended(&self.cx.session);
+    }
+
+    fn front(&mut self) -> &mut Front {
+        self.over.as_mut().unwrap_or(&mut self.shell)
+    }
+
+    async fn output(&mut self, offset: u64, bytes: &[u8]) {
+        let marks = self.view.output(bytes);
+        // The shell needs its own marks even when a program is in front of it.
+        if let Some(over) = &mut self.over {
+            over.output(&self.cx, &self.view, offset, bytes, &marks);
+            if !marks.is_empty() {
+                self.shell.output(&self.cx, &self.view, offset, &[], &marks);
+            }
+        } else {
+            self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
+        }
+        self.place(&marks);
+        let replies = self.view.replies();
+        if !self.desk.window && !replies.is_empty() {
+            let _ = self.cx.type_in(&replies).await;
+        }
+        let now = Instant::now();
+        self.look.get_or_insert(now + LOOK);
+        self.save.get_or_insert(now + SAVE);
+    }
+
+    /// The folder and the title, for the list of sessions.
+    fn place(&mut self, marks: &[Marked]) {
+        use crate::term::Mark;
+        for marked in marks {
+            if let Mark::Folder(folder) = &marked.mark {
+                self.cx.hub.update(&self.cx.session, |session| session.folder.clone_from(folder));
+            }
+        }
+    }
+
+    fn resized(&mut self, size: Size) {
+        self.size = size;
+        self.view.size(size);
+        self.cx.hub.update(&self.cx.session, |session| session.size = size);
+    }
+
+    fn at_the_desk(&mut self, desk: Desk) {
+        self.desk = desk;
+        self.cx.hub.update(&self.cx.session, |session| session.window = desk.window);
+    }
+
+    async fn look_in_front(&mut self) {
+        let Ok(info) = self.cx.hold.info().await else { return };
+        let program = system::program(info.front).filter(|program| program.pid != info.shell);
+        if program == self.program {
+            return;
+        }
+        self.over = program.as_ref().and_then(|program| agents::for_program(&self.cx, program));
+        self.program = program;
+        let app = self.program.as_ref().and_then(agents::apps::known).map(|app| app.id.to_owned());
+        self.cx.hub.update(&self.cx.session, |session| session.app = app);
+    }
+
+    /// Leaves what the next main process needs with the session.
+    async fn save(&mut self) {
+        let _ = self.cx.hold.stash("view", self.view.snapshot()).await;
+        if let Some(blob) = self.shell.stash() {
+            let _ = self.cx.hold.stash("shell", blob).await;
+        }
+        if let Some(blob) = self.over.as_ref().and_then(Front::stash) {
+            let _ = self.cx.hold.stash("over", blob).await;
+        }
+    }
+
+    async fn mail(&mut self, mail: Mail) {
+        let cx = self.cx.clone();
+        // Whoever asked may be gone, and that is fine.
+        match mail {
+            Mail::Say { text, files, when, done } => {
+                let _ = done.send(self.front().say(&cx, &text, &files, when).await);
+            }
+            Mail::Run { command, value, done } => {
+                let _ = done.send(self.front().run(&cx, &command, value.as_deref()).await);
+            }
+            Mail::Press { keys, done } => {
+                let _ = done.send(self.press(&keys).await);
+            }
+            Mail::MoveCursor { to, done } => {
+                let front = self.over.as_mut().unwrap_or(&mut self.shell);
+                let _ = done.send(front.move_cursor(&cx, &self.view, to).await);
+            }
+            Mail::Scroll { rows, done } => {
+                let front = self.over.as_mut().unwrap_or(&mut self.shell);
+                let _ = done.send(front.scroll(&cx, &self.view, rows).await);
+            }
+            Mail::Output { item, done } => {
+                let _ = done.send(self.front().full_output(&cx, &item).await);
+            }
+            Mail::Snapshot(done) => {
+                let _ = done.send((self.view.offset(), self.size, self.view.snapshot()));
+            }
+            Mail::Hook(hook) => {
+                // A hook can be faster than our look at the program in front.
+                self.look_in_front().await;
+                self.front().hook(&cx, hook).await;
+            }
+            Mail::Close { done } => {
+                let got = match self.cx.hold.close().await {
+                    Ok(()) | Err(hold::Closed) => Got::Done,
+                };
+                let _ = done.send(got);
+            }
+        }
+    }
+
+    async fn press(&mut self, keys: &[String]) -> Got {
+        let mut bytes = Vec::new();
+        for key in keys {
+            match key_bytes(key, self.view.app_cursor()) {
+                Some(key) => bytes.extend(key),
+                None => return agents::no(Why::Unsupported, "This key isn't known here."),
+            }
+        }
+        match self.cx.type_in(&bytes).await {
+            Ok(()) => Got::Done,
+            Err(hold::Closed) => agents::no(Why::Gone, "This session has ended."),
+        }
+    }
+}
+
+async fn at(when: Option<Instant>) {
+    match when {
+        Some(when) => sleep_until(when).await,
+        None => std::future::pending().await,
     }
 }
 
