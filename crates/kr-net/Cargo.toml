@@ -23,8 +23,8 @@ iroh-relay = { version = "1.7", default-features = false, features = ["server"],
 kr-brand.workspace = true
 kr-wire.workspace = true
 n0-error = "1"
-reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
-ring = "0.17"
+reqwest.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # Pinned: the two sides of pairing must compute the same thing.
