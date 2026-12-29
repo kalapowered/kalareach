@@ -277,7 +277,13 @@ private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>,
     val picked = remember(open.id) { mutableStateMapOf<String, Set<String>>() }
     val typed = remember(open.id) { mutableStateMapOf<String, String>() }
     val answering = model.answering[open.id]
-    Column(Modifier.heightIn(max = if (compact) 260.dp else 420.dp).verticalScroll(rememberScrollState())) {
+    // Where the one question is the headline above, its choices need the air that its words would give.
+    val bare = questions.size == 1 && !(compact && !headline(questions.single().text))
+    Column(
+        Modifier.padding(top = if (bare) Space.s else 0.dp)
+            .heightIn(max = if (compact) 260.dp else 420.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
         for (q in questions) {
             // A single question is already the headline of the sheet, and of the card if it is short.
             if (questions.size > 1 || compact && !headline(q.text)) {
