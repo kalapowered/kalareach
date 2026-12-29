@@ -31,7 +31,7 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
     let found = find(&old, file)?;
     let made = found.as_ref().map_or(made, |found| found.made);
     let mut block =
-        [FIRST, b": your terminals on your phone. Delete these lines to stop."].concat();
+        [FIRST, b": new terminal windows join by themselves. Delete these lines to stop."].concat();
     if made {
         block.push(b' ');
         block.extend(MADE);

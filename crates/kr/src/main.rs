@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! `kr`: your terminals, on your phone. See `docs/architecture.md`.
+//! `kr`: remote control for your terminals. See `docs/architecture.md`.
 
 // Until every part is in.
 #![allow(dead_code, unused_imports)]

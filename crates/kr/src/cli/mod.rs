@@ -14,7 +14,7 @@ use std::io::IsTerminal;
 use std::process::ExitCode;
 
 const HELP: &str = "\
-KalaReach: your terminals, on your phone.
+KalaReach: remote control for your terminals.
 
   kr                     start a session here
   kr status              what runs here, and which phones can get in
