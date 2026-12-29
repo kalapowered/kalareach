@@ -325,7 +325,8 @@ private fun MachineHeader(model: AppModel, card: MachineCard, now: Long) {
                 )
             }
         }
-        if (card.link == MachineLink.Connected) {
+        // With one machine, "New session" at the bottom says the same.
+        if (card.link == MachineLink.Connected && model.machines.size > 1) {
             IconAction(
                 Icons.Rounded.Add, stringResource(R.string.new_session_on, card.machine.name),
                 { model.newSession = NewSession(card.machine.id) },

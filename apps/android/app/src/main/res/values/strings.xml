@@ -125,7 +125,7 @@
     <string name="no_push_address">Google didn\'t give this phone an address for notifications.</string>
     <string name="notify_title">Answer from your lock screen</string>
     <string name="notify_why">KalaReach can tell you when something on your computer waits for you, so you can allow or deny it there.</string>
-    <string name="nothing_runs">Nothing runs here. Tap + to start something.</string>
+    <string name="nothing_runs">Nothing runs here. Tap New session to start something.</string>
     <string name="nothing_while_asleep">Nothing to show while it sleeps.</string>
     <string name="ok">OK</string>
     <string name="on_and_reachable">%1$s · on and reachable</string>
