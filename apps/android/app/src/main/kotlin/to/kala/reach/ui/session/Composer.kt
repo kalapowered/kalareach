@@ -82,6 +82,7 @@ import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.model.ConversationStore
 import to.kala.reach.model.PendingFile
+import to.kala.reach.model.isAgent
 import uniffi.kr_wire.When
 
 /**
@@ -140,6 +141,9 @@ fun Composer(
     val context = LocalContext.current
     val field = rememberSaveable(store.ref, saver = SavedText) { TextFieldState(store.draft) }
     Sync(store, field)
+    LaunchedEffect(store, store.draft.isEmpty(), store.files.isEmpty(), ready, store.session?.isAgent) {
+        store.noteDraft(ready)
+    }
     Column(Modifier.fillMaxWidth()) {
         Attachments(store)
         FileSuggestions(store, field)

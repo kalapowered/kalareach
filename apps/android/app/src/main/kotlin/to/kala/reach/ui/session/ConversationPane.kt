@@ -241,7 +241,9 @@ fun ConversationPane(
             CommandRow(commands, session.working && cards.isEmpty(), shell && empty, openPalette)
         }
         // Nothing typed here would reach a computer that has removed this phone.
-        if (model.card(store.ref.machine)?.link != MachineLink.Removed) {
+        if (model.card(store.ref.machine)?.link == MachineLink.Removed) {
+            Unsent(store.draft)
+        } else {
             val question = session.password
             if (question != null) {
                 PasswordBar(model, store.ref, question)

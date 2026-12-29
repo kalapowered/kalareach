@@ -78,6 +78,19 @@ class ConversationStore(
      */
     var front: ULong? = session?.front
 
+    /** The program that the draft was begun over: it goes there, also once that one has left. */
+    private var begunOver: ULong? = null
+
+    /**
+     * Notes what a draft is written over. While a program that was started isn't [ready] in front,
+     * the draft is for that one and nothing is noted yet.
+     */
+    fun noteDraft(ready: Boolean) {
+        // A file that waits in the bar for its name pins no program.
+        if (draft.isEmpty() && (files.isEmpty() || !takesUnnamed)) begunOver = null
+        else if (begunOver == null && (ready || session?.isAgent == true)) begunOver = front
+    }
+
     /**
      * A screen shows it. The machine takes a followed session for one that the person is looking
      * at, and sends no push for it, so it is followed only while a screen is up.
@@ -271,10 +284,15 @@ class ConversationStore(
         scope.launch(block = work)
     }
 
-    /** Clears the bar at once; the core shows the message as on its way. */
+    /**
+     * Clears the bar at once; the core shows the message as on its way. It goes to the program it was
+     * written over. If that one has left, the computer says so, and "Send again" is then a choice
+     * made seeing what is there now.
+     */
     fun send(how: When): Boolean {
-        val front = front ?: return false
+        val front = begunOver ?: front ?: return false
         if (!canSend) return false
+        begunOver = null
         val gone = files.filter(::goes)
         val attached = gone.map { (it.state as PendingFile.State.Ready).attachment }
         val text = if (asTyped) draft else draft.trim()

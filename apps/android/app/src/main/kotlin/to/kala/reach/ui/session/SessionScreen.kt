@@ -118,7 +118,7 @@ fun SessionScreen(model: AppModel, ref: SessionRef) {
         // A session that was opened from a push may not be in the list yet.
         val missing = session == null && card?.link == MachineLink.Connected && store.loaded
         if (missing || store.ended) {
-            Ended(model)
+            Ended(model, store.draft)
             return@Column
         }
         if (session == null) {
@@ -300,13 +300,14 @@ private fun LinkLine(link: MachineLink) {
 }
 
 @Composable
-private fun Ended(model: AppModel) {
+private fun Ended(model: AppModel, unsent: String) {
     Column(
         Modifier.fillMaxSize().padding(Space.xl),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(stringResource(R.string.session_ended), style = Type.body, textAlign = TextAlign.Center)
+        Unsent(unsent, Modifier.padding(top = Space.m))
         KalaButton(stringResource(R.string.back), { model.go(Go.Back) }, Modifier.padding(top = Space.m), height = 48.dp)
     }
 }

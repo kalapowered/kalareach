@@ -159,7 +159,9 @@ fun ScreenPane(
         val name = screen?.title?.takeIf { it.isNotBlank() } ?: Words.name(LocalContext.current.resources, session)
         // Nothing typed here would reach a computer that has removed this phone.
         val question = session.password
-        if (model.card(store.ref.machine)?.link != MachineLink.Removed) {
+        if (model.card(store.ref.machine)?.link == MachineLink.Removed) {
+            Unsent(store.draft)
+        } else {
             if (question != null) {
                 PasswordBar(model, store.ref, question)
             } else {
