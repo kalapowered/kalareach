@@ -33,6 +33,7 @@ private struct FadingEdges: ViewModifier {
                 let tall = scroll.contentSize.height > scroll.containerSize.height + 1
                 if tall, scroll.visibleRect.minY > 1 { more.insert(.top) }
                 if tall, scroll.visibleRect.maxY < scroll.contentSize.height - 1 { more.insert(.bottom) }
+                if scroll.visibleRect.minX > 1 - scroll.contentInsets.leading { more.insert(.leading) }
                 if scroll.visibleRect.maxX < scroll.contentSize.width + scroll.contentInsets.trailing - 1 {
                     more.insert(.trailing)
                 }
@@ -50,17 +51,20 @@ private struct FadingEdges: ViewModifier {
             }
             .mask {
                 HStack(spacing: 0) {
+                    fade(.leading, from: .trailing, to: .leading)
                     Color.black
                     fade(.trailing, from: .leading, to: .trailing)
-                        .frame(width: 24)
                 }
                 .ignoresSafeArea()
             }
     }
 
-    /// Nothing to fade where nothing is past the edge.
+    /// Nothing to fade where nothing is past the edge. Sideways it is long, so that half a button or
+    /// half a word dissolves and is not left as a sliver.
     private func fade(_ edge: Edge.Set, from: UnitPoint, to: UnitPoint) -> some View {
-        LinearGradient(colors: [.black, more.contains(edge) ? .clear : .black], startPoint: from, endPoint: to)
-            .frame(height: edge == .trailing ? nil : more.contains(edge) ? 24 : 0)
+        let room: CGFloat = more.contains(edge) ? edge == .top || edge == .bottom ? 24 : 44 : 0
+        return LinearGradient(colors: [.black, .clear], startPoint: from, endPoint: to)
+            .frame(width: edge == .top || edge == .bottom ? nil : room,
+                   height: edge == .top || edge == .bottom ? room : nil)
     }
 }
