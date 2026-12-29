@@ -244,7 +244,8 @@ async fn a_phone_does_everything() {
     for address in ["127.0.0.1", "::1"] {
         let get = async |target: &str, cookie: &str| {
             let mut tcp = tokio::net::TcpStream::connect((address, local)).await.expect("listens");
-            let request = format!("GET {target} HTTP/1.1\r\nhost: localhost\r\n{cookie}\r\n");
+            let request =
+                format!("GET {target} HTTP/1.1\r\nhost: localhost:{local}\r\n{cookie}\r\n");
             tcp.write_all(request.as_bytes()).await.expect("sent");
             let mut reply = String::new();
             tcp.read_to_string(&mut reply).await.expect("read");
@@ -262,6 +263,13 @@ async fn a_phone_does_everything() {
         let cookie = format!("cookie: a=1; {}\r\n", given.split(';').next().unwrap());
         let reply = get("/admin?tab=2", &cookie).await;
         assert!(reply.ends_with("hello from the machine"), "{reply}");
+        // Not even with the cookie under a name that someone else points at this phone.
+        let elsewhere = format!("GET / HTTP/1.1\r\nhost: evil.example:{local}\r\n{cookie}\r\n");
+        let mut tcp = tokio::net::TcpStream::connect((address, local)).await.expect("listens");
+        tcp.write_all(elsewhere.as_bytes()).await.expect("sent");
+        let mut reply = String::new();
+        tcp.read_to_string(&mut reply).await.expect("read");
+        assert!(reply.starts_with("HTTP/1.1 403"), "{reply}");
     }
     let nothing = core.open_web_app(fake.id.clone(), 1).await;
     assert!(matches!(nothing, Err(Trouble::Refused { why: kr_wire::Why::NothingThere, .. })));

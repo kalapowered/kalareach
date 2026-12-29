@@ -204,14 +204,14 @@ async fn the_apps_core_does_everything_against_a_real_kr() {
         async || tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("listens");
     // Let in as the web view is: the address gives it a cookie.
     let mut tcp = connect().await;
-    let knock = format!("GET /{knock} HTTP/1.1\r\n\r\n");
+    let knock = format!("GET /{knock} HTTP/1.1\r\nhost: localhost:{local}\r\n\r\n");
     tcp.write_all(knock.as_bytes()).await.expect("sent");
     let mut reply = String::new();
     tcp.read_to_string(&mut reply).await.expect("read");
     let given = reply.lines().find_map(|line| line.strip_prefix("set-cookie: ")).expect("a cookie");
     let cookie = given.split(';').next().expect("its value");
     let mut tcp = connect().await;
-    let request = format!("GET / HTTP/1.1\r\ncookie: {cookie}\r\n\r\n");
+    let request = format!("GET / HTTP/1.1\r\nhost: localhost:{local}\r\ncookie: {cookie}\r\n\r\n");
     tcp.write_all(request.as_bytes()).await.expect("sent");
     let mut echoed = vec![0; request.len()];
     tcp.read_exact(&mut echoed).await.expect("came back");

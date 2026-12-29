@@ -4,7 +4,8 @@
 //! to the machine, so WebSockets and event streams pass through as they are.
 //!
 //! Any app on a phone can connect to its loopback. Only what was let in gets through: the address
-//! that [`WebApp::url`] gives holds a secret, which the web view gets back as a cookie.
+//! that [`WebApp::url`] gives holds a secret, which the web view gets back as a cookie. A request
+//! that names another host is refused, as one from a page that points its own name here.
 
 use crate::shared::Shared;
 use crate::store::random_name;
@@ -196,6 +197,14 @@ enum Visit {
 fn visit(head: &str, door: &Door) -> Visit {
     let mut lines = head.split("\r\n");
     let target = lines.next().and_then(|line| line.split(' ').nth(1)).unwrap_or_default();
+    let headers: Vec<(&str, &str)> = lines.filter_map(|line| line.split_once(':')).collect();
+    let header = |wanted: &'static str| {
+        let found = headers.iter().filter(move |(name, _)| name.eq_ignore_ascii_case(wanted));
+        found.map(|(_, value)| value.trim())
+    };
+    if !header("host").next().is_some_and(|host| names_us(host, door.local)) {
+        return Visit::Stranger;
+    }
     if let Some(rest) = target.strip_prefix(KNOCK)
         && let Some(page) = rest.strip_prefix(&door.secret)
         && page.starts_with('/')
@@ -204,11 +213,17 @@ fn visit(head: &str, door: &Door) -> Visit {
         return Visit::Knock(format!("/{}", page.trim_start_matches(['/', '\\'])));
     }
     let cookie = format!("kalareach-{}={}", door.local, door.secret);
-    let known = lines
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
-        .any(|(_, value)| value.split(';').any(|one| one.trim() == cookie));
+    let known = header("cookie").any(|value| value.split(';').any(|one| one.trim() == cookie));
     if known { Visit::Known } else { Visit::Stranger }
+}
+
+/// Whether a `Host` header names this port on this phone.
+fn names_us(host: &str, local: u16) -> bool {
+    let (name, port) = match host.rsplit_once(':') {
+        Some((name, port)) if !port.ends_with(']') => (name, port.parse().ok()),
+        _ => (host, Some(80)),
+    };
+    matches!(name, "localhost" | "127.0.0.1" | "[::1]") && port == Some(local)
 }
 
 /// Reads up to the end of the request's headers. Gives what it read, which goes on to the machine.
