@@ -89,6 +89,8 @@ struct PaletteSheet: View {
             .frame(minHeight: 32)
             .contentShape(Rectangle())
         }
+        .disabled(commands.onItsWay != nil)
+        .opacity(commands.onItsWay == nil ? 1 : 0.4)
         .swipeActions(edge: .trailing) {
             Button("Hide") { commands.hide(command, true) }.tint(Color.inkThird)
         }

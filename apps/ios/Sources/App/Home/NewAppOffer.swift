@@ -9,6 +9,7 @@ struct NewAppOffer: View {
     let app: InstalledApp
 
     @Environment(AppModel.self) private var model
+    @State private var starting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
@@ -16,8 +17,14 @@ struct NewAppOffer: View {
                 .font(Type.name)
                 .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Space.xs) {
-                Button("Start \(app.name)", action: start)
-                    .buttonStyle(CapsuleStyle(kind: .primary, height: 44))
+                Button(action: start) {
+                    HStack(spacing: Space.xs) {
+                        if starting { ProgressView().tint(Color.onSage) }
+                        Text(starting ? "Starting" : "Start \(app.name)")
+                    }
+                }
+                .buttonStyle(CapsuleStyle(kind: .primary, height: 44))
+                .disabled(starting)
                     .accessibilityIdentifier("start-new")
                 Button("Not now", action: seen)
                     .buttonStyle(CapsuleStyle(kind: .plain, height: 44, wide: false))
@@ -34,10 +41,17 @@ struct NewAppOffer: View {
 
     private func start() {
         let folder = UserDefaults.standard.string(forKey: "start.folder.\(card.machine.id)")
-        model.attempt { [model, card, app] in
-            try await model.start(machine: card.machine.id, app: app.id, folder: folder, window: false)
+        starting = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Task {
+            do {
+                try await model.start(machine: card.machine.id, app: app.id, folder: folder, window: false)
+                seen()
+            } catch {
+                model.problem = Trouble.words(error)
+                starting = false
+            }
         }
-        seen()
     }
 
     private func seen() {

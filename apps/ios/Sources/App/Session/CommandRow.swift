@@ -27,16 +27,24 @@ struct CommandRow: View {
                 .padding(.leading, Space.s)
                 .accessibilityIdentifier("stop")
             }
-            ScrollView(.horizontal) {
-                HStack(spacing: 6) {
-                    ForEach(chips, id: \.command.id) { entry in
-                        CommandChip(commands: commands, entry: entry)
+            ScrollViewReader { row in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(chips, id: \.command.id) { entry in
+                            CommandChip(commands: commands, entry: entry)
+                                .id(entry.command.id)
+                        }
                     }
+                    .padding(.leading, working ? 0 : Space.s)
+                    .padding(.trailing, Space.xs)
                 }
-                .padding(.leading, working ? 0 : Space.s)
-                .padding(.trailing, Space.xs)
+                .scrollIndicators(.hidden)
+                // One picked from the sheet may be further along the row.
+                .onChange(of: commands.onItsWay) { _, sent in
+                    if let sent { row.scrollTo(sent) }
+                }
             }
-            .scrollIndicators(.hidden)
+            .disabled(commands.onItsWay != nil)
             Button {
                 commands.reload()
                 all = true
@@ -50,6 +58,8 @@ struct CommandRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle(scale: 0.92))
+            .disabled(commands.onItsWay != nil)
+            .opacity(commands.onItsWay == nil ? 1 : 0.4)
             .padding(.trailing, Space.xs)
             .accessibilityLabel("All commands")
             .accessibilityIdentifier("all-commands")
@@ -103,13 +113,18 @@ private struct CommandChip: View {
 
     private var label: some View {
         HStack(spacing: 5) {
-            if let symbol = command.symbol { Image(systemName: symbol).font(.footnote) }
+            if commands.onItsWay == command.id {
+                ProgressView().controlSize(.mini)
+            } else if let symbol = command.symbol {
+                Image(systemName: symbol).font(.footnote)
+            }
             Text(command.name)
             if case .pick = command.does {
                 Image(systemName: "chevron.up").font(.caption2.weight(.bold)).foregroundStyle(.inkThird)
             }
         }
         .chip(fill: Color.fill)
+        .opacity(commands.onItsWay == nil || commands.onItsWay == command.id ? 1 : 0.4)
     }
 }
 

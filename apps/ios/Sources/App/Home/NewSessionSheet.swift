@@ -267,6 +267,7 @@ struct NewSessionSheet: View {
         if choosingOther, !other.isEmpty { use(other) }
         starting = true
         failure = nil
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let show = window && card?.machine.canShowWindows == true
         UserDefaults.standard.set(machine, forKey: "start.machine")
         UserDefaults.standard.set(app ?? "", forKey: "start.app.\(machine)")

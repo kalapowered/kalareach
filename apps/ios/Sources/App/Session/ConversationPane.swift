@@ -332,11 +332,15 @@ private struct EmptyConversation: View {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
                     ForEach(commands.starts) { command in
                         Button { commands.run(command) } label: {
-                            Text(command.name)
-                                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
-                                .minimumScaleFactor(0.8)
+                            HStack(spacing: Space.xs) {
+                                if commands.onItsWay == command.id { ProgressView() }
+                                Text(command.name)
+                                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                                    .minimumScaleFactor(0.8)
+                            }
                         }
                         .buttonStyle(CapsuleStyle(kind: .quiet, height: 52))
+                        .disabled(commands.onItsWay != nil)
                             .accessibilityIdentifier("start-\(command.id)")
                     }
                 }

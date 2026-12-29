@@ -10,6 +10,9 @@ import SwiftUI
 final class Commands {
     let ref: SessionRef
     private(set) var entries: [PaletteEntry] = []
+    /// The command on its way to the computer. Meanwhile the palette takes no taps.
+    private(set) var onItsWay: String?
+    @ObservationIgnored private var taps = 0
     /// The command waiting for its line of text.
     var filling: PaletteCommand?
     var fill = ""
@@ -35,6 +38,7 @@ final class Commands {
     var starts: [PaletteCommand] { shown.map(\.command).filter { $0.id.hasPrefix("start/") } }
 
     func run(_ command: PaletteCommand, value: String? = nil) {
+        guard onItsWay == nil else { return }
         var front = model.session(ref)?.front ?? model.conversation(ref).session?.front
         if case .fill = command.does {
             guard value != nil else {
@@ -46,11 +50,33 @@ final class Commands {
             front = fillingFor
         }
         guard let front else { return }
-        model.attempt { [model, ref] in
-            try await model.core.run(
-                machine: ref.machine, session: ref.session, front: front, command: command.id, value: value)
-            self.reload()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        taps += 1
+        let tap = taps
+        onItsWay = command.id
+        // Never longer than this, however long the computer takes.
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            self.free(tap)
         }
+        Task { [model, ref] in
+            let tapped = ContinuousClock.now
+            do {
+                try await model.core.run(
+                    machine: ref.machine, session: ref.session, front: front, command: command.id, value: value)
+                // Long enough that a second tap can't be taken for the first.
+                try? await Task.sleep(until: tapped + .seconds(1))
+                self.reload()
+            } catch {
+                model.problem = Trouble.words(error)
+            }
+            self.free(tap)
+        }
+    }
+
+    /// Only the tap that greyed the palette may bring it back.
+    private func free(_ tap: Int) {
+        if tap == taps { onItsWay = nil }
     }
 
     func stop() {
