@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'lazygit'
+commands = ['lazygit']
+order = 31
+quit = 'q'
+
+[[button]]
+id = 'stage'
+name = 'Stage'
+hint = 'space'
+keys = '<space>'
+
+[[button]]
+id = 'commit'
+name = 'Commit'
+hint = 'c'
+keys = 'c'
+
+[[button]]
+id = 'push'
+name = 'Push'
+hint = 'P'
+keys = 'P'
+
+[[button]]
+id = 'pull'
+name = 'Pull'
+hint = 'p'
+keys = 'p'
+
+[[button]]
+id = 'help'
+name = 'Help'
+hint = '?'
+keys = '?'
+icon = 'help'

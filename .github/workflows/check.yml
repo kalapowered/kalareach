@@ -148,6 +148,9 @@ jobs:
           range=HEAD
           [ -n "$before" ] && git merge-base --is-ancestor "$before" HEAD 2>/dev/null && range="$before..HEAD"
           echo "NEW=$range" >>"$GITHUB_ENV"
+      # kr comes with a copy of the plugins repository, from the commit that the copy names.
+      - name: The plugins that come with kr are those of the plugins repository
+        run: scripts/plugins-sync.sh --check
       - name: No internet addresses in the new commits
         run: scripts/check-commits.py "$NEW"
       # The list is one base64 line, so that hiding it in the log never hides single words,

@@ -81,6 +81,10 @@ Each computer has a single connection to the phone, with a stream for each type 
 
 A `localhost:5173` link inside a session is opened in the app, which listens on the phone for that port and proxies connections to the computer.
 
+## Plugins
+
+A `kr` plugin file describes a program to `kr`: the names that it can be called, how to invoke it, its buttons, and the treatment of text input to it. These files are all stored in the plugins repository. `kr` contains a copy (`crates/kr/plugins`), and continuous integration verifies that the copy matches the plugins repository at the specified revision. Between releases, `kr update` downloads a release-key-signed list of plugin files, and only uses it if it is more recent than the version in `kr`. User-supplied plugin files in `~/.kalareach/plugins` take precedence. These files are data, they are never executed, and files that fail to parse are ignored.
+
 ## Updates
 
 The main process checks for an update on startup and periodically every few hours. If the main process cannot launch, a fresh window checks for an update. Updates are only accepted if their manifest is signed by one of two release keys (the latter being an offline backup) and are more recent. Public keys are compiled in; private keys never touch a server.

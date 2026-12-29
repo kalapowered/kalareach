@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'k9s'
+commands = ['k9s']
+order = 35
+quit = ':q<enter>'
+
+[[button]]
+id = 'pods'
+name = 'Pods'
+hint = ':pods'
+keys = ':pods<enter>'
+
+[[button]]
+id = 'namespaces'
+name = 'Namespaces'
+hint = ':ns'
+keys = ':ns<enter>'
+
+[[button]]
+id = 'find'
+name = 'Find'
+hint = '/'
+keys = '/{value}<enter>'
+icon = 'search'
+ask = 'Text to find'
+
+[[button]]
+id = 'logs'
+name = 'Logs'
+hint = 'l'
+keys = 'l'
+
+[[button]]
+id = 'describe'
+name = 'Describe'
+hint = 'd'
+keys = 'd'

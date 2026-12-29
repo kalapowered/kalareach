@@ -30,6 +30,19 @@ pub async fn manifest(client: &reqwest::Client, channel: &str) -> anyhow::Result
 
 async fn list(client: &reqwest::Client, channel: &str) -> anyhow::Result<Option<Manifest>> {
     let url = format!("{}/{channel}.manifest", downloads());
+    let Some(bytes) = small(client, &url, MANIFEST_SIZE).await? else { return Ok(None) };
+    let manifest = manifest::open(&bytes, &kr_brand::RELEASE_KEYS)
+        .context("The list of versions can't be trusted")?;
+    ensure!(manifest.channel == channel, "The list of versions is for another channel.");
+    Ok(Some(manifest))
+}
+
+/// A small file of the download server, or nothing if it isn't there.
+pub async fn small(
+    client: &reqwest::Client,
+    url: &str,
+    most: usize,
+) -> anyhow::Result<Option<Vec<u8>>> {
     let mut response =
         client.get(url).send().await.context("Couldn't reach the download server.")?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -38,13 +51,10 @@ async fn list(client: &reqwest::Client, channel: &str) -> anyhow::Result<Option<
     ensure!(response.status().is_success(), "The download server answered {}.", response.status());
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.context("The connection broke off.")? {
-        ensure!(bytes.len() + chunk.len() <= MANIFEST_SIZE, "The list of versions is too big.");
+        ensure!(bytes.len() + chunk.len() <= most, "A list from the download server is too big.");
         bytes.extend_from_slice(&chunk);
     }
-    let manifest = manifest::open(&bytes, &kr_brand::RELEASE_KEYS)
-        .context("The list of versions can't be trusted")?;
-    ensure!(manifest.channel == channel, "The list of versions is for another channel.");
-    Ok(Some(manifest))
+    Ok(Some(bytes))
 }
 
 /// Downloads a program into `folder` as `kr`, checked against the manifest.

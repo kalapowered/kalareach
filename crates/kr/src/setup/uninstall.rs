@@ -6,7 +6,7 @@
 use super::traces;
 use crate::shell::{self, Shell};
 use crate::update::{self, versions};
-use crate::{link, paths};
+use crate::{link, paths, plugins};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -107,12 +107,8 @@ pub fn remove_all() -> bool {
     }
     let made = traces::read();
     let root = paths::root();
-    #[cfg(unix)]
-    let remove_tree = std::fs::remove_dir_all::<&Path>;
-    #[cfg(windows)]
-    let remove_tree = super::windows::remove_tree;
     if is_ours(&root)
-        && let Err(error) = remove_tree(&root)
+        && let Err(error) = remove_ours(&root)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         println!("Couldn't remove {}: {error}", root.display());
@@ -124,6 +120,38 @@ pub fn remove_all() -> bool {
     }
     traces::undo(&made);
     clean
+}
+
+/// Removes our folder, but not the plugin files that the person wrote into it.
+fn remove_ours(root: &Path) -> std::io::Result<()> {
+    // Where a link stands for our folder, the link goes and what it points at is left as it is.
+    if std::fs::symlink_metadata(root)?.is_symlink() {
+        return remove_tree(root);
+    }
+    let own = plugins::own_folder();
+    if !std::fs::read_dir(&own).is_ok_and(|mut files| files.next().is_some()) {
+        return remove_tree(root);
+    }
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        // Also as "Plugins", which a Mac or Windows reads under either spelling.
+        if entry.file_name().eq_ignore_ascii_case("plugins") {
+            continue;
+        }
+        match entry.file_type()?.is_dir() {
+            true => remove_tree(&entry.path())?,
+            false => std::fs::remove_file(entry.path())?,
+        }
+    }
+    println!("Your own plugin files stay in {}.", own.display());
+    Ok(())
+}
+
+fn remove_tree(folder: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::fs::remove_dir_all(folder);
+    #[cfg(windows)]
+    super::windows::remove_tree(folder)
 }
 
 /// Waits a moment until no main process holds its lock.

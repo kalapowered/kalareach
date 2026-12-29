@@ -1,96 +1,60 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The programs that KalaReach has a button for. A button needs nothing but the program being
-//! installed.
+//! The programs that KalaReach has a button for: those with a plugin that are installed.
 
 mod find;
 
 pub use find::{command, follow, look_again, program, seen, usual_folders};
 
 use crate::paths;
+use crate::plugins::{self, Plugin};
 use crate::shell::{self, SHIMS};
 use crate::system::Program;
+use std::sync::Arc;
 
-/// A program that we know.
-pub struct Known {
-    pub id: &'static str,
-    pub name: &'static str,
-    /// The commands it can be installed as.
-    pub commands: &'static [&'static str],
-    /// A coding agent, so it comes first.
-    pub agent: bool,
-    /// While it runs, the session is this program. `docker` only runs commands.
-    pub stays: bool,
+/// The line that starts a program, by id: what its plugin's `start` says, with `value` as what the
+/// person chose or wrote. `word` makes the program one word for the shell that reads the line, and
+/// `quote` does the same for what was written, such as a file name.
+pub fn start_line(
+    id: &str,
+    value: &str,
+    word: impl FnOnce(String) -> String,
+    quote: fn(&str) -> String,
+) -> Option<String> {
+    let app = plugins::with_id(id)?;
+    let mut value: String = value.chars().filter(|c| !c.is_control()).collect();
+    // A choice is part of the line as the plugin wrote it, such as `compose up`.
+    if app.ask.is_some() && !value.is_empty() {
+        value = quote(&value);
+    }
+    let line = app.start.replace("{command}", &word(to_type(&app))).replace("{value}", &value);
+    Some(line.trim_end().to_owned())
 }
 
-const fn agent(id: &'static str, name: &'static str, commands: &'static [&'static str]) -> Known {
-    Known { id, name, commands, agent: true, stays: true }
-}
-
-const fn tool(id: &'static str, name: &'static str, commands: &'static [&'static str]) -> Known {
-    Known { id, name, commands, agent: false, stays: true }
-}
-
-/// In the order of the buttons.
-pub const KNOWN: &[Known] = &[
-    agent("claude", "Claude Code", &["claude"]),
-    agent("codex", "Codex", &["codex"]),
-    agent("opencode", "OpenCode", &["opencode"]),
-    agent("amp", "Amp", &["amp"]),
-    agent("qwen", "Qwen Code", &["qwen"]),
-    agent("kimi", "Kimi", &["kimi"]),
-    agent("gemini", "Gemini CLI", &["gemini"]),
-    agent("copilot", "Copilot CLI", &["copilot"]),
-    agent("cursor", "Cursor Agent", &["cursor-agent"]),
-    agent("aider", "Aider", &["aider"]),
-    agent("goose", "Goose", &["goose"]),
-    tool("nano", "nano", &["nano"]),
-    tool("vim", "Vim", &["vim"]),
-    tool("neovim", "Neovim", &["nvim"]),
-    tool("micro", "micro", &["micro"]),
-    tool("helix", "Helix", &["hx", "helix"]),
-    tool("emacs", "Emacs", &["emacs"]),
-    Known { id: "docker", name: "Docker", commands: &["docker"], agent: false, stays: false },
-    tool("lazygit", "lazygit", &["lazygit"]),
-    tool("lazydocker", "lazydocker", &["lazydocker"]),
-    tool("htop", "htop", &["htop"]),
-    tool("btop", "btop", &["btop"]),
-    tool("k9s", "k9s", &["k9s"]),
-    tool("tig", "tig", &["tig"]),
-    tool("ncdu", "ncdu", &["ncdu"]),
-    tool("mc", "Midnight Commander", &["mc"]),
-    tool("python", "Python", &["python3", "python"]),
-    tool("node", "Node.js", &["node"]),
-    tool("psql", "psql", &["psql"]),
-    tool("sqlite", "SQLite", &["sqlite3"]),
-];
-
-/// The program to type to start one, by id: a name, or a path that the shell still needs quoted.
-pub fn to_start(id: &str) -> Option<String> {
-    let app = KNOWN.iter().find(|app| app.id == id)?;
+/// The program to type: a name, or a path that the shell still needs quoted.
+fn to_type(app: &Plugin) -> String {
     // An agent that our shim stands in front of goes through it: by its name where the shell has
     // our lines, and else by the shim's own path.
-    if let Some(name) = app.commands.iter().find(|name| SHIMS.contains(name)) {
+    if let Some(name) = app.commands.iter().find(|name| SHIMS.contains(&name.as_str())) {
         // Windows puts them first in every session, whatever its shell.
         if cfg!(windows) || shell::login_joins() {
-            return Some((*name).to_owned());
+            return name.clone();
         }
         let shim = paths::root().join("shims").join(name);
         if shim.exists() {
-            return Some(shim.to_string_lossy().into_owned());
+            return shim.to_string_lossy().into_owned();
         }
     }
-    Some(command(id).unwrap_or_else(|| app.commands[0].to_owned()))
+    command(&app.id).unwrap_or_else(|| app.commands[0].clone())
 }
 
 /// Which of them this is. A runtime that runs a script is named after the script, so `python3`
 /// is only Python when it waits for what the person types.
-pub fn known(program: &Program) -> Option<&'static Known> {
-    let app =
-        KNOWN.iter().find(|app| app.stays && app.commands.contains(&program.name.as_str()))?;
+pub fn known(program: &Program) -> Option<Arc<Plugin>> {
+    let app = plugins::for_command(&program.name).filter(|app| app.stays)?;
     // `claude -p`, `codex exec`, `node -e` and the like print and leave. Nobody talks to them.
     let has = |wanted: &[&str]| program.args.iter().any(|arg| wanted.contains(&arg.as_str()));
-    let leaves = match app.id {
+    let leaves = match app.id.as_str() {
         "claude" => super::claude::prints_only(program),
         "codex" => has(&["exec"]),
         "python" => has(&["-c"]),

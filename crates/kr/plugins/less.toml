@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'less'
+commands = ['less', 'man', 'more', 'most']
+order = 26
+# What shows a page for git or man is no session of its own.
+stays = false
+start = '{command} {value}'
+ask = 'File to read'
+quit = 'q'
+
+[[button]]
+id = 'search'
+name = 'Search'
+hint = '/'
+keys = '/{value}<enter>'
+icon = 'search'
+ask = 'Text to find'
+
+[[button]]
+id = 'next'
+name = 'Next match'
+hint = 'n'
+keys = 'n'
+
+[[button]]
+id = 'previous'
+name = 'Previous match'
+hint = 'N'
+keys = 'N'
+
+[[button]]
+id = 'page-down'
+name = 'Page down'
+hint = 'Space'
+keys = '<space>'
+
+[[button]]
+id = 'page-up'
+name = 'Page up'
+hint = 'b'
+keys = 'b'
+
+[[button]]
+id = 'end'
+name = 'Go to the end'
+hint = 'G'
+keys = 'G'

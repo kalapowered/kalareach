@@ -187,12 +187,21 @@ impl Front {
             Front::OpenCode(opencode) => opencode.shown(view),
         }
     }
+
+    /// The plugins changed, so what offers their buttons says them again.
+    pub fn new_buttons(&mut self, cx: &Cx, view: &View) {
+        match self {
+            Front::Shell(shell) => shell.shown(cx, view),
+            Front::Screen(screen) => screen.new_buttons(cx),
+            Front::Claude(_) | Front::Codex(_) | Front::OpenCode(_) => {}
+        }
+    }
 }
 
 /// The module for a program that has just come in front, or nothing for a command that only prints.
 pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Front> {
     let app = apps::known(program);
-    if app.is_some_and(|app| app.id == "claude") {
+    if app.as_ref().is_some_and(|app| app.id == "claude") {
         return Some(Front::Claude(Claude::new(cx, program)));
     }
     if let Some(group) = codex::ours(program) {
@@ -270,6 +279,11 @@ pub fn button(id: &str, name: &str, hint: &str, icon: &str) -> PaletteCommand {
 /// A button that asks for a line of text first.
 pub fn fill(id: &str, name: &str, hint: &str, icon: &str, ask: &str) -> PaletteCommand {
     PaletteCommand { does: Does::Fill { hint: ask.to_owned() }, ..button(id, name, hint, icon) }
+}
+
+/// One of the choices of such a button.
+pub fn choice(value: &str) -> PickChoice {
+    PickChoice { id: value.to_owned(), name: value.to_owned(), detail: String::new() }
 }
 
 /// A button that shows choices first.

@@ -37,6 +37,7 @@ pub use session::{Cx, Done, Hook, HookReply, Mail, now};
 use crate::agents::aliases::{self, Alias};
 use crate::hold::Desk;
 use crate::link::Link;
+use crate::plugins;
 use crate::system;
 use kr_wire::{
     Ask, AskWhat, Call, Event, Got, InstalledApp, Item, Machine, ScreenText, Session, SessionKind,
@@ -188,6 +189,14 @@ fn wanted(title: &str, detail: &str) -> String {
     }
 }
 
+/// What a phone can start a new session with: everything that starts without a question first.
+fn offered(apps: &[InstalledApp]) -> Vec<InstalledApp> {
+    let asks = |app: &&InstalledApp| {
+        plugins::with_id(&app.id).is_some_and(|app| app.ask.is_some() || app.pick.is_some())
+    };
+    apps.iter().filter(|app| !asks(app)).cloned().collect()
+}
+
 /// A shell reports the folder it went to, the system the folder behind the links.
 fn same_folder(one: &str, other: &str) -> bool {
     let real = |folder: &str| std::fs::canonicalize(folder).unwrap_or_else(|_| folder.into());
@@ -275,7 +284,7 @@ impl Hub {
             machine: state.machine.clone(),
             sessions: state.sessions.values().map(|live| live.info.clone()).collect(),
             asks: state.asks.open(),
-            apps: state.apps.clone(),
+            apps: offered(&state.apps),
         };
         (now, self.changes.subscribe())
     }
@@ -344,8 +353,25 @@ impl Hub {
             for live in state.sessions.values() {
                 let _ = live.mail.try_send(Mail::Apps);
             }
-            self.send(Event::Apps { apps });
+            self.send(Event::Apps { apps: offered(&apps) });
         }
+    }
+
+    /// A plugin changed, so open sessions say their buttons again.
+    pub fn new_buttons(&self) {
+        let apps = {
+            let state = self.state();
+            for live in state.sessions.values() {
+                let mail = live.mail.clone();
+                // A session that is busy right now must not miss it.
+                tokio::spawn(async move {
+                    let _ = mail.send(Mail::Apps).await;
+                });
+            }
+            offered(&state.apps)
+        };
+        // Which programs start without a question may have changed too.
+        self.send(Event::Apps { apps });
     }
 
     /// As the last shell that started knows them.

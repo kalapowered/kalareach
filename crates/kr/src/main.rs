@@ -8,6 +8,7 @@ mod hold;
 mod hub;
 mod link;
 mod paths;
+mod plugins;
 mod push;
 mod setup;
 mod shell;

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'psql'
+commands = ['psql']
+order = 42
+quit = '\q<enter>'
+
+[[button]]
+id = 'tables'
+name = 'Tables'
+hint = '\dt'
+keys = '\dt<enter>'
+
+[[button]]
+id = 'databases'
+name = 'Databases'
+hint = '\l'
+keys = '\l<enter>'
+
+[[button]]
+id = 'describe'
+name = 'Describe'
+hint = '\d'
+keys = '\d {value}<enter>'
+icon = 'search'
+ask = 'Table name'

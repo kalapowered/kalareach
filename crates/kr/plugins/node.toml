@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'Node.js'
+commands = ['node']
+order = 41
+quit = '<ctrl+d>'
+
+[[button]]
+id = 'help'
+name = 'Help'
+hint = '.help'
+keys = '.help<enter>'
+icon = 'help'

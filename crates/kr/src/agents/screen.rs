@@ -6,13 +6,12 @@
 mod nano;
 pub mod text;
 
-use crate::agents::{self, button, quote, typed};
+use crate::agents::{self, button, choice, fill, pick, quote, typed};
 use crate::hub::Cx;
+use crate::plugins::{self, Plugin, Submit};
 use crate::term::{Mark, Marked, View, key_bytes};
 use kr_wire::{Got, PaletteCommand, SessionKind, Spot, When, Why};
-
-/// In these, what the person writes is text of a file, so it isn't followed by Enter.
-const EDITORS: &[&str] = &["vim", "nvim", "vi", "hx", "helix", "micro", "emacs"];
+use std::sync::Arc;
 
 pub struct Screen {
     /// The command of the program in front.
@@ -78,10 +77,26 @@ impl Screen {
         self.sender.send(cx, screen);
     }
 
+    /// Looked up each time, so that a newer plugin counts at once.
+    fn plugin(&self) -> Option<Arc<Plugin>> {
+        plugins::for_command(&self.program)
+    }
+
+    /// The plugins changed.
+    pub fn new_buttons(&self, cx: &Cx) {
+        if !self.shell {
+            cx.commands(self.palette());
+        }
+    }
+
     fn palette(&self) -> Vec<PaletteCommand> {
         agents::numbered(match self.nano {
             Some(state) => nano::palette(state),
-            None => keys_palette(),
+            None => {
+                let mut all: Vec<PaletteCommand> = self.plugin().iter().flat_map(own).collect();
+                all.extend(keys_palette());
+                all
+            }
         })
     }
 
@@ -120,7 +135,7 @@ impl Screen {
             }
             None => {
                 bytes.extend(typed(&agents::with_files(text, files, quote), self.paste));
-                if !EDITORS.contains(&self.program.as_str()) {
+                if self.plugin().is_none_or(|plugin| plugin.submit == Submit::Line) {
                     bytes.push(b'\r');
                 }
             }
@@ -129,9 +144,13 @@ impl Screen {
     }
 
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
+        let value = value.unwrap_or_default();
         let bytes = match self.nano {
-            Some(state) => nano::keys(command, value.unwrap_or_default(), state, self.app_cursor),
-            None => screen_keys(command, &self.program, self.app_cursor),
+            Some(state) => nano::keys(command, value, state, self.app_cursor),
+            None => match self.own_keys(command) {
+                Some(keys) => plugins::key_bytes(&keys, value, self.app_cursor),
+                None => screen_keys(command, &self.program, self.app_cursor),
+            },
         };
         match bytes {
             Some(bytes) => agents::type_in(cx, &bytes).await,
@@ -139,8 +158,18 @@ impl Screen {
         }
     }
 
+    /// The keys of a button of the program's plugin.
+    fn own_keys(&self, command: &str) -> Option<String> {
+        let plugin = self.plugin()?;
+        let button = command.strip_prefix(&plugin.id)?.strip_prefix('/')?;
+        plugin.buttons.iter().find(|own| own.id == button).map(|own| own.keys.clone())
+    }
+
     /// Puts the cursor where the person tapped, with arrow keys.
     pub async fn move_cursor(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
+        if self.plugin().is_some_and(|plugin| !plugin.cursor) {
+            return agents::no(Why::NotNow, "This program has no cursor to move.");
+        }
         let arrow =
             |key, times| key_bytes(key, view.app_cursor()).unwrap_or_default().repeat(times);
         let column = u16::try_from(to.col).unwrap_or(u16::MAX);
@@ -210,6 +239,21 @@ impl Screen {
     }
 }
 
+/// The buttons that a plugin gives its program.
+fn own(plugin: &Arc<Plugin>) -> impl Iterator<Item = PaletteCommand> {
+    plugin.buttons.iter().map(|own| {
+        let id = format!("{}/{}", plugin.id, own.id);
+        match (&own.pick, &own.ask) {
+            (Some(choices), _) => {
+                let choices = choices.iter().map(|value| choice(value)).collect();
+                pick(&id, &own.name, &own.hint, &own.icon, choices)
+            }
+            (None, Some(ask)) => fill(&id, &own.name, &own.hint, &own.icon, ask),
+            (None, None) => button(&id, &own.name, &own.hint, &own.icon),
+        }
+    })
+}
+
 /// The buttons for any program that is shown as its screen.
 pub fn keys_palette() -> Vec<PaletteCommand> {
     vec![
@@ -236,22 +280,20 @@ pub fn screen_keys(command: &str, program: &str, app_cursor: bool) -> Option<Vec
         "left" => "left",
         "right" => "right",
         "stop" => return Some(vec![0x03]),
-        "quit" => return Some(quit(program).to_vec()),
+        "quit" => return quit(program, app_cursor),
         _ => return None,
     };
     key_bytes(key, app_cursor)
 }
 
-/// How each program is left.
-fn quit(program: &str) -> &'static [u8] {
-    match program {
-        "vim" | "nvim" | "vi" | "hx" | "helix" => b"\x1b:q\r",
-        "emacs" => b"\x18\x03",
-        "micro" => b"\x11",
-        "mc" => b"\x1b[21~",
-        "less" | "man" | "more" | "most" | "top" | "htop" | "btop" | "tig" | "lazygit"
-        | "lazydocker" | "k9s" | "ncdu" | "git" => b"q",
-        // End of input, which shells and REPLs take as leaving.
-        _ => b"\x04",
+/// How a program is left: its plugin says, and these few need no plugin of their own.
+fn quit(program: &str, app_cursor: bool) -> Option<Vec<u8>> {
+    if let Some(keys) = plugins::for_command(program).and_then(|plugin| plugin.quit.clone()) {
+        return plugins::key_bytes(&keys, "", app_cursor);
     }
+    Some(match program {
+        "top" => b"q".to_vec(),
+        // End of input, which shells and REPLs take as leaving.
+        _ => b"\x04".to_vec(),
+    })
 }

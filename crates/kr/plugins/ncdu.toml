@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'ncdu'
+commands = ['ncdu']
+order = 37
+quit = 'q'
+
+[[button]]
+id = 'rescan'
+name = 'Scan again'
+hint = 'r'
+keys = 'r'
+
+[[button]]
+id = 'sort'
+name = 'Sort by size'
+hint = 's'
+keys = 's'
+
+[[button]]
+id = 'help'
+name = 'Help'
+hint = '?'
+keys = '?'
+icon = 'help'

@@ -865,12 +865,12 @@ impl Task {
     /// The name, the program and the front number, as the phones see them.
     fn describe(&mut self) {
         let known = self.program.as_ref().and_then(agents::apps::known);
-        let app = match (&self.program, known) {
+        let app = match (&self.program, &known) {
             (None, _) => Some("shell".to_owned()),
-            (Some(_), app) => app.map(|app| app.id.to_owned()),
+            (Some(_), app) => app.as_ref().map(|app| app.id.clone()),
         };
-        let title = match (known, &self.command, &self.program) {
-            (Some(app), ..) => app.name.to_owned(),
+        let title = match (&known, &self.command, &self.program) {
+            (Some(app), ..) => app.name.clone(),
             (None, Some(command), _) if !command.line.is_empty() => short(&command.line),
             (None, _, Some(program)) => program.name.clone(),
             _ => shell_name(),
@@ -941,9 +941,16 @@ impl Task {
                 let size = self.view.dimensions();
                 let _ = done.send((self.view.offset(), size, self.view.snapshot()));
             }
-            // The shell's buttons start them, while nothing else is in front.
-            Mail::Apps if self.over.is_none() => self.shell.shown(&cx, &self.view),
-            Mail::Apps => {}
+            // What is installed, or what a plugin says about it, changed.
+            Mail::Apps => {
+                // A plugin that has just arrived may be for what is in front already.
+                let known = self.program.as_ref().and_then(agents::apps::known);
+                if self.over.is_none() && known.is_some() {
+                    self.program = None;
+                    self.look_in_front().await;
+                }
+                self.over.as_mut().unwrap_or(&mut self.shell).new_buttons(&cx, &self.view)
+            }
             Mail::Hook(hook) => {
                 // A hook can be faster than our look at the program in front.
                 self.look_in_front().await;

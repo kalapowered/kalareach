@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'Cursor Agent'
+commands = ['cursor-agent']
+order = 9
+agent = true

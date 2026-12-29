@@ -3,17 +3,10 @@
 //! The buttons at a shell prompt, and while a command runs.
 
 use crate::agents::aliases::{self, Alias};
-use crate::agents::{self, apps, button, pick};
+use crate::agents::{self, apps, button, choice, fill, pick};
+use crate::plugins;
 use kr_wire::{InstalledApp, PaletteCommand, PickChoice};
 use std::collections::VecDeque;
-
-/// `docker` has no screen of its own, so its button offers what people ask it for most.
-const DOCKER: &[&str] =
-    &["ps", "ps -a", "images", "compose up", "compose up -d", "compose down", "compose logs -f"];
-
-fn choice(value: &str) -> PickChoice {
-    PickChoice { id: value.to_owned(), name: value.to_owned(), detail: String::new() }
-}
 
 pub fn prompt(
     apps: &[InstalledApp],
@@ -25,15 +18,19 @@ pub fn prompt(
         .iter()
         // Those for aliases are for a new session. Here the shell's own list says it.
         .filter(|app| !app.id.starts_with("alias/"))
+        .filter_map(|app| plugins::with_id(&app.id))
         .map(|app| {
             let id = format!("start/{}", app.id);
             let hint = apps::command(&app.id).unwrap_or_else(|| app.id.clone());
-            match app.id.as_str() {
-                "docker" => {
-                    let choices = DOCKER.iter().map(|command| choice(command)).collect();
-                    pick(&id, "Docker", "docker", "", choices)
+            let start = format!("Start {}", app.name);
+            match (&app.pick, &app.ask) {
+                // Its choices say what it does, such as `docker ps`.
+                (Some(choices), _) => {
+                    let choices = choices.iter().map(|value| choice(value)).collect();
+                    pick(&id, &app.name, &hint, &app.icon, choices)
                 }
-                _ => button(&id, &format!("Start {}", app.name), &hint, "start"),
+                (None, Some(ask)) => fill(&id, &start, &hint, &app.icon, ask),
+                (None, None) => button(&id, &start, &hint, &app.icon),
             }
         })
         .collect();

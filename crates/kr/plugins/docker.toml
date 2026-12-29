@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'Docker'
+commands = ['docker']
+order = 30
+stays = false
+start = "{command} {value}"
+pick = ['ps', 'ps -a', 'images', 'compose up', 'compose up -d', 'compose down', 'compose logs -f']

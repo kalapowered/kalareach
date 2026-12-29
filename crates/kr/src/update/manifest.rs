@@ -36,15 +36,15 @@ pub struct File {
 /// What no file of ours will ever pass, so a wrong number can't fill the disk.
 const LARGEST: u64 = 100 << 20;
 
-/// Reads a manifest that one of `keys` signed.
-pub fn open(bytes: &[u8], keys: &[&str]) -> anyhow::Result<Manifest> {
-    let newline = bytes.iter().position(|byte| *byte == b'\n').context("this is no manifest")?;
+/// The part of a signed file that one of `keys` signed: all after its first line.
+pub fn signed<'a>(bytes: &'a [u8], keys: &[&str]) -> anyhow::Result<&'a [u8]> {
+    let newline = bytes.iter().position(|byte| *byte == b'\n').context("it isn't a signed file")?;
     let (signatures, body) = (&bytes[..newline], &bytes[newline + 1..]);
     let signatures: Vec<_> = signatures
         .split(|byte| *byte == b' ')
         .filter_map(|signature| BASE64.decode(signature).ok())
         .collect();
-    ensure!(!signatures.is_empty(), "this is no manifest");
+    ensure!(!signatures.is_empty(), "it isn't a signed file");
     let signed = keys.iter().any(|key| {
         let Ok(key) = HEXLOWER.decode(key.as_bytes()) else { return false };
         let key = UnparsedPublicKey::new(&ED25519, key);
@@ -53,6 +53,12 @@ pub fn open(bytes: &[u8], keys: &[&str]) -> anyhow::Result<Manifest> {
     if !signed {
         bail!("its signature isn't ours");
     }
+    Ok(body)
+}
+
+/// Reads a manifest that one of `keys` signed.
+pub fn open(bytes: &[u8], keys: &[&str]) -> anyhow::Result<Manifest> {
+    let body = signed(bytes, keys)?;
     let manifest: Manifest = serde_json::from_slice(body).context("this is no manifest")?;
     // The version names a folder and the paths go into an address, so both stay plain.
     ensure!(parse(&manifest.version).is_some(), "it has no proper version number");

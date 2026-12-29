@@ -12,7 +12,7 @@ git -c core.quotepath=off ls-files -- '*.rs' '*.swift' '*.kt' '*.kts' '*.py' '*.
         bad=0
         while IFS= read -r file; do
             case $file in
-                crates/kr-wire/*) licence='Apache-2.0' ;;
+                crates/kr-wire/* | crates/kr/plugins/*) licence='Apache-2.0' ;;
                 *) licence='GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception' ;;
             esac
             # Nothing may follow it, and its dots are dots.

@@ -41,10 +41,20 @@ pub async fn start(
     }
     let startup = match app.as_deref() {
         None | Some("shell") => None,
-        Some(app) => match apps::to_start(app) {
-            // On Windows the shell that will read it isn't known yet, so it gets the line as it is.
-            Some(program) if cfg!(unix) && !plain(&program) => Some(quote(&program)),
-            Some(program) => Some(program),
+        Some(app) => match apps::start_line(
+            app,
+            "",
+            |program| {
+                // On Windows the shell that will read it isn't known yet, so it gets the word
+                // as it is.
+                match cfg!(unix) && !plain(&program) {
+                    true => quote(&program),
+                    false => program,
+                }
+            },
+            quote,
+        ) {
+            Some(line) => Some(line),
             // The shell knows its alias once it asks for the first line.
             None => match app.strip_prefix("alias/").filter(|name| hub.has_alias(name)) {
                 Some(name) => Some(name.to_owned()),

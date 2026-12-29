@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'SQLite'
+commands = ['sqlite3']
+order = 43
+
+[[button]]
+id = 'tables'
+name = 'Tables'
+hint = '.tables'
+keys = '.tables<enter>'
+
+[[button]]
+id = 'schema'
+name = 'Schema'
+hint = '.schema'
+keys = '.schema {value}<enter>'
+icon = 'search'
+ask = 'Table name'

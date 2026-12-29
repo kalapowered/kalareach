@@ -3,7 +3,8 @@
 //! The person's own shortcuts: the aliases that their shell knows, how often their history says
 //! they use each, and the buttons for them.
 
-use crate::agents::{apps, button};
+use crate::agents::button;
+use crate::plugins;
 use crate::{paths, system};
 use kr_wire::{InstalledApp, PaletteCommand};
 use serde::{Deserialize, Serialize};
@@ -266,8 +267,7 @@ fn starts_agent(means: &str, all: &HashMap<String, String>, depth: u32) -> bool 
     let Some(program) = program else { return false };
     let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
     let name = name.trim_end_matches(".exe").trim_end_matches(".cmd");
-    let known = apps::KNOWN.iter().filter(|app| app.agent);
-    if known.flat_map(|app| app.commands).any(|command| name == *command)
+    if plugins::for_command(name).is_some_and(|app| app.agent)
         || ["claude", "codex", "opencode", "gemini", "aider"].iter().any(|at| name.contains(at))
     {
         return true;

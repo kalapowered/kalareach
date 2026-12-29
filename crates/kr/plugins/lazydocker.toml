@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'lazydocker'
+commands = ['lazydocker']
+order = 32
+quit = 'q'
+
+[[button]]
+id = 'restart'
+name = 'Restart'
+hint = 'r'
+keys = 'r'
+
+[[button]]
+id = 'stop'
+name = 'Stop container'
+hint = 's'
+keys = 's'
+
+[[button]]
+id = 'menu'
+name = 'Menu'
+hint = 'x'
+keys = 'x'
+icon = 'help'

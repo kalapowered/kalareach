@@ -14,7 +14,7 @@
 //! - `selftest.rs`: what a new version has to manage before it takes over.
 
 mod command;
-mod fetch;
+pub mod fetch;
 mod guard;
 mod install;
 pub mod manifest;

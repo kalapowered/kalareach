@@ -2,9 +2,8 @@
 
 //! Which of the known programs are installed, looked for where the person's own shell looks.
 
-use super::KNOWN;
 use crate::hub::Hub;
-use crate::{paths, system};
+use crate::{paths, plugins, system};
 use kr_wire::InstalledApp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -40,7 +39,7 @@ const SYSTEM: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/b
 const SYSTEM: &[&str] = &[];
 
 /// What to type to start each program that was found, by id.
-static COMMANDS: Mutex<BTreeMap<&'static str, String>> = Mutex::new(BTreeMap::new());
+static COMMANDS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 /// The programs that the person has been told about.
 #[derive(Default, Serialize, Deserialize)]
@@ -60,13 +59,25 @@ pub fn command(id: &str) -> Option<String> {
 /// Looks which of them are installed, and again when asked to.
 pub async fn follow(hub: Arc<Hub>) {
     let mut before = None;
+    let mut files = None;
     loop {
+        // A newer list, or a file of the person's own, is taken up while everything runs.
+        let now = plugins::stamp();
+        let changed = files.as_ref() != Some(&now);
+        if changed {
+            plugins::reload();
+            files = Some(now);
+            before = None;
+        }
         let (path, all) = folders();
         let stamps: Vec<(PathBuf, Option<SystemTime>)> =
             all.iter().map(|dir| (dir.clone(), modified(dir))).collect();
         if before.as_ref() != Some(&stamps) {
             look(&hub, &path, &all);
             before = Some(stamps);
+        }
+        if changed {
+            hub.new_buttons();
         }
         tokio::select! {
             () = tokio::time::sleep(EVERY) => {}
@@ -97,7 +108,8 @@ pub fn seen(hub: &Hub, app: &str) {
 
 fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
     let mut commands = BTreeMap::new();
-    for app in KNOWN {
+    let known = plugins::all();
+    for app in known.iter() {
         let found = app.commands.iter().find_map(|command| {
             let dir = all.iter().find(|dir| runnable(dir, command))?;
             Some(match path.contains(dir) {
@@ -106,7 +118,7 @@ fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
             })
         });
         if let Some(found) = found {
-            commands.insert(app.id, found);
+            commands.insert(app.id.clone(), found);
         }
     }
     let stored = read_seen();
@@ -114,16 +126,16 @@ fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
     let first = stored.is_none();
     let mut seen = stored.unwrap_or_default();
     if first {
-        seen.seen = commands.keys().map(|id| (*id).to_owned()).collect();
+        seen.seen = commands.keys().cloned().collect();
         write_seen(&seen);
     }
-    let apps = KNOWN
+    let apps = known
         .iter()
-        .filter(|app| commands.contains_key(app.id))
+        .filter(|app| commands.contains_key(&app.id))
         .map(|app| InstalledApp {
-            id: app.id.to_owned(),
-            name: app.name.to_owned(),
-            new: !seen.seen.contains(app.id),
+            id: app.id.clone(),
+            name: app.name.clone(),
+            new: !seen.seen.contains(&app.id),
             agent: app.agent,
             hint: String::new(),
         })

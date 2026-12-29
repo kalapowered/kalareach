@@ -13,6 +13,7 @@ use crate::agents::aliases::Alias;
 use crate::agents::{self, apps, plain, quote, quote_cmd, screen};
 use crate::hub::Cx;
 use crate::paths;
+use crate::plugins;
 use crate::shell::SET_ASIDE;
 use crate::system;
 use crate::term::{Mark, Marked, View};
@@ -393,9 +394,10 @@ impl Shell {
             ("shell/folder", Some(folder)) => self.submit(cx, &self.go(folder)).await,
             _ => {
                 if let Some(app) = command.strip_prefix("start/") {
-                    let Some(program) = apps::to_start(app) else { return agents::not_now() };
-                    let program = self.start(program);
-                    let line = value.map(|value| format!("{program} {value}")).unwrap_or(program);
+                    let value = value.unwrap_or_default();
+                    let line =
+                        apps::start_line(app, value, |program| self.start(program), self.quoted());
+                    let Some(line) = line else { return agents::not_now() };
                     return self.submit(cx, &line).await;
                 }
                 // Its name and Enter, as if the person had typed it.
@@ -496,5 +498,5 @@ fn remember(list: &mut VecDeque<String>, entry: &str, most: usize) {
 fn is_agent(line: &str) -> bool {
     let first = line.split_whitespace().next().unwrap_or_default();
     let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
-    apps::KNOWN.iter().any(|app| app.agent && app.commands.contains(&name))
+    plugins::for_command(name).is_some_and(|app| app.agent)
 }

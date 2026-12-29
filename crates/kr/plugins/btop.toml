@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'btop'
+commands = ['btop']
+order = 34
+cursor = false
+quit = 'q'
+
+[[button]]
+id = 'filter'
+name = 'Filter'
+hint = 'f'
+keys = 'f{value}<enter>'
+icon = 'search'
+ask = 'Name of a process'
+
+[[button]]
+id = 'menu'
+name = 'Menu'
+hint = 'm'
+keys = 'm'
+icon = 'help'

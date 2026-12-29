@@ -8,6 +8,7 @@ mod aliases;
 mod hook;
 mod out;
 mod phones;
+mod programs;
 mod sessions;
 pub(crate) mod status;
 
@@ -28,6 +29,7 @@ KalaReach: remote control for your terminals.
   kr open <session>      show a running session in this terminal
   kr close <session>     end a session and what runs in it
   kr update              get the newest version
+  kr plugins             the programs that phones get buttons for
   kr uninstall           remove KalaReach from this computer
   kr help                this list
 
@@ -73,6 +75,7 @@ pub fn run() -> ExitCode {
         Some("open") => sessions::open(&rest),
         Some("close") => sessions::close(&rest),
         Some("update") => update::command(&rest),
+        Some("plugins") => programs::run(&rest),
         Some("selftest") => update::selftest(),
         Some("setup") => setup::run(&rest),
         Some("uninstall") => setup::uninstall(&rest),

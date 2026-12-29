@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'tig'
+commands = ['tig']
+order = 36
+quit = 'q'
+
+[[button]]
+id = 'status'
+name = 'Status'
+hint = 's'
+keys = 's'
+
+[[button]]
+id = 'diff'
+name = 'Diff'
+hint = 'd'
+keys = 'd'
+
+[[button]]
+id = 'help'
+name = 'Help'
+hint = 'h'
+keys = 'h'
+icon = 'help'

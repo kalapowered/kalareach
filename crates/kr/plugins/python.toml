@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'Python'
+commands = ['python3', 'python']
+order = 40
+
+[[button]]
+id = 'help'
+name = 'Help'
+hint = 'help()'
+keys = 'help()<enter>'
+icon = 'help'

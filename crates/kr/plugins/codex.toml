@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+version = 1
+name = 'Codex'
+commands = ['codex']
+order = 2
+agent = true
