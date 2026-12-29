@@ -99,6 +99,7 @@ async fn watch<O: Out>(pusher: Arc<Pusher<O>>, mut tells: broadcast::Receiver<Te
                     tokio::spawn(pusher.clone().paired(phone, name));
                 }
                 Ok(Tell::CodeUsed) => pusher.code_used(),
+                Ok(Tell::Removed { name }) => pusher.removed(name),
                 Err(RecvError::Lagged(_)) => {}
                 Err(RecvError::Closed) => pairing = false,
             },
@@ -322,6 +323,16 @@ impl<O: Out> Pusher<O> {
         }
     }
 
+    /// Tells the phones that are left that the account removed one.
+    fn removed(self: &Arc<Self>, name: String) {
+        let at = now();
+        let shown = Arc::new(note::removed(&self.hub.machine(), &name, at));
+        for phone in self.phones() {
+            let name = format!("removed-{at}");
+            tokio::spawn(self.clone().deliver(phone, shown.clone(), name, PAIRED));
+        }
+    }
+
     /// Somebody looked at the finished session, or the agent went on.
     fn superseded(&self, note: &Note) -> bool {
         note.what == NoteWhat::Finished
@@ -364,9 +375,10 @@ impl<O: Out> Pusher<O> {
             };
             // Any other name than an ask's would tell our server which session or phone it is.
             let id = match note.what {
-                NoteWhat::Finished | NoteWhat::Paired { .. } | NoteWhat::CodeUsed => {
-                    kr_net::hidden_id(&to.pass.key, &name)
-                }
+                NoteWhat::Finished
+                | NoteWhat::Paired { .. }
+                | NoteWhat::CodeUsed
+                | NoteWhat::Removed { .. } => kr_net::hidden_id(&to.pass.key, &name),
                 _ => kr_net::ask_id(&to.pass.key, &name),
             };
             let push = Sealed { note: &sealed, id: &id, loud: kind.loud, ttl: kind.ttl };

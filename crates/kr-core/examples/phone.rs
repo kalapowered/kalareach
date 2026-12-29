@@ -301,7 +301,8 @@ fn account_now(core: &Core, account: &Account) {
             })
         })
         .collect();
-    say(&json!({ "email": card.email, "devices": devices, "waiting": card.waiting }));
+    let waiting: Vec<_> = card.waiting.iter().map(|w| [&w.phone, &w.computer]).collect();
+    say(&json!({ "email": card.email, "devices": devices, "waiting": waiting }));
     for card in core.machines() {
         say(&json!({ "computer": card.machine.name, "link": format!("{:?}", card.link) }));
     }

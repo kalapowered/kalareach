@@ -21,6 +21,14 @@ pub struct SignedIn {
 }
 
 /// The account as our server tells it.
+/// A phone that can get into a computer, as that computer tells the account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanGetIn {
+    pub phone: String,
+    pub name: String,
+    pub pairing: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Listing {
     pub account: String,
@@ -43,6 +51,9 @@ pub struct Listed {
     pub name: String,
     #[serde(default)]
     pub added: Millis,
+    /// Who can get into a computer. Nothing for a phone, and for a computer that doesn't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phones: Option<Vec<CanGetIn>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -58,6 +69,8 @@ pub enum AccountError {
     Full,
     /// The address doesn't look like one.
     Refused,
+    /// The mail with the code couldn't be sent, so the address may be wrong.
+    NoMail,
     Unreachable,
 }
 
@@ -70,6 +83,9 @@ impl std::fmt::Display for AccountError {
             AccountError::SignedOut => "This device is signed out.",
             AccountError::Full => "This account has too many devices. Remove one first.",
             AccountError::Refused => "That didn't work. Check what you typed.",
+            AccountError::NoMail => {
+                "We couldn't mail a code to that address. Check it, or try again later."
+            }
             AccountError::Unreachable => "Can't reach KalaReach. Check your internet connection.",
         })
     }
@@ -97,7 +113,13 @@ impl Accounts {
     /// Mails a code to the address. Only this key can use it.
     pub async fn send_code(&self, key: &SecretKey, email: &str) -> Result<(), AccountError> {
         let body = json!({"email": email});
-        self.done(Method::POST, key, "/signin", None, body).await
+        let (status, answer) = self.raw(Method::POST, key, "/signin", None, body.clone()).await?;
+        match status {
+            _ if status.is_success() => Ok(()),
+            // Our server says this when the mail didn't go out.
+            StatusCode::SERVICE_UNAVAILABLE => Err(AccountError::NoMail),
+            _ => Err(refusal(status, &answer)),
+        }
     }
 
     pub async fn sign_in(
@@ -118,9 +140,28 @@ impl Accounts {
         key: &SecretKey,
         signed: &SignedIn,
         name: &str,
+        phones: Option<&[CanGetIn]>,
     ) -> Result<Listing, AccountError> {
-        let body = json!({"name": name});
+        let mut body = json!({"name": name});
+        if let Some(phones) = phones {
+            body["phones"] = json!(phones);
+        }
         self.ask(Method::POST, key, "/account", Some(signed), body).await
+    }
+
+    /// The removals that our server still has for a device that was taken off the account, which it
+    /// sends with the word that it was.
+    pub async fn parting(&self, key: &SecretKey, signed: &SignedIn) -> Vec<Removal> {
+        #[derive(Default, Deserialize)]
+        struct Parting {
+            #[serde(default)]
+            removals: Vec<Removal>,
+        }
+        let (body, path) = (json!({"name": null}), "/account");
+        let answer = self.raw(Method::POST, key, path, Some(signed), body).await;
+        let parting = answer.ok().filter(|(status, _)| *status == StatusCode::UNAUTHORIZED);
+        let parting = parting.and_then(|(_, body)| serde_json::from_slice::<Parting>(&body).ok());
+        parting.unwrap_or_default().removals
     }
 
     /// Replaces every grant that this phone left there before.
@@ -178,32 +219,46 @@ impl Accounts {
         self.request(method, key, path, signed, body).await.map(|_| ())
     }
 
-    async fn request(
+    async fn raw(
         &self,
         method: Method,
         key: &SecretKey,
         path: &str,
         signed: Option<&SignedIn>,
         mut body: Value,
-    ) -> Result<Vec<u8>, AccountError> {
+    ) -> Result<(StatusCode, Vec<u8>), AccountError> {
         body["key"] = key.public().to_string().into();
         let body = body.to_string();
         let url = format!("{}{path}", self.api);
         let token = signed.map(|signed| signed.token.as_str());
-        let (status, answer) =
-            self.server.signed(method, key, &url, token, |_| body.clone()).await?;
+        Ok(self.server.signed(method, key, &url, token, |_| body.clone()).await?)
+    }
+
+    async fn request(
+        &self,
+        method: Method,
+        key: &SecretKey,
+        path: &str,
+        signed: Option<&SignedIn>,
+        body: Value,
+    ) -> Result<Vec<u8>, AccountError> {
+        let (status, answer) = self.raw(method, key, path, signed, body).await?;
         if status.is_success() {
             return Ok(answer);
         }
-        let word = serde_json::from_slice::<Value>(&answer).unwrap_or_default();
-        Err(match word["error"].as_str() {
-            Some("wrong_code") => AccountError::WrongCode,
-            Some("code_gone") => AccountError::CodeGone,
-            Some("signed_out") => AccountError::SignedOut,
-            Some("full") => AccountError::Full,
-            _ if status == StatusCode::TOO_MANY_REQUESTS => AccountError::TooMany,
-            _ if status == StatusCode::BAD_REQUEST => AccountError::Refused,
-            _ => AccountError::Unreachable,
-        })
+        Err(refusal(status, &answer))
+    }
+}
+
+fn refusal(status: StatusCode, answer: &[u8]) -> AccountError {
+    let word = serde_json::from_slice::<Value>(answer).unwrap_or_default();
+    match word["error"].as_str() {
+        Some("wrong_code") => AccountError::WrongCode,
+        Some("code_gone") => AccountError::CodeGone,
+        Some("signed_out") => AccountError::SignedOut,
+        Some("full") => AccountError::Full,
+        _ if status == StatusCode::TOO_MANY_REQUESTS => AccountError::TooMany,
+        _ if status == StatusCode::BAD_REQUEST => AccountError::Refused,
+        _ => AccountError::Unreachable,
     }
 }

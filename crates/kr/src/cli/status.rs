@@ -33,7 +33,7 @@ pub fn run(args: &[String]) -> ExitCode {
 pub fn fetch() -> anyhow::Result<Status> {
     let mut main = Main::start()?;
     match main.ask(&ToMain::Status).map_err(|_| client::silent())? {
-        FromMain::Status { status } => Ok(status),
+        FromMain::Status { status } => Ok(*status),
         _ => anyhow::bail!("KalaReach answered with something that this version can't read."),
     }
 }
@@ -87,6 +87,14 @@ fn draw(
         let _ = writeln!(text, "\nPhones that can get in");
         let all: Vec<usize> = (0..status.phones.len()).collect();
         text.push_str(&phone_rows(&status.phones, &all, now, colours));
+    }
+    for (name, at) in &status.left {
+        let line = format!(
+            "{} was removed from your account {}. If that wasn't you, type kr sign-out.",
+            clean(name),
+            ago(*at, now)
+        );
+        let _ = writeln!(text, "{}", paint(&line, Tone::Look, colours));
     }
     if let Some(at) = status.tried {
         let line =
@@ -354,6 +362,7 @@ mod tests {
             reach: Reach::default(),
             tried: Some(NOW - 300_000),
             account: Some("riley@example.org".to_owned()),
+            left: Vec::new(),
         };
         let expected = "\
 KalaReach is on.

@@ -2,7 +2,8 @@
 
 //! A real `kr main` and the apps' core on one account, against a relay and a server on this
 //! computer. Then the server lies, a sign-in code is stolen, an old approval comes back and a
-//! removed phone returns, and none of them gets in.
+//! removed phone returns, and none of them gets in. A removal only closes a door, so it holds
+//! whoever on the account made it.
 
 #![cfg(unix)]
 
@@ -13,7 +14,7 @@ mod machine;
 use kr_core::*;
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
 use kr_net::{JoinError, Me, address, answer, dial, show_grant, sign_grant, sign_removal, testing};
-use kr_wire::{Grant, JOIN_ALPN, Removal};
+use kr_wire::{Door, Grant, JOIN_ALPN, Removal};
 use machine::{Machine, SOON, Socket, read, write};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -87,8 +88,12 @@ impl Phone {
     }
 
     async fn sign_in(&self) {
-        self.core.send_code(EMAIL.into()).await.expect("a code is mailed");
-        self.core.sign_in(EMAIL.into(), testing::CODE.into()).await.expect("signed in");
+        self.sign_in_as(EMAIL).await;
+    }
+
+    async fn sign_in_as(&self, email: &str) {
+        self.core.send_code(email.into()).await.expect("a code is mailed");
+        self.core.sign_in(email.into(), testing::CODE.into()).await.expect("signed in");
     }
 
     fn key(&self) -> SecretKey {
@@ -141,10 +146,10 @@ fn ask(machine: &Machine, to: Value) -> Value {
     read(&mut socket).expect("an answer")
 }
 
-fn sign_in_machine(machine: &Machine) {
+fn sign_in_machine(machine: &Machine, email: &str) {
     for to in [
-        json!({"to": "sign_in", "email": EMAIL}),
-        json!({"to": "sign_in_code", "email": EMAIL, "code": testing::CODE}),
+        json!({"to": "sign_in", "email": email}),
+        json!({"to": "sign_in_code", "email": email, "code": testing::CODE}),
     ] {
         let said = ask(machine, to);
         assert_eq!(said["got"]["got"], "done", "{said}");
@@ -180,9 +185,10 @@ fn now() -> u64 {
 }
 
 /// A phone adds a computer, with a person at both who see the same digits.
-async fn add(phone: &Phone, machine: &Machine, computer: &str) {
+async fn add(phone: &Phone, machine: &Machine, computer: &str) -> Socket {
     let mut pair = showing(machine);
-    let account = testing::book().account(EMAIL).id.clone();
+    let email = phone.account().email.expect("signed in");
+    let account = testing::book().account(&email).id.clone();
     assert!(turned_away(computer, &"0".repeat(32)).await, "another account");
     let joining = phone.core.add_computer(computer.into(), phone.seen.clone());
     let digits = digits(&mut pair);
@@ -196,11 +202,13 @@ async fn add(phone: &Phone, machine: &Machine, computer: &str) {
     joining.pick(spaced(&digits));
     write(&mut pair, &json!({"to": "confirm", "yes": true}));
     assert!(matches!(phone.ended().await, JoinStep::Done { .. }), "{:?}", phone.step());
+    pair
 }
 
 /// Whether the computer turns away a comparison that names this account.
 async fn turned_away(computer: &str, account: &str) -> bool {
-    let key = SecretKey::from_bytes(&[5; 32]);
+    // Its own each time: the tests run side by side, and a relay knows one of a key.
+    let key = SecretKey::generate();
     let endpoint = endpoint(&key, &[]).await;
     let computer: EndpointId = computer.parse().expect("a key");
     let connection = endpoint.connect(address(computer), JOIN_ALPN).await.expect("connects");
@@ -224,6 +232,77 @@ async fn shows(key: &SecretKey, computer: &str, grant: Grant) -> bool {
     let answer = show_grant(&connection, grant).await;
     endpoint.close().await;
     answer.is_ok()
+}
+
+/// A removal as a phone on the account signs it.
+fn removal(account: &str, removed: String, made: u64, signer: &SecretKey) -> Removal {
+    let account = account.to_owned();
+    let (signer_key, sig) = (String::new(), String::new());
+    let removal = Removal { account, removed, made, signer: signer_key, sig, at: None, by: None };
+    sign_removal(signer, removal).expect("signed")
+}
+
+/// The pairings that a removal takes. The signature doesn't cover them.
+fn naming(removal: Removal, doors: Vec<Door>) -> Removal {
+    Removal { at: Some(doors), ..removal }
+}
+
+/// Waits for something that the phone only sees by looking at the account.
+async fn looked(what: &str, phone: &Phone, mut until: impl FnMut(AccountCard) -> bool) {
+    let started = Instant::now();
+    while !until(phone.account()) {
+        assert!(started.elapsed() < SOON, "waited too long for {what}: {:?}", phone.account());
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let _ = phone.core.refresh_account().await;
+    }
+}
+
+/// Waits until the computers that a device gets into are these.
+async fn gets_into(what: &str, phone: &Phone, device: &str, computers: &[&str]) {
+    looked(what, phone, |card| {
+        card.devices.iter().any(|d| d.id == device && d.gets_into == computers)
+    })
+    .await;
+}
+
+/// The pairing that the computer has for the phone of this name.
+fn pairing(machine: &Machine, name: &str) -> String {
+    let status = ask(machine, json!({"to": "status"}));
+    let phones = status["status"]["phones"].as_array().expect("a list");
+    let found = phones.iter().find(|phone| phone["name"] == name).expect("that phone");
+    found["id"].as_str().expect("a pairing").to_owned()
+}
+
+/// Waits until the account has the computer's word for the pairing that the phone has now.
+async fn told(owner: &str, machine: &Machine, computer: &str, phone: &str, name: &str) {
+    let pairing = pairing(machine, name);
+    wait("the computer to tell the account", || {
+        let mut book = testing::book();
+        let devices = &book.account(owner).devices;
+        let computer = devices.iter().find(|d| d.key == computer);
+        let mut listed = computer.and_then(|c| c.phones.as_ref()).into_iter().flatten();
+        listed.any(|one| one.phone == phone && one.pairing == pairing)
+    })
+    .await;
+}
+
+/// Waits until the computer has acted on a removal of this key.
+async fn barred(machine: &Machine, key: &str) {
+    let kept = machine.home.join(".kalareach").join("phones.json");
+    wait("the computer to look", || {
+        std::fs::read_to_string(&kept).unwrap_or_default().contains(key)
+    })
+    .await;
+}
+
+/// What `kr pair` says once the phone is in.
+fn paired(pair: &mut Socket) -> Value {
+    loop {
+        let news = read(pair).expect("news from kr pair")["news"].clone();
+        if news["news"] == "paired" {
+            return news;
+        }
+    }
 }
 
 fn grant(account: &str, phone: &SecretKey, computer: &str, pairing: &str, made: u64) -> Grant {
@@ -281,7 +360,7 @@ async fn in_the_middle(phone: &Phone, machine: &Machine, computer: &str) -> (Str
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nobody_in() {
     let machine = Machine::start();
-    sign_in_machine(&machine);
+    sign_in_machine(&machine, EMAIL);
 
     let first = Phone::new(&machine, "first", "Riley's iPhone", Arc::default());
     first.sign_in().await;
@@ -384,15 +463,9 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     let approval = grant(&account, &late, &computer, &pairing, now());
     let approval = sign_grant(&first.key(), approval).expect("signed");
     assert!(shows(&late, &computer, approval.clone()).await, "another approval");
-    let removal = Removal {
-        account: account.clone(),
-        removed: late.public().to_string(),
-        made: now() - 20 * 60_000,
-        signer: String::new(),
-        sig: String::new(),
-    };
-    let removal = sign_removal(&first.key(), removal).expect("signed");
-    testing::book().account(EMAIL).removals.push(removal);
+    let before = now() - 20 * 60_000;
+    let taken_back = removal(&account, late.public().to_string(), before, &first.key());
+    testing::book().account(EMAIL).removals.push(taken_back);
     assert!(!shows(&late, &computer, approval).await, "after its removal");
     assert_eq!(phones(&machine), 1);
 
@@ -401,19 +474,17 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     let stale = grant(&account, &thief_key, &computer, &pairing, month_old);
     let stale = sign_grant(&first.key(), stale).expect("signed");
     assert!(!shows(&thief_key, &computer, stale).await, "an old approval");
-    // And a removal of the real phone, which the computer fetches when it next looks.
-    let removal = Removal {
-        account,
-        removed: first.id(),
-        made: now(),
-        signer: String::new(),
-        sig: String::new(),
-    };
-    let removal = sign_removal(&thief_key, removal).expect("signed");
-    testing::book().account(EMAIL).removals.push(removal);
-    assert!(!shows(&thief_key, &computer, own).await, "after it asked for removals");
+    // A removal needs no trust, because it lets nobody in: the thief's takes out a phone that came
+    // in on an approval.
+    let spare = SecretKey::from_bytes(&[13; 32]);
+    let approval = grant(&account, &spare, &computer, &pairing, now());
+    let approval = sign_grant(&first.key(), approval).expect("signed");
+    assert!(shows(&spare, &computer, approval.clone()).await, "a third approval");
+    let thiefs = removal(&account, spare.public().to_string(), now(), &thief_key);
+    testing::book().account(EMAIL).removals.push(naming(thiefs, Vec::new()));
+    assert!(!shows(&spare, &computer, approval).await, "after the thief removed it");
+    assert!(!shows(&thief_key, &computer, own).await, "its own grant, still");
     assert_eq!(phones(&machine), 1, "only the first phone is in");
-    assert_ne!(thief_id, first.id());
 
     // Signing in takes only the mail, so a removal still holds for a phone that our server says
     // signed in again after it. The computer hears of this one from the phone.
@@ -423,15 +494,8 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
         }
     }
     first.core.refresh_account().await.expect("refreshed");
-    let removal = Removal {
-        account: testing::book().account(EMAIL).id.clone(),
-        removed: thief_id.clone(),
-        made: now(),
-        signer: String::new(),
-        sig: String::new(),
-    };
-    let removal = sign_removal(&first.key(), removal).expect("signed");
-    testing::book().account(EMAIL).removals.push(removal);
+    let thiefs = removal(&account, thief_id.clone(), now(), &first.key());
+    testing::book().account(EMAIL).removals.push(thiefs);
     first.core.refresh_account().await.expect("refreshed");
     let kept = machine.home.join(".kalareach").join("phones.json");
     wait("the computer to hear of it", || {
@@ -443,7 +507,7 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     // and in, though our server still lists the old removal.
     first.core.remove_device(computer.clone()).await.expect("removed");
     wait("the computer to go", || first.seen.cards.lock().unwrap().is_empty()).await;
-    sign_in_machine(&machine);
+    sign_in_machine(&machine, EMAIL);
     first.core.refresh_account().await.expect("listed");
     add(&first, &machine, &computer).await;
     wait("the computer again", || first.connected()).await;
@@ -458,4 +522,172 @@ async fn an_account_lets_devices_find_each_other_and_a_server_that_lies_gets_nob
     assert!(testing::book().accounts.iter().all(|a| a.email != EMAIL));
     wait("signed out", || first.account().email.is_none()).await;
     assert!(first.connected());
+}
+
+/// What `kr status` prints.
+fn status_text(machine: &Machine) -> String {
+    let said = machine::kr(&machine.home).arg("status").output().expect("kr status");
+    String::from_utf8_lossy(&said.stdout).into_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
+    const OWNER: &str = "sam@example.com";
+    let mut machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+
+    let lost = Phone::new(&machine, "lost", "Sam's iPhone", Arc::default());
+    lost.sign_in_as(OWNER).await;
+    let computer = lost.account().devices.iter().find(|d| d.computer).expect("it").clone();
+    add(&lost, &machine, &computer.id).await;
+    wait("the computer to connect", || lost.connected()).await;
+
+    // The computer tells the account who can get into it. The new phone, which never got into the
+    // computer itself, sees it there and removes the lost one. The computer is asked to look,
+    // rather than finding out minutes later.
+    let new = Phone::new(&machine, "new", "Sam's Pixel", Arc::default());
+    new.sign_in_as(OWNER).await;
+    let at_it = [computer.name.as_str()];
+    gets_into("the lost phone on the computer", &new, &lost.id(), &at_it).await;
+    new.core.remove_device(lost.id()).await.expect("removed");
+    wait("the lost phone to be cut off", || !lost.connected()).await;
+    assert_eq!(phones(&machine), 0);
+    wait("nothing left to wait for", || new.account().waiting.is_empty()).await;
+    let said = "Sam's iPhone was removed from your account just now. \
+                If that wasn't you, type kr sign-out.";
+    assert!(status_text(&machine).contains(said), "{}", status_text(&machine));
+    let account = testing::book().account(OWNER).id.clone();
+    let first_pairing = testing::book().account(OWNER).removals[0].at.clone().expect("named");
+    assert_eq!(first_pairing.len(), 1);
+
+    // With no phone in, the computer still listens for those of the account.
+    let mut pair = add(&new, &machine, &computer.id).await;
+    let news = paired(&mut pair);
+    assert_eq!((&news["removed"], &news["back"]), (&json!([]), &json!(false)));
+    wait("the computer on the new phone", || new.connected()).await;
+
+    // The lost phone signs in again with a code from the mail on it, and removes the new one. That
+    // takes the new phone off the account, and not off the computer.
+    let keys = lost.keys.clone();
+    drop(lost);
+    let lost = Phone::new(&machine, "lost", "Sam's iPhone", keys);
+    lost.sign_in_as(OWNER).await;
+    gets_into("the new phone on the computer", &lost, &new.id(), &at_it).await;
+    lost.core.remove_device(new.id()).await.expect("the account takes it");
+    // A removal that the computer takes, made after it, shows that it saw both.
+    let third = SecretKey::from_bytes(&[17; 32]);
+    let marker = SecretKey::from_bytes(&[15; 32]).public().to_string();
+    let seen = naming(removal(&account, marker.clone(), now(), &third), Vec::new());
+    testing::book().account(OWNER).removals.push(seen);
+    machine.restart();
+    barred(&machine, &marker).await;
+    assert_eq!(phones(&machine), 1, "the new phone is still in");
+
+    // The lost phone turns up, and a person at the computer lets it in again. `kr pair` says what
+    // had happened. What was signed on it while it was lost names the pairing from before, and
+    // counts for nothing when it is sent now.
+    let mut pair = add(&lost, &machine, &computer.id).await;
+    assert_eq!(paired(&mut pair)["back"], json!(true));
+    looked("the queued removal to arrive", &lost, |card| card.waiting.is_empty()).await;
+    assert_eq!(phones(&machine), 2);
+    assert!(!status_text(&machine).contains("was removed"), "{}", status_text(&machine));
+
+    // The same, as a phone signs it that still has its old pairing here: it names that one, and
+    // is refused, though the phone is in again.
+    let door = Door { computer: computer.id.clone(), pairing: pairing(&machine, "Sam's Pixel") };
+    let mut queued = naming(removal(&account, new.id(), now(), &lost.key()), vec![door]);
+    queued.by = Some(first_pairing.clone());
+    testing::book().account(OWNER).removals.push(queued);
+    let marker = SecretKey::from_bytes(&[23; 32]).public().to_string();
+    let seen = naming(removal(&account, marker.clone(), now(), &third), Vec::new());
+    testing::book().account(OWNER).removals.push(seen);
+    machine.restart();
+    barred(&machine, &marker).await;
+    assert_eq!(phones(&machine), 2, "a removal from before the new pairing counted");
+
+    // No clock is asked: a removal that names the pairing from before takes nothing away, also
+    // one that says it was made tomorrow.
+    let tomorrow = now() + 24 * 60 * 60_000;
+    let stale = removal(&account, lost.id(), tomorrow, &third);
+    testing::book().account(OWNER).removals.push(naming(stale, first_pairing));
+    let marker = SecretKey::from_bytes(&[19; 32]).public().to_string();
+    let seen = naming(removal(&account, marker.clone(), now(), &third), Vec::new());
+    testing::book().account(OWNER).removals.push(seen);
+    machine.restart();
+    barred(&machine, &marker).await;
+    assert_eq!(phones(&machine), 2, "the old removal took the new pairing");
+
+    // A key that the computer doesn't know is barred too: a lost phone may hold an approval for
+    // it that is still good.
+    let spare = SecretKey::from_bytes(&[21; 32]);
+    let theirs = pairing(&machine, "Sam's Pixel");
+    let approval = grant(&account, &spare, &computer.id, &theirs, now());
+    let approval = sign_grant(&new.key(), approval).expect("signed");
+    let gone = removal(&account, spare.public().to_string(), now(), &third);
+    testing::book().account(OWNER).removals.push(naming(gone, Vec::new()));
+    machine.restart();
+    barred(&machine, &spare.public().to_string()).await;
+    assert!(!shows(&spare, &computer.id, approval).await, "after its removal");
+
+    // Nobody says to look now. The computer looks when the phone connects, before the phone gets
+    // anything.
+    wait("the computer on the lost phone", || lost.connected()).await;
+    let door = Door { computer: computer.id.clone(), pairing: pairing(&machine, "Sam's iPhone") };
+    let gone = removal(&account, lost.id(), now(), &third);
+    testing::book().account(OWNER).removals.push(naming(gone, vec![door]));
+    let keys = lost.keys.clone();
+    drop(lost);
+    let lost = Phone::new(&machine, "lost", "Sam's iPhone", keys);
+    wait("the computer to turn it away", || phones(&machine) == 1).await;
+    assert!(!lost.connected());
+
+    // A phone that was removed at the computer and paired again removes another from its app as
+    // any phone does.
+    let mut pair = add(&lost, &machine, &computer.id).await;
+    assert_eq!(paired(&mut pair)["back"], json!(true));
+    drop(pair);
+    machine.remove(&pairing(&machine, "Sam's Pixel"));
+    new.sign_in_as(OWNER).await;
+    let mut pair = add(&new, &machine, &computer.id).await;
+    assert_eq!(paired(&mut pair)["back"], json!(false));
+    drop(pair);
+    told(OWNER, &machine, &computer.id, &lost.id(), "Sam's iPhone").await;
+    gets_into("the lost phone again", &new, &lost.id(), &at_it).await;
+    new.core.remove_device(lost.id()).await.expect("removed");
+    wait("the lost phone to be cut off again", || phones(&machine) == 1).await;
+    looked("the lost phone to be gone there", &new, |card| {
+        card.waiting.is_empty() && card.devices.iter().all(|d| d.id != lost.id())
+    })
+    .await;
+
+    // The computer is off while the new phone removes the lost one once more, and the account
+    // loses the computer too. The phone says what is still to come.
+    let mut pair = add(&lost, &machine, &computer.id).await;
+    assert_eq!(paired(&mut pair)["back"], json!(true));
+    drop(pair);
+    told(OWNER, &machine, &computer.id, &lost.id(), "Sam's iPhone").await;
+    gets_into("the lost phone back", &new, &lost.id(), &at_it).await;
+    machine.turn_off();
+    new.core.remove_device(lost.id()).await.expect("removed");
+    let off =
+        Waiting { phone: "Sam's iPhone".into(), computer: computer.name.clone(), how: HowCut::Off };
+    wait("the line about the computer", || new.account().waiting == vec![off.clone()]).await;
+    {
+        let mut book = testing::book();
+        let listed = book.account(OWNER);
+        listed.devices.retain(|d| d.key != computer.id);
+        let gone = removal(&account, computer.id.clone(), now(), &third);
+        listed.removals.push(gone);
+    }
+    // Turned on, it hears that it was taken off, and what was removed there first.
+    machine.turn_on();
+    wait("the computer to hear of it as it goes", || phones(&machine) == 1).await;
+    wait("the computer to be signed out", || {
+        ask(&machine, json!({"to": "status"}))["status"]["account"].is_null()
+    })
+    .await;
+
+    // Removing the computer in the app makes the computer forget this phone, as ever.
+    new.core.remove_machine(computer.id.clone()).await.expect("removed");
+    wait("the computer to forget the phone", || phones(&machine) == 0).await;
 }

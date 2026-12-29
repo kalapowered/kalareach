@@ -39,12 +39,14 @@ They cannot gain access to a computer. Therefore the only precaution you need to
 A connection is initiated by one party to the other, directly over iroh with the protocol name `kalareach-join/1`. This connection is end-to-end encrypted and authenticates both keys. Frames consisting of a `u32` length in big-endian order followed by that number of bytes of JSON are sent on one stream with a maximum of 16 KB.
 
 ```
-dialler -> other   {"join":"start","account":..,"name":..,"system":..,"commit":..}
-other -> dialler   {"join":"nonce","nonce":..,"name":..,"system":..,"pairing":..}
+dialler -> other   {"join":"start","account":..,"name":..,"system":..,"commit":..,"check":true}
+other -> dialler   {"join":"nonce","nonce":..,"name":..,"system":..,"pairing":..,"check":..}
 dialler -> other   {"join":"reveal","nonce":..}
 either way         {"join":"yes"}
 computer -> phone  {"join":"kept"}
 phone <-> phone    {"join":"give","grants":[..]}
+phone -> computer  {"join":"look","account":..}
+computer -> phone  {"join":"looked"}
 either way         {"join":"no","why":..}
 ```
 
@@ -64,6 +66,8 @@ digits = the first 8 bytes of digest as a big-endian number, mod 1000000,
 5. Both compute and display the digits.
 6. A party sends `yes` only after its own user confirmed these digits.
 7. A party keeps or gives nothing until it has both sent `yes` and received `yes`.
+
+The `check` value confirms the computer's side of a comparison between a computer and a phone. On the phone side, the `check` value is displayed to the user after selecting the correct number and sending `yes`. On the computer side, the user is prompted to enter the value and `yes` is only sent if the value matches `check`. The user only gets one chance to enter the value. If the `start` message doesn't contain `"check":true` (indicating that the app is unable to display the number), the computer immediately aborts the comparison.
 
 The commitment scheme ensures that six digits suffice: without a commitment, the party who sends the last message could repeatedly try different nonces until the two parties display the same value, whereas with a commitment scheme an attacker can make the two parties display the same value only one time in a million.
 

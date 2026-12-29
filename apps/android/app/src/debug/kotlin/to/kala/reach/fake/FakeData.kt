@@ -187,8 +187,11 @@ object FakeData {
     fun account() = AccountCard(
         "riley@example.com",
         listOf(
-            AccountDevice("mini", "Riley’s Mac mini", computer = true, here = false, newer = true),
-            AccountDevice("ipad", "Riley’s iPad", computer = false, here = false, newer = false),
+            AccountDevice("mini", "Riley’s Mac mini", computer = true, here = false, newer = true, getsInto = emptyList()),
+            AccountDevice(
+                "ipad", "Riley’s iPad", computer = false, here = false, newer = false,
+                getsInto = listOf("Riley’s Mac mini"),
+            ),
         ),
         emptyList(),
     )

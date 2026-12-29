@@ -14,6 +14,8 @@ import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.delay
 import uniffi.kr_core.AccountCard
+import uniffi.kr_core.Waiting
+import uniffi.kr_core.HowCut
 import uniffi.kr_core.AccountListener
 import uniffi.kr_core.AccountWatch
 import uniffi.kr_core.Conversation
@@ -138,8 +140,13 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
 
     override suspend fun refreshAccount() {}
 
-    override suspend fun removeDevice(device: String) =
-        nowAccount(account.copy(devices = account.devices.filterNot { it.id == device }))
+    override suspend fun removeDevice(device: String) {
+        val phone = account.devices.firstOrNull { it.id == device && !it.computer }
+        // The demo's computer is off.
+        val deaf = phone?.getsInto.orEmpty().map { Waiting(phone!!.name, it, HowCut.OFF) }
+        val devices = account.devices.filterNot { it.id == device }
+        nowAccount(account.copy(devices = devices, waiting = account.waiting + deaf))
+    }
 
     override fun addComputer(device: String, listener: JoinListener) = compare(device, listener)
 

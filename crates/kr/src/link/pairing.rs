@@ -64,6 +64,12 @@ pub enum PairNews {
         /// macOS has a question on the screen about the person's folders.
         #[serde(default)]
         asks: bool,
+        /// Phones that the account removed, which this one's arrival told this computer of.
+        #[serde(default)]
+        removed: Vec<String>,
+        /// The account had removed this phone from here before.
+        #[serde(default)]
+        back: bool,
     },
     Trouble {
         text: String,
@@ -260,6 +266,9 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
         if let Some(before) = before {
             before.offer.end();
         }
+        // Before the new phone can get in and pass on what it removed.
+        let before = link.inner.phones.names();
+        let lately = link.inner.phones.left_lately();
         let code = PairNews::Code {
             code: offer.code().to_string(),
             link: offer.code().link(),
@@ -273,10 +282,12 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             watch(&offer, &mut hear, &news).await
         };
         if let Ending::Paired(phone) = &ending {
+            let removed = link.taken_off(before).await;
             // The person is at this computer now, so it can ask them something.
             let asks = system::ask_for_folders().await;
             let (name, id) = (phone.name.clone(), phone.pairing.clone());
-            let _ = news.send(PairNews::Paired { name, id, asks }).await;
+            let back = lately.iter().any(|left| left.is(&phone.key.to_string()));
+            let _ = news.send(PairNews::Paired { name, id, asks, removed, back }).await;
             // Its code stays where phones can find it, so that the next one to bring it hears.
             return;
         }

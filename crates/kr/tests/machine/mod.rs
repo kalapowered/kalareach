@@ -61,6 +61,17 @@ impl Machine {
         self.restart_after(|_| {});
     }
 
+    #[allow(dead_code, reason = "only the account tests use it")]
+    pub fn turn_off(&mut self) {
+        self.stop();
+    }
+
+    #[allow(dead_code, reason = "only the account tests use it")]
+    pub fn turn_on(&mut self) {
+        self.main = Self::spawn(kr(&self.home));
+        self.socket();
+    }
+
     /// Does `between` while no main process runs.
     pub fn restart_after(&mut self, between: impl FnOnce(&Path)) {
         self.stop();

@@ -83,6 +83,10 @@ pub enum NoteWhat {
     },
     /// Somebody brought a pairing code that another phone had used. No buttons.
     CodeUsed,
+    /// A phone was removed from the account, and from this machine with it. No buttons.
+    Removed {
+        name: String,
+    },
     /// The ask was answered somewhere else, so take its notification away.
     Over {
         ask: String,

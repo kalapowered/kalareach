@@ -142,10 +142,19 @@ class Screens: XCTestCase {
         shot("46-account-offer")
         tap("not-now")
         tap("tab-settings")
-        XCTAssertTrue(exists("delete-account"))
         shot("47-account-settings")
+        tap("settings-account")
+        // After a phone is removed, the app says which computers still let it in.
+        app.staticTexts["Riley's iPad"].swipeLeft()
+        button("Remove")
+        shot("48-account-remove")
+        button("Remove")
+        let left = "Riley's iPad is still in on Riley's Mac mini, which is off right now. It is cut off as soon as it is on."
+        XCTAssertTrue(app.staticTexts[left].waitForExistence(timeout: 6))
+        shot("49-account-not-cut-off")
+        app.swipeUp()
         tap("delete-account")
-        shot("48-account-delete")
+        shot("50-account-delete")
     }
 
     func testClaudeSession() {

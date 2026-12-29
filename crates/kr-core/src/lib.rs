@@ -35,7 +35,8 @@ mod web;
 
 pub use crate::core::{Core, CoreSetup, SecretStore, Unreadable};
 pub use account::{
-    AccountCard, AccountDevice, AccountListener, AccountWatch, JoinListener, JoinStep, Joining,
+    AccountCard, AccountDevice, AccountListener, AccountWatch, HowCut, JoinListener, JoinStep,
+    Joining, Waiting,
 };
 pub use machines::{MachineCard, MachineLink, MachinesListener, Watch};
 pub use menu::{MenuChoice, menu_choices};

@@ -34,14 +34,25 @@ struct AccountView: View {
             JoinSheet(request: request).environment(model).tint(Color.sageText)
         }
         .confirmationDialog(
-            "Remove \(removing?.name ?? "it")? It leaves your account and this phone.",
+            removing.map(removal) ?? "",
             isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
             titleVisibility: .visible, presenting: removing
         ) { device in
             Button("Remove", role: .destructive) { run { try await model.core.removeDevice(device: device.id) } }
         }
+        // A sheet that asks for something doesn't rise over the keyboard.
+        .onChange(of: typing) { _, typing in model.typing = typing }
         .onAppear { model.accountShown = true }
-        .onDisappear { if join == nil { model.accountShown = false } }
+        .onDisappear {
+            model.typing = false
+            if join == nil { model.accountShown = false }
+        }
+    }
+
+    private func removal(_ device: AccountDevice) -> String {
+        device.computer
+            ? "Remove \(device.name)? It leaves your account and this phone."
+            : "Remove \(device.name)? It leaves your account, and your computers stop letting it in."
     }
 
     @ViewBuilder
@@ -92,6 +103,7 @@ struct AccountView: View {
         Section("Signed in as") {
             Text(address)
         }
+        stillToHear
         let computers = model.account.devices.filter(\.computer)
         Section("Computers") {
             if computers.isEmpty {
@@ -111,7 +123,6 @@ struct AccountView: View {
                 Text("Phones")
             }
         }
-        stillToHear
         Section {
             AccountEnd()
         } footer: {
@@ -119,13 +130,25 @@ struct AccountView: View {
         }
     }
 
-    /// Signed in or not: a removal that a computer hasn't heard of yet goes on waiting.
+    /// Signed in or not: the computers that a removed phone isn't cut off from yet.
     @ViewBuilder
     private var stillToHear: some View {
         if !model.account.waiting.isEmpty {
             Section {
-                Text("\(model.account.waiting.formatted(.list(type: .and))) will be told of the removal when next turned on.")
-                    .foregroundStyle(.inkSecond)
+                ForEach(model.account.waiting, id: \.self) { left in
+                    switch left.how {
+                    case .coming:
+                        Text("\(left.phone) is still in on \(left.computer).")
+                            .foregroundStyle(.inkSecond)
+                    case .off:
+                        Text("\(left.phone) is still in on \(left.computer), which is off right now. It is cut off as soon as it is on.")
+                            .foregroundStyle(.inkSecond)
+                    case .byHand:
+                        Label(
+                            "To cut \(left.phone) off on \(left.computer), type kr remove there.",
+                            systemImage: "exclamationmark.triangle")
+                    }
+                }
             }
         }
     }
@@ -135,6 +158,10 @@ struct AccountView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.name)
                 if device.here { Text("Added").font(Type.note).foregroundStyle(.inkThird) }
+                if !device.getsInto.isEmpty {
+                    Text("Can get into \(device.getsInto.formatted(.list(type: .and)))")
+                        .font(Type.note).foregroundStyle(.inkSecond)
+                }
             }
             Spacer()
             if !device.here, device.computer || device.newer {

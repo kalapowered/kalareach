@@ -48,7 +48,13 @@ final class FakeWorld {
 
     func signOut() { account = AccountCard(email: nil, devices: [], waiting: []) }
 
-    func removeDevice(_ id: String) { account.devices.removeAll { $0.id == id } }
+    func removeDevice(_ id: String) {
+        // The demo's computer is off.
+        if let phone = account.devices.first(where: { $0.id == id && !$0.computer }) {
+            account.waiting += phone.getsInto.map { Waiting(phone: phone.name, computer: $0, how: .off) }
+        }
+        account.devices.removeAll { $0.id == id }
+    }
 
     func compare(_ device: String?, _ listener: any JoinListener) -> Joining {
         let joining = FakeJoining(noHandle: .init())

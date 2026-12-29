@@ -71,7 +71,8 @@ pub(super) fn handle(request: &Request, now: u64) -> (&'static str, String) {
             book.tokens.insert(key.clone(), token.clone());
             let account = book.account(&email);
             account.devices.retain(|device| device.key != key);
-            let listed = Listed { key, kind: word("kind"), name: word("name"), added: now };
+            let (kind, name) = (word("kind"), word("name"));
+            let listed = Listed { key, kind, name, added: now, phones: None };
             account.devices.push(listed);
             let answer = json!({ "account": account.id, "email": email, "token": token });
             return ("200 OK", answer.to_string());
@@ -82,11 +83,22 @@ pub(super) fn handle(request: &Request, now: u64) -> (&'static str, String) {
     let signed_in = token.is_some() && book.tokens.get(&key).map(String::as_str) == token;
     let mine = book.accounts.iter().position(|a| a.devices.iter().any(|d| d.key == key));
     let Some(mine) = mine.filter(|_| signed_in) else {
-        return refuse("401 Unauthorized", "signed_out");
+        // A device that was taken off hears what else was removed there.
+        let left = book.accounts.iter().find(|a| a.removals.iter().any(|r| r.removed == key));
+        let removals = left.map(|account| account.removals.clone()).unwrap_or_default();
+        let said = json!({ "error": "signed_out", "removals": removals });
+        return ("401 Unauthorized", said.to_string());
     };
     let account = &mut book.accounts[mine];
     match (request.method.as_str(), path) {
         ("POST", "/account") => {
+            // Who can get into a computer, as it says itself.
+            if let Ok(phones) = serde_json::from_value(body["phones"].clone())
+                && let Some(computer) = account.devices.iter_mut().find(|d| d.key == key)
+                && computer.kind == "machine"
+            {
+                computer.phones = Some(phones);
+            }
             let listing = Listing {
                 account: account.id.clone(),
                 email: account.email.clone(),

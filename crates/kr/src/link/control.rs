@@ -175,7 +175,7 @@ async fn leave(
     out: &mpsc::Sender<Out>,
     id: u64,
 ) {
-    let removed = link.inner.phones.remove(&caller.pairing);
+    let removed = link.inner.phones.leaves(&caller.pairing);
     // Closed in any case: a phone that doesn't read would hold the reply up, and stay.
     let leaving = connection.clone();
     tokio::spawn(async move {

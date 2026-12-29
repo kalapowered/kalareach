@@ -78,7 +78,7 @@ object Notifications {
         val sent = note.sent.toLong()
         if (sent <= 0) return now - note.at.toLong() > OLDEST
         val days = when (note.what) {
-            is NoteWhat.Paired, NoteWhat.CodeUsed -> 8
+            is NoteWhat.Paired, NoteWhat.CodeUsed, is NoteWhat.Removed -> 8
             else -> 2
         }
         return now - sent > days * DAY
@@ -134,7 +134,7 @@ object Notifications {
                 return
             }
             is NoteWhat.Finished -> if (!prefs.notifyFinished) return
-            is NoteWhat.Paired, NoteWhat.CodeUsed -> {}
+            is NoteWhat.Paired, NoteWhat.CodeUsed, is NoteWhat.Removed -> {}
             else -> if (!prefs.notifyNeeds) return
         }
         val ask = askOf(note)
@@ -446,7 +446,7 @@ object Notifications {
                 NotificationCompat.Action.Builder(0, context.getString(R.string.remove), tap(Tap.REMOVE, what.phone).service(context))
                     .setAuthenticationRequired(true)
                     .build())
-            is NoteWhat.Finished, NoteWhat.CodeUsed, is NoteWhat.Over, NoteWhat.Unknown -> {}
+            is NoteWhat.Finished, NoteWhat.CodeUsed, is NoteWhat.Removed, is NoteWhat.Over, NoteWhat.Unknown -> {}
         }
         return b
     }

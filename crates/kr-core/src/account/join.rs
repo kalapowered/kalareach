@@ -212,7 +212,7 @@ async fn computer(
     picked: oneshot::Receiver<String>,
     steps: &Steps,
 ) -> Result<String, String> {
-    let name = super::card(shared)
+    let name = super::card::card(shared)
         .devices
         .into_iter()
         .find(|device| device.id == id)
@@ -258,7 +258,6 @@ async fn computer(
         Ok(()) => {
             let kept = matches!(comparison.stream.next().await, Ok(Join::Kept { .. }));
             connection.close(0u32.into(), b"");
-            super::let_in_again(shared, id);
             if kept {
                 shared.update(|model| {
                     if let Some(record) = model.machine(id) {
@@ -267,6 +266,7 @@ async fn computer(
                 });
             }
             drop(connect);
+            super::let_in_again(shared, id);
             // The computer is in the list now, so notifications are set up for it too.
             push::retry(shared);
             refresh_soon(shared);

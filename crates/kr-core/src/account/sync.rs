@@ -3,19 +3,23 @@
 //! Keeps this phone in step with the account: removals both ways, the grants that it signs, and
 //! the computers that another phone signed it into.
 
-use super::{OwnPhone, Sent, Signed, change, forget_sign_in, lock, put_removed, server, trouble};
+use super::{
+    OwnPhone, Sent, Signed, change, forget_sign_in, lock, put_removed, server, tell, trouble,
+};
 use crate::model::{Record, now};
 use crate::push;
 use crate::shared::Shared;
 use crate::trouble::Trouble;
 use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{
-    AccountError, Accounts, CLOCKS, Listed, address, grant_is_sound, plain_name, removal_is_signed,
-    show_grant, sign_grant, sign_removal,
+    AccountError, Accounts, CLOCKS, CanGetIn, Listed, address, ask_to_look, grant_is_sound,
+    plain_name, removal_is_signed, show_grant, sign_grant, sign_removal,
 };
-use kr_wire::{Call, Got, Grant, JOIN_ALPN, Millis, Removal};
+use kr_wire::{Call, Door, Got, Grant, JOIN_ALPN, Millis, Removal};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 /// Grants are signed again after this, so that they die a month after their signer stops meaning
@@ -51,7 +55,7 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     let Some(signed) = shared.account.signed() else { return Ok(()) };
     let (endpoint, server) = server(shared).await?;
     let name = plain_name(&shared.setup.phone, "Phone");
-    let listing = match server.list(shared.net.key(), &signed.at, &name).await {
+    let listing = match server.list(shared.net.key(), &signed.at, &name, None).await {
         Ok(listing) => listing,
         Err(AccountError::SignedOut) => {
             // Not if the person signed in again while this was on its way.
@@ -79,7 +83,17 @@ pub(super) async fn refresh(shared: &Arc<Shared>) -> Result<(), Trouble> {
     for removal in &listing.removals {
         news |= heed(shared, removal).await;
     }
-    change(shared, |written| written.devices = devices);
+    change(shared, |written| {
+        written.devices = devices;
+        for sent in &mut written.removals {
+            // A computer that says the phone is out has nothing more to hear.
+            sent.waiting.retain(|computer| {
+                let listed = written.devices.iter().find(|device| device.key == *computer);
+                let told = listed.filter(|listed| listed.phones.is_some());
+                told.is_none_or(|told| still_in(told, &sent.removal))
+            });
+        }
+    });
     if news {
         // Not waited for: a computer may be off.
         let there = shared.clone();
@@ -97,6 +111,13 @@ fn paired(shared: &Shared, not: &str) -> Vec<String> {
     paired.map(|record| record.machine.id.clone()).collect()
 }
 
+/// This phone's pairing with each computer that it is in.
+fn my_doors(shared: &Shared) -> Vec<Door> {
+    let model = shared.model();
+    let sure = model.machines.iter().filter(|r| !r.removed && !r.unsure && !r.pairing.is_empty());
+    sure.map(|r| Door { computer: r.machine.id.clone(), pairing: r.pairing.clone() }).collect()
+}
+
 /// A removal that one of this phone's own phones signed, or this phone itself: forget what it
 /// names, and keep it for the computers. True if it was news.
 pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
@@ -108,7 +129,7 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
     {
         return false;
     }
-    let computer = {
+    let (computer, name) = {
         let written = lock(&shared.account.written);
         // Its own, too: the answer to a Remove can get lost.
         let trusted =
@@ -126,15 +147,22 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
         if !trusted || done || back {
             return false;
         }
-        let listed =
-            written.devices.iter().any(|d| d.key == removal.removed && d.kind == "machine");
-        listed || shared.model().machine(&removal.removed).is_some()
+        let listed = written.devices.iter().find(|d| d.key == removal.removed);
+        let computer = listed.is_some_and(|d| d.kind == "machine")
+            || shared.model().machine(&removal.removed).is_some();
+        let known = written.mine.iter().find(|phone| phone.key == removal.removed);
+        let name = listed.map(|d| &d.name).or(known.map(|phone| &phone.name));
+        (computer, name.map_or_else(|| "Phone".to_owned(), |name| plain_name(name, "Phone")))
     };
     let waiting = if computer { Vec::new() } else { paired(shared, &removal.removed) };
+    // This phone passes it on now, under its own pairings.
+    let passed = Removal { by: Some(my_doors(shared)), ..removal.clone() };
     change(shared, |written| {
         written.mine.retain(|phone| phone.key != removal.removed);
         put_removed(written, &removal.removed);
-        written.removals.push(Sent { removal: removal.clone(), waiting });
+        let phone = (!computer).then_some(name);
+        let computers = BTreeMap::new();
+        written.removals.push(Sent { removal: passed, waiting, phone, computers });
     });
     if shared.remote(&removal.removed).is_ok() {
         let _ = shared.remove_machine(&removal.removed);
@@ -143,64 +171,191 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
     true
 }
 
+/// Whether a removal takes this pairing that a computer lists. One from a phone that doesn't name
+/// pairings takes any.
+fn takes(removal: &Removal, computer: &str, listed: &CanGetIn) -> bool {
+    let named = |pairing: &str| match &removal.at {
+        Some(doors) => doors.iter().any(|d| d.computer == computer && d.pairing == pairing),
+        None => true,
+    };
+    listed.phone == removal.removed && named(&listed.pairing)
+}
+
+/// Whether a computer still lists a pairing that a removal takes.
+pub(super) fn still_in(computer: &Listed, removal: &Removal) -> bool {
+    computer.phones.iter().flatten().any(|listed| takes(removal, &computer.key, listed))
+}
+
 /// Takes a device off the account, and off this phone and the computers.
 pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Trouble> {
     let signed = super::signed(shared)?;
+    let (_endpoint, server) = server(shared).await?;
+    // The removal has to name the pairings as they are now. With no fresh list, the last one does.
+    let me = plain_name(&shared.setup.phone, "Phone");
+    if let Ok(listing) = server.list(shared.net.key(), &signed.at, &me, None).await
+        && listing.account == signed.at.account
+    {
+        change(shared, |written| written.devices = listing.devices);
+    }
+    let (computer, name, computers, doors) = {
+        let written = lock(&shared.account.written);
+        let listed = written.devices.iter().find(|listed| listed.key == device);
+        // Also one that has left the account while this phone is still in it.
+        let computer = listed.is_some_and(|listed| listed.kind == "machine")
+            || shared.model().machine(device).is_some();
+        // A phone that isn't on the account is known by what a computer calls it.
+        let mut name = listed.map(|listed| listed.name.clone());
+        let mut computers = BTreeMap::new();
+        let mut doors = Vec::new();
+        for other in written.devices.iter().filter(|d| d.kind == "machine" && d.key != device) {
+            computers.insert(other.key.clone(), plain_name(&other.name, "Computer"));
+            for phone in other.phones.iter().flatten().filter(|phone| phone.phone == device) {
+                name.get_or_insert_with(|| phone.name.clone());
+                let pairing = phone.pairing.clone();
+                doors.push(Door { computer: other.key.clone(), pairing });
+            }
+        }
+        (computer, plain_name(&name.unwrap_or_default(), "Phone"), computers, doors)
+    };
     let removal = Removal {
         account: signed.at.account.clone(),
         removed: device.to_owned(),
         made: now(),
         signer: String::new(),
         sig: String::new(),
+        at: (!computer).then_some(doors),
+        by: Some(my_doors(shared)),
     };
     let removal = sign_removal(shared.net.key(), removal)
         .ok_or_else(|| Trouble::here("That can't be removed."))?;
-    let (_endpoint, server) = server(shared).await?;
     server.remove(shared.net.key(), &signed.at, &removal).await.map_err(trouble)?;
-    let computer = lock(&shared.account.written)
-        .devices
-        .iter()
-        .any(|listed| listed.key == device && listed.kind == "machine");
-    // Every computer that this phone is in has to hear that a phone is gone.
-    let waiting = if computer { Vec::new() } else { paired(shared, device) };
+    // Every computer has to hear that a phone is gone: those that this phone is in from it, and
+    // the others on the account are asked to look.
+    let mut waiting = if computer { Vec::new() } else { paired(shared, device) };
+    if !computer {
+        let others = computers.keys().filter(|key| !waiting.contains(key)).cloned();
+        let others: Vec<String> = others.collect();
+        waiting.extend(others);
+    }
     change(shared, |written| {
         written.mine.retain(|phone| phone.key != device);
         written.devices.retain(|listed| listed.key != device);
         put_removed(written, device);
-        written.removals.push(Sent { removal, waiting });
+        // A computer that goes has nothing left to hear.
+        for sent in &mut written.removals {
+            sent.waiting.retain(|waits| waits != device);
+        }
+        let phone = (!computer).then_some(name);
+        written.removals.push(Sent { removal, waiting, phone, computers });
     });
     if computer && shared.remote(device).is_ok() {
         let _ = shared.remove_machine(device);
         push::forget(shared, device).await;
     }
     let shared = shared.clone();
-    shared.handle.clone().spawn(async move { deliver(&shared).await });
+    shared.handle.clone().spawn(async move {
+        // What the computers answered is on the account then.
+        if deliver(&shared).await {
+            let _ = refresh(&shared).await;
+        }
+    });
     Ok(())
 }
 
-/// Sends the computers the removals that they haven't confirmed.
-pub(crate) async fn deliver(shared: &Arc<Shared>) {
+/// Sends the computers the removals that they haven't confirmed, and returns whether one heard.
+pub(crate) async fn deliver(shared: &Arc<Shared>) -> bool {
     let waiting: Vec<(String, Removal)> = lock(&shared.account.written)
         .removals
         .iter()
-        .flat_map(|sent| sent.waiting.iter().map(|m| (m.clone(), sent.removal.clone())))
+        .flat_map(|sent| {
+            sent.waiting.iter().map(|computer| (computer.clone(), sent.removal.clone()))
+        })
         .collect();
-    for (machine, removal) in waiting {
-        // Signed with this phone's key: a computer may not know the phone that signed first.
-        let Some(sent) = sign_removal(shared.net.key(), removal.clone()) else { continue };
-        let call = Call::Forget { removal: Box::new(sent) };
-        // A computer that was removed here has nothing to hear.
-        let heard = shared.remote(&machine).is_err()
-            || matches!(shared.call(&machine, call, STEP).await, Ok(Got::Done));
-        if heard {
-            change(shared, |written| {
-                for sent in &mut written.removals {
-                    if sent.removal == removal {
-                        sent.waiting.retain(|waits| *waits != machine);
+    // Side by side: one that is off must not hold up the others.
+    let mut tries = JoinSet::new();
+    for (computer, removal) in waiting {
+        let shared = shared.clone();
+        tries.spawn(async move {
+            match reach(&shared, &computer, &removal).await {
+                Reach::Heard => {
+                    lock(&shared.account.off).remove(&computer);
+                    change(&shared, |written| {
+                        for sent in &mut written.removals {
+                            if sent.removal == removal {
+                                sent.waiting.retain(|waits| *waits != computer);
+                            }
+                        }
+                        // It said that it has done it. Its next list says so too.
+                        for device in written.devices.iter_mut().filter(|d| d.key == computer) {
+                            if let Some(phones) = &mut device.phones {
+                                phones.retain(|listed| !takes(&removal, &computer, listed));
+                            }
+                        }
+                    });
+                    return true;
+                }
+                Reach::Off => {
+                    if lock(&shared.account.off).insert(computer) {
+                        tell(&shared);
                     }
                 }
-            });
+                Reach::No => {}
+            }
+            false
+        });
+    }
+    tries.join_all().await.contains(&true)
+}
+
+enum Reach {
+    Heard,
+    /// It couldn't be connected to.
+    Off,
+    /// This phone has no way to tell it.
+    No,
+}
+
+/// Tells one computer of one removal. One on the account is asked to look at it there, which
+/// works whether or not this phone is in it; this phone tells it itself if it is in it.
+async fn reach(shared: &Arc<Shared>, computer: &str, removal: &Removal) -> Reach {
+    let (listed, removed) = {
+        let written = lock(&shared.account.written);
+        let listed = written.devices.iter().any(|device| device.key == computer);
+        (listed, written.removed.iter().any(|removed| removed == computer))
+    };
+    if listed {
+        match look(shared, computer).await {
+            Reach::No => {}
+            done => return done,
         }
+    }
+    if shared.remote(computer).is_ok() {
+        // Signed with this phone's key: a computer may not know the phone that signed first.
+        let Some(sent) = sign_removal(shared.net.key(), removal.clone()) else { return Reach::No };
+        let call = Call::Forget { removal: Box::new(sent) };
+        return match shared.call(computer, call, STEP).await {
+            Ok(Got::Done) => Reach::Heard,
+            Ok(_) => Reach::No,
+            Err(_) => Reach::Off,
+        };
+    }
+    // A computer that was removed here has nothing to hear.
+    if removed { Reach::Heard } else { Reach::No }
+}
+
+/// Asks a computer to look at the account.
+async fn look(shared: &Arc<Shared>, computer: &str) -> Reach {
+    let Some(signed) = shared.account.signed() else { return Reach::No };
+    let Ok(computer) = computer.parse::<EndpointId>() else { return Reach::No };
+    let _hold = shared.net.hold().await;
+    let Ok(endpoint) = shared.net.endpoint().await else { return Reach::No };
+    let connection = timeout(STEP, endpoint.connect(address(computer), JOIN_ALPN)).await;
+    let Ok(Ok(connection)) = connection else { return Reach::Off };
+    let looked = timeout(STEP * 2, ask_to_look(&connection, signed.at.account.clone())).await;
+    connection.close(0u32.into(), b"");
+    match looked {
+        Ok(Ok(())) => Reach::Heard,
+        _ => Reach::No,
     }
 }
 
@@ -317,7 +472,7 @@ async fn show(shared: &Arc<Shared>, endpoint: &Endpoint, grant: &Grant) -> Optio
     shared.not_leaving(&id);
     shared.name_machine(&id, &name);
     shared.start_remote(&id);
-    super::tell(shared);
+    super::got_computer(shared, &id);
     push::retry(shared);
     Some(())
 }

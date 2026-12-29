@@ -167,10 +167,13 @@ pub async fn keep(link: Link) {
     }
 }
 
-/// Whether anybody can be there: a paired phone, or one that is being paired. A sign-in under way
-/// needs the connection too.
+/// Whether anybody can be there: a paired phone, or one that is being paired. A computer that is
+/// signed in listens too: the account's phones add it, and say when to look at the account.
 fn wanted(link: &Link) -> bool {
-    !link.inner.phones.is_empty() || link.inner.pairing.is_open() || link.inner.account.is_busy()
+    !link.inner.phones.is_empty()
+        || link.inner.pairing.is_open()
+        || link.inner.account.is_busy()
+        || link.inner.account.signed().is_some()
 }
 
 async fn accept(link: &Link, endpoint: &Endpoint) {
@@ -191,6 +194,7 @@ async fn accept(link: &Link, endpoint: &Endpoint) {
             // A task of its own, which making way for a handshake doesn't touch.
             tokio::spawn(async move {
                 if connection.alpn() == ALPN {
+                    link.look_at_the_door(&connection.remote_id().to_string()).await;
                     tokio::spawn(listen_for_loss(link.clone(), endpoint, connection.clone()));
                     stream::serve(link, connection).await;
                 } else if connection.alpn() == PAIR_ALPN {
@@ -260,6 +264,7 @@ async fn stale(
         }
         if slept > ASLEEP {
             tracing::info!("the computer slept, connecting afresh");
+            link.inner.account.look_soon();
             return;
         }
         // A new endpoint would cut off a phone that is being paired or joined.

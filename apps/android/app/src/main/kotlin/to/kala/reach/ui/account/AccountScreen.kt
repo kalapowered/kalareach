@@ -59,6 +59,7 @@ import to.kala.reach.model.JoinRequest
 import to.kala.reach.model.accountClosed
 import to.kala.reach.model.hasOlderPhone
 import to.kala.reach.ui.Confirm
+import uniffi.kr_core.HowCut
 import uniffi.kr_core.AccountDevice
 import uniffi.kr_core.Trouble
 
@@ -117,15 +118,18 @@ fun AccountScreen(model: AppModel) {
         }
         LazyColumn(Modifier.weight(1f).testTag("account")) {
             // Signed in or not: a removal that a computer hasn't heard of yet goes on waiting.
-            fun stillToHear() {
-                if (account.waiting.isEmpty()) return
-                item {
-                    Text(
-                        stringResource(R.string.will_hear, account.waiting.joinToString(", ")),
-                        Modifier.padding(horizontal = Space.page, vertical = Space.s),
-                        style = Type.secondary, color = p.inkSecond,
-                    )
+            // The computers that a removed phone isn't cut off from yet.
+            fun stillToHear() = items(account.waiting) { left ->
+                val line = when (left.how) {
+                    HowCut.COMING -> R.string.still_in
+                    HowCut.OFF -> R.string.still_in_off
+                    HowCut.BY_HAND -> R.string.cut_off_by_hand
                 }
+                Text(
+                    stringResource(line, left.computer, left.phone),
+                    Modifier.padding(horizontal = Space.page, vertical = Space.s),
+                    style = Type.secondary, color = if (left.how == HowCut.BY_HAND) p.danger else p.inkSecond,
+                )
             }
             item {
                 Text(
@@ -182,6 +186,7 @@ fun AccountScreen(model: AppModel) {
                 stillToHear()
             } else {
                 item { PlainRow { TitleAndNote(address, stringResource(R.string.signed_in_as)) } }
+                stillToHear()
                 val computers = account.devices.filter { it.computer }
                 item { SectionLabel(stringResource(R.string.computers)) }
                 if (computers.isEmpty()) {
@@ -207,7 +212,6 @@ fun AccountScreen(model: AppModel) {
                         }
                     }
                 }
-                stillToHear()
                 item { HorizontalDivider(Modifier.padding(top = Space.m), color = p.lineSoft) }
                 item { AccountEnd(model) }
                 problem?.let { text ->
@@ -218,18 +222,19 @@ fun AccountScreen(model: AppModel) {
     }
 
     removing?.let { device ->
+        val note = if (device.computer) R.string.remove_from_account_note else R.string.remove_phone_note
         Confirm(
             stringResource(R.string.remove_named, device.name),
-            stringResource(R.string.remove_from_account_note),
+            stringResource(note),
             stringResource(R.string.remove),
             onDismiss = { removing = null },
         ) { run { model.core.removeDevice(device.id) } }
     }
 }
 
-/** Sign out and Delete account, side by side: on the account page and in Settings. */
+/** Sign out and Delete account, side by side, at the end of the account page. */
 @Composable
-fun AccountEnd(model: AppModel) {
+private fun AccountEnd(model: AppModel) {
     val p = kala
     var deleting by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }

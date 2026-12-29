@@ -78,7 +78,7 @@ Pairing codes are valid for five minutes, can be used once and support three seq
 
 Removing a phone immediately disconnects it. Removing a computer on the phone instructs it to remove the phone and revokes its push token.
 
-Signing in with the same email address on a computer and a phone can introduce them to each other, but gives nobody control: a human still verifies a short number on two screens to authorize it. A trusted phone can sign to admit a new phone, with each computer independently verifying that signature. Our server just relays messages. Details in [accounts.md](accounts.md).
+Signing in with the same email address on a computer and a phone can introduce them to each other, but gives nobody control: a human still verifies a short number on two screens to authorize it. A trusted phone can sign to admit a new phone, with each computer independently verifying that signature. Our server just relays messages. A phone removed on another phone is cut off by each signed-in computer. Any phone on the account can do that, because removing only takes access away. Details in [accounts.md](accounts.md).
 
 ## The connection
 

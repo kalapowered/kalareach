@@ -395,7 +395,8 @@ pub fn open_note(sealed: String, keep: Arc<dyn SecretStore>) -> Result<OpenedNot
 /// and could have put another machine's name there, so only what it is about is taken from it.
 fn title(note: &Note, name: &str, shown: &str) -> String {
     // These are about the machine itself.
-    if matches!(note.what, NoteWhat::Paired { .. } | NoteWhat::CodeUsed) {
+    if matches!(note.what, NoteWhat::Paired { .. } | NoteWhat::CodeUsed | NoteWhat::Removed { .. })
+    {
         return shown.to_owned();
     }
     let about = note.title.strip_suffix(&format!(" on {name}"));

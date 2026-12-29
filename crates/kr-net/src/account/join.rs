@@ -213,6 +213,16 @@ pub async fn show_grant(
     }
 }
 
+/// A phone that removed a device asks a computer to look at the account now.
+pub async fn ask_to_look(connection: &Connection, account: String) -> Result<(), JoinError> {
+    let mut stream = Stream::open(connection).await?;
+    stream.send(&Join::Look { account }).await?;
+    match stream.next().await? {
+        Join::Looked => Ok(()),
+        _ => Err(JoinError::Broken),
+    }
+}
+
 fn random() -> Result<[u8; 32], JoinError> {
     let mut bytes = [0; 32];
     SystemRandom::new().fill(&mut bytes).map_err(|_| JoinError::Broken)?;

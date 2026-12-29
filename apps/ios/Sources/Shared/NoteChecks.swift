@@ -11,7 +11,7 @@ enum NoteChecks {
     /// day for clocks that differ.
     static func isOld(_ note: Note) -> Bool {
         let days: Double = switch note.what {
-        case .paired, .codeUsed: 8
+        case .paired, .codeUsed, .removed: 8
         default: 2
         }
         // A `kr` that doesn't say when it sent keeps trying for a month after it was asked.

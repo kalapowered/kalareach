@@ -61,6 +61,13 @@ pub enum Join {
     No {
         why: JoinRefused,
     },
+    /// A phone of the account to a computer: something was removed there, look at the account
+    /// now.
+    Look {
+        account: String,
+    },
+    /// The computer has looked, and has told the account who can get in now.
+    Looked,
     #[serde(other)]
     Unknown,
 }
@@ -114,6 +121,13 @@ impl Grant {
     }
 }
 
+/// One pairing of a phone on one computer.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Door {
+    pub computer: String,
+    pub pairing: String,
+}
+
 /// What a phone signs to take a device off the account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Removal {
@@ -125,6 +139,16 @@ pub struct Removal {
     pub signer: String,
     #[serde(default)]
     pub sig: String,
+    /// The pairings of a removed phone that its remover saw on the account. Nothing from an app
+    /// that doesn't name them. Not signed: a removal only closes a door, and whoever could change
+    /// this could have made one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Vec<Door>>,
+    /// The pairing that the signer had with each computer that it was in when it made this, or
+    /// took it on. A computer takes the removal only while that pairing is the one that is in, so
+    /// what was signed on a lost phone stops counting once it is paired again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<Vec<Door>>,
 }
 
 impl Removal {

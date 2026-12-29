@@ -98,7 +98,7 @@ async fn answer(
         }
         ToMain::Status => {
             attach::all(hub).await;
-            say(write, &FromMain::Status { status: hub.status() }).await
+            say(write, &FromMain::Status { status: Box::new(hub.status()) }).await
         }
         ToMain::Call { call, key } => {
             let got = hub.call(&Who::Here, call, key.as_deref()).await;

@@ -93,8 +93,17 @@ pub async fn show_pairing(mut news: mpsc::Receiver<PairNews>, say: mpsc::Sender<
                     println!("  Type kr pair to try again.");
                     return ExitCode::FAILURE;
                 }
-                Some(PairNews::Paired { name, id, asks }) => {
+                Some(PairNews::Paired { name, id, asks, removed, back }) => {
                     println!("\r\x1b[2K  {name} is paired.");
+                    for gone in &removed {
+                        println!("  {gone} was removed from your account, so it can't get in any more.");
+                    }
+                    if back {
+                        println!("  Your account had removed {name} from this computer before.");
+                    }
+                    if back || !removed.is_empty() {
+                        println!("  If that wasn't you, type kr sign-out.");
+                    }
                     println!("  Not your phone? Type {}", how_to_remove(&name, &id));
                     if asks {
                         println!("\n  macOS asks now if kr may open your folders and use your network.");

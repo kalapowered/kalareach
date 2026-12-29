@@ -67,6 +67,8 @@ pub enum Tell {
     Paired { phone: String, name: String },
     /// Somebody brought a pairing code that was used.
     CodeUsed,
+    /// The account removed a phone: its name.
+    Removed { name: String },
 }
 
 /// Listens for phones. It doesn't fail just because the network is down.
@@ -111,6 +113,12 @@ impl Link {
 
     pub fn phones(&self) -> Vec<Phone> {
         self.inner.phones.list("")
+    }
+
+    /// The phones that the account removed from here in the last week: name and when.
+    pub fn left_lately(&self) -> Vec<(String, u64)> {
+        let left = self.inner.phones.left_lately();
+        left.into_iter().map(|left| (left.name, left.at)).collect()
     }
 
     pub async fn remove(&self, pairing: &str) -> Option<Phone> {
@@ -178,8 +186,12 @@ impl Link {
             },
             // A removal that comes late names an old pairing and does nothing.
             Call::Leave { pairing } => {
-                if pairing == me {
-                    self.remove(me).await;
+                if pairing == me
+                    && let Some((_, connections)) = self.inner.phones.leaves(me)
+                {
+                    for connection in connections {
+                        connection.close(closed::NOT_PAIRED.into(), b"");
+                    }
                 }
                 Got::Done
             }

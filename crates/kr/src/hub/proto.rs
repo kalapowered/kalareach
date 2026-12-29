@@ -83,7 +83,7 @@ pub enum FromMain {
         version: String,
     },
     Status {
-        status: Status,
+        status: Box<Status>,
     },
     Got {
         got: Got,
@@ -145,6 +145,9 @@ pub struct Status {
     /// The address that this computer is signed in with.
     #[serde(default)]
     pub account: Option<String>,
+    /// The phones that the account removed from here lately: name and when.
+    #[serde(default)]
+    pub left: Vec<(String, u64)>,
 }
 
 #[derive(Serialize, Deserialize)]

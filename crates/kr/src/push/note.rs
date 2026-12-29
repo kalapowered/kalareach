@@ -355,6 +355,21 @@ pub fn code_used(machine: &Machine, at: u64) -> Note {
     }
 }
 
+/// The account removed a phone, and this machine with it.
+pub fn removed(machine: &Machine, name: &str, at: u64) -> Note {
+    Note {
+        machine: machine.id.clone(),
+        session: String::new(),
+        at,
+        title: machine.name.clone(),
+        body: format!("{name} was removed from your account, so it can't get in any more."),
+        what: NoteWhat::Removed { name: name.to_owned() },
+        sent: 0,
+        open: None,
+        cut_ok: false,
+    }
+}
+
 /// The ask of `shown` is over, so its notification goes.
 pub fn over(shown: &Note, ask: &str) -> Note {
     Note { body: String::new(), what: NoteWhat::Over { ask: ask.to_owned() }, ..shown.clone() }

@@ -4,9 +4,11 @@
 //! this phone believes only digits that its person compared and signatures of phones that it
 //! compared digits with. `docs/accounts.md` has the rules.
 
+mod card;
 mod join;
 mod sync;
 
+pub use card::{AccountCard, AccountDevice, HowCut, Waiting};
 pub use join::{JoinListener, JoinStep, Joining};
 pub(crate) use sync::{deliver, heed, keep_fresh};
 
@@ -20,31 +22,10 @@ use crate::trouble::Trouble;
 use kr_net::{AccountError, Accounts, Listed, SignedIn, plain_name};
 use kr_wire::{Millis, Removal};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 const WRITTEN: &str = "account.json";
-
-/// What the app shows of the account.
-#[derive(Clone, Debug, Default, PartialEq, uniffi::Record)]
-pub struct AccountCard {
-    /// Nothing while signed out.
-    pub email: Option<String>,
-    /// The other phones and computers on the account.
-    pub devices: Vec<AccountDevice>,
-    /// The computers that still have to hear of a removal.
-    pub waiting: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
-pub struct AccountDevice {
-    pub id: String,
-    pub name: String,
-    pub computer: bool,
-    /// Added here already: a computer that this phone has, or a phone that it let in.
-    pub here: bool,
-    /// It joined the account after this phone did. The older of two phones lets the newer one in.
-    pub newer: bool,
-}
 
 #[uniffi::export(with_foreign)]
 pub trait AccountListener: Send + Sync {
@@ -95,6 +76,13 @@ struct Sent {
     removal: Removal,
     #[serde(default)]
     waiting: Vec<String>,
+    /// The name of the phone that was removed. Nothing for a computer.
+    #[serde(default)]
+    phone: Option<String>,
+    /// The computers that were on the account when this phone removed it, by key and name. Those
+    /// that it isn't in are asked to look at the account.
+    #[serde(default)]
+    computers: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -133,6 +121,8 @@ pub(crate) struct Account {
     /// One refresh at a time.
     one: tokio::sync::Mutex<()>,
     watchers: Mutex<Vec<Weak<Mailbox<AccountNews>>>>,
+    /// The computers that couldn't be reached at the last try.
+    off: Mutex<BTreeSet<String>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -146,6 +136,7 @@ impl Account {
             written: Mutex::new(folder.read(WRITTEN).unwrap_or_default()),
             one: tokio::sync::Mutex::new(()),
             watchers: Mutex::default(),
+            off: Mutex::default(),
         }
     }
 
@@ -163,43 +154,8 @@ fn change(shared: &Shared, change: impl FnOnce(&mut Written)) {
     tell(shared);
 }
 
-fn card(shared: &Shared) -> AccountCard {
-    let written = lock(&shared.account.written).clone();
-    let model = shared.model();
-    let mut waiting: Vec<String> = written
-        .removals
-        .iter()
-        .flat_map(|sent| sent.waiting.iter().map(|machine| model.name_of(machine)))
-        .collect();
-    waiting.sort();
-    waiting.dedup();
-    let Some(signed) = shared.account.signed() else {
-        return AccountCard { waiting, ..AccountCard::default() };
-    };
-    let me = shared.net.key().public().to_string();
-    let joined = written.devices.iter().find(|device| device.key == me).map(|device| device.added);
-    let devices = written
-        .devices
-        .iter()
-        .filter(|device| device.key != me)
-        .map(|device| {
-            let computer = device.kind == "machine";
-            let here = if computer {
-                let found = model.machines.iter().find(|record| record.machine.id == device.key);
-                found.is_some_and(|record| !record.removed)
-            } else {
-                written.mine.iter().any(|phone| phone.key == device.key)
-            };
-            let name = plain_name(&device.name, if computer { "Computer" } else { "Phone" });
-            let newer = joined.is_some_and(|joined| device.added > joined);
-            AccountDevice { id: device.key.clone(), name, computer, here, newer }
-        })
-        .collect();
-    AccountCard { email: Some(signed.at.email), devices, waiting }
-}
-
 pub(crate) fn tell(shared: &Shared) {
-    let card = card(shared);
+    let card = card::card(shared);
     let mut watchers = lock(&shared.account.watchers);
     watchers.retain(|watcher| watcher.strong_count() > 0);
     for watcher in watchers.iter().filter_map(Weak::upgrade) {
@@ -255,7 +211,7 @@ async fn sign_in(shared: &Arc<Shared>, email: &str, code: &str) -> Result<Accoun
     });
     // Waits for it, so that the screen that comes next knows who else is there.
     let _ = sync::refresh(shared).await;
-    Ok(card(shared))
+    Ok(card::card(shared))
 }
 
 /// Forgets the sign-in here. What this phone was let into stays. After another device took it off,
@@ -299,9 +255,22 @@ pub(crate) fn removed_here(shared: &Shared, key: &str) {
     change(shared, |written| put_removed(written, key));
 }
 
-/// A computer or phone that the person let in on purpose.
+/// A computer that the person let this phone into, on purpose.
 pub(crate) fn let_in_again(shared: &Shared, key: &str) {
     change(shared, |written| written.removed.retain(|removed| removed != key));
+    got_computer(shared, key);
+}
+
+/// This phone is in one more computer, which has to hear of the phones that were removed. Only
+/// once there is a task for it: a computer without one counts as having nothing to hear.
+fn got_computer(shared: &Shared, key: &str) {
+    change(shared, |written| {
+        for sent in written.removals.iter_mut().filter(|sent| sent.phone.is_some()) {
+            if !sent.waiting.iter().any(|waits| waits == key) {
+                sent.waiting.push(key.to_owned());
+            }
+        }
+    });
 }
 
 /// A phone that this one compared digits with.
@@ -326,7 +295,7 @@ impl Core {
     /// The account as it is, and again whenever it changes.
     pub fn watch_account(&self, listener: Arc<dyn AccountListener>) -> Arc<AccountWatch> {
         let mailbox = Arc::new(Mailbox::new(move |AccountNews(card)| listener.account(card)));
-        mailbox.post(AccountNews(card(&self.shared)));
+        mailbox.post(AccountNews(card::card(&self.shared)));
         lock(&self.shared.account.watchers).push(Arc::downgrade(&mailbox));
         Arc::new(AccountWatch { mailbox })
     }

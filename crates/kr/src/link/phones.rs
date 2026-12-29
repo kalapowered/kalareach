@@ -11,7 +11,7 @@ use crate::system;
 use anyhow::Context;
 use kr_net::iroh::EndpointId;
 use kr_net::iroh::endpoint::Connection;
-use kr_net::{CLOCKS, NewPhone, plain_name};
+use kr_net::{CLOCKS, CanGetIn, NewPhone, plain_name};
 use kr_wire::push::PushPass;
 use kr_wire::{Hello, Phone, Removal, closed};
 use serde::{Deserialize, Serialize};
@@ -20,9 +20,12 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
+use tokio::sync::watch;
 
 /// Signed removals that are kept, to tell phones.
 const MOST_REMOVALS: usize = 100;
+/// How long `kr status` says that the account removed a phone.
+const LATELY: u64 = 7 * 24 * 60 * 60_000;
 /// How often a connection may rewrite the file only to note when a phone was last seen.
 const SEEN_AGAIN: u64 = 60_000;
 
@@ -53,6 +56,27 @@ struct Saved {
     /// The signed removals that were acted on, newest last, to tell phones and to act on each once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     removals: Vec<Removal>,
+    /// Keys that were removed here, by a person or by the account, also once let in again. A
+    /// phone that left by itself isn't one. Nothing only in a list from before this was kept.
+    #[serde(default)]
+    taken: Option<Vec<String>>,
+    /// The phones that the account removed from this computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    left: Vec<Left>,
+}
+
+/// A phone that the account removed from this computer, and when.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Left {
+    key: String,
+    pub name: String,
+    pub at: u64,
+}
+
+impl Left {
+    pub fn is(&self, key: &str) -> bool {
+        self.key == key
+    }
 }
 
 struct Open {
@@ -72,6 +96,18 @@ struct State {
 pub struct Phones {
     state: Mutex<State>,
     file: PathBuf,
+    /// Who can get in, which a computer that is signed in tells the account.
+    listed: watch::Sender<Vec<CanGetIn>>,
+}
+
+/// What a removal took off the list.
+#[derive(Default)]
+pub struct Cut {
+    /// To close, whether or not the list could be saved.
+    pub connections: Vec<Connection>,
+    pub names: Vec<String>,
+    /// Why the phone would be back after a restart.
+    pub failed: Option<io::Error>,
 }
 
 /// A connection of a phone on the list.
@@ -102,7 +138,12 @@ impl Phones {
                 return Err(error).with_context(|| format!("can't read {}", file.display()));
             }
         };
-        Ok(Phones { state: Mutex::new(State { saved, ..State::default() }), file })
+        // A list from before: whatever was barred then counts as removed. Goes once no computer
+        // has such a list.
+        let mut saved = saved;
+        saved.taken.get_or_insert_with(|| saved.removed.clone());
+        let listed = watch::Sender::new(can_get_in(&saved));
+        Ok(Phones { state: Mutex::new(State { saved, ..State::default() }), file, listed })
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -118,11 +159,44 @@ impl Phones {
             file.sync_all()?;
             system::replace(&new, &self.file)
         })();
-        if written.is_err() {
+        match &written {
+            Ok(()) => self.list_is(saved),
             // It would take room that the next try needs.
-            let _ = std::fs::remove_file(&new);
+            Err(_) => drop(std::fs::remove_file(&new)),
         }
         written
+    }
+
+    fn list_is(&self, saved: &Saved) {
+        let listed = can_get_in(saved);
+        self.listed.send_if_modified(|before| {
+            let other = *before != listed;
+            *before = listed;
+            other
+        });
+    }
+
+    /// Writes a list that a phone was taken off, which holds from now on either way. A phone that
+    /// is back after a restart is worse than a list to make again, so the old file goes if the new
+    /// one can't be written, which also makes room for it.
+    fn write_without(&self, saved: &Saved) -> io::Result<()> {
+        self.list_is(saved);
+        self.write(saved).or_else(|error| {
+            tracing::error!("couldn't write {}: {error}", self.file.display());
+            match std::fs::remove_file(&self.file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            if let Err(error) = self.write(saved) {
+                tracing::error!("the list of phones isn't saved: {error}");
+            }
+            Ok(())
+        })
+    }
+
+    /// Who can get in, and whenever that changes.
+    pub fn watch(&self) -> watch::Receiver<Vec<CanGetIn>> {
+        self.listed.subscribe()
     }
 
     /// Puts a new pairing on the list in place of an older one of the same phone, and returns the
@@ -133,6 +207,7 @@ impl Phones {
         let key = phone.key.to_string();
         let mut saved = state.saved.clone();
         saved.removed.retain(|removed| *removed != key);
+        saved.left.retain(|left| left.key != key);
         saved.phones.retain(|entry| entry.key != key);
         saved.phones.push(entry(phone));
         self.write(&saved)?;
@@ -152,12 +227,20 @@ impl Phones {
             .collect())
     }
 
-    /// Puts a phone with a grant on the list, unless it was removed. Returns its pairing id and
-    /// whether it is new: a phone that is on the list already keeps the id it has.
-    pub fn add_granted(&self, phone: &NewPhone) -> io::Result<Option<(String, bool)>> {
+    /// Puts a phone with a grant on the list, unless it was removed, or the phone that signed the
+    /// grant is off the list: looked at in one go, so that no removal comes between. Returns its
+    /// pairing id and whether it is new: a phone that is on the list already keeps the id it has.
+    pub fn add_granted(
+        &self,
+        phone: &NewPhone,
+        signer: &str,
+        theirs: &str,
+    ) -> io::Result<Option<(String, bool)>> {
         let mut state = self.state();
         let key = phone.key.to_string();
-        if state.saved.removed.contains(&key) {
+        let mut phones = state.saved.phones.iter();
+        let signed = phones.any(|entry| entry.key == signer && entry.pairing == theirs);
+        if !signed || state.saved.removed.contains(&key) {
             return Ok(None);
         }
         if let Some(known) = state.saved.phones.iter().find(|entry| entry.key == key) {
@@ -176,44 +259,85 @@ impl Phones {
         state.saved.phones.iter().find(|entry| entry.key == key).map(|entry| entry.pairing.clone())
     }
 
-    /// Acts on a signed removal, which the caller has checked, and returns the connections to
-    /// close. One that was acted on before, or that is older than a pairing that a person made here
-    /// with its key, does nothing. A grant doesn't outrank a removal: it may have come late.
-    pub fn apply(&self, removal: &Removal) -> io::Result<Vec<Connection>> {
+    /// Acts on a signed removal that a phone brought, which the caller has checked. One that was
+    /// acted on before, or that is older than a pairing that a person made here with its key, does
+    /// nothing. A grant doesn't outrank a removal: it may have come late.
+    pub fn apply(&self, removal: &Removal) -> Cut {
         let mut state = self.state();
         // Each phone that passes a removal on signs it again, so the signer doesn't tell two apart.
-        let done = state.saved.removals.iter().any(|done| {
-            done.account == removal.account
-                && done.removed == removal.removed
-                && done.made == removal.made
-        });
-        let newer = state.saved.phones.iter().any(|entry| {
-            entry.key == removal.removed && !entry.granted && removal.made + CLOCKS < entry.paired
-        });
-        if done || newer {
-            return Ok(Vec::new());
+        let done = state.saved.removals.iter().any(|done| same(done, removal));
+        let mut phones = state.saved.phones.iter();
+        if done || phones.any(|entry| entry.key == removal.removed && since(entry, removal)) {
+            return Cut::default();
         }
-        let mut saved = state.saved.clone();
-        let gone: Vec<String> = saved
-            .phones
-            .iter()
-            .filter(|entry| entry.key == removal.removed)
-            .map(|entry| entry.pairing.clone())
-            .collect();
-        saved.phones.retain(|entry| entry.key != removal.removed);
-        put_removed(&mut saved.removed, &removal.removed);
-        saved.removals.push(removal.clone());
-        if saved.removals.len() > MOST_REMOVALS {
-            saved.removals.remove(0);
+        self.take_for(&mut state, removal, |entry| entry.key == removal.removed)
+    }
+
+    /// Acts on a removal that the account lists and that names pairings. Of this computer's, the
+    /// one that it names goes, and one from a grant; one that a person made here since, which it
+    /// can't have named, stays. A key that isn't on the list gets in on no grant from now on. No
+    /// clock is asked.
+    pub fn cut(&self, removal: &Removal, here: &[&str]) -> Cut {
+        let mut state = self.state();
+        let goes = |entry: &Entry| {
+            entry.key == removal.removed
+                && (entry.granted || here.contains(&entry.pairing.as_str()))
+        };
+        let phones = &state.saved.phones;
+        let nothing = if phones.iter().any(|entry| entry.key == removal.removed) {
+            !phones.iter().any(goes)
+        } else {
+            state.saved.removed.contains(&removal.removed)
+        };
+        if nothing {
+            return Cut::default();
         }
-        self.write(&saved)?;
-        state.saved = saved;
-        Ok(state
-            .open
-            .values()
-            .filter(|open| gone.contains(&open.pairing))
-            .map(|open| open.connection.clone())
-            .collect())
+        self.take_for(&mut state, removal, goes)
+    }
+
+    /// Takes off the entries that go, bars the key that the removal names, and saves.
+    fn take_for(&self, state: &mut State, removal: &Removal, goes: impl Fn(&Entry) -> bool) -> Cut {
+        let phones = std::mem::take(&mut state.saved.phones);
+        let (gone, stay): (Vec<Entry>, Vec<Entry>) = phones.into_iter().partition(goes);
+        state.saved.phones = stay;
+        for entry in &gone {
+            let left = Left { key: entry.key.clone(), name: entry.name.clone(), at: now() };
+            state.saved.left.retain(|other| other.key != left.key);
+            state.saved.left.push(left);
+        }
+        put_key(&mut state.saved.removed, &removal.removed);
+        put_key(state.saved.taken.get_or_insert_default(), &removal.removed);
+        if !state.saved.removals.iter().any(|done| same(done, removal)) {
+            state.saved.removals.push(removal.clone());
+        }
+        if state.saved.removals.len() > MOST_REMOVALS {
+            state.saved.removals.remove(0);
+        }
+        let failed = self.write_without(&state.saved).err();
+        let open = state.open.values();
+        let open = open.filter(|open| gone.iter().any(|entry| entry.pairing == open.pairing));
+        Cut {
+            connections: open.map(|open| open.connection.clone()).collect(),
+            names: gone.into_iter().map(|entry| entry.name).collect(),
+            failed,
+        }
+    }
+
+    /// Whether this key was removed here once.
+    pub fn distrusts(&self, key: &str) -> bool {
+        self.state().saved.taken.iter().flatten().any(|removed| removed == key)
+    }
+
+    /// The phones that the account removed from here in the last week, newest last.
+    pub fn left_lately(&self) -> Vec<Left> {
+        let since = now().saturating_sub(LATELY);
+        self.state().saved.left.iter().filter(|left| left.at >= since).cloned().collect()
+    }
+
+    /// The key and name of each phone that may get in.
+    pub fn names(&self) -> Vec<(String, String)> {
+        let state = self.state();
+        state.saved.phones.iter().map(|entry| (entry.key.clone(), entry.name.clone())).collect()
     }
 
     /// Whether this key was removed and hasn't been let in here since.
@@ -287,23 +411,23 @@ impl Phones {
 
     /// Takes a phone off the list and returns its connections, which the caller closes.
     pub fn remove(&self, pairing: &str) -> Option<(Phone, Vec<Connection>)> {
+        self.take_off(pairing, true)
+    }
+
+    /// The same for a phone that leaves by itself: that says nothing against what it signs later.
+    pub fn leaves(&self, pairing: &str) -> Option<(Phone, Vec<Connection>)> {
+        self.take_off(pairing, false)
+    }
+
+    fn take_off(&self, pairing: &str, taken: bool) -> Option<(Phone, Vec<Connection>)> {
         let mut state = self.state();
         let at = state.saved.phones.iter().position(|entry| entry.pairing == pairing)?;
         let entry = state.saved.phones.remove(at);
-        put_removed(&mut state.saved.removed, &entry.key);
-        let written = self.write(&state.saved).or_else(|error| {
-            tracing::error!("couldn't write {}: {error}", self.file.display());
-            // A phone that is back after a restart is worse than a list to make again. The old
-            // file goes, which also makes room for the new one.
-            match std::fs::remove_file(&self.file) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-            if let Err(error) = self.write(&state.saved) {
-                tracing::error!("the list of phones isn't saved: {error}");
-            }
-            Ok::<(), io::Error>(())
-        });
+        put_key(&mut state.saved.removed, &entry.key);
+        if taken {
+            put_key(state.saved.taken.get_or_insert_default(), &entry.key);
+        }
+        let written = self.write_without(&state.saved);
         let phone = phone_of(&entry, false, false);
         let connections = state
             .open
@@ -421,9 +545,30 @@ fn entry(phone: &NewPhone) -> Entry {
     }
 }
 
-fn put_removed(removed: &mut Vec<String>, key: &str) {
-    if !removed.iter().any(|one| one == key) {
-        removed.push(key.to_owned());
+/// Whether a person let this phone in here after the removal was made.
+fn since(entry: &Entry, removal: &Removal) -> bool {
+    !entry.granted && removal.made + CLOCKS < entry.paired
+}
+
+/// Whether two are the same removal, whoever passed it on.
+fn same(one: &Removal, other: &Removal) -> bool {
+    one.account == other.account && one.removed == other.removed && one.made == other.made
+}
+
+fn can_get_in(saved: &Saved) -> Vec<CanGetIn> {
+    // The account takes no more than this from one computer, so the newest go.
+    let older = saved.phones.len().saturating_sub(100);
+    let listed = saved.phones.iter().skip(older).map(|entry| CanGetIn {
+        phone: entry.key.clone(),
+        name: entry.name.clone(),
+        pairing: entry.pairing.clone(),
+    });
+    listed.collect()
+}
+
+fn put_key(keys: &mut Vec<String>, key: &str) {
+    if !keys.iter().any(|one| one == key) {
+        keys.push(key.to_owned());
     }
 }
 

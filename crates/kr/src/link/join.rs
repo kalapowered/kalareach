@@ -9,8 +9,8 @@ use crate::hub::now;
 use crate::system;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::{
-    Comparison, JoinError, Me, NewPhone, SignedIn, Stream, answer, grant_is_sound, new_pairing,
-    plain_name,
+    AccountError, Comparison, JoinError, Me, NewPhone, SignedIn, Stream, answer, grant_is_sound,
+    new_pairing, plain_name,
 };
 use kr_wire::{Grant, Join, JoinRefused};
 use std::time::Duration;
@@ -35,6 +35,7 @@ async fn join(link: &Link, connection: &Connection) {
     let Ok(Ok((mut stream, first))) = timeout(Duration::from_secs(10), first).await else { return };
     match first {
         first @ Join::Start { .. } => compare(link, connection, stream, first).await,
+        Join::Look { account } => look(link, stream, &account).await,
         Join::Vouched { grant } => match vouched(link, connection, &grant).await {
             Ok((pairing, name)) => {
                 let _ = stream.send(&Join::Kept { pairing, name }).await;
@@ -43,6 +44,22 @@ async fn join(link: &Link, connection: &Connection) {
             Err(why) => stream.refuse(why).await,
         },
         _ => {}
+    }
+}
+
+/// A phone that removed a device asks this computer to look at the account now, so that the other
+/// is cut off within seconds. It learns nothing but that this computer has looked.
+async fn look(link: &Link, mut stream: Stream, account: &str) {
+    if link.inner.account.signed().is_none_or(|signed| signed.account != account) {
+        return stream.refuse(JoinRefused::NotWaiting).await;
+    }
+    match link.look_now().await {
+        // Taken off the account meanwhile: it has acted on what came with that.
+        Ok(()) | Err(AccountError::SignedOut) => {
+            let _ = stream.send(&Join::Looked).await;
+            stream.finish().await;
+        }
+        Err(_) => stream.refuse(JoinRefused::Other).await,
     }
 }
 
@@ -79,7 +96,7 @@ async fn vouched(
         name: plain_name(&grant.phone_name, "Phone"),
         system: String::new(),
     };
-    match phones.add_granted(&phone) {
+    match phones.add_granted(&phone, &grant.signer, &grant.pairing) {
         Ok(Some((pairing, new))) => {
             if new {
                 let _ =
@@ -153,6 +170,9 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
         name: comparison.their_name.clone(),
         system: comparison.their_system.clone(),
     };
+    let before = link.inner.phones.names();
+    let lately = link.inner.phones.left_lately();
+    let back = lately.iter().any(|left| left.is(&phone.key.to_string()));
     match link.inner.phones.add(&phone) {
         Ok(before) => {
             for old in before {
@@ -168,9 +188,11 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
     }
     let _ = link.inner.tell.send(Tell::Paired { phone: pairing.clone(), name: phone.name.clone() });
     let _ = comparison.stream.send(&Join::Kept { pairing: pairing.clone(), name: me.name }).await;
+    let removed = link.taken_off(before).await;
     // The person is at this computer now, so it can ask them something.
     let asks = system::ask_for_folders().await;
-    let _ = news.send(PairNews::Paired { name: phone.name, id: pairing, asks }).await;
+    let paired = PairNews::Paired { name: phone.name, id: pairing, asks, removed, back };
+    let _ = news.send(paired).await;
     comparison.stream.finish().await;
 }
 

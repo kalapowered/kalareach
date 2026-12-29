@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! This computer's sign-in, and what it takes from our server while signed in: the removals that
-//! phones signed. Nobody gets in on what the server says; `docs/accounts.md` has the rules.
+//! This computer's sign-in. While signed in it tells the account who can get in here, and takes
+//! the removals that the account lists. A removal only closes a door, so it holds whoever on the
+//! account made it. Nobody gets in on what the server says; `docs/accounts.md` has the rules.
 
-use super::Link;
+use super::phones::Cut;
+use super::{Link, Tell};
 use crate::system;
 use kr_net::{AccountError, Accounts, SignedIn, removal_is_signed};
 use kr_wire::{Removal, closed};
@@ -15,10 +17,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::Notify;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 /// How often a computer that listens asks for removals.
 const AGAIN: Duration = Duration::from_secs(5 * 60);
+/// How long `kr pair` waits to hear what a new phone removed.
+const LOOKING: Duration = Duration::from_secs(5);
+/// How far apart the looks are that a phone asks for.
+const APART: Duration = Duration::from_secs(5);
+/// A phone that connects gets in after this long at the latest, with our server or without.
+const AT_THE_DOOR: Duration = Duration::from_millis(1500);
+/// The first try again after a look that failed; then ever later.
+const RETRY: Duration = Duration::from_secs(5);
 /// How long the connection may take to be there for a request of a person who waits.
 const CONNECTING: Duration = Duration::from_secs(10);
 
@@ -34,6 +44,8 @@ pub struct Account {
     /// Requests of the person at this computer that are under way.
     busy: AtomicUsize,
     changed: Notify,
+    /// One look at a time, and when the last one that worked had started.
+    looked: tokio::sync::Mutex<Option<Instant>>,
 }
 
 impl Account {
@@ -44,7 +56,13 @@ impl Account {
                 .ok(),
             Err(_) => None,
         };
-        Account { kept: Mutex::new(kept), file, busy: AtomicUsize::new(0), changed: Notify::new() }
+        Account {
+            kept: Mutex::new(kept),
+            file,
+            busy: AtomicUsize::new(0),
+            changed: Notify::new(),
+            looked: tokio::sync::Mutex::default(),
+        }
     }
 
     fn kept(&self) -> MutexGuard<'_, Option<Kept>> {
@@ -53,6 +71,11 @@ impl Account {
 
     pub fn signed(&self) -> Option<SignedIn> {
         self.kept().as_ref().map(|kept| kept.signed.clone())
+    }
+
+    /// Has the account looked at now, as after the computer slept.
+    pub fn look_soon(&self) {
+        self.changed.notify_waiters();
     }
 
     /// Whether a request of a person needs the connection now.
@@ -141,74 +164,193 @@ impl Link {
         Ok(told)
     }
 
-    /// Asks our server for the removals and acts on them.
+    /// Tells the account who can get in here, and acts on the removals that it lists.
     pub async fn refresh(&self) -> Result<(), AccountError> {
         let Some(signed) = self.inner.account.signed() else { return Err(AccountError::SignedOut) };
         let (server, _busy) = self.server().await?;
         let name = kr_net::plain_name(&self.inner.hub.machine().name, "Computer");
-        match server.list(&self.inner.key, &signed, &name).await {
-            Ok(listing) => {
-                let mut removals = listing.removals;
-                removals.sort_by_key(|removal| removal.made);
-                for removal in &removals {
-                    self.removed_by(removal);
-                }
-                Ok(())
+        let list = self.inner.phones.watch();
+        let mut phones = list.borrow().clone();
+        loop {
+            // Nothing is done with an answer to a sign-in that is over.
+            let listing = server.list(&self.inner.key, &signed, &name, Some(&phones)).await;
+            if self.inner.account.signed().is_none_or(|now| now.token != signed.token) {
+                return Err(AccountError::SignedOut);
             }
-            Err(AccountError::SignedOut) => {
-                // Not if the person signed in again while this was on its way.
-                if self.inner.account.signed().is_none_or(|now| now.token != signed.token) {
+            match listing {
+                Ok(listing) if listing.account == signed.account => {
+                    self.obey(&signed.account, listing.removals);
+                }
+                Ok(_) => return Ok(()),
+                Err(AccountError::SignedOut) => {
+                    tracing::info!("this computer was taken off the account");
+                    // What was removed there while this computer was on it still holds.
+                    let removals = server.parting(&self.inner.key, &signed).await;
+                    self.obey(&signed.account, removals);
+                    if let Err(error) = self.inner.account.set(None) {
+                        tracing::warn!("couldn't sign out: {error}");
+                    }
                     return Err(AccountError::SignedOut);
                 }
-                tracing::info!("this computer was taken off the account");
-                if let Err(error) = self.inner.account.set(None) {
-                    tracing::warn!("couldn't sign out: {error}");
-                }
-                Err(AccountError::SignedOut)
+                Err(error) => return Err(error),
             }
-            Err(error) => Err(error),
+            // Again if that took anybody off, so that the account knows it at once.
+            let now = list.borrow().clone();
+            if now == phones {
+                return Ok(());
+            }
+            phones = now;
         }
     }
 
-    /// Acts on a removal if a phone that may get in signed it. Returns whether it is one of those.
-    /// Such a phone may take any other off anyway, so it needs no account here.
+    /// Acts on what the account lists, whoever there made it. Not on a removal by a phone that
+    /// was removed from here: a lost one that signs in again by mail must not lock the others out.
+    fn obey(&self, account: &str, removals: Vec<Removal>) {
+        let me = self.inner.key.public().to_string();
+        // In the order that they came in: the clock of whoever signed one says nothing.
+        for removal in &removals {
+            let counts = removal.account == account
+                && removal_is_signed(removal)
+                && removal.removed != me
+                && self.signer_counts(removal);
+            if !counts {
+                continue;
+            }
+            match &removal.at {
+                Some(doors) => {
+                    let here = doors.iter().filter(|door| door.computer == me);
+                    let here: Vec<&str> = here.map(|door| door.pairing.as_str()).collect();
+                    self.close(removal, self.inner.phones.cut(removal, &here));
+                }
+                // From an app that doesn't name pairings: it counts as if its phone had brought
+                // it here.
+                None => drop(self.removed_by(removal)),
+            }
+        }
+    }
+
+    /// Whether whoever signed a removal may still remove a phone here: one that was lost, or that
+    /// signs in again by mail, must not lock the others out.
+    fn signer_counts(&self, removal: &Removal) -> bool {
+        let me = self.inner.key.public().to_string();
+        match removal.by.iter().flatten().find(|door| door.computer == me) {
+            // It was made with a pairing here, and counts only while that pairing is in.
+            Some(door) => {
+                self.inner.phones.pairing_of(&removal.signer).as_ref() == Some(&door.pairing)
+            }
+            // It names none: not from a key that was removed here once.
+            None => !self.inner.phones.distrusts(&removal.signer),
+        }
+    }
+
+    /// Looks, unless a look that started since `good` has worked.
+    async fn look_since(&self, good: Instant) -> Result<(), AccountError> {
+        let mut looked = self.inner.account.looked.lock().await;
+        if looked.is_some_and(|started| started >= good) {
+            return Ok(());
+        }
+        let started = Instant::now();
+        self.refresh().await?;
+        *looked = Some(started);
+        Ok(())
+    }
+
+    /// Looks because a phone says that something was removed. Such looks keep their distance,
+    /// whoever asks for them.
+    pub(super) async fn look_now(&self) -> Result<(), AccountError> {
+        let came = Instant::now();
+        let last = *self.inner.account.looked.lock().await;
+        if let Some(last) = last {
+            sleep_until(last + APART).await;
+        }
+        self.look_since(came).await
+    }
+
+    /// Looks before a phone that connects gets anything, without holding it up for long: with no
+    /// answer from our server it gets in as it would anyway.
+    pub(super) async fn look_at_the_door(&self, key: &str) {
+        // Not for a stranger, who could keep us asking.
+        if self.inner.account.signed().is_none() || self.inner.phones.pairing_of(key).is_none() {
+            return;
+        }
+        let came = Instant::now();
+        let link = self.clone();
+        // On its own, so that a slow answer still counts when it comes.
+        let look = tokio::spawn(async move { link.look_since(came).await });
+        let _ = timeout(AT_THE_DOOR, look).await;
+    }
+
+    /// Looks at the account now that one more phone may get in, and returns the names of those
+    /// among `before` that the account took off meanwhile.
+    pub(super) async fn taken_off(&self, before: Vec<(String, String)>) -> Vec<String> {
+        let _ = timeout(LOOKING, self.refresh()).await;
+        let removals = self.inner.phones.removals();
+        let gone = before.into_iter().filter(|(key, _)| {
+            self.inner.phones.pairing_of(key).is_none()
+                && removals.iter().any(|removal| &removal.removed == key)
+        });
+        gone.map(|(_, name)| name).collect()
+    }
+
+    /// A removal that a phone brings. Only a phone that may get in can bring one, and then it has
+    /// to have signed it. Returns whether it was taken.
     pub fn removed_by(&self, removal: &Removal) -> bool {
         let may = self.inner.phones.pairing_of(&removal.signer).is_some();
         if !may || !removal_is_signed(removal) {
             return false;
         }
         // One that names this computer is from before its sign-in: our server signs out a
-        // computer that is taken off.
-        if removal.removed == self.inner.key.public().to_string() {
-            return true;
+        // computer that is taken off. One that doesn't count is taken too, so that it isn't
+        // brought again.
+        removal.removed == self.inner.key.public().to_string()
+            || !self.signer_counts(removal)
+            || self.close(removal, self.inner.phones.apply(removal))
+    }
+
+    /// Closes what a removed phone has open and tells the phones that stay. Returns whether the
+    /// removal is on the disk.
+    fn close(&self, removal: &Removal, cut: Cut) -> bool {
+        for connection in cut.connections {
+            connection.close(closed::NOT_PAIRED.into(), b"");
         }
-        match self.inner.phones.apply(removal) {
-            Ok(connections) => {
-                for connection in connections {
-                    connection.close(closed::NOT_PAIRED.into(), b"");
-                }
-                true
-            }
-            Err(error) => {
-                tracing::error!("couldn't take a phone off the list: {error}");
-                false
-            }
+        for name in cut.names {
+            tracing::info!("a removal took {} off the list", removal.removed);
+            let _ = self.inner.tell.send(Tell::Removed { name });
         }
+        if let Some(error) = &cut.failed {
+            tracing::error!("couldn't keep a phone off the list: {error}");
+        }
+        cut.failed.is_none()
     }
 }
 
-/// Asks for removals every few minutes while this computer is signed in and listens.
+/// Looks at the account while this computer is signed in: at the start, every few minutes, when
+/// who can get in changes and after the computer slept.
 pub async fn keep_fresh(link: Link) {
+    let mut phones = link.inner.phones.watch();
+    let mut retry = RETRY;
     loop {
         let changed = link.inner.account.changed.notified();
         if link.inner.account.signed().is_some() {
             // Also with no phone yet: this is how a computer hears that the account is gone.
-            if let Err(error) = link.refresh().await {
-                tracing::debug!("no removals: {error}");
-            }
+            phones.borrow_and_update();
+            let wait = match link.look_since(Instant::now()).await {
+                Ok(()) => {
+                    retry = RETRY;
+                    AGAIN
+                }
+                Err(error) => {
+                    tracing::debug!("no removals: {error}");
+                    let wait = retry;
+                    retry = (retry * 2).min(AGAIN);
+                    wait
+                }
+            };
             tokio::select! {
-                () = sleep(AGAIN) => {}
+                () = sleep(wait) => {}
                 () = changed => {}
+                // Its own look has seen what it took off.
+                Ok(()) = phones.changed() => {}
             }
         } else {
             changed.await;
