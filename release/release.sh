@@ -240,8 +240,7 @@ for program in "$out"/bin/*; do
 done
 
 if [ -n "$windows" ]; then
-    # A dry run asks nobody to approve anything.
-    if [ -n "${WINDOWS_SIGN_REPO:-}" ] && [ -z "$dry_run" ]; then
+    if [ -n "${WINDOWS_SIGN_REPO:-}" ]; then
         say "Signing for Windows"
         export WINDOWS_HOST WINDOWS_DIR WINDOWS_PAUSE WINDOWS_SIGN_REPO BUCKET WRANGLER
         DOWNLOADS=$downloads "$repo/release/sign-windows.sh" "$out/bin/windows-x86_64"

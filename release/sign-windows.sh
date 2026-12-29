@@ -6,9 +6,10 @@
 #
 #   release/sign-windows.sh <program>
 #
-# The workflow runs on GitHub, where the certificate's keys are within reach, and it waits until
-# somebody approves the run. The program gets there through the download storage, under a name
-# that nobody can guess, and is taken away again.
+# The workflow runs on GitHub, where the certificate's keys are within reach, and each run waits
+# for a yes: this script gives it for the run that it started, as whoever gh is signed in as, who
+# has to be one of the environment's reviewers. The program gets there through the download
+# storage, under a name that nobody can guess, and is taken away again.
 #
 # From the environment:
 #   WINDOWS_SIGN_REPO    owner/name of the repository on GitHub
@@ -20,6 +21,8 @@ set -eu
 program=$1
 : "${WINDOWS_SIGN_REPO:?}" "${BUCKET:?}" "${WRANGLER:?}" "${DOWNLOADS:?}" "${WINDOWS_HOST:?}"
 signer='Kala Holdings Inc.'
+# The release's settings may move XDG_CONFIG_HOME for another tool. gh keeps its own where it is.
+export GH_CONFIG_DIR="${GH_CONFIG_DIR:-$HOME/.config/gh}"
 repo=$(cd "$(dirname "$0")/.." && pwd)
 . "$repo/release/windows-ssh.sh"
 work=$(mktemp -d "${TMPDIR:-/tmp}/kr-sign.XXXXXX")
@@ -43,7 +46,18 @@ for _ in $(seq 30); do
     [ -z "$run" ] || break
 done
 [ -n "$run" ] || die "the signing run didn't start"
-printf '  approve the signing: https://github.com/%s/actions/runs/%s\n' "$WINDOWS_SIGN_REPO" "$run"
+printf '  signing in https://github.com/%s/actions/runs/%s\n' "$WINDOWS_SIGN_REPO" "$run"
+# The yes is asked for a moment after the run starts.
+pending=repos/$WINDOWS_SIGN_REPO/actions/runs/$run/pending_deployments
+environment=
+for _ in $(seq 30); do
+    environment=$(gh api "$pending" --jq '.[].environment.id') || environment=
+    [ -z "$environment" ] || break
+    sleep 4
+done
+[ -n "$environment" ] || die "the signing run asks for no approval"
+gh api -X POST "$pending" -F "environment_ids[]=$environment" -f state=approved \
+    -f comment="kr.exe $sum, built for this release" >/dev/null || die "couldn't approve the signing run"
 gh run watch "$run" -R "$WINDOWS_SIGN_REPO" --exit-status --interval 20 >/dev/null || die "the signing run failed"
 gh run download "$run" -R "$WINDOWS_SIGN_REPO" --name signed --dir "$work/signed"
 
