@@ -31,6 +31,26 @@ class NoteFitTest {
     }
 
     @Test
+    fun wide_characters_take_twice_the_room() {
+        assertTrue(phone.pairs(listOf("abcdefghijklmnop", "no")))
+        assertFalse(phone.pairs(listOf("変更をそのままにして続けるのはい", "no")))
+        assertFalse(phone.text("設定".repeat(200), lines = 8))
+    }
+
+    @Test
+    fun a_blank_choice_gets_no_button() {
+        assertFalse(phone.buttons(listOf("Yes", " "), stacked = false))
+    }
+
+    @Test
+    fun a_change_inside_the_folder_keeps_allow_where_only_its_start_shows() {
+        val body = "Wants to change a file: tides/index.html\n200 lines added\nOnly the start is shown\n" +
+            "+line\n".repeat(30)
+        assertTrue(phone.allows(body, cutOk = true, lines = 8))
+        assertFalse(phone.allows(body, cutOk = false, lines = 8))
+    }
+
+    @Test
     fun a_change_longer_than_what_shows_does_not_fit() {
         assertTrue(phone.text("Run: npm test", lines = 8))
         assertFalse(phone.text("Edit: src/main.rs\n" + "+line\n".repeat(31), lines = 8))

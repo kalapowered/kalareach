@@ -64,6 +64,7 @@ object Notifications {
 
     // What a notification is sure to show of its text, by itself and above its own rows of choices.
     private const val TEXT_LINES = 8
+    private const val SHADE = 412
     private const val ROW_LINES = 2
 
     /** How long a phone remembers a note, and the oldest that one from a `kr` without a send time may be. */
@@ -351,7 +352,8 @@ object Notifications {
         // second tap away on a locked phone.
         if (what !is NoteWhat.Finished) b.setGroup(WAITING + push)
         val screen = context.resources.configuration
-        val fit = NoteFit(screen.screenWidthDp, screen.fontScale)
+        // The shade is a narrow panel also on a wide screen.
+        val fit = NoteFit(minOf(screen.smallestScreenWidthDp, SHADE), screen.fontScale)
         val session = note.session.ifEmpty { null }
         // Which ask a tap on it is about, so that the session shows that one first.
         val asked = askOf(note)
@@ -378,7 +380,7 @@ object Notifications {
             is NoteWhat.Permission -> {
                 b.addAction(
                     NotificationCompat.Action.Builder(0, context.getString(R.string.deny), tap(Tap.DENY).service(context)).build())
-                if (fit.text(note.body, TEXT_LINES)) b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
+                if (fit.allows(note.body, note.cutOk, TEXT_LINES)) b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
                 else openButton()
             }
             is NoteWhat.Question -> {
@@ -388,7 +390,9 @@ object Notifications {
                 val stacked = choices.size > spare
                 val labels = choices.map { it.name } +
                     listOfNotNull(context.getString(R.string.reply).takeIf { what.free && !stacked })
-                if (choices.size > 4 || !fit.buttons(labels, stacked) ||
+                // Four only fit two to a row.
+                val pairs = fit.pairs(choices.map { it.name })
+                if (choices.size > 4 || choices.size == 4 && !pairs || !fit.buttons(labels, stacked) ||
                     !fit.text(note.body, if (stacked) ROW_LINES else TEXT_LINES)
                 ) {
                     openButton()
@@ -398,7 +402,7 @@ object Notifications {
                     } else {
                         val view = RemoteViews(
                             context.packageName,
-                            if (fit.pairs(choices.map { it.name })) R.layout.notification_choice_pairs
+                            if (pairs) R.layout.notification_choice_pairs
                             else R.layout.notification_choices,
                         )
                         view.setTextViewText(R.id.title, note.title)
