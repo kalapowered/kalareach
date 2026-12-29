@@ -73,6 +73,12 @@ enum PushHooks {
             return
         }
         let note = opened.note
+        // A push can be sent past the extension, which turns these away: an old one, and one whose
+        // button was pressed before.
+        guard !NoteChecks.isOld(note), !NoteChecks.again(sealed, in: "pressed") else {
+            await say("That didn't work. Open the app to try again.", on: press, failed: true)
+            return
+        }
         do {
             if response.actionIdentifier == PushCategories.remove, case .paired(let phone, let name) = note.what {
                 guard let core else { throw Trouble.Here(text: "Open the app to remove it.") }
