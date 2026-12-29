@@ -133,6 +133,8 @@ extension Attachment {
 extension MachineCard {
     /// This phone was removed there, so nothing that it last showed counts any more.
     var gone: Bool { if case .removed = link { true } else { false } }
+    /// It was there and doesn't answer now.
+    var asleep: Bool { if case .away = link { true } else { false } }
     /// What it shows can be acted on now.
     var live: Bool {
         switch link {

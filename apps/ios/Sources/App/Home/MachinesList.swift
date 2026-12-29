@@ -35,7 +35,7 @@ struct MachinesList: View {
                 MachineHeader(card: card)
                     .plainRow(top: Space.l, bottom: Space.xxs)
 
-                let parts: (shown: [Session], folded: [Session]) = card.gone ? ([], []) : split(card)
+                let parts: (shown: [Session], folded: [Session]) = card.gone || card.asleep ? ([], []) : split(card)
                 ForEach(parts.shown) { session in row(card, session) }
                 if !parts.folded.isEmpty {
                     let open = unfolded.contains(card.machine.id)
@@ -205,7 +205,7 @@ private struct MachineHeader: View {
                     HStack(spacing: 6) {
                         Text(card.machine.name)
                             .font(Type.machineName)
-                            .foregroundStyle(away ? Color.inkThird : Color.ink)
+                            .foregroundStyle(card.asleep ? Color.inkThird : Color.ink)
                             .lineLimit(2)
                         Image(systemName: "chevron.right")
                             .font(.footnote.weight(.semibold))
@@ -220,7 +220,9 @@ private struct MachineHeader: View {
             .accessibilityIdentifier("machine-\(card.machine.name)")
 
             switch card.link {
-            case .connected, .connecting, .away:
+            case .away:
+                EmptyView()
+            case .connected, .connecting:
                 // With one machine "New session" does the same.
                 if model.machines.filter({ !$0.gone }).count > 1 {
                     RoundButton(
@@ -228,8 +230,6 @@ private struct MachineHeader: View {
                     ) {
                         model.newSession = NewSessionRequest(machine: card.machine.id)
                     }
-                    .disabled(away)
-                    .opacity(away ? 0.35 : 1)
                     .accessibilityIdentifier("add-\(card.machine.name)")
                 }
             case .removed:
@@ -241,11 +241,6 @@ private struct MachineHeader: View {
         }
         .padding(.leading, Space.page)
         .padding(.trailing, Space.s)
-    }
-
-    private var away: Bool {
-        if case .away = card.link { return true }
-        return false
     }
 }
 

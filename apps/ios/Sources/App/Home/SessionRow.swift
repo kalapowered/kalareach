@@ -32,7 +32,7 @@ struct SessionRow: View {
             .padding(.top, 10)
             .padding(.bottom, 11)
         }
-        .opacity(card.link.isConnected ? 1 : 0.55)
+        .opacity(card.link.isConnected || card.asleep ? 1 : 0.55)
         .background { if needs { NeedsWash() } }
         .hairline(.bottom, inset: Space.gutter, color: divided ? .lineSoft : .clear)
         .accessibilityElement(children: .combine)

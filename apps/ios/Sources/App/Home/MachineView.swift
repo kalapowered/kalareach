@@ -54,7 +54,7 @@ struct MachineView: View {
 
     private func list(_ card: MachineCard) -> some View {
         List {
-            if asleep(card) {
+            if card.asleep {
                 Section {
                     Text("Nothing to show while it sleeps. It reconnects by itself when it wakes.")
                         .font(Type.second)
@@ -64,7 +64,7 @@ struct MachineView: View {
             }
 
             if !card.sessions.isEmpty, !card.gone {
-                Section(asleep(card) ? "Last time it had" : "Running") {
+                Section(card.asleep ? "Last time it had" : "Running") {
                     ForEach(card.sessions) { session in
                         Button {
                             model.open(SessionRef(machine: machine, session: session.id))
@@ -201,11 +201,6 @@ struct MachineView: View {
                     .accessibilityLabel("Remove \(phone.name)")
             }
         }
-    }
-
-    private func asleep(_ card: MachineCard) -> Bool {
-        if case .away = card.link { return true }
-        return false
     }
 
     private func seen(_ phone: Phone) -> String {
