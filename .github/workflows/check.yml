@@ -63,7 +63,7 @@ jobs:
         run: |
           xcodegen generate
           xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/derived" -quiet CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath "$RUNNER_TEMP/derived" -skipPackagePluginValidation -quiet CODE_SIGNING_ALLOWED=NO build
 
   android:
     runs-on: ubuntu-24.04
