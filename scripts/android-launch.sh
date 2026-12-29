@@ -16,7 +16,15 @@ export ANDROID_SERIAL=emulator-$port ANDROID_AVD_HOME
 ANDROID_AVD_HOME=$(mktemp -d)
 
 if [ ! -d "$sdk/system-images/android-36/google_apis/x86_64" ] || [ ! -x "$sdk/emulator/emulator" ]; then
-    { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "$image" emulator platform-tools >/dev/null
+    # A download now and then arrives broken. Fetching it again is no retry of a check.
+    for attempt in 1 2 3; do
+        if { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "$image" emulator platform-tools \
+            >/dev/null; then
+            break
+        fi
+        [ "$attempt" != 3 ] || exit 1
+        sleep 30
+    done
 fi
 echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n kr-check -k "$image" >/dev/null
 "$sdk/emulator/emulator" -avd kr-check -port $port -no-window -no-audio -no-boot-anim -no-snapshot \
