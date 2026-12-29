@@ -23,6 +23,8 @@ pub enum Said {
     Sent,
     /// The words are still in the prompt, unsent.
     Kept,
+    /// Something else was in front, so nothing was typed.
+    Held,
     /// Claude Code ended or stopped reading midway, and the rest was thrown away.
     Cut,
 }
@@ -38,6 +40,10 @@ pub async fn message(
     draft: bool,
     now: bool,
 ) -> Result<Said, hold::Closed> {
+    // Something may have come up while this waited for its turn at the keyboard.
+    if !screen::input(&screen.rows()) {
+        return Ok(Said::Held);
+    }
     if draft {
         // Ctrl+S puts the line aside, and Claude Code brings it back after the message.
         if !screen.type_in(cx, b"\x13").await? {
@@ -66,12 +72,13 @@ pub async fn message(
     let end = tail(&words);
     let held = |rows: &[String]| !end.is_empty() && holds(rows, &end);
     let drawn = !end.is_empty() && until(screen, DRAW, held).await;
+    sleep(Duration::from_millis(150)).await;
     // Neither the words nor the footer of the prompt: something else is in front, and Enter would
     // answer it.
-    if !drawn && screen::mode(&screen.rows()).is_none() {
+    let rows = screen.rows();
+    if !(drawn && held(&rows)) && screen::mode(&rows).is_none() {
         return Ok(Said::Kept);
     }
-    sleep(Duration::from_millis(150)).await;
     if !screen.type_in(cx, b"\r").await? {
         return Ok(Said::Cut);
     }

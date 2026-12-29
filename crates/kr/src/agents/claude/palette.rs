@@ -105,7 +105,8 @@ impl Follow {
             Some(why)
         } else if command == "claude/stop" {
             None
-        } else if self.card.up() {
+        } else if self.card.up() || !screen::input(&self.screen.rows()) {
+            // The card comes a moment after what it shows, and no key of a button may answer that.
             Some("Claude Code waits for a key in the terminal. Answer that first.")
         } else if !self.asks.is_empty() {
             Some("Claude Code waits for your answer first.")

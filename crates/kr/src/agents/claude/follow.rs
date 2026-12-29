@@ -558,6 +558,10 @@ impl Follow {
                 Ok(say::Said::Kept) => {
                     no(Why::NotNow, "Claude Code didn't send this. Look at the terminal.")
                 }
+                Ok(say::Said::Held) => no(
+                    Why::NotNow,
+                    "Claude Code waits for a key in the terminal. Answer that first.",
+                ),
                 Ok(say::Said::Cut) => {
                     let text = "Claude Code stopped reading. The rest of the message was dropped.";
                     no(Why::Gone, text)
