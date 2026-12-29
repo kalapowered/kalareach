@@ -37,7 +37,28 @@ const CHUNK: usize = 512;
 
 /// Ctrl-C and its like, pressed alone: a terminal acts on them at once, whatever waits to be read.
 pub fn stops(bytes: &[u8]) -> bool {
-    matches!(bytes, [0x03 | 0x1a | 0x1c])
+    matches!(bytes, [0x03 | 0x1a | 0x1c]) || key_stops(bytes)
+}
+
+/// The same from a terminal on Windows, which says each key and its release as
+/// `CSI key;scan;character;down;state;times _`.
+fn key_stops(bytes: &[u8]) -> bool {
+    let Ok(mut rest) = std::str::from_utf8(bytes) else { return false };
+    let mut stops = false;
+    while let Some((key, after)) = rest.strip_prefix("\x1b[").and_then(|key| key.split_once('_')) {
+        let mut fields = key.split(';');
+        let (code, _, character, down) =
+            (fields.next(), fields.next(), fields.next(), fields.next());
+        // Shift, Ctrl and Alt go down with it.
+        if down == Some("1") && !matches!(code, Some("16" | "17" | "18")) {
+            if !matches!(character, Some("3" | "26" | "28")) {
+                return false;
+            }
+            stops = true;
+        }
+        rest = after;
+    }
+    stops && rest.is_empty()
 }
 
 /// How much to write in one go, without stopping inside an escape sequence: an Esc on its own is a
@@ -505,8 +526,12 @@ impl Holder {
                 }
                 break all;
             }
-            if unread > 0 {
+            if unread > 0 && rest.len() < bytes.len() {
                 self.pty.wait(only.program);
+            } else if unread > 0 {
+                // Typed by the person before this: Windows would throw it away with ours if we
+                // followed the program and it ended.
+                thread::sleep(Duration::from_millis(1));
             } else if rest.is_empty() {
                 break true;
             } else if only.unshown && self.pty.shows() {
@@ -654,4 +679,23 @@ pub fn now() -> u64 {
 
 pub fn spawn(run: impl FnOnce() + Send + 'static) -> io::Result<thread::JoinHandle<()>> {
     thread::Builder::new().stack_size(STACK).spawn(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stops;
+
+    #[test]
+    fn a_lone_ctrl_c_stops_also_as_windows_says_it() {
+        assert!(stops(b"\x03"));
+        // Ctrl down, C down, both up again.
+        assert!(stops(b"\x1b[17;29;0;1;8;1_\x1b[67;46;3;1;8;1_\x1b[67;46;3;0;8;1_"));
+        assert!(stops(b"\x1b[67;46;3;1;8;1_"));
+        // Its release alone, a letter with it, and text that only looks like one.
+        assert!(!stops(b"\x1b[67;46;3;0;8;1_"));
+        assert!(!stops(b"\x1b[67;46;3;1;8;1_\x1b[65;30;97;1;0;1_"));
+        assert!(!stops(b"\x1b[67;46;99;1;0;1_"));
+        assert!(!stops(b"a\x1b[67;46;3;1;8;1_"));
+        assert!(!stops(b"\x1b[67;46;3;1;8;1_a"));
+    }
 }
