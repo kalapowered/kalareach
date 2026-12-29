@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// What the fake core shows: one demo with every kind of item and state.
+
+#if DEBUG
+import Foundation
+
+enum FakeData {
+    static let home = "/Users/riley"
+
+    static func ago(_ seconds: Double) -> UInt64 { Date.now.addingTimeInterval(-seconds).millis }
+
+    static func machine(
+        _ id: String, _ name: String, os: Os = .mac, system: String = "macOS 27.2", home: String = home
+    ) -> Machine {
+        Machine(
+            id: id, name: name, os: os, system: system, version: "0.1.0", home: home, canShowWindows: os != .linux,
+            updating: false, settings: MachineSettings(awakeOnBattery: false))
+    }
+
+    static func session(
+        _ id: String, _ title: String, app: String?, folder: String, state: SessionState, line: String = "",
+        kind: SessionKind, canQueue: Bool = false
+    ) -> Session {
+        Session(
+            id: id, title: title, app: app, front: 1, folder: folder, state: state, line: line, kind: kind,
+            window: false, size: TermSize(cols: 96, rows: 30), started: ago(3600), active: ago(30),
+            commands: commands(app, kind: kind), canQueue: canQueue)
+    }
+
+    static func command(
+        _ id: String, _ name: String, _ hint: String, _ icon: String, _ does: Does = .run, order: UInt32 = 0
+    ) -> PaletteCommand {
+        PaletteCommand(id: id, name: name, hint: hint, icon: icon, does: does, order: order)
+    }
+
+    static func commands(_ app: String?, kind: SessionKind) -> [PaletteCommand] {
+        switch app {
+        case "claude":
+            [command("claude/model", "Model", "/model", "model",
+                     .pick(choices: [PickChoice(id: "opus", name: "Opus", detail: "Most capable"),
+                                     PickChoice(id: "sonnet", name: "Sonnet", detail: "Faster")], now: "opus")),
+             command("claude/compact", "Compact", "/compact", "compact"),
+             command("claude/review", "Review", "/review", "review"),
+             command("claude/plan", "Plan first", "shift+tab", "plan"),
+             command("claude/resume", "Resume", "/resume", "resume"),
+             command("claude/clear", "Clear", "/clear", "clear"),
+             command("claude/rename", "Rename", "/rename", "", .fill(hint: "New name"))]
+        case "codex":
+            [command("codex/model", "Model", "/model", "model",
+                     .pick(choices: [PickChoice(id: "a", name: "gpt-5.4-codex", detail: "")], now: "a")),
+             command("codex/review", "Review", "/review", "review"),
+             command("codex/new", "New chat", "/new", "new")]
+        case "nano":
+            [command("nano/save", "Save", "^O", "save"), command("nano/exit", "Exit", "^X", "exit"),
+             command("nano/search", "Search", "^W", "search"), command("nano/undo", "Undo", "M-U", "undo")]
+        default:
+            [command("start/claude", "Start Claude Code", "claude", "start"),
+             command("start/codex", "Start Codex", "codex", "start"),
+             command("start/nano", "Open nano", "nano", "file", .fill(hint: "File name")),
+             command("start/docker", "Start Docker", "docker compose up", "start"),
+             command("shell/status", "git status", "git status", "run")]
+        }
+    }
+
+    static let apps = [
+        InstalledApp(id: "claude", name: "Claude Code", new: false, agent: true),
+        InstalledApp(id: "codex", name: "Codex", new: false, agent: true),
+        InstalledApp(id: "opencode", name: "OpenCode", new: true, agent: true),
+        InstalledApp(id: "nano", name: "nano", new: false, agent: false),
+        InstalledApp(id: "docker", name: "Docker", new: false, agent: false),
+    ]
+
+    static var migration: Ask {
+        Ask(
+            id: "ask-migrate", session: "claude", app: "claude", appName: "Claude Code",
+            folder: home + "/work/shop", since: ago(40),
+            what: .permission(
+                title: "Run a command", detail: "npm run migrate -- --env staging",
+                why: "The new discount codes table has to exist before the tests can run.", diff: nil,
+                always: [Choice(id: "npm", name: "Don't ask again for npm run", detail: "")]))
+    }
+
+    static var release: Ask {
+        Ask(
+            id: "ask-branch", session: "release", app: "claude", appName: "Claude Code",
+            folder: home + "/work/app", since: ago(200),
+            what: .question(questions: [
+                Question(
+                    id: "branch", text: "Which branch should the release be cut from?",
+                    choices: [Choice(id: "main", name: "main", detail: "What is merged today"),
+                              Choice(id: "r09", name: "release-0.9", detail: "")],
+                    many: false, free: true, secret: false)
+            ]))
+    }
+
+    static func demo() -> [MachineCard] {
+        [
+            MachineCard(
+                machine: machine("studio", "Studio Mac"), link: .connected,
+                sessions: [
+                    session("claude", "Claude Code", app: "claude", folder: home + "/work/shop",
+                            state: .needsYou(since: ago(40)), line: "Waiting to run a migration", kind: .agent),
+                    session("codex", "Codex", app: "codex", folder: home + "/work/api",
+                            state: .working(since: ago(12 * 60)), line: "Rewriting the retry logic", kind: .agent,
+                            canQueue: true),
+                    session("shell", "zsh", app: "shell", folder: home + "/Downloads", state: .idle, kind: .shell),
+                ],
+                asks: [migration], apps: apps),
+            MachineCard(
+                machine: machine("box", "build-box", os: .linux, system: "Ubuntu 26.04", home: "/home/riley"),
+                link: .connected,
+                sessions: [
+                    session("build", "cargo build", app: "shell", folder: "/home/riley/src/engine",
+                            state: .working(since: ago(14 * 60)),
+                            line: "   Compiling engine-core v0.4.1", kind: .shell),
+                    session("site", "Claude Code", app: "claude", folder: "/home/riley/src/site",
+                            state: .finished(at: ago(300), failed: false), line: "Added the pricing page",
+                            kind: .agent),
+                ],
+                asks: [], apps: apps),
+            MachineCard(
+                machine: machine("air", "MacBook Air"), link: .away(since: ago(2 * 3600)),
+                sessions: [
+                    session("old", "zsh", app: "shell", folder: home, state: .idle, kind: .shell)
+                ],
+                asks: [], apps: apps),
+        ]
+    }
+
+    static func scenario(_ name: String) -> [MachineCard] {
+        var cards = demo()
+        switch name {
+        case "empty":
+            return []
+        case "nothing":
+            cards[0].sessions = []
+            cards[0].asks = []
+            return [cards[0]]
+        case "quiet":
+            cards[0].asks = []
+            cards[0].sessions[0].state = .working(since: ago(90))
+            cards[0].sessions[0].line = "Running the tests"
+            cards[0].sessions[0].canQueue = true
+        case "question":
+            cards[0].sessions.insert(
+                session("release", "Claude Code", app: "claude", folder: home + "/work/app",
+                        state: .needsYou(since: ago(200)), kind: .agent), at: 0)
+            cards[0].asks = [release]
+        case "nano":
+            cards[0].asks = []
+            cards[0].sessions = [
+                session("nano", "nano", app: "nano", folder: home + "/work/shop", state: .idle, kind: .screen)
+            ]
+        case "connecting":
+            for i in cards.indices { cards[i].link = .connecting(since: ago(20)) }
+        case "removed":
+            cards[0].link = .removed
+            cards[0].asks = []
+            cards[1].link = .updateApp
+        case "many":
+            let folders = ["api", "site", "shop", "docs", "engine", "infra", "mobile", "tools", "web", "cli"]
+            var more: [Session] = []
+            for n in 0..<27 {
+                let folder = home + "/work/" + folders[n % folders.count] + "-\(n)"
+                let state: SessionState = n % 5 == 0 ? .working(since: ago(Double(60 * n + 30)))
+                    : n % 3 == 0 ? .finished(at: ago(Double(600 * n)), failed: n % 9 == 0) : .idle
+                let agent = n % 4 == 0
+                more.append(session("m\(n)", agent ? "Claude Code" : "zsh", app: agent ? "claude" : "shell",
+                                    folder: folder, state: state, line: n % 5 == 0 ? "Running 312 tests" : "",
+                                    kind: agent ? .agent : .shell))
+            }
+            cards[0].sessions += more
+        case "long":
+            cards[0].machine.name = "Riley's extremely long named work computer in the back office"
+            cards[0].sessions[0].title =
+                "Rewrite the whole checkout flow so that discount codes, gift cards and tax all agree"
+            cards[0].sessions[1].folder = home + "/work/clients/a-very-long-client-name/monorepo/packages/api-gateway"
+        default:
+            break
+        }
+        return cards
+    }
+
+    static let diff = """
+        @@ -18,7 +18,12 @@ export function Checkout() {
+           const [total, setTotal] = useState(cart.total);
+        -  return <Summary total={total} />;
+        +  const [code, setCode] = useState("");
+        +  return (
+        +    <Summary total={total}>
+        +      <DiscountField value={code} onChange={setCode} />
+        +    </Summary>
+        +  );
+         }
+        """
+
+    static func item(_ n: Int, _ what: What, at seconds: Double = 120) -> Item {
+        Item(id: "item-\(n)", rev: 1, place: UInt64(n), at: ago(seconds), what: what)
+    }
+
+    static func file(_ name: String, _ size: UInt64, _ mime: String) -> FileRef {
+        FileRef(path: home + "/work/shop/" + name, name: name, size: size, mime: mime)
+    }
+
+    static func items(_ session: String) -> [Item] {
+        switch session {
+        case "claude", "site":
+            [
+                item(1, .said(text: "Add a discount code field to checkout.", files: [], queued: false), at: 600),
+                item(2, .thought(text: "The checkout page is Checkout.tsx. Codes need a table first.")),
+                item(3, .ran(title: "Read Checkout.tsx", detail: "src/pages/Checkout.tsx", state: .good,
+                             output: "", more: false, exit: nil, took: 200, folder: nil)),
+                item(4, .edited(file: file("Checkout.tsx", 4200, "text/plain"), created: false, added: 48,
+                                removed: 6, diff: diff)),
+                item(5, .ran(title: "Ran npm test", detail: "npm test", state: .good,
+                             output: "Test Files  12 passed (12)\n     Tests  \u{1B}[32m42 passed\u{1B}[0m (42)\n",
+                             more: false, exit: 0, took: 6100, folder: nil)),
+                item(6, .wrote(text: wrote, writing: false)),
+                item(7, .file(file: file("discount-flow.png", 184_000, "image/png"))),
+                item(8, .link(url: "http://localhost:5173/checkout", port: 5173, title: "Shop", up: true)),
+                item(9, .todo(entries: [
+                    TodoEntry(text: "Add the field", state: .done),
+                    TodoEntry(text: "Create the discount table", state: .doing),
+                    TodoEntry(text: "Test with a real code", state: .open),
+                ])),
+                item(10, .wrote(text: "Now the table itself. I'll run the migration on staging.", writing: false),
+                     at: 45),
+            ]
+        case "release":
+            [
+                item(1, .said(text: "Cut the 1.0 release.", files: [], queued: false), at: 500),
+                item(2, .asked(ask: "old", title: "Run a command", detail: "git fetch --tags", reply: "Allowed")),
+                item(3, .wrote(text: "Two branches could be it.", writing: false)),
+            ]
+        case "codex":
+            [
+                item(1, .said(text: "Make retries back off properly, see [errors.log].",
+                              files: [file("errors.log", 9000, "text/plain")], queued: false), at: 800),
+                item(2, .plan(text: "1. Read the client\n2. Add jitter and a ceiling\n3. Run the tests")),
+                item(3, .ran(title: "Ran cargo test retry", detail: "cargo test retry", state: .failed,
+                             output: "running 3 tests\n\u{1B}[31mtest retry_gives_up ... FAILED\u{1B}[0m\n",
+                             more: false, exit: 101, took: 14_000, folder: nil)),
+                item(4, .wrote(text: "Rewriting the retry logic.", writing: true)),
+                item(5, .said(text: "Keep the public API as it is.", files: [], queued: true)),
+            ]
+        case "shell":
+            [
+                item(1, .ran(title: "git status", detail: "", state: .good,
+                             output: "On branch main\nYour branch is up to date with 'origin/main'.\n\nnothing to commit, working tree clean\n",
+                             more: false, exit: 0, took: 90, folder: home + "/Downloads"), at: 900),
+                item(2, .ran(title: "cd ~/work/shop", detail: "", state: .good, output: "", more: false, exit: 0,
+                             took: 5, folder: home + "/Downloads")),
+                item(3, .ran(title: "npm test", detail: "", state: .failed,
+                             output: (1...48).map { "  \($0 % 7 == 0 ? "\u{1B}[31mx\u{1B}[0m" : "\u{1B}[32mok\u{1B}[0m") checkout handles case \($0)" }.joined(separator: "\n") + "\n",
+                             more: false, exit: 1, took: 12_000, folder: home + "/work/shop")),
+            ]
+        case "build":
+            [
+                item(1, .ran(title: "cargo build --release", detail: "", state: .running,
+                             output: "   Compiling serde v1.0.228\n   Compiling engine-core v0.4.1\n",
+                             more: true, exit: nil, took: nil, folder: "/home/riley/src/engine"), at: 840)
+            ]
+        default:
+            []
+        }
+    }
+
+    private static let wrote = """
+        ## Discount codes
+
+        The field is in. It **checks the code** as you type and shows the new total.
+
+        - Codes are case-insensitive
+        - An expired code says so under the field
+
+        ```ts
+        const total = apply(code, cart.total);
+        ```
+
+        | Code | Off |
+        | --- | --- |
+        | SPRING | 10% |
+        | STAFF | 25% |
+        """
+
+    static let screen = ScreenText(
+        title: "notes.md",
+        rows: [
+            "# Release checklist", "", "- tag the build", "- write the changelog",
+            "- check the install line on a clean machine", "- \u{1B}[1mtell support\u{1B}[0m before it goes out",
+            "", "Friday, not before.", "", "",
+        ],
+        cursor: Spot(row: 7, col: 19), status: "[ Read 10 lines ]")
+
+    /// A terminal's picture of the demo, with colours.
+    static let terminal = """
+        \u{1B}[1;32mriley@studio\u{1B}[0m \u{1B}[1;34m~/work/shop\u{1B}[0m % npm test\r
+        \r
+        \u{1B}[32m ✓\u{1B}[0m src/pages/Checkout.test.tsx (9)\r
+        \u{1B}[32m ✓\u{1B}[0m src/lib/discount.test.ts (14)\r
+        \u{1B}[32m ✓\u{1B}[0m src/lib/total.test.ts (19)\r
+        \r
+         Test Files  \u{1B}[1;32m3 passed\u{1B}[0m (3)\r
+              Tests  \u{1B}[1;32m42 passed\u{1B}[0m (42)\r
+        \r
+        \u{1B}[1;32mriley@studio\u{1B}[0m \u{1B}[1;34m~/work/shop\u{1B}[0m % \u{20}
+        """
+}
+#endif

@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The sheet that rises by itself when something waits, like a bank asking to confirm a payment: what,
+// where, the exact command, Allow and Deny. Several come one after another. "Not now" puts one aside.
+
+import SwiftUI
+
+/// Presents the sheet over whatever is on screen, also over another sheet.
+@MainActor
+final class NeedsYouPresenter {
+    private weak var sheet: UIViewController?
+    private var height: CGFloat = 420
+
+    func update(model: AppModel, active: Bool) {
+        // Never in front of pairing or typing, and not for what the session on screen already shows.
+        guard active, sheet == nil, model.pairing == nil, !model.typing,
+              model.asksToShow.contains(where: { $0.ref != model.onScreen }), let top = Self.top()
+        else { return }
+        let host = UIHostingController(rootView: AnyView(EmptyView()))
+        host.rootView = AnyView(
+            NeedsYouView(
+                close: { [weak host] in host?.dismiss(animated: true) },
+                measured: { [weak self, weak host] height in
+                    self?.height = height
+                    host?.sheetPresentationController?.animateChanges {
+                        host?.sheetPresentationController?.invalidateDetents()
+                    }
+                })
+                .environment(model)
+                .tint(Color.sageText))
+        host.view.backgroundColor = UIColor(Color.sheet)
+        if let presentation = host.sheetPresentationController {
+            presentation.detents = [
+                .custom(identifier: .init("ask")) { [weak self] context in
+                    min(self?.height ?? 420, context.maximumDetentValue)
+                }
+            ]
+            presentation.prefersGrabberVisible = true
+            presentation.preferredCornerRadius = Radius.sheet
+        }
+        top.present(host, animated: true)
+        sheet = host
+    }
+
+    private static func top() -> UIViewController? {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        var top = scene?.keyWindow?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
+}
+
+private struct NeedsYouView: View {
+    let close: () -> Void
+    let measured: (CGFloat) -> Void
+
+    @Environment(AppModel.self) private var model
+    @State private var shown: OpenAsk?
+    /// Somebody else answered what was on screen.
+    @State private var faster: String?
+
+    private var queue: [OpenAsk] { model.asksToShow.filter { $0.ref != model.onScreen } }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.m) {
+                if let shown {
+                    header(shown)
+                    if let faster {
+                        Label(faster, systemImage: "checkmark.circle")
+                            .font(Type.name)
+                            .frame(maxWidth: .infinity, minHeight: 80, alignment: .leading)
+                            .accessibilityIdentifier("already-answered")
+                    } else {
+                        AskCard(open: shown, roomy: true, openTerminal: { openSession(shown) })
+                            .id(shown.id)
+                        Button("Not now") {
+                            model.putAside(shown.id)
+                            advance()
+                        }
+                        .buttonStyle(.plainLink)
+                        .accessibilityIdentifier("not-now")
+                    }
+                }
+            }
+            .padding(.horizontal, Space.page)
+            .padding(.top, Space.l)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Space.m) }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .onAppear { advance() }
+        .onChange(of: model.openAsks.map(\.id)) { _, _ in check() }
+        .onChange(of: model.answering) { _, _ in check() }
+        // Swiped away: the same as "Not now" for all of them.
+        .onDisappear { for open in queue { model.putAside(open.id) } }
+    }
+
+    private func header(_ open: OpenAsk) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Needs you").font(Type.askTitle).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if queue.count > 1 {
+                    Text("\(queue.count) waiting").font(Type.note).foregroundStyle(.inkThird)
+                }
+            }
+            Button {
+                openSession(open)
+            } label: {
+                Text("\(open.machine.name) · \(Words.folder(open.ask.folder, home: open.machine.home))")
+                    .font(Type.second)
+                    .foregroundStyle(.inkSecond)
+                    .lineLimit(2)
+                    .frame(minHeight: 44, alignment: .leading)
+            }
+            .buttonStyle(PressStyle())
+            .accessibilityHint("Opens the session")
+        }
+    }
+
+    private func openSession(_ open: OpenAsk) {
+        model.putAside(open.id)
+        close()
+        model.open(open.ref)
+    }
+
+    private func advance() {
+        if let next = queue.first {
+            shown = next
+        } else {
+            close()
+        }
+    }
+
+    private func check() {
+        guard let shown, faster == nil else { return }
+        if model.openAsks.contains(where: { $0.id == shown.id }) { return }
+        switch model.answering[shown.id]?.state {
+        case .sending, .done: return
+        default: break
+        }
+        if case .answered(let by, let reply) = model.ended[shown.id], !model.withdrawn.contains(shown.id) {
+            faster = "\(by ?? "Somebody at \(shown.machine.name)") already answered: \(reply)"
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                faster = nil
+                advance()
+            }
+            return
+        }
+        advance()
+    }
+}

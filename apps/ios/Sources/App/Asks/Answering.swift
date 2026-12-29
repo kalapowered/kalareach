@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Answering an ask. The card stays until the machine has confirmed, shows that for a moment, and
+// says so if the answer didn't get through.
+
+import Foundation
+
+struct Answering: Equatable {
+    enum State: Equatable {
+        case sending
+        case done
+        case failed(String)
+    }
+
+    var ask: OpenAsk
+    /// "Allowed", "Denied" or "Sent".
+    var word: String
+    var state: State
+    /// The answer allows it, so the tick goes on that button.
+    var allows: Bool
+}
+
+extension AppModel {
+    func answer(_ open: OpenAsk, with answer: Answer) {
+        let allows: Bool
+        let word: String
+        switch answer {
+        case .allow: (allows, word) = (true, "Allowed")
+        case .deny: (allows, word) = (false, "Denied")
+        default: (allows, word) = (true, "Sent")
+        }
+        answering[open.id] = Answering(ask: open, word: word, state: .sending, allows: allows)
+        Task {
+            do {
+                try await core.answer(machine: open.machine.id, ask: open.ask.id, answer: answer)
+                answering[open.id]?.state = .done
+                try? await Task.sleep(for: .milliseconds(900))
+                withdrawn.insert(open.id)
+                answering[open.id] = nil
+            } catch {
+                answering[open.id]?.state = .failed(Trouble.words(error))
+            }
+        }
+    }
+
+    /// The cards to draw: what waits, and what was just answered and is about to go.
+    func cards(for ref: SessionRef) -> [OpenAsk] {
+        var cards = openAsks.filter { $0.ref == ref }
+        for held in answering.values where held.ask.ref == ref && held.state != .sending {
+            if case .done = held.state, !cards.contains(where: { $0.id == held.ask.id }) {
+                cards.insert(held.ask, at: 0)
+            }
+        }
+        for held in answering.values where held.ask.ref == ref && held.state == .sending {
+            if !cards.contains(where: { $0.id == held.ask.id }) { cards.insert(held.ask, at: 0) }
+        }
+        return cards
+    }
+
+    /// Interrupting makes what waits in that session void, so its cards go at once.
+    func interrupt(_ ref: SessionRef) {
+        for open in openAsks where open.ref == ref { withdrawn.insert(open.id) }
+    }
+}

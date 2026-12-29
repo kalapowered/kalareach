@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The conversation: live, following the end unless the person scrolled up. Under it, in one stack
+// that nothing can push away: what waits for an answer, the commands, and the bar.
+
+import SwiftUI
+
+struct ConversationPane: View {
+    let store: ConversationStore
+    let session: Session?
+    let openTerminal: () -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var commands: Commands?
+    @State private var atEnd = true
+    @State private var typing = false
+
+    var body: some View {
+        Group {
+            if let commands {
+                if let screen = store.screen {
+                    ScreenPane(store: store, screen: screen, session: session)
+                } else {
+                    ItemList(store: store, session: session, commands: commands, atEnd: $atEnd)
+                }
+            } else {
+                Color.clear
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+        .onAppear {
+            if commands == nil { commands = Commands(model: model, ref: store.ref) }
+        }
+        .onChange(of: session) { _, _ in commands?.reload() }
+        .onChange(of: typing) { _, typing in model.typing = typing }
+    }
+
+    private var working: Bool {
+        if case .working = session?.state { true } else { false }
+    }
+
+    private var bottom: some View {
+        let cards = model.cards(for: store.ref)
+        return VStack(spacing: Space.xxs) {
+            ProblemLine()
+            // With the keyboard up only the commands and the bar stay.
+            if let open = cards.first, !typing {
+                SessionCard(open: open, others: cards.count - 1, openTerminal: openTerminal)
+                    .padding(.horizontal, Space.xs)
+                    .padding(.bottom, Space.xxs)
+                    .id(open.id)
+                    .transition(reduce ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
+            // The commands make room while the person reads back.
+            if let commands, typing || atEnd || store.screen != nil {
+                CommandRow(commands: commands, working: working && cards.isEmpty)
+                    .transition(.opacity)
+                    .fillAlert(commands)
+            }
+            Composer(store: store, session: session, focused: $typing)
+        }
+        .padding(.top, Space.xxs)
+        .padding(.bottom, Space.xs)
+        .frame(maxWidth: 760)
+        .frame(maxWidth: .infinity)
+        .background(Color.ground)
+        .animation(Motion.either(Motion.sheetOpen, reduce: reduce), value: cards.map(\.id))
+        .animation(Motion.fade, value: atEnd)
+    }
+}
+
+private struct SessionCard: View {
+    let open: OpenAsk
+    let others: Int
+    let openTerminal: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            AskCard(open: open, openTerminal: openTerminal)
+            if others > 0 {
+                Text(others == 1 ? "1 more after this" : "\(others) more after this")
+                    .font(Type.note)
+                    .foregroundStyle(.inkThird)
+            }
+        }
+        .padding(Space.s)
+        .background {
+            ZStack {
+                Color.surface
+                NeedsWash()
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Radius.card, style: .continuous)
+                .strokeBorder(Color.line, lineWidth: 0.66)
+        }
+    }
+}
+
+private struct ItemList: View {
+    let store: ConversationStore
+    let session: Session?
+    let commands: Commands
+    @Binding var atEnd: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var position = ScrollPosition(edge: .bottom)
+    /// Something arrived while the person was reading further up.
+    @State private var unread = false
+    @State private var loadingOlder = false
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if store.older {
+                    QuietLine(text: "Earlier messages", busy: loadingOlder)
+                        .frame(maxWidth: .infinity)
+                        .onAppear(perform: loadOlder)
+                }
+                ForEach(rows, id: \.item.id) { row in
+                    ItemView(item: row.item, store: store, session: session)
+                        // Tool lines belong together.
+                        .padding(.top, row.tight ? -10 : 0)
+                }
+                ForEach(store.sending) { sending in
+                    SendingView(sending: sending, store: store)
+                }
+                if let since = workingSince {
+                    WorkingLine(name: session?.displayName ?? "", since: since)
+                }
+                if !store.loaded, store.items.isEmpty {
+                    QuietLine(text: "Getting the conversation", busy: true)
+                        .frame(maxWidth: .infinity)
+                } else if store.items.isEmpty, store.sending.isEmpty {
+                    EmptyConversation(session: session, commands: commands)
+                }
+            }
+            .padding(.horizontal, Space.page)
+            .padding(.vertical, Space.s)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollPosition($position)
+        .defaultScrollAnchor(.bottom, for: .initialOffset)
+        // The end stays in view as things grow, but only for somebody who is at the end.
+        .defaultScrollAnchor(atEnd ? .bottom : .top, for: .sizeChanges)
+        .scrollDismissesKeyboard(.interactively)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentSize.height + geometry.contentInsets.bottom
+                - geometry.contentOffset.y - geometry.containerSize.height
+        } action: { _, below in
+            // Two thresholds: the command row that folds away changes this distance by itself.
+            if below < 8, !atEnd {
+                atEnd = true
+                unread = false
+                store.seen()
+            } else if below > 120, atEnd {
+                atEnd = false
+            }
+        }
+        .onChange(of: store.changes) { _, _ in
+            if atEnd { toEnd(animated: true) } else { unread = true }
+        }
+        .onChange(of: store.sending.count) { old, new in
+            // What the person just sent is always brought into view.
+            if new > old { toEnd(animated: true) }
+        }
+        .onAppear {
+            atEnd = true
+            store.seen()
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !atEnd {
+                Button {
+                    toEnd(animated: true)
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(unread ? Color.onSage : Color.inkSecond)
+                        .frame(width: 40, height: 40)
+                        .background(unread ? Color.sageFill : .clear, in: Circle())
+                        .glassEffect(.regular.interactive(), in: Circle())
+                        .frame(width: 48, height: 48)
+                }
+                .buttonStyle(PressStyle(scale: 0.92))
+                .padding(Space.xs)
+                .transition(.opacity)
+                .accessibilityLabel(unread ? "Go to the new messages" : "Go to the end")
+                .accessibilityIdentifier("to-end")
+            }
+        }
+        .animation(Motion.fade, value: atEnd)
+    }
+
+    private var rows: [(item: Item, tight: Bool)] {
+        var previous = false
+        return store.items.map { item in
+            let tool = session?.kind != .shell && item.isToolLine
+            defer { previous = tool }
+            return (item, tool && previous)
+        }
+    }
+
+    /// An agent says it works, unless something waits: never both.
+    private var workingSince: UInt64? {
+        guard let session, session.isAgent, case .working(let since) = session.state else { return nil }
+        return since
+    }
+
+    private func loadOlder() {
+        guard !loadingOlder else { return }
+        loadingOlder = true
+        Task {
+            await store.loadOlder()
+            loadingOlder = false
+        }
+    }
+
+    private func toEnd(animated: Bool) {
+        withAnimation(animated && !reduce ? Motion.quick : nil) {
+            position.scrollTo(edge: .bottom)
+        }
+    }
+}
+
+private struct EmptyConversation: View {
+    let session: Session?
+    let commands: Commands
+
+    var body: some View {
+        VStack(spacing: Space.m) {
+            Text(session?.isAgent == true ? "Tell \(session?.displayName ?? "it") what to do." : "Type a command below.")
+                .font(Type.second)
+                .foregroundStyle(.inkThird)
+                .multilineTextAlignment(.center)
+            if session?.isAgent != true, !commands.starts.isEmpty {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
+                    ForEach(commands.starts) { command in
+                        Button(command.name) { commands.run(command) }
+                            .buttonStyle(CapsuleStyle(kind: .quiet, height: 52))
+                            .accessibilityIdentifier("start-\(command.id)")
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, Space.xl)
+    }
+}
+
+private struct WorkingLine: View {
+    let name: String
+    let since: UInt64
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            HStack(spacing: 10) {
+                Ring().frame(width: 13, height: 13)
+                Text("\(name) is working · \(Words.span(context.date.timeIntervalSince(since.date)))")
+                    .font(Type.second)
+                    .foregroundStyle(.inkSecond)
+                    .monospacedDigit()
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}

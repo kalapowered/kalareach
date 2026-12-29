@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+import SwiftUI
+import UserNotifications
+
+struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(TerminalText.key) private var textSize = TerminalText.usual
+    @State private var notifications: UNAuthorizationStatus?
+
+    var body: some View {
+        List {
+            PageTitle(title: "Settings")
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.ground)
+                .listSectionSeparator(.hidden)
+
+            Section("Machines") {
+                ForEach(model.machines) { card in
+                    NavigationLink(value: Route.machine(card.machine.id)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(card.machine.name)
+                            LinkLine(card: card)
+                        }
+                    }
+                }
+                Button("Add a machine", systemImage: "plus.viewfinder") {
+                    model.pairing = PairingRequest(start: .camera)
+                }
+            }
+
+            Section("Notifications") {
+                switch notifications {
+                case .authorized, .provisional, .ephemeral:
+                    LabeledContent("When something needs you", value: "On")
+                    Button("Change in iOS Settings") { openSystemSettings() }
+                case .denied:
+                    Text("Notifications are off for KalaReach.").foregroundStyle(.inkSecond)
+                    Button("Turn on in iOS Settings") { openSystemSettings() }
+                default:
+                    Button("Turn on notifications") {
+                        Task {
+                            await Notifications.ask()
+                            await check()
+                        }
+                    }
+                }
+            }
+
+            Section("Terminal") {
+                Stepper(value: $textSize, in: TerminalText.range, step: 1) {
+                    LabeledContent("Text size", value: "\(Int(textSize))")
+                }
+            }
+
+            Section {
+                Link("Privacy", destination: Brand.privacy)
+                Link("Support", destination: Brand.support)
+                Link("Source code", destination: Brand.source)
+                NavigationLink("Licences") { LicencesView() }
+            } header: {
+                Text("About")
+            } footer: {
+                Text("\(Brand.name) \(version). Free and open source, no account needed.")
+                    .font(Type.note)
+                    .foregroundStyle(.inkThird)
+                    .padding(.top, Space.xs)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Color.ground)
+        .task(id: phase) { await check() }
+    }
+
+    private var version: String {
+        let info = Bundle.main.infoDictionary
+        return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
+    }
+
+    private func check() async { notifications = await Notifications.status() }
+
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+    }
+}
+
+private struct LicencesView: View {
+    @State private var text = ""
+
+    var body: some View {
+        ScrollView {
+            Text(text)
+                .font(Type.monoSmall)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Space.page)
+        }
+        .background(Color.ground)
+        .navigationTitle("Licences")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            if let url = Bundle.main.url(forResource: "Licences", withExtension: "txt") {
+                text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            }
+        }
+    }
+}
+
+/// The text size of the terminal, set in Settings or by pinching the terminal.
+enum TerminalText {
+    static let key = "terminal.text"
+    static let usual = 12.0
+    static let range = 8.0...24.0
+}

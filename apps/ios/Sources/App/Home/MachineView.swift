@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// One computer: what runs on it, which phones can get in, its one setting, and removing it.
+
+import SwiftUI
+
+struct MachineView: View {
+    let machine: String
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var phones: [Phone]?
+    @State private var phonesFailure: String?
+    @State private var renaming = false
+    @State private var name = ""
+    @State private var removing = false
+    @State private var removingPhone: Phone?
+
+    private var card: MachineCard? { model.card(machine) }
+
+    var body: some View {
+        Group {
+            if let card {
+                list(card)
+            } else {
+                Color.ground
+            }
+        }
+        .navigationTitle(card?.machine.name ?? "")
+        .navigationBarTitleDisplayMode(.large)
+        .onAppear { if card == nil { dismiss() } }
+        .onChange(of: card == nil) { _, gone in if gone { dismiss() } }
+    }
+
+    private func list(_ card: MachineCard) -> some View {
+        List {
+            Section {
+                VStack(alignment: .leading, spacing: Space.xxs) {
+                    LinkLine(card: card)
+                    Text("\(card.machine.system), kr \(card.machine.version)")
+                        .font(Type.note)
+                        .foregroundStyle(.inkThird)
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+            }
+
+            if asleep(card) {
+                Section {
+                    Text("Nothing to show while it sleeps. It reconnects by itself when it wakes.")
+                        .font(Type.second)
+                        .foregroundStyle(.inkSecond)
+                        .accessibilityIdentifier("asleep")
+                }
+            }
+
+            if !card.sessions.isEmpty {
+                Section(asleep(card) ? "Last time it had" : "Running") {
+                    ForEach(card.sessions) { session in
+                        Button {
+                            model.open(SessionRef(machine: machine, session: session.id))
+                        } label: {
+                            SessionRow(card: card, session: session)
+                        }
+                        .buttonStyle(RowStyle())
+                        .listRowInsets(EdgeInsets())
+                    }
+                }
+            }
+
+            if card.link.isConnected {
+                Section("Phones that can get in") {
+                    if let phones {
+                        ForEach(phones) { phone in
+                            phoneRow(phone)
+                        }
+                    } else if let phonesFailure {
+                        Text(phonesFailure).font(Type.second).foregroundStyle(.inkThird)
+                    } else {
+                        QuietLine(text: "Asking \(card.machine.name)", busy: true)
+                    }
+                }
+
+                Section {
+                    Toggle(isOn: awake(card)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Stay awake on battery")
+                            Text("While something runs there")
+                                .font(Type.note)
+                                .foregroundStyle(.inkThird)
+                        }
+                    }
+                    .tint(Color.sage)
+                    Button("Rename") {
+                        name = card.machine.name
+                        renaming = true
+                    }
+                }
+            }
+
+            Section {
+                Button("Remove \(card.machine.name)", role: .destructive) { removing = true }
+                    .accessibilityIdentifier("remove-machine")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.ground)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: Space.xs) {
+                ProblemLine()
+                if card.link.isConnected {
+                    Button("New session on \(card.machine.name)") {
+                        model.newSession = NewSessionRequest(machine: machine)
+                    }
+                    .buttonStyle(.primary)
+                    .padding(.horizontal, Space.page)
+                    .padding(.bottom, Space.xs)
+                    .accessibilityIdentifier("new-session-here")
+                }
+            }
+        }
+        .task(id: card.link.isConnected) { await loadPhones() }
+        .alert("Rename this machine", isPresented: $renaming) {
+            TextField("Name", text: $name)
+            Button("Rename") {
+                let new = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !new.isEmpty else { return }
+                model.attempt { try await model.core.renameMachine(machine: machine, name: new) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "Remove \(card.machine.name) from this phone? You can pair it again.",
+            isPresented: $removing, titleVisibility: .visible
+        ) {
+            Button("Remove \(card.machine.name)", role: .destructive) {
+                model.attempt { try await model.core.removeMachine(machine: machine) }
+            }
+        }
+        .confirmationDialog(
+            "This phone will lose control of \(card.machine.name).",
+            isPresented: Binding(get: { removingPhone != nil }, set: { if !$0 { removingPhone = nil } }),
+            titleVisibility: .visible, presenting: removingPhone
+        ) { phone in
+            Button("Remove \(phone.name)", role: .destructive) { remove(phone) }
+        }
+    }
+
+    private func phoneRow(_ phone: Phone) -> some View {
+        HStack(spacing: Space.s) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(phone.this ? "This phone" : phone.name).lineLimit(2)
+                Text(seen(phone)).font(Type.note).foregroundStyle(.inkThird)
+            }
+            Spacer(minLength: Space.xs)
+            if !phone.this {
+                Button("Remove") { removingPhone = phone }
+                    .foregroundStyle(.danger)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Remove \(phone.name)")
+            }
+        }
+    }
+
+    private func asleep(_ card: MachineCard) -> Bool {
+        if case .away = card.link { return true }
+        return false
+    }
+
+    private func seen(_ phone: Phone) -> String {
+        if phone.this { return "Paired \(Words.ago(phone.paired))" }
+        if phone.here { return "Connected now" }
+        if let seen = phone.seen { return "Last used \(Words.ago(seen))" }
+        return "Paired \(Words.ago(phone.paired))"
+    }
+
+    private func awake(_ card: MachineCard) -> Binding<Bool> {
+        Binding {
+            card.machine.settings.awakeOnBattery
+        } set: { on in
+            model.attempt {
+                try await model.core.setSettings(machine: machine, settings: MachineSettings(awakeOnBattery: on))
+            }
+        }
+    }
+
+    private func loadPhones() async {
+        guard card?.link.isConnected == true else {
+            return
+        }
+        do {
+            phones = try await model.core.phones(machine: machine)
+            phonesFailure = nil
+        } catch {
+            phonesFailure = Trouble.words(error)
+        }
+    }
+
+    private func remove(_ phone: Phone) {
+        model.attempt {
+            try await model.core.removePhone(machine: machine, phone: phone.id)
+            await loadPhones()
+        }
+    }
+}

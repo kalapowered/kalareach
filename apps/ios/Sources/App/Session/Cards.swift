@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Files, pictures, web apps and past asks as they sit in a conversation.
+
+import QuickLook
+import SwiftUI
+
+struct FileCard: View {
+    let machine: String
+    let file: FileRef
+
+    @Environment(AppModel.self) private var model
+    @State private var progress: Double?
+    @State private var local: URL?
+    @State private var preview: URL?
+    @State private var failure: String?
+    @State private var relay: TransferRelay?
+
+    /// Small pictures come by themselves, so they show where they are talked about.
+    private static let shownBySelf: UInt64 = 3_000_000
+
+    private var picture: Bool { file.mime.hasPrefix("image/") }
+
+    var body: some View {
+        Button {
+            if let local { preview = local } else { fetch(thenShow: true) }
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                if picture, let local, let image = UIImage(contentsOfFile: local.path) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: 200)
+                        .clipped()
+                        .accessibilityHidden(true)
+                }
+                HStack(spacing: Space.s) {
+                    Image(systemName: symbol)
+                        .font(.title3)
+                        .foregroundStyle(.sageText)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(file.name).font(Type.secondStrong).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                        Text(failure ?? (file.size > 0 ? Words.size(file.size) : "File"))
+                            .font(Type.note)
+                            .foregroundStyle(failure == nil ? Color.inkThird : Color.danger)
+                    }
+                    Spacer(minLength: Space.xs)
+                    if let progress {
+                        ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small)
+                    }
+                }
+                .padding(Space.s)
+                .frame(minHeight: 56)
+            }
+            .background(Color.fill)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.99))
+        .quickLookPreview($preview)
+        .onAppear {
+            if picture, local == nil, progress == nil, file.size > 0, file.size <= Self.shownBySelf {
+                fetch(thenShow: false)
+            }
+        }
+        .accessibilityLabel("\(picture ? "Picture" : "File") \(file.name)")
+        .accessibilityHint("Opens it")
+        .accessibilityIdentifier("file-\(file.name)")
+    }
+
+    private var symbol: String {
+        if picture { return "photo" }
+        if file.mime == "application/pdf" { return "doc.richtext" }
+        if file.mime.hasPrefix("video/") { return "film" }
+        if file.mime.hasPrefix("audio/") { return "waveform" }
+        return "doc.text"
+    }
+
+    private func fetch(thenShow: Bool) {
+        guard progress == nil else { return }
+        failure = nil
+        progress = 0
+        let relay = TransferRelay { progress = $0 }
+        self.relay = relay
+        Task {
+            do {
+                let path = try await model.core.download(machine: machine, path: file.path, progress: relay)
+                local = URL(fileURLWithPath: path)
+                if thenShow { preview = local }
+            } catch {
+                failure = Trouble.words(error)
+            }
+            progress = nil
+            self.relay = nil
+        }
+    }
+}
+
+struct WebCard: View {
+    let machine: String
+    let url: String
+    let port: UInt16
+    let title: String
+    let up: Bool
+
+    @State private var open = false
+
+    var body: some View {
+        Button {
+            open = true
+        } label: {
+            HStack(spacing: Space.s) {
+                Image(systemName: "globe").font(.title3).foregroundStyle(.sageText).frame(width: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title.isEmpty ? "Web app" : title).font(Type.secondStrong).foregroundStyle(.ink).lineLimit(1)
+                    Text(up ? url : "Not running now")
+                        .font(up ? Type.monoSmall : Type.note)
+                        .foregroundStyle(.inkThird)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer(minLength: Space.xs)
+                if up {
+                    Text("Open")
+                        .font(Type.noteStrong)
+                        .foregroundStyle(.ink)
+                        .padding(.horizontal, Space.s)
+                        .frame(minHeight: 32)
+                        .background(Color.fillStrong, in: Capsule())
+                }
+            }
+            .padding(Space.s)
+            .frame(minHeight: 56)
+            .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.99))
+        .disabled(!up)
+        .fullScreenCover(isPresented: $open) { WebAppView(machine: machine, port: port, address: url) }
+        .accessibilityIdentifier("web-card")
+    }
+}
+
+/// An ask as it stays in the conversation: what was wanted and what came of it.
+struct AskedItem: View {
+    let machine: String
+    let ask: String
+    let title: String
+    let detail: String
+    let reply: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 18)
+                Text(title).font(Type.secondStrong).foregroundStyle(.ink).lineLimit(2)
+                Spacer(minLength: Space.xs)
+                Text(reply ?? "Waiting").font(Type.noteStrong).foregroundStyle(tint).lineLimit(1)
+            }
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(Type.monoSmall)
+                    .foregroundStyle(.inkSecond)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .padding(.leading, 28)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var symbol: String {
+        switch reply {
+        case nil: "questionmark.circle"
+        case "Denied": "xmark.circle"
+        default: "checkmark.circle"
+        }
+    }
+
+    private var tint: Color {
+        switch reply {
+        case nil: .amberText
+        case "Denied": .danger
+        default: .ok
+        }
+    }
+}

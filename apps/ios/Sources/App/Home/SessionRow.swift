@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+import SwiftUI
+
+/// One session: what and where on one strong line, what it is doing on the quiet line.
+struct SessionRow: View {
+    let card: MachineCard
+    let session: Session
+    @Environment(\.dynamicTypeSize) private var type
+
+    private var ask: Ask? { card.asks.first { $0.session == session.id } }
+    private var needs: Bool { ask != nil || session.signal == .needsYou }
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 10)) { context in
+            HStack(alignment: .top, spacing: 0) {
+                SignalView(signal: needs ? .needsYou : session.signal)
+                    .padding(.leading, Space.xs)
+                    .frame(width: Space.gutter)
+                    .background(alignment: .top) {
+                        if needs { Beam().padding(.top, 19).padding(.leading, Space.xs).frame(height: 56) }
+                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    title(now: context.date)
+                    detail(now: context.date)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, Space.m)
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 11)
+        }
+        .opacity(card.link.isConnected ? 1 : 0.55)
+        .background { if needs { NeedsWash() } }
+        .hairline(.bottom, inset: Space.gutter)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var folder: String { Words.folder(session.folder, home: card.machine.home) }
+
+    @ViewBuilder
+    private func title(now: Date) -> some View {
+        let name = Text(session.displayName).font(Type.name).foregroundStyle(.ink)
+        let place = Text(folder).font(Type.monoSmall).foregroundStyle(.inkThird)
+        let state = Text(needs ? "Needs you" : session.stateWords(now: now))
+            .font(needs ? Type.secondStrong : Type.second)
+            .foregroundStyle(needs ? Color.amberText : Color.inkSecond)
+            .monospacedDigit()
+
+        if type.isAccessibilitySize {
+            name.lineLimit(2)
+            place.lineLimit(1).truncationMode(.head)
+            state
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                name.lineLimit(1).layoutPriority(2)
+                place.lineLimit(1).truncationMode(.head)
+                Spacer(minLength: 4)
+                state.lineLimit(1).fixedSize().layoutPriority(3)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.inkThird.opacity(0.7))
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func detail(now: Date) -> some View {
+        if let ask {
+            let waited = Words.span(now.timeIntervalSince(ask.since.date))
+            switch ask.what {
+            case .permission(let title, let detail, _, _, _):
+                second("\(title), waiting \(waited)")
+                Text(detail).font(Type.monoNote).foregroundStyle(.ink).lineLimit(1)
+            case .question(let questions):
+                second(questions.first?.text ?? "Has a question")
+            case .inTerminal(let text):
+                second(text)
+            case .unknown:
+                second("Waiting for you")
+            }
+        } else if case .working = session.state, !lastWords.isEmpty {
+            // The last words of what works now, and only of that.
+            Text(lastWords)
+                .font(session.kind == .shell ? Type.monoNote : Type.second)
+                .foregroundStyle(.inkSecond)
+                .lineLimit(1)
+        }
+    }
+
+    private func second(_ text: String) -> some View {
+        Text(text).font(Type.second).foregroundStyle(.inkSecond).lineLimit(type.isAccessibilitySize ? 3 : 1)
+    }
+
+    private var lastWords: String {
+        session.line.split(separator: "\n").last.map(String.init) ?? ""
+    }
+}

@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The row of commands above the bar: Stop while something works, the commands by use, and at the end
+// the whole palette.
+
+import SwiftUI
+
+struct CommandRow: View {
+    let commands: Commands
+    let working: Bool
+
+    @State private var all = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if working {
+                Button(action: commands.stop) {
+                    Label("Stop", systemImage: "stop.fill")
+                        .chip(fill: Color.fillStrong)
+                }
+                .buttonStyle(PressStyle())
+                .padding(.leading, Space.s)
+                .accessibilityIdentifier("stop")
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing: 6) {
+                    ForEach(commands.shown, id: \.command.id) { entry in
+                        CommandChip(commands: commands, entry: entry)
+                    }
+                }
+                .padding(.leading, working ? 0 : Space.s)
+                .padding(.trailing, Space.xs)
+            }
+            .scrollIndicators(.hidden)
+            Button {
+                commands.reload()
+                all = true
+            } label: {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.sageText)
+                    .frame(width: 36, height: 36)
+                    .background(Color.fill, in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.92))
+            .padding(.trailing, Space.xs)
+            .accessibilityLabel("All commands")
+            .accessibilityIdentifier("all-commands")
+        }
+        .frame(minHeight: 44)
+        .sheet(isPresented: $all) { PaletteSheet(commands: commands) }
+    }
+}
+
+private struct CommandChip: View {
+    let commands: Commands
+    let entry: PaletteEntry
+
+    private var command: PaletteCommand { entry.command }
+
+    var body: some View {
+        Group {
+            if case .pick(let choices, let now) = command.does {
+                Menu {
+                    ForEach(choices) { choice in
+                        Button {
+                            commands.run(command, value: choice.id)
+                        } label: {
+                            if choice.id == now { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
+                        }
+                    }
+                } label: {
+                    label
+                }
+            } else {
+                Button { commands.run(command) } label: { label }
+                    .buttonStyle(PressStyle())
+            }
+        }
+        .contextMenu {
+            Button(entry.pinned ? "Unpin" : "Pin", systemImage: entry.pinned ? "pin.slash" : "pin") {
+                commands.pin(command, !entry.pinned)
+            }
+            if entry.pinned, let index = commands.pinned.firstIndex(where: { $0.command.id == command.id }) {
+                if index > 0 {
+                    Button("Move earlier", systemImage: "arrow.left") { commands.movePin(command, to: index - 1) }
+                }
+                if index < commands.pinned.count - 1 {
+                    Button("Move later", systemImage: "arrow.right") { commands.movePin(command, to: index + 1) }
+                }
+            }
+            Button("Hide", systemImage: "eye.slash") { commands.hide(command, true) }
+        }
+        .accessibilityIdentifier("command-\(command.id)")
+    }
+
+    private var label: some View {
+        HStack(spacing: 5) {
+            if let symbol = command.symbol { Image(systemName: symbol).font(.footnote) }
+            Text(command.name)
+            if case .pick = command.does {
+                Image(systemName: "chevron.up").font(.caption2.weight(.bold)).foregroundStyle(.inkThird)
+            }
+        }
+        .chip(fill: Color.fill)
+    }
+}
+
+private extension View {
+    /// A chip that looks small and is as easy to hit as any button.
+    func chip(fill: Color) -> some View {
+        font(Type.secondStrong)
+            .foregroundStyle(.ink)
+            .lineLimit(1)
+            .padding(.horizontal, Space.s)
+            .frame(minHeight: 34)
+            .background(fill, in: Capsule())
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+    }
+}

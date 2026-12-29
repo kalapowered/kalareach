@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Running a command of the palette: at once, after picking one of its choices, or after a line of
+// text.
+
+import SwiftUI
+
+/// The palette of one session and what can be done with it.
+@MainActor @Observable
+final class Commands {
+    let ref: SessionRef
+    private(set) var entries: [PaletteEntry] = []
+    /// The command waiting for its line of text.
+    var filling: PaletteCommand?
+    var fill = ""
+
+    @ObservationIgnored private let model: AppModel
+
+    init(model: AppModel, ref: SessionRef) {
+        self.model = model
+        self.ref = ref
+        reload()
+    }
+
+    func reload() {
+        entries = model.core.palette(machine: ref.machine, session: ref.session)
+    }
+
+    var shown: [PaletteEntry] { entries.filter { !$0.hidden } }
+
+    /// Commands that start a program, shown as big buttons in an empty shell.
+    var starts: [PaletteCommand] { shown.map(\.command).filter { $0.id.hasPrefix("start/") } }
+
+    func run(_ command: PaletteCommand, value: String? = nil) {
+        if case .fill = command.does, value == nil {
+            fill = ""
+            filling = command
+            return
+        }
+        guard let front = model.session(ref)?.front ?? model.conversation(ref).session?.front else { return }
+        model.attempt { [model, ref] in
+            try await model.core.run(
+                machine: ref.machine, session: ref.session, front: front, command: command.id, value: value)
+            self.reload()
+        }
+    }
+
+    func stop() {
+        guard let session = model.session(ref) else { return }
+        model.interrupt(ref)
+        model.core.press(
+            machine: ref.machine, session: ref.session, front: session.front,
+            keys: [session.isAgent ? "esc" : "ctrl+c"])
+    }
+
+    func pin(_ command: PaletteCommand, _ pinned: Bool) {
+        model.core.pin(command: command.id, pinned: pinned)
+        reload()
+    }
+
+    func hide(_ command: PaletteCommand, _ hidden: Bool) {
+        model.core.hide(command: command.id, hidden: hidden)
+        reload()
+    }
+
+    /// Moves a pinned command to a place among the pinned ones.
+    func movePin(_ command: PaletteCommand, to: Int) {
+        model.core.movePin(command: command.id, to: UInt32(max(0, to)))
+        reload()
+    }
+
+    var pinned: [PaletteEntry] { shown.filter(\.pinned) }
+}
+
+extension PaletteCommand {
+    /// The picture for one of the names the machine uses. No picture for a name we don't know.
+    var symbol: String? {
+        switch icon {
+        case "model": "cpu"
+        case "compact": "arrow.down.right.and.arrow.up.left"
+        case "clear": "eraser"
+        case "review": "checklist"
+        case "resume": "clock.arrow.circlepath"
+        case "new": "plus.square"
+        case "save": "square.and.arrow.down"
+        case "exit": "rectangle.portrait.and.arrow.right"
+        case "search": "magnifyingglass"
+        case "help": "questionmark.circle"
+        case "plan": "map"
+        case "run": "play"
+        case "folder": "folder"
+        case "file": "doc"
+        case "copy": "doc.on.doc"
+        case "paste": "doc.on.clipboard"
+        case "undo": "arrow.uturn.backward"
+        case "start": "play.circle"
+        default: nil
+        }
+    }
+}
+
+extension View {
+    /// The line that a fill command asks for.
+    func fillAlert(_ commands: Commands) -> some View {
+        @Bindable var commands = commands
+        return alert(
+            commands.filling?.name ?? "",
+            isPresented: Binding(get: { commands.filling != nil }, set: { if !$0 { commands.filling = nil } }),
+            presenting: commands.filling
+        ) { command in
+            TextField(hint(command), text: $commands.fill)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button(command.name) {
+                let value = commands.fill.trimmingCharacters(in: .whitespacesAndNewlines)
+                commands.filling = nil
+                if !value.isEmpty { commands.run(command, value: value) }
+            }
+            Button("Cancel", role: .cancel) { commands.filling = nil }
+        }
+    }
+
+    private func hint(_ command: PaletteCommand) -> String {
+        if case .fill(let hint) = command.does { hint } else { "" }
+    }
+}

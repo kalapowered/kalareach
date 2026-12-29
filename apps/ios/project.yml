@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# The core is built first into Core/ by scripts/core-ios.sh. Then run `xcodegen generate` here.
+name: KalaReach
+options:
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.21.0
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ARCHS: arm64
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+  configs:
+    Debug:
+      APS_ENVIRONMENT: development
+    Release:
+      APS_ENVIRONMENT: production
+targets:
+  KalaReach:
+    type: application
+    platform: iOS
+    sources:
+      - Sources/App
+      - Sources/Shared
+      - Resources
+      - Core/Swift
+      - ../../brand/ios
+    dependencies:
+      - framework: Core/KrCore.xcframework
+        embed: false
+      - package: SwiftTerm
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: to.kala.reach
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Generated/App-Info.plist
+      properties:
+        CFBundleDisplayName: KalaReach
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen:
+          UIColorName: Ground
+        UIAppFonts: [Kala.ttf]
+        UIBackgroundModes: [remote-notification]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad:
+          [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown,
+           UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        CFBundleURLTypes:
+          - CFBundleURLName: to.kala.reach.pair
+            CFBundleURLSchemes: [kalareach]
+        # The keychain group that the notification extensions read too.
+        KRKeychainGroup: $(AppIdentifierPrefix)to.kala.reach.shared
+        # The core registers a development build with Apple's development notification service.
+        KRPushEnvironment: $(APS_ENVIRONMENT)
+        NSCameraUsageDescription: The camera reads the pairing code on your computer's screen and takes photos that you attach.
+        NSLocalNetworkUsageDescription: KalaReach connects straight to your computers when they are on this network.
+        NSFaceIDUsageDescription: Face ID confirms that it is you who allows it.
+        # Web apps from a machine are served on this phone's own localhost.
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+    entitlements:
+      path: Generated/KalaReach.entitlements
+      properties:
+        aps-environment: $(APS_ENVIRONMENT)
+        com.apple.developer.associated-domains: ["applinks:reach.kala.to"]
+        com.apple.developer.usernotifications.time-sensitive: true
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)to.kala.reach
+          - $(AppIdentifierPrefix)to.kala.reach.shared
+  KalaReachUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: to.kala.reach.uitests
+        TEST_TARGET_NAME: KalaReach
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: KalaReach
+schemes:
+  KalaReach:
+    build:
+      targets:
+        KalaReach: all
+        KalaReachUITests: [test]
+    test:
+      targets: [KalaReachUITests]
+    archive:
+      config: Release

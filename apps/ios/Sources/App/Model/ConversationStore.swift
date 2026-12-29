@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+import SwiftUI
+
+/// A file the person attached, on its way to the machine or there.
+struct PendingFile: Identifiable, Equatable {
+    enum State: Equatable {
+        case uploading(Double)
+        case ready(Attachment)
+        case failed(String)
+    }
+    let id = UUID()
+    /// As it is named in the text: "photo.png".
+    let name: String
+    let local: URL
+    var state: State
+}
+
+/// One session's conversation, as the core gives it.
+@MainActor @Observable
+final class ConversationStore {
+    let ref: SessionRef
+    private(set) var items: [Item] = []
+    private(set) var older = false
+    private(set) var sending: [Sending] = []
+    private(set) var session: Session?
+    private(set) var screen: ScreenText?
+    private(set) var link: MachineLink = .connected
+    private(set) var ended = false
+    /// The first items have arrived, so an empty list really is empty.
+    private(set) var loaded = false
+    /// Goes up with every change at the end, so the screen can follow it.
+    private(set) var changes = 0
+
+    /// What the person is writing. It stays when they leave and come back.
+    var draft = ""
+    var files: [PendingFile] = []
+
+    @ObservationIgnored private let core: any CoreProtocol
+    @ObservationIgnored private var handle: Conversation?
+    @ObservationIgnored private var uploads: [UUID: TransferRelay] = [:]
+
+    init(core: any CoreProtocol, ref: SessionRef, session: Session?) {
+        self.core = core
+        self.ref = ref
+        self.session = session
+        start()
+    }
+
+    private func start() {
+        handle = core.watchConversation(
+            machine: ref.machine, session: ref.session,
+            listener: ConversationRelay { [weak self] event in self?.take(event) })
+    }
+
+    func stop() {
+        handle?.stop()
+        handle = nil
+    }
+
+    private func take(_ event: ConversationEvent) {
+        switch event {
+        case .items(let new, let fresh, let older):
+            merge(new, fresh: fresh)
+            self.older = older
+            loaded = true
+            changes += 1
+        case .sending(let list):
+            let grew = list.count > sending.count
+            sending = list
+            if grew { changes += 1 }
+        case .session(let session): self.session = session
+        case .screen(let screen): self.screen = screen
+        case .link(let link): self.link = link
+        case .ended: ended = true
+        }
+    }
+
+    /// Items are replaced by id and kept in the order of their place.
+    private func merge(_ new: [Item], fresh: Bool) {
+        if fresh {
+            items = new.sorted { $0.place < $1.place }
+            return
+        }
+        var list = items
+        var index = Dictionary(list.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { $1 })
+        var unsorted = false
+        for item in new {
+            if let i = index[item.id] {
+                unsorted = unsorted || list[i].place != item.place
+                list[i] = item
+            } else {
+                unsorted = unsorted || (list.last.map { $0.place > item.place } ?? false)
+                index[item.id] = list.count
+                list.append(item)
+            }
+        }
+        if unsorted { list.sort { $0.place < $1.place } }
+        items = list
+    }
+
+    func loadOlder() async {
+        guard older else { return }
+        await handle?.older()
+    }
+
+    func output(of item: String) async throws -> String {
+        guard let handle else { return "" }
+        return try await handle.output(item: item)
+    }
+
+    func seen() { handle?.seen() }
+    func retry(_ id: String) { handle?.retry(sending: id) }
+    func cancel(_ id: String) { handle?.cancel(sending: id) }
+
+    // MARK: Attachments
+
+    /// Starts bringing a file to the machine. The name is made unique among the attached ones.
+    func attach(_ local: URL, name wanted: String) {
+        var name = wanted.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
+        let stem = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var n = 2
+        while files.contains(where: { $0.name == name }) {
+            name = ext.isEmpty ? "\(stem) \(n)" : "\(stem) \(n).\(ext)"
+            n += 1
+        }
+        let file = PendingFile(name: name, local: local, state: .uploading(0))
+        files.append(file)
+        upload(file.id)
+    }
+
+    func upload(_ id: UUID) {
+        guard let file = files.first(where: { $0.id == id }) else { return }
+        set(id, .uploading(0))
+        let relay = TransferRelay { [weak self] fraction in
+            guard let self, case .uploading = self.files.first(where: { $0.id == id })?.state else { return }
+            self.set(id, .uploading(fraction))
+        }
+        uploads[id] = relay
+        Task {
+            do {
+                let attachment = try await core.upload(
+                    machine: ref.machine, session: ref.session, path: file.local.path, name: file.name,
+                    progress: relay)
+                set(id, .ready(attachment))
+            } catch {
+                set(id, .failed(Trouble.words(error)))
+            }
+            uploads[id] = nil
+        }
+    }
+
+    func remove(_ id: UUID) {
+        uploads[id]?.stop()
+        uploads[id] = nil
+        guard let file = files.first(where: { $0.id == id }) else { return }
+        draft = draft.replacingOccurrences(of: "[\(file.name)]", with: "")
+        files.removeAll { $0.id == id }
+    }
+
+    private func set(_ id: UUID, _ state: PendingFile.State) {
+        guard let i = files.firstIndex(where: { $0.id == id }) else { return }
+        files[i].state = state
+    }
+
+    var uploading: Bool {
+        files.contains { if case .uploading = $0.state { true } else { false } }
+    }
+
+    // MARK: Saying
+
+    var canSend: Bool {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !uploading && (!text.isEmpty || files.contains { if case .ready = $0.state { true } else { false } })
+    }
+
+    /// Clears the bar at once; the core shows the message as on its way.
+    func send(when: When) {
+        guard canSend, let front = session?.front else { return }
+        let attached = files.compactMap { file -> Attachment? in
+            if case .ready(let attachment) = file.state { return attachment }
+            return nil
+        }
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft = ""
+        files = files.filter { if case .failed = $0.state { true } else { false } }
+        core.say(machine: ref.machine, session: ref.session, front: front, text: text, files: attached, when: when)
+    }
+}

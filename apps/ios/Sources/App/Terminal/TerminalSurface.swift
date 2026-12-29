@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Lays the terminal out at the session's own size. A wider one pans sideways; once the person types,
+// the session takes the phone's size and fits exactly. Pinching changes the text size.
+
+import SwiftTerm
+import SwiftUI
+
+struct TerminalSurface: UIViewRepresentable {
+    let controller: TerminalController
+    /// The size the session has on the machine.
+    let size: TermSize?
+    let textSize: Double
+
+    func makeUIView(context: Context) -> Container {
+        let container = Container(controller: controller)
+        return container
+    }
+
+    func updateUIView(_ container: Container, context: Context) {
+        container.sessionSize = size
+        container.textSize = textSize
+        container.colours()
+        container.setNeedsLayout()
+    }
+
+    static func dismantleUIView(_ container: Container, coordinator: ()) {
+        container.controller.stop()
+    }
+
+    final class Container: UIView {
+        let controller: TerminalController
+        var sessionSize: TermSize?
+        var textSize = TerminalText.usual {
+            didSet { if textSize != oldValue { applyFont() } }
+        }
+
+        private let pan = UIScrollView()
+        private var pinched = 0.0
+
+        init(controller: TerminalController) {
+            self.controller = controller
+            super.init(frame: .zero)
+            pan.showsVerticalScrollIndicator = false
+            pan.bounces = false
+            pan.contentInsetAdjustmentBehavior = .never
+            addSubview(pan)
+            pan.addSubview(controller.view)
+            addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinch)))
+            applyFont()
+            colours()
+            registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Container, _) in self.colours() }
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        func colours() {
+            let view = controller.view
+            view.nativeBackgroundColor = UIColor(Color.tty).resolvedColor(with: traitCollection)
+            view.nativeForegroundColor = UIColor(Color.ttyText).resolvedColor(with: traitCollection)
+            view.caretColor = UIColor(Color.sage)
+            backgroundColor = UIColor(Color.tty)
+        }
+
+        private func applyFont() {
+            controller.view.font = .monospacedSystemFont(ofSize: textSize, weight: .regular)
+            setNeedsLayout()
+        }
+
+        /// The size of one character cell.
+        private var cell: CGSize {
+            let terminal = controller.view.getTerminal()
+            let optimal = controller.view.getOptimalFrameSize().size
+            guard terminal.cols > 0, terminal.rows > 0 else { return CGSize(width: 7, height: 14) }
+            return CGSize(width: optimal.width / CGFloat(terminal.cols), height: optimal.height / CGFloat(terminal.rows))
+        }
+
+        private let margin: CGFloat = 6
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let room = bounds.insetBy(dx: margin, dy: 0).size
+            guard room.width > 0, room.height > 0 else { return }
+            let cell = cell
+            let fits = TermSize(
+                cols: UInt16(clamping: Int(room.width / cell.width)),
+                rows: UInt16(clamping: Int(room.height / cell.height)))
+            controller.start(fits: fits)
+
+            let cols = sessionSize.map { $0.cols > 0 ? $0.cols : fits.cols } ?? fits.cols
+            let rows = sessionSize.map { $0.rows > 0 ? $0.rows : fits.rows } ?? fits.rows
+            // Half a point more, so that rounding never costs a column.
+            let size = CGSize(width: CGFloat(cols) * cell.width + 0.5, height: CGFloat(rows) * cell.height + 0.5)
+            let scale = min(1, max(0.75, room.height / size.height))
+            controller.view.transform = .identity
+            controller.view.bounds = CGRect(origin: controller.view.bounds.origin, size: size)
+            controller.view.transform = CGAffineTransform(scaleX: scale, y: scale)
+            let shown = CGSize(width: size.width * scale, height: size.height * scale)
+            // If it is taller than the room, the bottom is what shows: that is where programs write.
+            let top = min(0, room.height - shown.height)
+            controller.view.center = CGPoint(x: shown.width / 2, y: top + shown.height / 2)
+            pan.frame = bounds.insetBy(dx: margin, dy: 0)
+            pan.contentSize = CGSize(width: shown.width, height: room.height)
+        }
+
+        @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
+            if gesture.state == .began { pinched = textSize }
+            guard gesture.state == .changed else { return }
+            let wanted = (pinched * gesture.scale).rounded()
+            let clamped = min(max(wanted, TerminalText.range.lowerBound), TerminalText.range.upperBound)
+            if clamped != textSize { UserDefaults.standard.set(clamped, forKey: TerminalText.key) }
+        }
+    }
+}

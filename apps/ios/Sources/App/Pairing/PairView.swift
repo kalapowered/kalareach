@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The camera at once, with a field for the code below it. Progress shows in place, then the
+// computer's name, then its sessions.
+
+import AVFoundation
+import SwiftUI
+
+struct PairView: View {
+    let request: PairingRequest
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var typed = ""
+    @State private var link: String?
+    @State private var step: PairStep?
+    @State private var failure: String?
+    @State private var camera = AVCaptureDevice.authorizationStatus(for: .video)
+    @State private var odd = false
+    @FocusState private var focused: Bool
+
+    private var busy: Bool { step != nil && failure == nil }
+    private var typing: Bool { focused || link != nil }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                RoundButton(symbol: "xmark", label: "Close") { dismiss() }
+                    .accessibilityIdentifier("close-pairing")
+                Spacer()
+            }
+            .padding(.horizontal, Space.s)
+
+            ScrollView {
+                VStack(spacing: Space.l) {
+                    heading
+                    if let link {
+                        fromLink(link)
+                    } else {
+                        if !typing { viewfinder.transition(.opacity) }
+                        CodeSlots(typed: typed, focused: focused)
+                            .overlay { field }
+                        if typing {
+                            PasteButton(payloadType: String.self) { strings in
+                                if let first = strings.first { onMain { typed = first } }
+                            }
+                            .tint(Color.sageFill)
+                            .disabled(busy)
+                        }
+                        if typing, Scanner.hasCamera {
+                            Button("Scan instead") { focused = false }
+                                .buttonStyle(.plainLink)
+                        }
+                    }
+                    status
+                }
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, Space.page)
+                .padding(.bottom, Space.l)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if focused { digits }
+        }
+        .background(Color.ground.ignoresSafeArea())
+        .animation(Motion.either(Motion.quick, reduce: reduce), value: typing)
+        .onAppear(perform: begin)
+        .sensoryFeedback(.success, trigger: step) { _, now in
+            if case .done = now { true } else { false }
+        }
+        .sensoryFeedback(.error, trigger: failure) { _, now in now != nil }
+    }
+
+    private var heading: some View {
+        VStack(spacing: Space.xs) {
+            Text(link != nil ? "Pair this computer?" : typing || !Scanner.hasCamera ? "Type the code" : "Point at the code")
+                .font(Type.askTitle)
+                .accessibilityAddTraits(.isHeader)
+            Text(link != nil
+                ? "Only go on if you just ran the line on your own computer."
+                : typing || !Scanner.hasCamera
+                    ? "The 8 characters on your computer's screen. It connects by itself after the eighth."
+                    : "Your computer shows it when the install line finishes.")
+                .font(Type.second)
+                .foregroundStyle(.inkSecond)
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    @ViewBuilder
+    private var viewfinder: some View {
+        ZStack {
+            Color(white: 0.02)
+            if !Scanner.hasCamera {
+                Text("This device has no camera.\nType the code instead.")
+                    .font(Type.second)
+                    .foregroundStyle(.white.opacity(0.8))
+                    .multilineTextAlignment(.center)
+                    .padding(Space.l)
+            } else if camera == .authorized {
+                Scanner { found($0) }
+                    .accessibilityLabel("Camera. Point it at the code on your computer.")
+            } else if camera == .denied || camera == .restricted {
+                VStack(spacing: Space.s) {
+                    Text("The camera is off for KalaReach.")
+                        .font(Type.second)
+                        .foregroundStyle(.white.opacity(0.85))
+                    Button("Open Settings") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                    }
+                    .buttonStyle(CapsuleStyle(kind: .primary, height: 40, wide: false))
+                }
+                .padding(Space.l)
+            }
+            Corners().stroke(.white.opacity(0.92), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                .padding(Space.l)
+                .allowsHitTesting(false)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .frame(maxWidth: 320, maxHeight: 320)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay(alignment: .bottom) {
+            if odd {
+                Text("That isn't a KalaReach code.")
+                    .font(Type.noteStrong)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, Space.s)
+                    .padding(.vertical, 6)
+                    .background(.black.opacity(0.6), in: Capsule())
+                    .padding(Space.s)
+            }
+        }
+    }
+
+    /// The real text field lies over the slots, so a tap on them brings the keyboard and paste works.
+    private var field: some View {
+        TextField("", text: $typed)
+            .focused($focused)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(.asciiCapable)
+            .foregroundStyle(.clear)
+            .tint(.clear)
+            .accessibilityLabel("Code, 8 characters")
+            .accessibilityIdentifier("code-field")
+            .disabled(busy)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onChange(of: typed) { _, new in clean(new) }
+            .onSubmit { if typed.count == 8 { pair(typed) } }
+    }
+
+    /// The digits, so that a code is typed without switching keyboards. No code has a zero.
+    private var digits: some View {
+        HStack(spacing: 4) {
+            ForEach(1..<10, id: \.self) { digit in
+                Button {
+                    if typed.count < 8 { typed.append("\(digit)") }
+                } label: {
+                    Text("\(digit)")
+                        .font(.title3)
+                        .foregroundStyle(.ink)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(Color.fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(PressStyle(scale: 0.92))
+                .accessibilityIdentifier("digit-\(digit)")
+            }
+        }
+        .disabled(busy)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 6)
+        .background(Color.ground)
+    }
+
+    private func fromLink(_ link: String) -> some View {
+        let code = String(link.drop { $0 != ":" }.dropFirst())
+        return VStack(spacing: Space.m) {
+            Text(code.count == 8 ? "\(code.prefix(4)) \(code.suffix(4))" : code)
+                .font(.system(.title, design: .monospaced).weight(.bold))
+                .textSelection(.enabled)
+            Button("Pair this computer") { pair(link) }
+                .buttonStyle(.primary)
+                .disabled(busy)
+                .accessibilityIdentifier("pair-link")
+        }
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        Group {
+            if let failure {
+                VStack(spacing: Space.xs) {
+                    Text(failure)
+                        .font(Type.secondStrong)
+                        .foregroundStyle(.danger)
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("pair-error")
+                    Button("Try again") {
+                        self.failure = nil
+                        step = nil
+                        typed = ""
+                        focused = link == nil
+                    }
+                    .buttonStyle(.plainLink)
+                }
+            } else if let step {
+                switch step {
+                case .looking: QuietLine(text: "Looking for your computer", busy: true)
+                case .connecting: QuietLine(text: "Connecting", busy: true)
+                case .checking: QuietLine(text: "Checking the code", busy: true)
+                case .done(_, let name):
+                    Label("Paired with \(name)", systemImage: "checkmark.circle.fill")
+                        .font(Type.name)
+                        .foregroundStyle(.ok)
+                        .accessibilityIdentifier("paired")
+                }
+            } else {
+                Color.clear
+            }
+        }
+        .frame(minHeight: 60)
+    }
+
+    private func begin() {
+        switch request.start {
+        case .typing:
+            focused = true
+        case .camera:
+            if Scanner.hasCamera, camera == .notDetermined {
+                Task {
+                    _ = await AVCaptureDevice.requestAccess(for: .video)
+                    camera = AVCaptureDevice.authorizationStatus(for: .video)
+                }
+            } else if !Scanner.hasCamera {
+                focused = true
+            }
+        case .link(let text):
+            link = text
+        }
+    }
+
+    private func clean(_ new: String) {
+        var text = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.lowercased().hasPrefix(Brand.pairScheme + ":") {
+            text = String(text.drop { $0 != ":" }.dropFirst())
+        }
+        let letters = String(text.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(8))
+        if letters != new { typed = letters; return }
+        if letters.count == 8, step == nil { pair(letters) }
+    }
+
+    private func found(_ text: String) {
+        guard step == nil, failure == nil else { return }
+        guard text.lowercased().hasPrefix(Brand.pairScheme + ":") else {
+            odd = true
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                odd = false
+            }
+            return
+        }
+        pair(text)
+    }
+
+    private func pair(_ code: String) {
+        guard !busy else { return }
+        focused = false
+        failure = nil
+        step = .looking
+        let core = model.core
+        Task {
+            do {
+                _ = try await core.pair(code: code, listener: PairRelay { new in
+                    if failure == nil { step = new }
+                    AccessibilityNotification.Announcement(Self.spoken(new)).post()
+                })
+                try? await Task.sleep(for: .milliseconds(900))
+                finish()
+            } catch {
+                failure = Trouble.words(error)
+            }
+        }
+    }
+
+    private static func spoken(_ step: PairStep) -> String {
+        switch step {
+        case .looking: "Looking for your computer"
+        case .connecting: "Connecting"
+        case .checking: "Checking the code"
+        case .done(_, let name): "Paired with \(name)"
+        }
+    }
+
+    private func finish() {
+        model.tab = .machines
+        model.path = []
+        dismiss()
+        Task {
+            // Once, and only after the first computer is paired.
+            if await Notifications.status() == .notDetermined {
+                try? await Task.sleep(for: .milliseconds(600))
+                model.offerNotifications = true
+            }
+        }
+    }
+}
+
+/// Eight places in two groups of four.
+private struct CodeSlots: View {
+    let typed: String
+    let focused: Bool
+
+    var body: some View {
+        let chars = Array(typed)
+        HStack(spacing: 5) {
+            ForEach(0..<8, id: \.self) { i in
+                if i == 4 {
+                    Capsule().fill(Color.line).frame(width: 10, height: 2)
+                }
+                VStack(spacing: 6) {
+                    Text(i < chars.count ? String(chars[i]) : " ")
+                        .font(.system(.title, design: .monospaced).weight(.bold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.5)
+                    Capsule()
+                        .fill(i < chars.count ? Color.ink : (focused && i == chars.count ? Color.sage : Color.line))
+                        .frame(height: 2)
+                }
+                .frame(maxWidth: 34)
+            }
+        }
+        .frame(minHeight: 56)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The four corners of the place where the code goes.
+private struct Corners: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let arm: CGFloat = 40, radius: CGFloat = 22
+        for (x, y, dx, dy) in [(r.minX, r.minY, 1.0, 1.0), (r.maxX, r.minY, -1.0, 1.0),
+                               (r.minX, r.maxY, 1.0, -1.0), (r.maxX, r.maxY, -1.0, -1.0)] {
+            p.move(to: CGPoint(x: x, y: y + arm * dy))
+            p.addLine(to: CGPoint(x: x, y: y + radius * dy))
+            p.addQuadCurve(to: CGPoint(x: x + radius * dx, y: y), control: CGPoint(x: x, y: y))
+            p.addLine(to: CGPoint(x: x + arm * dx, y: y))
+        }
+        return p
+    }
+}
+
+/// Asked once, after the first computer: why, then the system's own question.
+struct NotificationsOffer: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var height: CGFloat = 320
+
+    var body: some View {
+        VStack(spacing: Space.m) {
+            Image(systemName: "bell.badge")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(.amberText)
+                .padding(.top, Space.l)
+            Text("Answer from your lock screen")
+                .font(Type.machineName)
+                .multilineTextAlignment(.center)
+            Text("KalaReach can tell you when something on your computer waits for you, so you can allow or deny it there.")
+                .font(Type.second)
+                .foregroundStyle(.inkSecond)
+                .multilineTextAlignment(.center)
+            VStack(spacing: 0) {
+                Button("Turn on notifications") {
+                    Task {
+                        await Notifications.ask()
+                        dismiss()
+                    }
+                }
+                .buttonStyle(.primary)
+                .accessibilityIdentifier("allow-notifications")
+                Button("Not now") { dismiss() }
+                    .buttonStyle(.plainLink)
+                    .accessibilityIdentifier("not-now")
+            }
+        }
+        .padding(.horizontal, Space.page)
+        .padding(.bottom, Space.s)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .presentationDetents([.height(height)])
+        .presentationBackground(Color.sheet)
+    }
+}

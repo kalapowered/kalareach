@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The bar: what to say or type, what is attached, and sending it. While an agent works and there is
+// text, one button becomes two.
+
+import PhotosUI
+import SwiftUI
+
+struct Composer: View {
+    let store: ConversationStore
+    let session: Session?
+    @Binding var focused: Bool
+
+    @Environment(AppModel.self) private var model
+    @State private var cursor = 0
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var choosingPhotos = false
+    @State private var takingPhoto = false
+    @State private var choosingFiles = false
+
+    private var agent: Bool { session?.isAgent == true }
+    /// The program works and takes more text, so "queue" and "now" both mean something.
+    private var twoButtons: Bool { session?.canQueue == true && store.canSend }
+
+    private var placeholder: String {
+        guard let session else { return "Message" }
+        return session.isAgent ? "Message \(session.displayName)" : "Type a command"
+    }
+
+    var body: some View {
+        @Bindable var store = store
+        VStack(spacing: Space.xs) {
+            if let offer = fileOffer { offerRow(offer) }
+            if !store.files.isEmpty { chips }
+            HStack(alignment: .bottom, spacing: Space.xs) {
+                addMenu
+                HStack(alignment: .bottom, spacing: Space.xxs) {
+                    MessageField(
+                        text: $store.draft, cursor: $cursor, focused: $focused, placeholder: placeholder,
+                        mono: !agent, pasted: { Attach.take($0, into: store) })
+                    if !twoButtons { sendButton }
+                }
+                .padding(.leading, Space.m)
+                .padding(.trailing, twoButtons ? Space.m : 2)
+                .frame(minHeight: 44)
+                .background(Color.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Color.line, lineWidth: 0.66)
+                }
+            }
+            if twoButtons {
+                HStack(spacing: Space.xs) {
+                    Button("Interrupt and send") {
+                        model.interrupt(store.ref)
+                        store.send(when: .now)
+                    }
+                    .buttonStyle(CapsuleStyle(kind: .quiet, height: 44))
+                    .accessibilityIdentifier("send-now")
+                    Button("Add to queue") { store.send(when: .queue) }
+                        .buttonStyle(CapsuleStyle(kind: .primary, height: 44))
+                        .accessibilityIdentifier("send-queue")
+                }
+            }
+        }
+        .padding(.horizontal, Space.s)
+        .photosPicker(isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: 8, matching: .images)
+        .onChange(of: photos) { _, new in
+            guard !new.isEmpty else { return }
+            Attach.take(photos: new, into: store)
+            photos = []
+        }
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { Attach.take(files: urls, into: store) }
+        }
+        .fullScreenCover(isPresented: $takingPhoto) {
+            CameraPicker { image in
+                if let data = image.jpegData(compressionQuality: 0.9),
+                   let url = Attach.picture(data, type: .jpeg, name: "photo") {
+                    store.attach(url, name: url.lastPathComponent)
+                }
+            }
+            .ignoresSafeArea()
+        }
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button("Photo Library", systemImage: "photo") { choosingPhotos = true }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button("Take Photo", systemImage: "camera") { takingPhoto = true }
+            }
+            Button("Choose File", systemImage: "folder") { choosingFiles = true }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.inkSecond)
+                .frame(width: 36, height: 36)
+                .background(Color.fill, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Attach a picture or file")
+        .accessibilityIdentifier("attach")
+    }
+
+    private var sendButton: some View {
+        let ready = store.canSend
+        return Button {
+            store.send(when: .queue)
+        } label: {
+            Image(systemName: agent ? "arrow.up" : "return")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundStyle(ready ? Color.onSage : Color.inkThird)
+                .frame(width: 34, height: 34)
+                .background(ready ? Color.sageFill : Color.fill, in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.92))
+        .disabled(!ready)
+        .animation(Motion.fade, value: ready)
+        .accessibilityLabel(agent ? "Send" : "Run")
+        .accessibilityIdentifier("send")
+    }
+
+    private var chips: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(store.files) { file in
+                    AttachmentChip(file: file, retry: { store.upload(file.id) }, remove: { store.remove(file.id) })
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .padding(.leading, 52)
+    }
+
+    /// The text after an open "[" before the cursor, if it may name an attached file.
+    private var fileOffer: (start: Int, names: [String])? {
+        let ns = store.draft as NSString
+        guard focused, cursor > 0, cursor <= ns.length, !store.files.isEmpty else { return nil }
+        let before = ns.substring(to: cursor)
+        guard let open = before.lastIndex(of: "[") else { return nil }
+        let query = before[before.index(after: open)...]
+        guard !query.contains("]"), !query.contains("\n"), query.count <= 40 else { return nil }
+        let names = store.files.map(\.name).filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
+        guard !names.isEmpty else { return nil }
+        return (before[..<open].utf16.count, names)
+    }
+
+    private func offerRow(_ offer: (start: Int, names: [String])) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(offer.names, id: \.self) { name in
+                    Button {
+                        let ns = store.draft as NSString
+                        let token = "[\(name)] "
+                        store.draft = ns.substring(to: offer.start) + token + ns.substring(from: cursor)
+                        cursor = offer.start + (token as NSString).length
+                    } label: {
+                        Label(name, systemImage: "doc")
+                            .font(Type.secondStrong)
+                            .foregroundStyle(.sageText)
+                            .padding(.horizontal, Space.s)
+                            .frame(minHeight: 44)
+                            .background(Color.sageTint, in: Capsule())
+                    }
+                    .buttonStyle(PressStyle())
+                    .accessibilityIdentifier("offer-\(name)")
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .padding(.leading, 52)
+    }
+}
+
+private struct AttachmentChip: View {
+    let file: PendingFile
+    let retry: () -> Void
+    let remove: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch file.state {
+            case .uploading(let done):
+                ProgressView(value: done).progressViewStyle(.circular).controlSize(.mini)
+            case .ready:
+                Image(systemName: "doc").font(.footnote)
+            case .failed:
+                Image(systemName: "exclamationmark.triangle").font(.footnote).foregroundStyle(.danger)
+            }
+            Text(file.name).font(Type.noteStrong).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160)
+            if case .failed = file.state {
+                Button("Try again", action: retry)
+                    .font(Type.noteStrong)
+                    .foregroundStyle(.sageText)
+                    .frame(minHeight: 44)
+            }
+            Button(action: remove) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.inkThird)
+                    .frame(width: 32, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Remove \(file.name)")
+        }
+        .padding(.leading, Space.s)
+        .background(Color.fill, in: Capsule())
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+    }
+}

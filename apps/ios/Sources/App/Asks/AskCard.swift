@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// What waits for an answer: who wants what, the command in full, Deny and Allow, and the rest behind
+// "More". The same card sits above the bar in a session and in the sheet.
+
+import SwiftUI
+
+struct AskCard: View {
+    let open: OpenAsk
+    /// In the sheet the card has room, so the change is shown too.
+    var roomy = false
+    /// For what only the terminal can answer.
+    var openTerminal: (() -> Void)? = nil
+
+    @Environment(AppModel.self) private var model
+
+    private var answering: Answering? { model.answering[open.id] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s) {
+            switch open.ask.what {
+            case .permission(let title, let detail, let why, let diff, let always):
+                headline(wants(title))
+                command(detail)
+                if roomy {
+                    if let why, !why.isEmpty {
+                        Text(why).font(Type.second).foregroundStyle(.inkSecond)
+                    }
+                    if let diff, !diff.isEmpty { DiffView(diff: diff) }
+                }
+                PermissionAnswer(open: open, always: always, answering: answering)
+            case .question(let questions):
+                QuestionAnswer(open: open, questions: questions, answering: answering)
+            case .inTerminal(let text):
+                headline(text)
+                Text("\(open.ask.appName) can only be answered in the terminal.")
+                    .font(Type.second)
+                    .foregroundStyle(.inkSecond)
+                if let openTerminal {
+                    Button("Open Terminal", action: openTerminal).buttonStyle(.primary)
+                }
+            case .unknown:
+                headline("\(open.ask.appName) is waiting for you")
+                if let openTerminal {
+                    Button("Open Terminal", action: openTerminal).buttonStyle(.primary)
+                }
+            }
+            if case .failed(let why) = answering?.state {
+                Label(why, systemImage: "exclamationmark.triangle")
+                    .font(Type.noteStrong)
+                    .foregroundStyle(.danger)
+                    .accessibilityIdentifier("answer-failed")
+            }
+        }
+        .sensoryFeedback(.success, trigger: answering?.state) { _, new in new == .done }
+        .sensoryFeedback(.error, trigger: answering?.state) { _, new in
+            if case .failed = new { true } else { false }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ask-card")
+    }
+
+    /// "Claude Code wants to run a command".
+    private func wants(_ title: String) -> String {
+        "\(open.ask.appName) wants to \(title.prefix(1).lowercased() + title.dropFirst())"
+    }
+
+    private func headline(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Leaf().fill(Color.amberLeaf).frame(width: 6, height: 16).accessibilityHidden(true)
+            Text(text)
+                .font(roomy ? Type.name : Type.secondStrong)
+                .foregroundStyle(.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The command in full. A long one scrolls inside the card, so the buttons stay where they are.
+    private func command(_ detail: String) -> some View {
+        ViewThatFits(in: .vertical) {
+            CommandBlock(text: detail)
+            ScrollView { CommandBlock(text: detail) }
+                .scrollBounceBehavior(.basedOnSize)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+        }
+        .frame(maxHeight: roomy ? 240 : 112)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("ask-command")
+    }
+}
+
+private struct PermissionAnswer: View {
+    let open: OpenAsk
+    let always: [Choice]
+    let answering: Answering?
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var type
+    @State private var telling = false
+    @State private var say = ""
+    @FocusState private var focused: Bool
+
+    private var busy: Bool { answering?.state == .sending || answering?.state == .done }
+
+    var body: some View {
+        VStack(spacing: Space.xs) {
+            if telling {
+                TextField("What should \(open.ask.appName) do instead?", text: $say, axis: .vertical)
+                    .lineLimit(1...4)
+                    .focused($focused)
+                    .padding(.horizontal, Space.s)
+                    .padding(.vertical, 10)
+                    .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                    .accessibilityIdentifier("deny-say")
+            }
+            let layout = type.isAccessibilitySize
+                ? AnyLayout(VStackLayout(spacing: Space.xs)) : AnyLayout(HStackLayout(spacing: Space.xs))
+            layout {
+                button("Deny", allows: false, kind: .strong) {
+                    model.answer(open, with: .deny(say: telling && !say.isEmpty ? say : nil))
+                }
+                button(telling ? "Deny and send" : "Allow", allows: !telling, kind: telling ? .strong : .primary) {
+                    model.answer(open, with: telling
+                        ? .deny(say: say.isEmpty ? nil : say) : .allow(always: nil))
+                }
+                more
+            }
+        }
+        .animation(Motion.quick, value: telling)
+    }
+
+    /// The button that was pressed shows a tick and the word once the machine has it.
+    @ViewBuilder
+    private func button(_ title: String, allows: Bool, kind: CapsuleStyle.Kind, action: @escaping () -> Void) -> some View {
+        if telling, title == "Deny" {
+            EmptyView()
+        } else {
+            let mine = answering?.allows == allows
+            Button(action: action) {
+                if mine, answering?.state == .done {
+                    Label(answering?.word ?? "", systemImage: "checkmark")
+                } else if mine, answering?.state == .sending {
+                    ProgressView().tint(kind == .primary ? Color.onSage : Color.ink)
+                } else {
+                    Text(title)
+                }
+            }
+            .buttonStyle(CapsuleStyle(kind: kind, height: 46))
+            .disabled(busy && !mine)
+            .allowsHitTesting(!busy)
+            .accessibilityIdentifier(allows ? "allow" : "deny")
+        }
+    }
+
+    private var more: some View {
+        Menu {
+            ForEach(always, id: \.id) { choice in
+                Button(choice.name, systemImage: "checkmark.circle") {
+                    model.answer(open, with: .allow(always: choice.id))
+                }
+            }
+            if telling {
+                Button("Back", systemImage: "arrow.uturn.left") { telling = false }
+            } else {
+                Button("Tell it what to do instead", systemImage: "text.bubble") {
+                    telling = true
+                    focused = true
+                }
+            }
+        } label: {
+            Group {
+                if type.isAccessibilitySize {
+                    Text("More").font(Type.button).frame(maxWidth: .infinity)
+                } else {
+                    Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold))
+                }
+            }
+            .foregroundStyle(.inkSecond)
+            .frame(minWidth: 46, minHeight: 46)
+            .background(Color.fill, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .disabled(busy)
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("more-answers")
+    }
+}
+
+private struct QuestionAnswer: View {
+    let open: OpenAsk
+    let questions: [Question]
+    let answering: Answering?
+
+    @Environment(AppModel.self) private var model
+    @State private var picked: [String: Set<String>] = [:]
+    @State private var typed: [String: String] = [:]
+
+    private var busy: Bool { answering?.state == .sending || answering?.state == .done }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            ForEach(questions) { question in
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    Text(question.text)
+                        .font(Type.name)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(question.choices) { choice in
+                        choiceRow(question, choice)
+                    }
+                    if question.free || question.choices.isEmpty {
+                        field(question)
+                    }
+                }
+            }
+            Button(action: send) {
+                if answering?.state == .done {
+                    Label("Sent", systemImage: "checkmark")
+                } else if answering?.state == .sending {
+                    ProgressView().tint(Color.onSage)
+                } else {
+                    Text("Send answer")
+                }
+            }
+            .buttonStyle(CapsuleStyle(kind: .primary, height: 46))
+            .disabled(!complete)
+            .allowsHitTesting(!busy)
+            .accessibilityIdentifier("send-answer")
+        }
+    }
+
+    private func choiceRow(_ question: Question, _ choice: Choice) -> some View {
+        let on = picked[question.id, default: []].contains(choice.id)
+        return Button {
+            var now = picked[question.id, default: []]
+            if question.many {
+                if on { now.remove(choice.id) } else { now.insert(choice.id) }
+            } else {
+                now = [choice.id]
+                typed[question.id] = nil
+            }
+            picked[question.id] = now
+        } label: {
+            HStack(spacing: Space.s) {
+                Image(systemName: question.many
+                    ? (on ? "checkmark.square.fill" : "square")
+                    : (on ? "checkmark.circle.fill" : "circle"))
+                    .foregroundStyle(on ? Color.sage : Color.inkThird)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(choice.name).font(Type.second).foregroundStyle(.ink)
+                    if !choice.detail.isEmpty {
+                        Text(choice.detail).font(Type.note).foregroundStyle(.inkThird)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.s)
+            .frame(minHeight: 44)
+            .background(on ? Color.sageTint : Color.fill,
+                        in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+        }
+        .buttonStyle(PressStyle(scale: 0.99))
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
+
+    @ViewBuilder
+    private func field(_ question: Question) -> some View {
+        let text = Binding {
+            typed[question.id] ?? ""
+        } set: { new in
+            typed[question.id] = new
+            // Writing an answer of one's own takes the place of a picked one.
+            if !new.isEmpty, !question.many { picked[question.id] = [] }
+        }
+        let placeholder = question.choices.isEmpty ? "Your answer" : "Or write your own"
+        Group {
+            if question.secret {
+                SecureField(placeholder, text: text)
+            } else {
+                TextField(placeholder, text: text, axis: .vertical).lineLimit(1...4)
+            }
+        }
+        .padding(.horizontal, Space.s)
+        .frame(minHeight: 44)
+        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+        .accessibilityIdentifier("own-answer")
+    }
+
+    private var complete: Bool {
+        questions.allSatisfy { question in
+            !picked[question.id, default: []].isEmpty
+                || !(typed[question.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private func send() {
+        let replies = questions.map { question in
+            let text = (typed[question.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let choices = question.choices.map(\.id).filter { picked[question.id, default: []].contains($0) }
+            return QuestionReply(question: question.id, choices: choices, text: text.isEmpty ? nil : text)
+        }
+        model.answer(open, with: .replies(replies: replies))
+    }
+}

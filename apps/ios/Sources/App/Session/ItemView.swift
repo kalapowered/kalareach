@@ -1,0 +1,593 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// How each kind of item in a conversation is drawn.
+
+import SwiftUI
+
+struct ItemView: View {
+    let item: Item
+    let store: ConversationStore
+    let session: Session?
+
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        switch item.what {
+        case .said(let text, let files, let queued):
+            SaidBubble(text: text, files: files.map(\.name), note: queued ? queuedNote : nil, outlined: queued)
+        case .wrote(let text, let writing):
+            MarkdownView(text: text, writing: writing)
+        case .thought(let text):
+            ThoughtLine(text: text)
+        case .ran(let title, let detail, let state, let output, let more, let exit, let took, let folder):
+            if session?.kind == .shell {
+                if title.hasPrefix("cd "), output.isEmpty, state == .good {
+                    FolderDivider(folder: String(title.dropFirst(3)))
+                } else {
+                    CommandBlockItem(
+                        title: title, state: state, output: output, more: more, exit: exit, took: took,
+                        folder: folder.map { Words.folder($0, home: home) }, at: item.at, item: item.id, store: store)
+                }
+            } else {
+                ToolLine(
+                    title: title, detail: detail, state: state, output: output, more: more, took: took,
+                    item: item.id, store: store)
+            }
+        case .edited(let file, let created, let added, let removed, let diff):
+            EditedLine(file: file, created: created, added: added, removed: removed, diff: diff)
+        case .file(let file):
+            FileCard(machine: store.ref.machine, file: file)
+        case .link(let url, let port, let title, let up):
+            WebCard(machine: store.ref.machine, url: url, port: port, title: title, up: up)
+        case .plan(let text):
+            PlanCard(text: text)
+        case .todo(let entries):
+            TodoCard(entries: entries)
+        case .asked(let ask, let title, let detail, let reply):
+            AskedItem(machine: store.ref.machine, ask: ask, title: title, detail: detail, reply: reply)
+        case .note(let text, let bad):
+            Text(text)
+                .font(Type.note)
+                .foregroundStyle(bad ? Color.danger : Color.inkThird)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+        case .unknown:
+            EmptyView()
+        }
+    }
+
+    private var home: String { model.card(store.ref.machine)?.machine.home ?? "" }
+    private var queuedNote: String { "Waits until \(session?.displayName ?? "it") is done" }
+}
+
+extension Item {
+    /// Tool lines sit close together, everything else has room around it.
+    var isToolLine: Bool {
+        switch what {
+        case .ran, .edited, .thought: true
+        default: false
+        }
+    }
+}
+
+/// What I said, on the right.
+struct SaidBubble: View {
+    let text: String
+    let files: [String]
+    var note: String? = nil
+    var outlined = false
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 3) {
+            VStack(alignment: .leading, spacing: Space.xs) {
+                if !files.isEmpty {
+                    FlowLayout(spacing: 6) {
+                        ForEach(files, id: \.self) { name in
+                            Label(name, systemImage: "doc")
+                                .font(Type.small.weight(.semibold))
+                                .lineLimit(1)
+                                .padding(.horizontal, Space.xs)
+                                .padding(.vertical, Space.xxs)
+                                .background(Color.ground, in: Capsule())
+                        }
+                    }
+                }
+                if !text.isEmpty {
+                    Text(text).font(Type.body).textSelection(.enabled)
+                }
+            }
+            .foregroundStyle(outlined ? Color.inkSecond : Color.ink)
+            .padding(.horizontal, 15)
+            .padding(.vertical, 9)
+            .background(outlined ? Color.clear : Color.fill,
+                        in: RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous))
+            .overlay {
+                if outlined {
+                    RoundedRectangle(cornerRadius: Radius.bubble, style: .continuous).strokeBorder(Color.line)
+                }
+            }
+            if let note {
+                Text(note).font(Type.small).foregroundStyle(.inkThird)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, Space.xl)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("You said: \(text)")
+    }
+}
+
+/// Something on its way to the machine.
+struct SendingView: View {
+    let sending: Sending
+    let store: ConversationStore
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: Space.xxs) {
+            SaidBubble(text: sending.text, files: sending.files.map(\.name), outlined: sending.failed != nil)
+            if let failed = sending.failed {
+                Text(failed.text)
+                    .font(Type.small)
+                    .foregroundStyle(.danger)
+                    .multilineTextAlignment(.trailing)
+                HStack(spacing: Space.m) {
+                    Button { store.retry(sending.id) } label: { Text("Send again").frame(minHeight: 44) }
+                    Button { store.cancel(sending.id) } label: { Text("Delete").frame(minHeight: 44) }
+                }
+                .font(Type.noteStrong)
+                .foregroundStyle(.sageText)
+                .buttonStyle(PressStyle())
+            } else {
+                Text("Sending").font(Type.small).foregroundStyle(.inkThird)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// The agent's thinking, closed until asked for.
+private struct ThoughtLine: View {
+    let text: String
+    @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xxs) {
+            Button {
+                withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "sparkles").font(.footnote).foregroundStyle(.inkThird).frame(width: 18)
+                    Text("Thinking").font(Type.second).foregroundStyle(.inkSecond)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.inkThird)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.99))
+            if open {
+                Text(text)
+                    .font(Type.second)
+                    .foregroundStyle(.inkSecond)
+                    .textSelection(.enabled)
+                    .padding(.leading, 28)
+                    .transition(.opacity)
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// A line from KalaReach's list of things the agent did, with its output one tap away.
+private struct ToolLine: View {
+    let title: String
+    let detail: String
+    let state: RunState
+    let output: String
+    let more: Bool
+    let took: UInt64?
+    let item: String
+    let store: ConversationStore
+
+    @State private var open = false
+    @State private var full = false
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    private var hasMore: Bool { !output.isEmpty || !detail.isEmpty || more }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard hasMore else { return }
+                withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    mark.frame(width: 18)
+                    words.lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: Space.xs)
+                    if let meta {
+                        Text(meta)
+                            .font(Type.note)
+                            .foregroundStyle(state == .failed ? Color.danger : Color.inkThird)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                    if hasMore {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.inkThird.opacity(0.7))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                    }
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.99))
+            .accessibilityHint(hasMore ? (open ? "Hides the output" : "Shows the output") : "")
+
+            if open {
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    if !detail.isEmpty {
+                        Text(detail).font(Type.monoSmall).foregroundStyle(.inkSecond).textSelection(.enabled)
+                    }
+                    if !output.isEmpty {
+                        OutputText(output: output)
+                    }
+                    if more {
+                        Button("Show all output") { full = true }
+                            .font(Type.noteStrong)
+                            .foregroundStyle(.sageText)
+                            .buttonStyle(PressStyle())
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Space.s)
+                .padding(.vertical, Space.xs)
+                .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                .padding(.leading, 28)
+                .padding(.bottom, 6)
+                .transition(.opacity)
+            }
+        }
+        .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
+    }
+
+    /// "Read Checkout.tsx": what it did in bold, the thing it did it to in monospace.
+    private var words: Text {
+        let parts = title.split(separator: " ", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return Text(title).font(Type.secondStrong).foregroundStyle(.ink) }
+        let verb = Text(parts[0]).font(Type.secondStrong).foregroundStyle(.ink)
+        return Text("\(verb) \(Text(parts[1]).font(Type.monoNote).foregroundStyle(.inkSecond))")
+    }
+
+    private var meta: String? {
+        switch state {
+        case .running: nil
+        case .failed: "Failed"
+        case .stopped: "Stopped"
+        case .good, .unknown: took.flatMap { $0 >= 1000 ? Words.took($0) : nil }
+        }
+    }
+
+    @ViewBuilder
+    private var mark: some View {
+        switch state {
+        case .running: Ring().frame(width: 12, height: 12)
+        case .failed: Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(.danger)
+        case .stopped: Image(systemName: "stop.circle").font(.footnote).foregroundStyle(.inkThird)
+        default: Image(systemName: symbol).font(.footnote).foregroundStyle(.inkThird)
+        }
+    }
+
+    private var symbol: String {
+        let verb = title.split(separator: " ").first.map { $0.lowercased() } ?? ""
+        return switch verb {
+        case "read", "opened": "doc.text"
+        case "edited", "edit", "wrote", "write", "created", "update", "updated": "pencil"
+        case "searched", "search", "grep", "glob", "found": "magnifyingglass"
+        case "fetched", "fetch", "browsed": "globe"
+        case "ran", "run", "bash": "terminal"
+        case "asked": "questionmark.circle"
+        default: "checkmark.circle"
+        }
+    }
+}
+
+/// A command of a shell with what it printed.
+private struct CommandBlockItem: View {
+    let title: String
+    let state: RunState
+    let output: String
+    let more: Bool
+    let exit: Int32?
+    let took: UInt64?
+    let folder: String?
+    let at: UInt64
+    let item: String
+    let store: ConversationStore
+
+    @State private var full = false
+
+    private static let shown = 14
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                if let folder { Text(folder).font(Type.monoSmall).lineLimit(1).truncationMode(.head) }
+                Spacer(minLength: Space.xs)
+                Text(Words.clock(at))
+            }
+            .font(Type.small)
+            .foregroundStyle(.inkThird)
+
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(title)
+                    .font(Type.mono.weight(.bold))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                status
+            }
+
+            if !output.isEmpty {
+                OutputText(output: tail.text)
+                    .padding(.top, 3)
+            }
+            if more || tail.cut {
+                Button(more ? "Show all" : "\(tail.lines) lines, show all") { full = true }
+                    .font(Type.noteStrong)
+                    .foregroundStyle(.sageText)
+                    .buttonStyle(PressStyle())
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("show-all")
+            }
+        }
+        .padding(.vertical, Space.xs)
+        .padding(.leading, state == .failed ? Space.s : 0)
+        .overlay(alignment: .leading) {
+            if state == .failed { Rectangle().fill(Color.danger).frame(width: 3).padding(.vertical, 2) }
+        }
+        .hairline(.bottom, color: .line)
+        .sheet(isPresented: $full) { OutputSheet(title: title, item: item, store: store) }
+        .accessibilityElement(children: .contain)
+    }
+
+    private var tail: (text: String, cut: Bool, lines: Int) {
+        var lines = output.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        guard lines.count > Self.shown else { return (output, false, lines.count) }
+        return (lines.suffix(Self.shown).joined(separator: "\n"), true, lines.count)
+    }
+
+    @ViewBuilder
+    private var status: some View {
+        switch state {
+        case .running:
+            HStack(spacing: 5) {
+                Ring().frame(width: 11, height: 11)
+                Text("Running").font(Type.note).foregroundStyle(.inkSecond)
+            }
+        case .good:
+            Label(took.map(Words.took) ?? "Done", systemImage: "checkmark")
+                .font(Type.noteStrong)
+                .foregroundStyle(.ok)
+                .monospacedDigit()
+        case .failed:
+            Label(failure, systemImage: "xmark")
+                .font(Type.noteStrong)
+                .foregroundStyle(.danger)
+                .monospacedDigit()
+        case .stopped:
+            Text("Stopped").font(Type.noteStrong).foregroundStyle(.inkThird)
+        case .unknown:
+            EmptyView()
+        }
+    }
+
+    private var failure: String {
+        if let took, took >= 1000 { return "Failed after \(Words.took(took))" }
+        if let exit { return "Failed (\(exit))" }
+        return "Failed"
+    }
+}
+
+/// A change of folder is a thin divider, not a block.
+private struct FolderDivider: View {
+    let folder: String
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            line
+            Text(folder).font(Type.monoSmall).foregroundStyle(.inkThird).lineLimit(1).truncationMode(.head)
+                .layoutPriority(1)
+            line
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Folder changed to \(folder)")
+    }
+
+    private var line: some View { Rectangle().fill(Color.lineSoft).frame(height: 0.66) }
+}
+
+/// Output as it was printed: monospace, colours kept, scrolling sideways instead of wrapping.
+struct OutputText: View {
+    let output: String
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Text(Ansi.attributed(output.hasSuffix("\n") ? String(output.dropLast()) : output))
+                .font(Type.monoSmall)
+                .foregroundStyle(.inkSecond)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: true, vertical: true)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+}
+
+/// The whole output, fetched when asked for.
+private struct OutputSheet: View {
+    let title: String
+    let item: String
+    let store: ConversationStore
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var lines: [String]?
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let lines {
+                    ScrollView([.vertical]) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                                Text(Ansi.attributed(line.isEmpty ? " " : line))
+                                    .font(Type.monoSmall)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.m)
+                    }
+                    .defaultScrollAnchor(.bottom)
+                } else if let failure {
+                    Text(failure).font(Type.second).foregroundStyle(.inkSecond).padding(Space.xl)
+                } else {
+                    QuietLine(text: "Getting the output", busy: true)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.ground)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+                ToolbarItem {
+                    Button("Copy", systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = (lines ?? []).map(Ansi.plain).joined(separator: "\n")
+                    }
+                    .disabled(lines == nil)
+                }
+            }
+        }
+        .task {
+            do {
+                lines = try await store.output(of: item).components(separatedBy: "\n")
+            } catch {
+                failure = Trouble.words(error)
+            }
+        }
+    }
+}
+
+private struct EditedLine: View {
+    let file: FileRef
+    let created: Bool
+    let added: UInt32
+    let removed: UInt32
+    let diff: String
+
+    @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                guard !diff.isEmpty else { return }
+                withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "pencil").font(.footnote).foregroundStyle(.inkThird).frame(width: 18)
+                    Text("\(Text(created ? "Created" : "Edited").font(Type.secondStrong).foregroundStyle(.ink)) \(Text(file.name).font(Type.monoNote).foregroundStyle(.inkSecond))")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: Space.xs)
+                    HStack(spacing: 6) {
+                        if added > 0 { Text("+\(added)").foregroundStyle(.ok) }
+                        if removed > 0 { Text("−\(removed)").foregroundStyle(.danger) }
+                    }
+                    .font(Type.note)
+                    .monospacedDigit()
+                    if !diff.isEmpty {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.inkThird.opacity(0.7))
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                    }
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.99))
+            .accessibilityHint(diff.isEmpty ? "" : (open ? "Hides the changes" : "Shows the changes"))
+
+            if open {
+                DiffView(diff: diff)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
+                    .transition(.opacity)
+            }
+        }
+    }
+}
+
+private struct PlanCard: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Label("Plan", systemImage: "list.bullet.rectangle")
+                .font(Type.noteStrong)
+                .foregroundStyle(.sageText)
+            MarkdownView(text: text)
+        }
+        .padding(Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+    }
+}
+
+private struct TodoCard: View {
+    let entries: [TodoEntry]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: symbol(entry.state))
+                        .font(.footnote)
+                        .foregroundStyle(entry.state == .done ? Color.sage : Color.inkThird)
+                        .frame(width: 18)
+                    Text(entry.text)
+                        .font(entry.state == .doing ? Type.secondStrong : Type.second)
+                        .foregroundStyle(entry.state == .done ? Color.inkThird : Color.ink)
+                        .strikethrough(entry.state == .done)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(spoken(entry.state))
+            }
+        }
+    }
+
+    private func symbol(_ state: TodoState) -> String {
+        switch state {
+        case .done: "checkmark.circle.fill"
+        case .doing: "circle.lefthalf.filled"
+        default: "circle"
+        }
+    }
+
+    private func spoken(_ state: TodoState) -> String {
+        switch state {
+        case .done: "done"
+        case .doing: "in progress"
+        default: "to do"
+        }
+    }
+}

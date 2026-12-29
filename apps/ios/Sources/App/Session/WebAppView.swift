@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// A web app that runs on the machine, shown here. The core carries its port to this phone while the
+// page is open.
+
+import SwiftUI
+import WebKit
+
+struct WebAppView: View {
+    let machine: String
+    let port: UInt16
+    /// As the program on the machine printed it, such as "http://localhost:5173".
+    let address: String
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var page = WebPage()
+    @State private var app: WebApp?
+    @State private var home: URL?
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if home != nil {
+                    WebView(page)
+                } else if let failure {
+                    VStack(spacing: Space.m) {
+                        Text(failure).font(Type.second).foregroundStyle(.inkSecond).multilineTextAlignment(.center)
+                        Button("Try again") { Task { await open() } }
+                            .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
+                    }
+                    .padding(Space.xl)
+                } else {
+                    QuietLine(text: "Opening", busy: true)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.ground)
+            .navigationTitle(page.title.isEmpty ? shownAddress : page.title)
+            .navigationSubtitle(page.title.isEmpty ? "" : shownAddress)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .bottomBar) {
+                    Button("Back", systemImage: "chevron.left") {
+                        if let previous = page.backForwardList.backList.last { page.load(previous) }
+                    }
+                    .disabled(page.backForwardList.backList.isEmpty)
+                    Button("Reload", systemImage: "arrow.clockwise") { _ = page.reload() }
+                        .disabled(home == nil)
+                    Spacer()
+                    // Safari reaches it too, as long as this screen keeps the port open.
+                    Button("Open in Safari", systemImage: "safari") {
+                        if let url = page.url ?? home { UIApplication.shared.open(url) }
+                    }
+                    .disabled(home == nil)
+                }
+            }
+        }
+        .task { await open() }
+        .onDisappear { app?.stop() }
+    }
+
+    private var shownAddress: String {
+        let url = URL(string: address)
+        let path = page.url?.path() ?? url?.path() ?? ""
+        return "\(url?.host() ?? "localhost"):\(port)\(path == "/" ? "" : path)"
+    }
+
+    private func open() async {
+        failure = nil
+        do {
+            let app = try await model.core.openWebApp(machine: machine, port: port)
+            self.app = app
+            guard var local = URL(string: app.url()) else {
+                failure = "That didn't work."
+                return
+            }
+            if let path = URL(string: address)?.path(), path != "/", !path.isEmpty {
+                local.append(path: path)
+            }
+            home = local
+            _ = page.load(URLRequest(url: local))
+        } catch {
+            failure = Trouble.words(error)
+        }
+    }
+}

@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// One session: its Conversation and its Terminal, one tap apart. A swipe on the title, or its menu,
+// moves to the other sessions.
+
+import SwiftUI
+
+enum Pane: String, CaseIterable {
+    case conversation = "Conversation"
+    case terminal = "Terminal"
+}
+
+struct SessionView: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var ref: SessionRef
+    @State private var pane = Pane.conversation
+    /// Which way the last move between sessions went, so the pages slide that way.
+    @State private var forward = true
+    @State private var closing = false
+
+    init(ref: SessionRef) { _ref = State(initialValue: ref) }
+
+    private var card: MachineCard? { model.card(ref.machine) }
+
+    var body: some View {
+        let store = model.conversation(ref)
+        let session = model.session(ref) ?? store.session
+
+        VStack(spacing: 0) {
+            SessionHeader(
+                ref: ref, session: session, screenTitle: store.screen?.title, pane: $pane, move: move,
+                end: { if let session, model.wouldStop(session) == nil { model.end(ref) } else { closing = true } })
+            LinkNotice(link: card?.link ?? store.link)
+            ZStack {
+                ConversationPane(store: store, session: session, openTerminal: { pane = .terminal })
+                    .id(ref)
+                    .transition(slide)
+                    .opacity(pane == .conversation ? 1 : 0)
+                    .allowsHitTesting(pane == .conversation)
+                    .accessibilityHidden(pane != .conversation)
+                if pane == .terminal {
+                    TerminalPane(ref: ref, session: session)
+                        .id(ref)
+                        .transition(.opacity)
+                }
+            }
+            .animation(Motion.fade, value: pane)
+        }
+        .background(Color.ground.ignoresSafeArea())
+        .toolbar(.hidden, for: .navigationBar)
+        .onAppear { model.onScreen = ref }
+        .onDisappear {
+            if model.onScreen == ref { model.onScreen = nil }
+            model.typing = false
+        }
+        .onChange(of: ref) { _, new in model.onScreen = new }
+        .onChange(of: store.ended) { _, ended in
+            if ended { leave() }
+        }
+        .confirmationDialog(
+            session.flatMap(model.wouldStop).map { "End this session? \($0) stops." } ?? "End this session?",
+            isPresented: $closing, titleVisibility: .visible
+        ) {
+            Button("End session", role: .destructive) { model.end(ref) }
+        }
+    }
+
+    private var slide: AnyTransition {
+        if reduce { return .opacity }
+        return .asymmetric(
+            insertion: .move(edge: forward ? .trailing : .leading),
+            removal: .move(edge: forward ? .leading : .trailing))
+    }
+
+    /// One step through the sessions in the order of the first screen.
+    private func move(_ to: SessionRef, _ ahead: Bool) {
+        guard to != ref else { return }
+        forward = ahead
+        withAnimation(Motion.either(Motion.sheetOpen, reduce: reduce)) { ref = to }
+    }
+
+    private func leave() {
+        if !model.path.isEmpty { model.path.removeLast() }
+        model.forget(ref)
+    }
+}
+
+/// A quiet line while the computer is not there. Never an alert.
+struct LinkNotice: View {
+    let link: MachineLink
+
+    var body: some View {
+        Group {
+            switch link {
+            case .connected: EmptyView()
+            case .connecting: QuietLine(text: "Reconnecting", busy: true)
+            case .away(let since): QuietLine(text: "Offline, last seen \(Words.ago(since)). It reconnects by itself.")
+            case .removed: QuietLine(text: "This phone was removed on the computer.")
+            case .updateApp: QuietLine(text: "Update KalaReach on this phone to connect.")
+            }
+        }
+        .padding(.vertical, link == .connected ? 0 : Space.xxs)
+        .frame(maxWidth: .infinity)
+        .background(link == .connected ? Color.clear : Color.fill)
+    }
+}
+
+private struct SessionHeader: View {
+    let ref: SessionRef
+    let session: Session?
+    /// The file a full-screen program such as nano has open.
+    let screenTitle: String?
+    @Binding var pane: Pane
+    let move: (SessionRef, Bool) -> Void
+    let end: () -> Void
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var drag: CGFloat = 0
+
+    private var card: MachineCard? { model.card(ref.machine) }
+
+    var body: some View {
+        Group {
+            if type.isAccessibilitySize {
+                VStack(spacing: Space.xs) {
+                    HStack(spacing: 2) { back; title }
+                    switcher.padding(.horizontal, Space.s)
+                }
+            } else {
+                HStack(spacing: 2) {
+                    back
+                    title
+                    switcher.fixedSize()
+                }
+            }
+        }
+        .padding(.leading, 6)
+        .padding(.trailing, Space.s)
+        .frame(minHeight: 52)
+        .background(Color.ground)
+        .hairline(.bottom)
+    }
+
+    private var back: some View {
+        Button {
+            if !model.path.isEmpty { model.path.removeLast() }
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.sageText)
+                .frame(width: 36, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.9))
+        .accessibilityLabel("Back")
+        .accessibilityIdentifier("back")
+    }
+
+    private var file: String? { screenTitle.flatMap { $0.isEmpty ? nil : $0 } }
+
+    private var name: String { file ?? session?.displayName ?? "Session" }
+
+    private var place: String {
+        let machine = card?.machine.name ?? ""
+        if file != nil, let program = session?.displayName { return "\(program) on \(machine)" }
+        let folder = session.map { Words.lastPart($0.folder) } ?? ""
+        return [folder, machine].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private var title: some View {
+        Menu {
+            ForEach(model.machines) { card in
+                Section(card.machine.name) {
+                    ForEach(card.sessions) { other in
+                        let to = SessionRef(machine: card.machine.id, session: other.id)
+                        Button {
+                            move(to, after(to))
+                        } label: {
+                            Label(
+                                "\(other.displayName) · \(Words.lastPart(other.folder))",
+                                systemImage: to == ref ? "checkmark" : symbol(other.signal))
+                        }
+                    }
+                }
+            }
+            Section {
+                Button("End session", systemImage: "xmark", role: .destructive, action: end)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 3) {
+                    Text(name).font(Type.name).lineLimit(1).foregroundStyle(.ink)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.inkThird)
+                }
+                Text(place).font(Type.small).foregroundStyle(.inkThird).lineLimit(1).truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .offset(x: drag)
+        .simultaneousGesture(swipe)
+        .accessibilityLabel("\(name), \(place)")
+        .accessibilityHint("Shows the other sessions")
+        .accessibilityIdentifier("session-title")
+        .accessibilityAdjustableAction { direction in
+            step(direction == .increment ? 1 : -1)
+        }
+    }
+
+    /// The title follows the finger a little, then the next session slides in.
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: 16)
+            .onChanged { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                drag = reduce ? 0 : value.translation.width * 0.35
+            }
+            .onEnded { value in
+                let thrown = value.predictedEndTranslation.width
+                if thrown < -90 { step(1) } else if thrown > 90 { step(-1) }
+                withAnimation(Motion.sheetClose) { drag = 0 }
+            }
+    }
+
+    private func step(_ by: Int) {
+        let all = model.allSessions
+        guard let i = all.firstIndex(of: ref), all.count > 1 else { return }
+        move(all[(i + by + all.count) % all.count], by > 0)
+    }
+
+    private func after(_ other: SessionRef) -> Bool {
+        let all = model.allSessions
+        return (all.firstIndex(of: other) ?? 0) > (all.firstIndex(of: ref) ?? 0)
+    }
+
+    private func symbol(_ signal: Signal) -> String {
+        switch signal {
+        case .needsYou: "exclamationmark.circle"
+        case .working: "circle.dotted"
+        case .finished: "checkmark.circle"
+        case .failed: "xmark.circle"
+        case .idle, .offline: "circle"
+        }
+    }
+
+    private var switcher: some View {
+        PaneSwitch(pane: $pane)
+    }
+}
+
+/// The two faces of a session, as one control.
+struct PaneSwitch: View {
+    @Binding var pane: Pane
+    @Namespace private var slot
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Pane.allCases, id: \.self) { item in
+                let on = pane == item
+                Button {
+                    withAnimation(Motion.either(Motion.quick, reduce: reduce)) { pane = item }
+                } label: {
+                    Text(item.rawValue)
+                        .font(Type.noteStrong)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .foregroundStyle(on ? Color.ink : Color.inkSecond)
+                        .padding(.horizontal, 11)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background {
+                            if on {
+                                Capsule().fill(Color.segmentOn)
+                                    .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
+                                    .matchedGeometryEffect(id: "pane", in: slot)
+                                    .padding(.vertical, 6)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle())
+                .accessibilityAddTraits(on ? [.isSelected] : [])
+                .accessibilityIdentifier("pane-\(item.rawValue.lowercased())")
+            }
+        }
+        .padding(.horizontal, 2)
+        .background { Capsule().fill(Color.fill).padding(.vertical, 4) }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .sensoryFeedback(.selection, trigger: pane)
+    }
+}

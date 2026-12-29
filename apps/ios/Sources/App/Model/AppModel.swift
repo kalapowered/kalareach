@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+import SwiftUI
+
+struct SessionRef: Hashable, Sendable {
+    let machine: String
+    let session: String
+}
+
+enum Route: Hashable {
+    case session(SessionRef)
+    case machine(String)
+}
+
+enum HomeTab: Hashable { case machines, settings }
+
+/// How the pairing screen was asked for.
+struct PairingRequest: Identifiable, Equatable {
+    enum Start: Equatable { case camera, typing, link(String) }
+    let id = UUID()
+    var start: Start
+}
+
+struct NewSessionRequest: Identifiable, Equatable {
+    let id = UUID()
+    var machine: String?
+}
+
+/// An ask together with where it comes from.
+struct OpenAsk: Identifiable, Equatable {
+    let machine: Machine
+    let session: Session?
+    let ask: Ask
+    var id: String { ask.id }
+    var ref: SessionRef { SessionRef(machine: machine.id, session: ask.session) }
+}
+
+@MainActor @Observable
+final class AppModel {
+    let core: any CoreProtocol
+
+    /// The last list the core gave, shown at once from the state of the last run.
+    private(set) var machines: [MachineCard] = []
+
+    var path: [Route] = []
+    var tab: HomeTab = .machines
+    var pairing: PairingRequest?
+    var newSession: NewSessionRequest?
+    /// Set after the first machine is paired, if the system has never been asked.
+    var offerNotifications = false
+    /// A line that tells what went wrong with the last action.
+    var problem: String?
+
+    /// Asks the person put aside; they stay on their session's row and in its conversation.
+    private(set) var putAside: Set<String> = []
+    /// Asks that are answered or void, until the machine takes them off its list.
+    var withdrawn: Set<String> = []
+    /// Answers on their way, or confirmed a moment ago.
+    var answering: [String: Answering] = [:]
+    /// How each ask that ended did so, so that a screen showing it can say who was faster.
+    private(set) var ended: [String: AskOver] = [:]
+    /// The session on screen, whose asks show in its conversation already.
+    var onScreen: SessionRef?
+    /// The keyboard is up for a session, so a sheet must not jump in front of the typing.
+    var typing = false
+
+    @ObservationIgnored private var watch: Watch?
+    @ObservationIgnored private var stores: [SessionRef: ConversationStore] = [:]
+
+    init(core: any CoreProtocol) {
+        self.core = core
+        machines = core.machines()
+        watch = core.watchMachines(listener: MachinesRelay(
+            { [weak self] cards in self?.machines = cards },
+            over: { [weak self] ask, over in self?.ended[ask] = over }))
+    }
+
+    // MARK: Looking things up
+
+    var hasMachines: Bool { !machines.isEmpty }
+
+    func card(_ machine: String) -> MachineCard? { machines.first { $0.machine.id == machine } }
+
+    func session(_ ref: SessionRef) -> Session? {
+        card(ref.machine)?.sessions.first { $0.id == ref.session }
+    }
+
+    /// Every session in the order of the first screen, for moving from one to the next.
+    var allSessions: [SessionRef] {
+        machines.flatMap { card in card.sessions.map { SessionRef(machine: card.machine.id, session: $0.id) } }
+    }
+
+    /// Every ask that waits, the one that has waited longest first.
+    var openAsks: [OpenAsk] {
+        machines.flatMap { card in
+            card.asks.filter { !withdrawn.contains($0.id) }.map { ask in
+                OpenAsk(machine: card.machine, session: card.sessions.first { $0.id == ask.session }, ask: ask)
+            }
+        }
+        .sorted { ($0.ask.since, $0.id) < ($1.ask.since, $1.id) }
+    }
+
+    /// The asks that should come up by themselves.
+    var asksToShow: [OpenAsk] {
+        openAsks.filter { !putAside.contains($0.id) }
+    }
+
+    func putAside(_ ask: String) { putAside.insert(ask) }
+    func bringBack(_ ask: String) { putAside.remove(ask) }
+    /// Coming back to the app shows again what was put aside.
+    func bringBackAll() { putAside = [] }
+
+    // MARK: Conversations
+
+    /// One store per session, so that coming back shows what was there at once.
+    func conversation(_ ref: SessionRef) -> ConversationStore {
+        if let store = stores[ref] { return store }
+        let store = ConversationStore(core: core, ref: ref, session: session(ref))
+        stores[ref] = store
+        return store
+    }
+
+    func forget(_ ref: SessionRef) {
+        stores[ref]?.stop()
+        stores[ref] = nil
+    }
+
+    // MARK: Going places
+
+    func open(_ ref: SessionRef) {
+        if case .session(let current)? = path.last, current == ref { return }
+        path.append(.session(ref))
+    }
+
+    /// Changes the session on screen without adding to the way back.
+    func move(to ref: SessionRef) {
+        guard case .session? = path.last else { return open(ref) }
+        path[path.count - 1] = .session(ref)
+    }
+
+    // MARK: Actions
+
+    func start(machine: String, app: String?, folder: String?, window: Bool) async throws {
+        let id = try await core.start(machine: machine, app: app, folder: folder, window: window)
+        newSession = nil
+        open(SessionRef(machine: machine, session: id))
+    }
+
+    /// What ending a session would stop, or nothing if nothing runs in it.
+    func wouldStop(_ session: Session) -> String? {
+        if session.isAgent { return session.displayName }
+        guard case .working = session.state else { return nil }
+        return session.line.isEmpty ? session.displayName : session.title
+    }
+
+    func end(_ ref: SessionRef) {
+        if case .session(let current)? = path.last, current == ref { path.removeLast() }
+        Task {
+            do {
+                try await core.close(machine: ref.machine, session: ref.session)
+                forget(ref)
+            } catch {
+                problem = Trouble.words(error)
+            }
+        }
+    }
+
+    /// Does something that can fail and says so in one line if it does.
+    func attempt(_ work: @escaping @MainActor () async throws -> Void) {
+        Task {
+            do { try await work() } catch { problem = Trouble.words(error) }
+        }
+    }
+
+    /// Opened from a `kalareach:` link. The person confirms before anything happens.
+    func open(url: URL) {
+        guard url.scheme == Brand.pairScheme else { return }
+        pairing = PairingRequest(start: .link(url.absoluteString))
+    }
+}
+
+extension Trouble {
+    /// The core's errors are whole sentences for the person.
+    static func words(_ error: any Error) -> String {
+        guard let trouble = error as? Trouble else { return "That didn't work." }
+        switch trouble {
+        case .Refused(_, let text), .NoAnswer(let text), .NotPaired(let text), .BadCode(let text), .Here(let text):
+            return text
+        }
+    }
+}

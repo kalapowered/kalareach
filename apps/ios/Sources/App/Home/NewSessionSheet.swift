@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// Start something: on which computer, in which folder, what, and with or without a window there.
+// The last choices are remembered, so the common case is one tap on the big button.
+
+import SwiftUI
+
+struct NewSessionSheet: View {
+    let request: NewSessionRequest
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var machine = ""
+    /// Nothing for a plain terminal.
+    @State private var app: String?
+    @State private var folder: String?
+    @State private var folders: [String] = []
+    @State private var other = ""
+    @State private var choosingOther = false
+    @State private var matches: [String] = []
+    @State private var starting = false
+    @State private var failure: String?
+    @AppStorage("start.window") private var window = false
+    @FocusState private var otherFocused: Bool
+
+    private var card: MachineCard? { model.card(machine) }
+    private var chosen: InstalledApp? { card?.apps.first { $0.id == app } }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.l) {
+                    if model.machines.count > 1 { machines }
+                    if let card {
+                        if card.link.isConnected {
+                            folderList(card)
+                            apps(card)
+                            if card.machine.canShowWindows { windowToggle(card) }
+                        } else {
+                            QuietLine(text: "\(card.machine.name) isn't answering right now.")
+                        }
+                    }
+                }
+                .padding(.horizontal, Space.page)
+                .padding(.bottom, Space.m)
+            }
+            .navigationTitle("New session")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close", systemImage: "xmark") { dismiss() }
+                }
+            }
+            .safeAreaInset(edge: .bottom) { startButton }
+        }
+        .presentationDetents([.large])
+        .presentationBackground(Color.sheet)
+        .onAppear(perform: begin)
+        .task(id: machine) { await load() }
+        .task(id: other) { await match() }
+    }
+
+    private var machines: some View {
+        VStack(spacing: Space.xs) {
+            SectionTitle("Computer")
+            ScrollView(.horizontal) {
+                HStack(spacing: Space.xs) {
+                    ForEach(model.machines) { card in
+                        let away = !card.link.isConnected
+                        Pick(on: card.machine.id == machine) {
+                            VStack(spacing: 1) {
+                                Text(card.machine.name).font(Type.secondStrong).lineLimit(1)
+                                Text(away ? "Offline" : Words.os(card.machine.os))
+                                    .font(.caption2)
+                                    .foregroundStyle(.inkThird)
+                            }
+                            .padding(.horizontal, Space.s)
+                        } action: {
+                            machine = card.machine.id
+                        }
+                        .disabled(card.link == .removed)
+                    }
+                }
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private func folderList(_ card: MachineCard) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionTitle("Folder").padding(.bottom, Space.xxs)
+            ForEach(folders.prefix(4), id: \.self) { path in
+                folderRow(path, home: card.machine.home)
+            }
+            if choosingOther {
+                TextField("Folder, for example ~/work", text: $other)
+                    .font(Type.mono)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($otherFocused)
+                    .submitLabel(.done)
+                    .onSubmit { use(other) }
+                    .padding(.horizontal, Space.s)
+                    .frame(minHeight: 44)
+                    .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+                    .padding(.top, Space.xs)
+                    .accessibilityIdentifier("folder-field")
+                ForEach(matches.prefix(4), id: \.self) { path in
+                    folderRow(path, home: card.machine.home)
+                }
+            } else {
+                Button {
+                    choosingOther = true
+                    otherFocused = true
+                } label: {
+                    Label("Another folder", systemImage: "folder")
+                        .font(Type.secondStrong)
+                        .foregroundStyle(.sageText)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                }
+                .buttonStyle(PressStyle(scale: 0.99))
+                .accessibilityIdentifier("another-folder")
+            }
+        }
+    }
+
+    private func folderRow(_ path: String, home: String) -> some View {
+        Button {
+            use(path)
+        } label: {
+            HStack(spacing: Space.s) {
+                Image(systemName: "checkmark")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.sageText)
+                    .opacity(folder == path ? 1 : 0)
+                    .frame(width: 20)
+                Text(Words.folder(path, home: home))
+                    .font(folder == path ? Type.mono.weight(.bold) : Type.mono)
+                    .foregroundStyle(.ink)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowStyle())
+        .hairline(.bottom, inset: 32)
+        .accessibilityAddTraits(folder == path ? [.isSelected] : [])
+    }
+
+    private func apps(_ card: MachineCard) -> some View {
+        VStack(spacing: Space.xs) {
+            SectionTitle("Start")
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.xs), GridItem(.flexible())], spacing: Space.xs) {
+                ForEach(card.apps.sorted { $0.agent && !$1.agent }) { installed in
+                    Pick(on: app == installed.id) {
+                        HStack(spacing: 6) {
+                            Text(installed.name).font(Type.secondStrong).lineLimit(1)
+                            if installed.new {
+                                Text("New").font(.caption2.weight(.bold)).foregroundStyle(.sageText)
+                            }
+                        }
+                    } action: {
+                        app = installed.id
+                        if installed.new { model.core.appSeen(machine: machine, app: installed.id) }
+                    }
+                    .accessibilityIdentifier("app-\(installed.id)")
+                }
+                Pick(on: app == nil) {
+                    Text("Terminal").font(Type.secondStrong)
+                } action: {
+                    app = nil
+                }
+                .accessibilityIdentifier("app-terminal")
+            }
+        }
+    }
+
+    private func windowToggle(_ card: MachineCard) -> some View {
+        Toggle(isOn: $window) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Open a window there too")
+                Text(window ? "It opens on \(card.machine.name)'s screen" : "It stays out of sight on \(card.machine.name)")
+                    .font(Type.note)
+                    .foregroundStyle(.inkThird)
+            }
+        }
+        .tint(Color.sage)
+        .accessibilityIdentifier("window-toggle")
+    }
+
+    private var startButton: some View {
+        VStack(spacing: Space.xs) {
+            if let failure {
+                Text(failure).font(Type.noteStrong).foregroundStyle(.danger).multilineTextAlignment(.center)
+            }
+            Button(action: start) {
+                if starting {
+                    HStack(spacing: Space.xs) {
+                        ProgressView().tint(Color.onSage)
+                        Text("Starting")
+                    }
+                } else {
+                    Text(chosen.map { "Start \($0.name)" } ?? "New terminal")
+                }
+            }
+            .buttonStyle(.primary)
+            .disabled(starting || card?.link.isConnected != true)
+            .accessibilityIdentifier("start")
+        }
+        .padding(.horizontal, Space.page)
+        .padding(.bottom, Space.xs)
+        .padding(.top, Space.xs)
+        .background(Color.sheet)
+    }
+
+    private func begin() {
+        let last = UserDefaults.standard.string(forKey: "start.machine")
+        machine = request.machine
+            ?? model.machines.first { $0.machine.id == last && $0.link.isConnected }?.machine.id
+            ?? model.machines.first { $0.link.isConnected }?.machine.id
+            ?? model.machines.first?.machine.id ?? ""
+    }
+
+    private func load() async {
+        guard !machine.isEmpty, let card else { return }
+        let lastApp = UserDefaults.standard.string(forKey: "start.app.\(machine)")
+        app = card.apps.first { $0.id == lastApp }?.id
+            ?? (lastApp == "" ? nil : card.apps.first { $0.agent }?.id)
+        folder = UserDefaults.standard.string(forKey: "start.folder.\(machine)")
+        folders = []
+        let recent = (try? await model.core.folders(machine: machine, like: "")) ?? []
+        folders = recent
+        if let folder, !recent.contains(folder) { folders.insert(folder, at: 0) }
+        if folder == nil { folder = recent.first }
+    }
+
+    private func match() async {
+        guard choosingOther, !other.isEmpty else { matches = []; return }
+        try? await Task.sleep(for: .milliseconds(150))
+        guard !Task.isCancelled else { return }
+        let like = other.hasPrefix("~") ? (card?.machine.home ?? "~") + other.dropFirst() : other
+        matches = ((try? await model.core.folders(machine: machine, like: like)) ?? [])
+            .filter { !folders.prefix(4).contains($0) }
+    }
+
+    private func use(_ path: String) {
+        let full = path.hasPrefix("~") ? (card?.machine.home ?? "~") + path.dropFirst() : path
+        guard !full.isEmpty else { return }
+        folder = full
+        if !folders.prefix(4).contains(full) { folders.insert(full, at: 0) }
+        choosingOther = false
+        other = ""
+    }
+
+    private func start() {
+        guard !starting else { return }
+        if choosingOther, !other.isEmpty { use(other) }
+        starting = true
+        failure = nil
+        let show = window && card?.machine.canShowWindows == true
+        UserDefaults.standard.set(machine, forKey: "start.machine")
+        UserDefaults.standard.set(app ?? "", forKey: "start.app.\(machine)")
+        UserDefaults.standard.set(folder, forKey: "start.folder.\(machine)")
+        Task {
+            do {
+                try await model.start(machine: machine, app: app, folder: folder, window: show)
+            } catch {
+                failure = Trouble.words(error)
+                starting = false
+            }
+        }
+    }
+}
+
+/// A choice among a few, drawn as a soft tile.
+struct Pick<Content: View>: View {
+    let on: Bool
+    @ViewBuilder let content: Content
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    init(on: Bool, @ViewBuilder content: () -> Content, action: @escaping () -> Void) {
+        self.on = on
+        self.content = content()
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            content
+                .foregroundStyle(enabled ? Color.ink : Color.inkThird)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .background(on ? Color.sageTint : Color.fill,
+                            in: RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+                .overlay {
+                    if on {
+                        RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
+                            .strokeBorder(Color.sage, lineWidth: 1.5)
+                    }
+                }
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityAddTraits(on ? [.isSelected] : [])
+    }
+}

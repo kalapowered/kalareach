@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// A core without machines, for pictures and for trying screens: `-fake demo` and the other names in
+// FakeData. Built into debug builds only.
+
+#if DEBUG
+import UIKit
+
+final class FakeCore: CoreProtocol, @unchecked Sendable {
+    let world: FakeWorld
+
+    @MainActor
+    init(_ scenario: String) { world = FakeWorld(scenario) }
+
+    @MainActor
+    static func fromArguments() -> FakeCore? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let i = arguments.firstIndex(of: "-fake"), i + 1 < arguments.count else { return nil }
+        return FakeCore(arguments[i + 1])
+    }
+
+    /// The app calls every function that isn't `async` from the main thread.
+    private func main<T: Sendable>(_ work: @MainActor (FakeWorld) -> T) -> T {
+        MainActor.assumeIsolated { work(world) }
+    }
+
+    // MARK: Machines
+
+    func active(active: Bool) {}
+    func networkChanged() {}
+    func machines() -> [MachineCard] { main { $0.cards } }
+
+    func watchMachines(listener: any MachinesListener) -> Watch {
+        main { $0.listener = listener }
+        return FakeWatch(noHandle: .init())
+    }
+
+    func pair(code: String, listener: any PairListener) async throws -> String {
+        try await world.pair(code, listener)
+    }
+
+    func removeMachine(machine: String) async throws { await world.removeMachine(machine) }
+    func renameMachine(machine: String, name: String) async throws { await world.rename(machine, name) }
+    func setSettings(machine: String, settings: MachineSettings) async throws {
+        await world.settings(machine, settings)
+    }
+    func phones(machine: String) async throws -> [Phone] { await world.phones }
+    func removePhone(machine: String, phone: String) async throws { await world.removePhone(phone) }
+
+    // MARK: Sessions
+
+    func start(machine: String, app: String?, folder: String?, window: Bool) async throws -> String {
+        try await world.start(machine, app, folder)
+    }
+
+    func close(machine: String, session: String) async throws { await world.close(machine, session) }
+
+    func folders(machine: String, like: String) async throws -> [String] {
+        let all = ["work/shop", "work/api", "work/site", "Downloads", "work/docs"].map { "\(FakeData.home)/\($0)" }
+        return like.isEmpty ? Array(all.prefix(4)) : all.filter { $0.localizedCaseInsensitiveContains(like) }
+    }
+
+    func appSeen(machine: String, app: String) {}
+
+    func watchConversation(machine: String, session: String, listener: any ConversationListener) -> Conversation {
+        main { $0.watch(machine, session, listener) }
+        return FakeConversation(noHandle: .init())
+    }
+
+    func terminal(machine: String, session: String, fits: TermSize, screen: any TerminalScreen) -> RemoteTerminal {
+        let terminal = FakeTerminal(noHandle: .init())
+        terminal.screen = screen
+        DispatchQueue.main.async { screen.draw(bytes: Data(FakeData.terminal.utf8)) }
+        return terminal
+    }
+
+    func say(machine: String, session: String, front: UInt64, text: String, files: [Attachment], when: When) {
+        main { $0.say(machine, session, text, files, when) }
+    }
+
+    func run(machine: String, session: String, front: UInt64, command: String, value: String?) async throws {
+        await world.run(machine, session, command, value)
+    }
+
+    func press(machine: String, session: String, front: UInt64, keys: [String]) {
+        main { $0.press(machine, session, keys) }
+    }
+
+    func moveCursor(machine: String, session: String, front: UInt64, row: UInt32, col: UInt32) {
+        main { $0.cursor(session, row, col) }
+    }
+
+    func scroll(machine: String, session: String, front: UInt64, rows: Int32) {}
+
+    func answer(machine: String, ask: String, answer: Answer) async throws {
+        try await world.answer(machine, ask, answer)
+    }
+
+    // MARK: Palette
+
+    func palette(machine: String, session: String) -> [PaletteEntry] { main { $0.palette(machine, session) } }
+    func pin(command: String, pinned: Bool) { main { $0.pin(command, pinned) } }
+    func movePin(command: String, to: UInt32) { main { $0.movePin(command, Int(to)) } }
+    func hide(command: String, hidden: Bool) { main { $0.hide(command, hidden) } }
+
+    // MARK: Files, web apps, notifications
+
+    func upload(
+        machine: String, session: String, path: String, name: String, progress: any TransferProgress
+    ) async throws -> Attachment {
+        for step in 1...5 {
+            try await Task.sleep(for: .milliseconds(120))
+            guard progress.progress(done: UInt64(step), total: 5) else {
+                throw Trouble.Refused(why: .other, text: "Stopped.")
+            }
+        }
+        return Attachment(name: name, file: FakeData.file(name, 1000, ""))
+    }
+
+    func download(machine: String, path: String, progress: any TransferProgress) async throws -> String {
+        try await Task.sleep(for: .milliseconds(300))
+        return await world.sample(path)
+    }
+
+    func openWebApp(machine: String, port: UInt16) async throws -> WebApp {
+        FakeWebApp(noHandle: .init())
+    }
+
+    func setPushToken(token: PushToken?) async throws {}
+}
+
+private final class FakeWatch: Watch, @unchecked Sendable {
+    override func stop() {}
+}
+
+private final class FakeConversation: Conversation, @unchecked Sendable {
+    override func older() async {}
+    override func output(item: String) async throws -> String {
+        (1...400).map { "line \($0) of the whole output" }.joined(separator: "\n")
+    }
+    override func seen() {}
+    override func retry(sending: String) {}
+    override func cancel(sending: String) {}
+    override func stop() {}
+}
+
+private final class FakeTerminal: RemoteTerminal, @unchecked Sendable {
+    var screen: (any TerminalScreen)?
+
+    /// Echoes what is typed, so that typing can be seen.
+    override func typeIn(bytes: Data) {
+        let echo = bytes == Data([13]) ? Data("\r\n% ".utf8) : bytes
+        screen?.draw(bytes: echo)
+    }
+    override func fits(size: TermSize) {}
+    override func stop() { screen = nil }
+}
+
+private final class FakeWebApp: WebApp, @unchecked Sendable {
+    override func url() -> String {
+        let page = """
+            <meta name="viewport" content="width=device-width"><title>Shop</title>
+            <body style="font:17px -apple-system;margin:24px"><h1>Checkout</h1>
+            <p>Total <b>45.00</b></p><input placeholder="Discount code">
+            """
+        let encoded = page.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
+        return "data:text/html;charset=utf-8," + encoded
+    }
+    override func stop() {}
+}
+#endif

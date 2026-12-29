@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The fake core's state, which changes as a real one would when the person does something.
+
+#if DEBUG
+import UIKit
+
+@MainActor
+final class FakeWorld {
+    private(set) var cards: [MachineCard]
+    var listener: (any MachinesListener)? {
+        didSet { publish() }
+    }
+    private let scenario: String
+    private var conversations: [String: any ConversationListener] = [:]
+    private var items: [String: [Item]] = [:]
+    private var pinned: [String] = []
+    private var hidden: Set<String> = []
+    private var screen = FakeData.screen
+    private(set) var phones = [
+        Phone(id: "this", name: "This iPhone", paired: FakeData.ago(86_400 * 3), seen: nil, here: true, this: true),
+        Phone(id: "ipad", name: "Riley's iPad", paired: FakeData.ago(86_400 * 40),
+              seen: FakeData.ago(7200), here: false, this: false),
+    ]
+
+    init(_ scenario: String) {
+        self.scenario = scenario
+        cards = FakeData.scenario(scenario)
+    }
+
+    private func publish() {
+        listener?.machines(machines: cards)
+        for (key, conversation) in conversations {
+            let parts = key.split(separator: "/").map(String.init)
+            if let session = session(parts[0], parts[1]) {
+                conversation.session(session: session)
+            } else {
+                conversation.ended()
+                conversations[key] = nil
+            }
+        }
+    }
+
+    private func card(_ machine: String) -> Int? { cards.firstIndex { $0.machine.id == machine } }
+
+    private func session(_ machine: String, _ id: String) -> Session? {
+        card(machine).flatMap { cards[$0].sessions.first { $0.id == id } }
+    }
+
+    private func change(_ machine: String, _ id: String, _ edit: (inout Session) -> Void) {
+        guard let c = card(machine), let s = cards[c].sessions.firstIndex(where: { $0.id == id }) else { return }
+        edit(&cards[c].sessions[s])
+        publish()
+    }
+
+    private func after(_ milliseconds: Int, _ work: @escaping @MainActor () -> Void) {
+        Task {
+            try? await Task.sleep(for: .milliseconds(milliseconds))
+            work()
+        }
+    }
+
+    // MARK: Machines
+
+    func pair(_ code: String, _ listener: any PairListener) async throws -> String {
+        for step in [PairStep.looking, .connecting, .checking] {
+            listener.step(step: step)
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        if code.hasSuffix("wrong") || code.hasSuffix("ZZZZ") {
+            throw Trouble.BadCode(text: "That code isn't right. Check it on your computer and try again.")
+        }
+        let new = FakeData.machine("new", "Riley's Mac mini")
+        cards.append(MachineCard(machine: new, link: .connected, sessions: [], asks: [], apps: FakeData.apps))
+        listener.step(step: .done(machine: "new", name: new.name))
+        publish()
+        return "new"
+    }
+
+    func removeMachine(_ machine: String) {
+        cards.removeAll { $0.machine.id == machine }
+        publish()
+    }
+
+    func rename(_ machine: String, _ name: String) {
+        guard let c = card(machine) else { return }
+        cards[c].machine.name = name
+        publish()
+    }
+
+    func settings(_ machine: String, _ settings: MachineSettings) {
+        guard let c = card(machine) else { return }
+        cards[c].machine.settings = settings
+        publish()
+    }
+
+    func removePhone(_ id: String) { phones.removeAll { $0.id == id } }
+
+    // MARK: Sessions
+
+    func start(_ machine: String, _ app: String?, _ folder: String?) async throws -> String {
+        try await Task.sleep(for: .milliseconds(400))
+        guard let c = card(machine) else { throw Trouble.NoAnswer(text: "That computer isn't answering.") }
+        let id = "new-\(cards[c].sessions.count)"
+        let installed = cards[c].apps.first { $0.id == app }
+        cards[c].sessions.insert(
+            FakeData.session(
+                id, installed?.name ?? "zsh", app: app ?? "shell",
+                folder: folder ?? cards[c].machine.home, state: .idle,
+                kind: installed?.agent == true ? .agent : app == "nano" ? .screen : .shell),
+            at: 0)
+        publish()
+        return id
+    }
+
+    func close(_ machine: String, _ session: String) {
+        guard let c = card(machine) else { return }
+        cards[c].sessions.removeAll { $0.id == session }
+        cards[c].asks.removeAll { $0.session == session }
+        publish()
+    }
+
+    func watch(_ machine: String, _ session: String, _ listener: any ConversationListener) {
+        let key = "\(machine)/\(session)"
+        conversations[key] = listener
+        if items[key] == nil { items[key] = FakeData.items(session) }
+        after(120) { [self] in
+            guard let now = self.session(machine, session), let c = card(machine) else { return }
+            listener.session(session: now)
+            listener.link(link: cards[c].link)
+            listener.items(items: items[key] ?? [], fresh: true, older: false)
+            if now.app == "nano" { listener.screen(screen: screen) }
+        }
+    }
+
+    private func add(_ machine: String, _ session: String, _ what: What) {
+        let key = "\(machine)/\(session)"
+        let n = (items[key]?.map(\.place).max() ?? 0) + 1
+        let item = Item(id: "item-\(n)", rev: 1, place: n, at: Date.now.millis, what: what)
+        items[key, default: []].append(item)
+        conversations[key]?.items(items: [item], fresh: false, older: false)
+    }
+
+    func say(_ machine: String, _ session: String, _ text: String, _ files: [Attachment], _ when: When) {
+        let key = "\(machine)/\(session)"
+        let failed: Failure? = scenario == "errors"
+            ? Failure(why: .other, text: "Studio Mac didn't answer. It is kept here.") : nil
+        conversations[key]?.sending(sending: [Sending(id: "sending", text: text, files: files, failed: failed)])
+        guard failed == nil else { return }
+        after(600) { [self] in
+            conversations[key]?.sending(sending: [])
+            let shell = self.session(machine, session)?.kind == .shell
+            if shell {
+                add(machine, session, .ran(
+                    title: text, detail: "", state: .good, output: "\(text): done\n", more: false, exit: 0,
+                    took: 40, folder: nil))
+                return
+            }
+            add(machine, session, .said(text: text, files: files.map(\.file), queued: false))
+            change(machine, session) {
+                $0.state = .working(since: Date.now.millis)
+                $0.canQueue = true
+            }
+            after(2500) { [self] in
+                add(machine, session, .wrote(text: "Done. Tell me if you want it another way.", writing: false))
+                change(machine, session) {
+                    $0.state = .finished(at: Date.now.millis, failed: false)
+                    $0.canQueue = false
+                }
+            }
+        }
+    }
+
+    func press(_ machine: String, _ session: String, _ keys: [String]) {
+        guard keys == ["esc"] || keys == ["ctrl+c"] else { return }
+        add(machine, session, .note(text: "Stopped", bad: false))
+        change(machine, session) {
+            $0.state = .idle
+            $0.canQueue = false
+        }
+    }
+
+    func cursor(_ session: String, _ row: UInt32, _ col: UInt32) {
+        let row = min(Int(row), screen.rows.count - 1)
+        screen.cursor = Spot(row: UInt32(max(0, row)), col: col)
+        for (key, conversation) in conversations where key.hasSuffix("/\(session)") {
+            conversation.screen(screen: screen)
+        }
+    }
+
+    func run(_ machine: String, _ session: String, _ command: String, _ value: String?) {
+        if command.hasPrefix("start/") {
+            let app = String(command.dropFirst(6))
+            change(machine, session) {
+                $0 = FakeData.session(
+                    session, app == "claude" ? "Claude Code" : app == "codex" ? "Codex" : app, app: app,
+                    folder: $0.folder, state: .idle, kind: app == "nano" ? .screen : .agent)
+            }
+            return
+        }
+        add(machine, session, .note(text: "\(command)\(value.map { " \($0)" } ?? "")", bad: false))
+    }
+
+    func answer(_ machine: String, _ ask: String, _ answer: Answer) async throws {
+        try await Task.sleep(for: .milliseconds(500))
+        guard let c = card(machine), let open = cards[c].asks.first(where: { $0.id == ask }) else {
+            throw Trouble.Refused(why: .alreadyAnswered, text: "It was answered already.")
+        }
+        if scenario == "faster" {
+            finish(c, open, by: "Riley's iPad", reply: "Denied")
+            throw Trouble.Refused(why: .alreadyAnswered, text: "Riley's iPad already answered: Denied.")
+        }
+        if scenario == "errors" {
+            throw Trouble.NoAnswer(text: "\(cards[c].machine.name) didn't answer. Try again.")
+        }
+        let reply: String = switch answer {
+        case .allow: "Allowed"
+        case .deny: "Denied"
+        default: "Sent"
+        }
+        finish(c, open, by: "This iPhone", reply: reply)
+    }
+
+    private func finish(_ c: Int, _ ask: Ask, by: String, reply: String) {
+        let machine = cards[c].machine.id
+        cards[c].asks.removeAll { $0.id == ask.id }
+        listener?.askOver(machine: machine, ask: ask.id, over: .answered(by: by, reply: reply))
+        if case .permission(let title, let detail, _, _, _) = ask.what {
+            add(machine, ask.session, .asked(ask: ask.id, title: title, detail: detail, reply: reply))
+        }
+        change(machine, ask.session) {
+            $0.state = .working(since: Date.now.millis)
+            $0.line = "Running the tests"
+            $0.canQueue = true
+        }
+        publish()
+    }
+
+    // MARK: Palette
+
+    func palette(_ machine: String, _ session: String) -> [PaletteEntry] {
+        let commands = self.session(machine, session)?.commands ?? []
+        let entries = commands.map {
+            PaletteEntry(command: $0, pinned: pinned.contains($0.id), hidden: hidden.contains($0.id))
+        }
+        let first = pinned.compactMap { id in entries.first { $0.command.id == id && !$0.hidden } }
+        let rest = entries.filter { !$0.pinned && !$0.hidden }
+        return first + rest + entries.filter(\.hidden)
+    }
+
+    func pin(_ command: String, _ on: Bool) {
+        pinned.removeAll { $0 == command }
+        if on { pinned.append(command) }
+    }
+
+    func movePin(_ command: String, _ to: Int) {
+        guard let i = pinned.firstIndex(of: command) else { return }
+        pinned.remove(at: i)
+        pinned.insert(command, at: min(to, pinned.count))
+    }
+
+    func hide(_ command: String, _ on: Bool) {
+        if on {
+            hidden.insert(command)
+            pinned.removeAll { $0 == command }
+        } else {
+            hidden.remove(command)
+        }
+    }
+
+    // MARK: Files
+
+    /// Writes a sample file where a download would put it.
+    func sample(_ path: String) -> String {
+        let name = (path as NSString).lastPathComponent
+        let url = Attach.place(name)
+        if name.hasSuffix(".png") {
+            let size = CGSize(width: 900, height: 500)
+            let image = UIGraphicsImageRenderer(size: size).image { context in
+                UIColor(red: 0.89, green: 0.93, blue: 0.91, alpha: 1).setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                for (i, label) in ["Cart", "Code", "Total"].enumerated() {
+                    let box = CGRect(x: 60 + i * 280, y: 180, width: 220, height: 140)
+                    UIColor.white.setFill()
+                    UIBezierPath(roundedRect: box, cornerRadius: 24).fill()
+                    (label as NSString).draw(
+                        at: CGPoint(x: box.minX + 60, y: box.minY + 48),
+                        withAttributes: [.font: UIFont.boldSystemFont(ofSize: 40), .foregroundColor: UIColor.darkGray])
+                }
+            }
+            try? image.pngData()?.write(to: url)
+        } else {
+            try? Data("A file from \(path)\n".utf8).write(to: url)
+        }
+        return url.path
+    }
+}
+#endif

@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// The words the app says about times, folders, sizes and states.
+
+import Foundation
+
+extension Session: Identifiable {}
+extension Ask: Identifiable {}
+extension Item: Identifiable {}
+extension Sending: Identifiable {}
+extension Phone: Identifiable {}
+extension InstalledApp: Identifiable {}
+extension Machine: Identifiable {}
+extension PaletteCommand: Identifiable {}
+extension PickChoice: Identifiable {}
+extension Choice: Identifiable {}
+extension Question: Identifiable {}
+extension MachineCard: Identifiable { public var id: String { machine.id } }
+
+extension UInt64 {
+    /// Milliseconds since 1970 as a date.
+    var date: Date { Date(timeIntervalSince1970: Double(self) / 1000) }
+}
+
+extension Date {
+    var millis: UInt64 { UInt64(max(0, timeIntervalSince1970 * 1000)) }
+}
+
+enum Words {
+    /// "40 s", "12 min", "3 h", "2 days".
+    static func span(_ seconds: TimeInterval) -> String {
+        let s = Int(max(0, seconds))
+        if s < 60 { return "\(max(1, s)) s" }
+        if s < 3600 { return "\(s / 60) min" }
+        if s < 86_400 { return "\(s / 3600) h" }
+        let days = s / 86_400
+        return days == 1 ? "1 day" : "\(days) days"
+    }
+
+    /// "just now", "5 min ago", "2 hours ago".
+    static func ago(_ millis: UInt64, now: Date = .now) -> String {
+        let s = Int(max(0, now.timeIntervalSince(millis.date)))
+        if s < 60 { return "just now" }
+        if s < 3600 { return "\(s / 60) min ago" }
+        if s < 86_400 { return s / 3600 == 1 ? "1 hour ago" : "\(s / 3600) hours ago" }
+        return s / 86_400 == 1 ? "yesterday" : "\(s / 86_400) days ago"
+    }
+
+    static func clock(_ millis: UInt64) -> String {
+        millis.date.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// "0.1 s", "12 s", "4 min".
+    static func took(_ millis: UInt64) -> String {
+        if millis < 10_000 { return String(format: "%.1f s", Double(millis) / 1000) }
+        return span(Double(millis) / 1000)
+    }
+
+    /// The home folder as `~`.
+    static func folder(_ path: String, home: String) -> String {
+        guard !home.isEmpty, path == home || path.hasPrefix(home + "/") || path.hasPrefix(home + "\\")
+        else { return path }
+        return "~" + path.dropFirst(home.count)
+    }
+
+    static func lastPart(_ path: String) -> String {
+        let trimmed = path.hasSuffix("/") && path.count > 1 ? String(path.dropLast()) : path
+        return trimmed.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? trimmed
+    }
+
+    static func size(_ bytes: UInt64) -> String {
+        Int64(clamping: bytes).formatted(.byteCount(style: .file))
+    }
+
+    static func os(_ os: Os) -> String {
+        switch os {
+        case .mac: "macOS"
+        case .linux: "Linux"
+        case .windows: "Windows"
+        case .other: "Computer"
+        }
+    }
+}
+
+extension Session {
+    var signal: Signal {
+        switch state {
+        case .needsYou: .needsYou
+        case .working: .working
+        case .finished(_, let failed): failed ? .failed : .finished
+        case .idle, .unknown: .idle
+        }
+    }
+
+    /// The word at the end of a row: "Working 12 min".
+    func stateWords(now: Date = .now) -> String {
+        switch state {
+        case .needsYou: "Needs you"
+        case .working(let since): "Working \(Words.span(now.timeIntervalSince(since.date)))"
+        case .finished(let at, let failed): "\(failed ? "Failed" : "Done") \(Words.ago(at, now: now))"
+        case .idle: "Idle"
+        case .unknown: ""
+        }
+    }
+
+    var isAgent: Bool { kind == .agent }
+
+    /// What it is called in a list: the program's name, or "Shell".
+    var displayName: String {
+        if app == "shell" && kind == .shell && (title.isEmpty || title == "zsh" || title == "bash" || title == "fish") {
+            return "Shell"
+        }
+        return title.isEmpty ? "Session" : title
+    }
+}
+
+extension MachineLink {
+    var isConnected: Bool { self == .connected }
+}
+
+extension Attachment {
+    /// How it appears inside the text.
+    var token: String { "[\(name)]" }
+}

@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+// What the agent wrote, as Markdown. Foundation parses it; this draws its blocks: headings, lists,
+// code, tables and quotes. An unfinished block reads as what it will become.
+
+import SwiftUI
+
+struct MarkdownView: View {
+    let text: String
+    var writing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xs) {
+            ForEach(Markdown.blocks(text)) { block in
+                view(block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(Color.sageText)
+        .textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func view(_ block: Markdown.Block) -> some View {
+        switch block.what {
+        case .paragraph(let text):
+            Text(text).font(Type.body)
+        case .heading(let level, let text):
+            Text(text)
+                .font(level == 1 ? .title3.weight(.bold) : level == 2 ? .headline : .subheadline.weight(.bold))
+                .padding(.top, Space.xxs)
+                .accessibilityAddTraits(.isHeader)
+        case .code(let code):
+            CodeBlock(code: code)
+        case .item(let marker, let depth, let text):
+            HStack(alignment: .firstTextBaseline, spacing: Space.xs) {
+                Text(marker)
+                    .font(Type.body)
+                    .monospacedDigit()
+                    .foregroundStyle(.inkThird)
+                    .frame(minWidth: 16, alignment: .trailing)
+                    .opacity(marker.isEmpty ? 0 : 1)
+                Text(text).font(Type.body).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, CGFloat(depth) * 20)
+            .accessibilityElement(children: .combine)
+        case .quote(let text):
+            Text(text)
+                .font(Type.body)
+                .foregroundStyle(.inkSecond)
+                .padding(.leading, Space.s)
+                .overlay(alignment: .leading) { Capsule().fill(Color.line).frame(width: 3) }
+        case .rule:
+            Rectangle().fill(Color.line).frame(height: 0.66).padding(.vertical, Space.xxs)
+        case .table(let rows):
+            TableBlock(rows: rows)
+        }
+    }
+}
+
+private struct CodeBlock: View {
+    let code: String
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Text(code)
+                .font(Type.monoNote)
+                .fixedSize(horizontal: true, vertical: true)
+                .padding(Space.s)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = code }
+        }
+    }
+}
+
+private struct TableBlock: View {
+    let rows: [[AttributedString]]
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .leading, horizontalSpacing: Space.m, verticalSpacing: 6) {
+                ForEach(rows.indices, id: \.self) { row in
+                    GridRow {
+                        ForEach(rows[row].indices, id: \.self) { column in
+                            Text(rows[row][column])
+                                .font(row == 0 ? Type.noteStrong : Type.note)
+                                .foregroundStyle(row == 0 ? Color.inkSecond : Color.ink)
+                        }
+                    }
+                    if row == 0 {
+                        Rectangle().fill(Color.line).frame(height: 0.66).gridCellUnsizedAxes(.horizontal)
+                    }
+                }
+            }
+            .padding(Space.s)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
+    }
+}
+
+enum Markdown {
+    struct Block: Identifiable {
+        enum What {
+            case paragraph(AttributedString)
+            case heading(Int, AttributedString)
+            case code(String)
+            case item(marker: String, depth: Int, AttributedString)
+            case quote(AttributedString)
+            case rule
+            case table([[AttributedString]])
+        }
+        let id: Int
+        var what: What
+    }
+
+    static func blocks(_ source: String) -> [Block] {
+        let options = AttributedString.MarkdownParsingOptions(
+            interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
+        guard var parsed = try? AttributedString(markdown: source, options: options) else {
+            return [Block(id: 0, what: .paragraph(AttributedString(source)))]
+        }
+        for run in parsed.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            parsed[run.range].font = Type.monoNote
+            parsed[run.range].backgroundColor = Color.fill
+        }
+
+        var blocks: [Block] = []
+        /// The block that the last run went into.
+        var last: Int?
+        var listed: Set<Int> = []
+        var table: [[AttributedString]] = []
+        var tableID: Int?
+
+        func closeTable() {
+            if tableID != nil { blocks.append(Block(id: blocks.count, what: .table(table))) }
+            table = []
+            tableID = nil
+        }
+
+        for run in parsed.runs {
+            let text = AttributedString(parsed[run.range])
+            let parts = run.presentationIntent?.components ?? []
+
+            if let owner = parts.first(where: { if case .table = $0.kind { true } else { false } }) {
+                if owner.identity != tableID {
+                    closeTable()
+                    tableID = owner.identity
+                }
+                var row = 0
+                var column = 0
+                for part in parts {
+                    if case .tableRow(let index) = part.kind { row = index }
+                    if case .tableCell(let index) = part.kind { column = index }
+                }
+                while table.count <= row { table.append([]) }
+                while table[row].count <= column { table[row].append(AttributedString()) }
+                table[row][column] += text
+                last = nil
+                continue
+            }
+            closeTable()
+
+            let identity = parts.first?.identity ?? -1
+            if identity == last, let i = blocks.indices.last {
+                blocks[i].what = appending(text, to: blocks[i].what)
+                continue
+            }
+            last = identity
+
+            var what = Block.What.paragraph(text)
+            let item = parts.first { if case .listItem = $0.kind { true } else { false } }
+            for part in parts {
+                switch part.kind {
+                case .header(let level): what = .heading(level, text)
+                case .codeBlock: what = .code(trimmed(String(text.characters)))
+                case .blockQuote: what = .quote(text)
+                case .thematicBreak: what = .rule
+                default: continue
+                }
+                break
+            }
+            if case .paragraph = what, let item, case .listItem(let ordinal) = item.kind {
+                let depth = parts.filter { if case .listItem = $0.kind { true } else { false } }.count - 1
+                let list = parts.first {
+                    switch $0.kind {
+                    case .orderedList, .unorderedList: true
+                    default: false
+                    }
+                }
+                let marker: String
+                if listed.contains(item.identity) {
+                    marker = ""
+                } else if case .orderedList = list?.kind {
+                    marker = "\(ordinal)."
+                } else {
+                    marker = "•"
+                }
+                listed.insert(item.identity)
+                what = .item(marker: marker, depth: depth, text)
+            }
+            blocks.append(Block(id: blocks.count, what: what))
+        }
+        closeTable()
+        return blocks
+    }
+
+    private static func appending(_ text: AttributedString, to what: Block.What) -> Block.What {
+        switch what {
+        case .paragraph(let a): .paragraph(a + text)
+        case .heading(let level, let a): .heading(level, a + text)
+        case .code(let a): .code(trimmed(a + "\n" + String(text.characters)))
+        case .item(let marker, let depth, let a): .item(marker: marker, depth: depth, a + text)
+        case .quote(let a): .quote(a + text)
+        case .rule, .table: what
+        }
+    }
+
+    private static func trimmed(_ code: String) -> String {
+        var code = code
+        while code.hasSuffix("\n") { code.removeLast() }
+        return code
+    }
+}
