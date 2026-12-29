@@ -13,9 +13,11 @@ example of kr-core (`cargo build -p kr-core --example phone`).
 It needs `claude` signed in, a booted simulator, and the app and its tests built for it
 (`xcodebuild build-for-testing`). Everything kr keeps goes into a scratch folder.
 """
+import glob
 import importlib.util
 import json
 import os
+import plistlib
 import shutil
 import socket
 import statistics
@@ -174,6 +176,13 @@ def main():
         phone = sys.argv[5]
         times = int(sys.argv[6]) if len(sys.argv) > 6 else 3
     rounds = 0 if on_screen else int(sys.argv[4]) if len(sys.argv) > 4 else 20
+    # A simulator's push token is a development one. Apple refuses it from a build that says
+    # otherwise, and then no push arrives and nothing says why.
+    products = os.path.join(os.path.dirname(built), "*-iphonesimulator", "KalaReach.app", "Info.plist")
+    for info in glob.glob(products):
+        with open(info, "rb") as file:
+            if plistlib.load(file).get("KRPushEnvironment") != "development":
+                raise SystemExit("Build the app with APS_ENVIRONMENT=development.")
     r = claude_round.Round(kr)
     events = os.path.join(r.scratch, "events")
     open(events, "w").close()
