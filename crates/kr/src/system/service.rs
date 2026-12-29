@@ -116,7 +116,7 @@ fn detach() -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn detach() -> std::io::Result<()> {
-    start_main(&paths::this_kr(), &["main"])
+    start_main(&paths::this_kr(), &["main", "--watch"])
 }
 
 /// Starts the installed `kr main`, which waits for this one to leave. Windows has no way for a

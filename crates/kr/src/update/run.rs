@@ -104,6 +104,10 @@ fn look_by_itself() {
     let _ = detached(&paths::bin(), &args, &env, &paths::root(), Stdio::default(), Console::Hidden);
 }
 
+/// With this exit code a `kr main` asks whoever watches it for the installed one.
+#[cfg(windows)]
+pub const RESTART: i32 = 75;
+
 /// Replaces this process by the installed `kr main`. It returns only if that failed.
 pub fn restart() -> std::io::Error {
     #[cfg(unix)]
@@ -112,10 +116,16 @@ pub fn restart() -> std::io::Error {
         std::process::Command::new(paths::bin()).arg("main").exec()
     }
     #[cfg(windows)]
-    match crate::system::replace_main() {
-        // The new one waits until we are gone.
-        Ok(()) => std::process::exit(0),
-        Err(error) => error,
+    {
+        // Whoever watches this one starts the next.
+        if std::env::args().any(|arg| arg == "--watched") {
+            std::process::exit(RESTART);
+        }
+        match crate::system::replace_main() {
+            // The new one waits until we are gone.
+            Ok(()) => std::process::exit(0),
+            Err(error) => error,
+        }
     }
 }
 

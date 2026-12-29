@@ -14,6 +14,10 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{Instant, sleep_until};
 
 pub fn main() -> ExitCode {
+    #[cfg(windows)]
+    if std::env::args().any(|arg| arg == "--watch") {
+        return super::watch::watch();
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

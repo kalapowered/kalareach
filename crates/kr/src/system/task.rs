@@ -42,7 +42,7 @@ pub fn install() -> anyhow::Result<()> {
   </Settings>
   <Actions Context="Author"><Exec>
     <Command>conhost.exe</Command>
-    <Arguments>--headless "{kr}" main</Arguments>
+    <Arguments>--headless "{kr}" main --watch</Arguments>
     <WorkingDirectory>{folder}</WorkingDirectory>
   </Exec></Actions>
 </Task>

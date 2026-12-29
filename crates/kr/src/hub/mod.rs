@@ -24,6 +24,9 @@ mod settings;
 mod start;
 mod stash;
 mod talk;
+#[cfg(windows)]
+#[path = "watch_windows.rs"]
+mod watch;
 
 pub use asks::{AskTicket, Reply};
 pub use proto::{FromMain, Listed, Status, ToMain};
