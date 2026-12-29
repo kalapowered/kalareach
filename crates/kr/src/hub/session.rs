@@ -45,6 +45,8 @@ const ANSWERING: Duration = Duration::from_secs(2);
 const REACHED: Duration = Duration::from_secs(3);
 /// A shell without our marks has its prompt when it has been quiet this long.
 const PROMPT: Duration = Duration::from_millis(1500);
+/// A shell with our marks has printed one by now, also one that is slow to start.
+const OVERDUE: Duration = Duration::from_secs(6);
 
 /// What reaches a session's task.
 pub enum Mail {
@@ -310,6 +312,8 @@ pub(super) struct Task {
     /// Once the output has stopped. A shell without our marks says no other way that a command
     /// started or ended.
     settled: Option<Instant>,
+    /// When a shell without a mark is taken to be without them.
+    overdue: Option<Instant>,
     /// A holder says that there is a window while it still waits for one, and nothing when it
     /// stops waiting.
     recheck: Option<Instant>,
@@ -382,7 +386,9 @@ impl Task {
             startup_at,
             last_output: now,
             look: Some(now),
-            settled: None,
+            // One that was there before has printed its prompt, and may print nothing more.
+            settled: (kept.is_some() && !marked).then(|| now + PROMPT),
+            overdue: (!marked).then(|| now + OVERDUE),
             recheck: None,
             tries: 0,
             save: None,
@@ -433,6 +439,13 @@ impl Task {
                 () = at(self.settled) => {
                     self.settled = None;
                     self.look_in_front().await;
+                    if !self.marked && self.over.is_none() {
+                        self.shell.unmarked(&self.cx, &self.view);
+                    }
+                }
+                () = at(self.overdue) => {
+                    self.overdue = None;
+                    self.shell.overdue();
                     if !self.marked && self.over.is_none() {
                         self.shell.unmarked(&self.cx, &self.view);
                     }
@@ -847,6 +860,8 @@ impl Task {
         let kind = match known {
             Some(app) if app.agent => SessionKind::Agent,
             _ if self.view.full_screen() => SessionKind::Screen,
+            // The shell's screen shows, as it does without marks and while a program reads lines.
+            _ if self.over.is_none() && self.shell.shows_screen() => SessionKind::Screen,
             _ => SessionKind::Shell,
         };
         let number = self.number;

@@ -335,6 +335,13 @@ async fn a_shell_without_marks_shows_its_screen() {
     shell.say("echo un\"\"marked", Vec::new());
     shell.shows("unmarked").await;
     assert!(shell.items().is_empty(), "{:?}", shell.items());
+    // Once a shell with our lines would have said something, the screen says why this one doesn't.
+    wait("the note", || {
+        let screen = shell.phone.screen.lock().unwrap().clone()?;
+        let says = screen.status.starts_with("This shell doesn't tell KalaReach what it does.");
+        (says && screen.status.contains("setup on the computer")).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

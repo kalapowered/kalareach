@@ -88,6 +88,16 @@ impl Front {
         }
     }
 
+    pub fn overdue(&mut self) {
+        if let Front::Shell(shell) = self {
+            shell.overdue();
+        }
+    }
+
+    pub fn shows_screen(&self) -> bool {
+        matches!(self, Front::Shell(shell) if shell.shows_screen())
+    }
+
     /// New output, with the marks in it. `view` already has it.
     pub fn output(&mut self, cx: &Cx, view: &View, offset: u64, bytes: &[u8], marks: &[Marked]) {
         each!(self, module => module.output(cx, view, offset, bytes, marks))

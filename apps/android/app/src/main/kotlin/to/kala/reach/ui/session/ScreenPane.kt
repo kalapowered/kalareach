@@ -101,7 +101,7 @@ fun ScreenPane(model: AppModel, store: ConversationStore, session: Session, comm
             screen?.status?.takeIf { it.isNotBlank() }?.let {
                 Text(
                     it, Modifier.fillMaxWidth().background(p.fill).padding(horizontal = Space.m, vertical = 4.dp),
-                    style = Type.monoSmall, color = p.inkSecond, textAlign = TextAlign.Center, maxLines = 1,
+                    style = Type.monoSmall, color = p.inkSecond, textAlign = TextAlign.Center, maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

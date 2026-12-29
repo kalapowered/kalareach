@@ -12,6 +12,7 @@ mod run;
 use crate::agents::aliases::Alias;
 use crate::agents::{self, apps, quote, quote_cmd, screen};
 use crate::hub::Cx;
+use crate::paths;
 use crate::shell::SET_ASIDE;
 use crate::system;
 use crate::term::{Mark, Marked, View};
@@ -43,6 +44,10 @@ pub struct Shell {
     marked: bool,
     /// The shell is cmd, which reads quotes and folders in its own way. Once it is known.
     cmd: Option<bool>,
+    /// The program that the shell is, such as `zsh`. Once it is known.
+    name: String,
+    /// By now a shell with our lines would have printed a mark.
+    overdue: bool,
     /// From the last output: what typing has to look like.
     paste: bool,
     app_cursor: bool,
@@ -95,8 +100,11 @@ impl Shell {
 
     /// `process` is the shell that runs in this session.
     pub fn runs_in(&mut self, process: u32) {
-        if self.cmd.is_none() {
-            self.cmd = system::program(process).map(|it| it.name.eq_ignore_ascii_case("cmd"));
+        if self.cmd.is_none()
+            && let Some(shell) = system::program(process)
+        {
+            self.name = shell.name.to_ascii_lowercase();
+            self.cmd = Some(self.name == "cmd");
         }
     }
 
@@ -220,11 +228,40 @@ impl Shell {
 
     /// A shell that has printed no mark says nothing about commands, so its screen shows.
     pub fn unmarked(&mut self, cx: &Cx, view: &View) {
-        if !self.marked && self.live.is_none() {
-            self.live = Some(screen::text::Sender::default());
-            cx.commands(self.palette(cx));
+        if !self.marked {
+            if self.live.is_none() {
+                self.live = Some(screen::text::Sender::default());
+                cx.commands(self.palette(cx));
+            }
             self.show_typing(cx, view);
         }
+    }
+
+    /// From here on a shell without a mark says so on its screen.
+    pub fn overdue(&mut self) {
+        self.overdue = true;
+    }
+
+    pub fn shows_screen(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// What the person is told about a shell that has printed no mark at all.
+    fn silent(&self) -> String {
+        let mut says = "This shell doesn't tell KalaReach what it does. Open Terminal".to_owned();
+        if ["zsh", "bash", "fish", "pwsh", "powershell"].contains(&self.name.as_str()) {
+            // Without our lines a Unix shell doesn't find `kr` either.
+            let kr = paths::root().join("bin").join("kr");
+            let home = std::env::home_dir().unwrap_or_default();
+            let kr = match kr.strip_prefix(&home) {
+                _ if cfg!(windows) => "kr".to_owned(),
+                Ok(rest) => format!("~/{}", rest.display()),
+                Err(_) => quote(&kr.to_string_lossy()),
+            };
+            says.push_str(&format!(", or run {kr} setup on the computer"));
+        }
+        says.push('.');
+        says
     }
 
     fn add(&self, bytes: &[u8], cols: u16) {
@@ -296,7 +333,11 @@ impl Shell {
         if let Some(live) = &self.live {
             // Said again each time, because what is in front is described anew now and then.
             cx.kind(SessionKind::Screen);
-            live.send(cx, screen::text::of(view));
+            let mut screen = screen::text::of(view);
+            if self.overdue && !self.marked {
+                screen.status = self.silent();
+            }
+            live.send(cx, screen);
         }
     }
 
