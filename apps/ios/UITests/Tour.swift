@@ -294,7 +294,7 @@ class Screens: XCTestCase {
     func testChangeToAFile() {
         open("edit")
         XCTAssertTrue(exists("ask-changed"))
-        XCTAssertTrue(app.staticTexts["Only the start is shown"].exists)
+        XCTAssertTrue(app.buttons["Show all changes"].exists)
         XCTAssertTrue(app.buttons["allow"].exists, "a file in the project is allowed from the card")
         shot("53-change")
         tap("ask-change")

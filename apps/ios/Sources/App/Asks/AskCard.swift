@@ -30,7 +30,7 @@ struct AskCard: View {
             switch open.ask.what {
             case .permission(let title, let detail, let why, let diff, let always):
                 headline(wants(title))
-                command(detail)
+                command(detail, within: diff?.isEmpty == false ? inFolder(detail) : nil)
                 if roomy, let why, !why.isEmpty {
                     Text(why).font(Type.second).foregroundStyle(.inkSecond)
                 }
@@ -45,7 +45,15 @@ struct AskCard: View {
                 // The computer couldn't send all of it, or it hides characters: no Allow from here.
                 let hidden = open.ask.partlyShown
                 let longCommand = commandHeight > commandLimit
-                if hidden || longCommand || longChange {
+                // A command is allowed only where all of it is, and so is a change that the computer
+                // says has to be seen.
+                let unseen = longCommand || longChange && open.ask.seeFirst
+                if longChange, !unseen, !hidden {
+                    // Allow is right below, so the way to the rest has to be seen.
+                    Button("Show all changes") { whole = true }
+                        .buttonStyle(CapsuleStyle(kind: .plain, height: 44))
+                        .accessibilityIdentifier("show-changes")
+                } else if hidden || longCommand || longChange {
                     Text(
                         hidden ? "Not all of it can be shown here"
                             : longCommand ? "Too long to show here" : "Only the start is shown"
@@ -54,9 +62,6 @@ struct AskCard: View {
                     .foregroundStyle(.amberText)
                     .accessibilityIdentifier("ask-cut")
                 }
-                // A command is allowed only where all of it is, and so is a change that the computer
-                // says has to be seen.
-                let unseen = longCommand || longChange && open.ask.seeFirst
                 PermissionAnswer(
                     open: open, always: always, answering: answering,
                     instead: hidden
@@ -106,6 +111,13 @@ struct AskCard: View {
         .accessibilityIdentifier("ask-card")
     }
 
+    /// A changed file inside the folder the agent works in is named from there.
+    private func inFolder(_ path: String) -> String? {
+        let folder = open.ask.folder
+        guard !folder.isEmpty, path.hasPrefix(folder + "/") || path.hasPrefix(folder + "\\") else { return nil }
+        return String(path.dropFirst(folder.count + 1))
+    }
+
     /// "Claude Code wants to run a command".
     private func wants(_ title: String) -> String {
         "\(open.ask.appName) wants to \(title.prefix(1).lowercased() + title.dropFirst())"
@@ -152,11 +164,22 @@ struct AskCard: View {
         .accessibilityIdentifier("ask-change")
     }
 
-    /// The command in full. A long one scrolls inside the card, so the buttons stay where they are.
-    private func command(_ detail: String) -> some View {
+    /// The command in full, or the name of the file to change. A long one scrolls inside the card, so
+    /// the buttons stay where they are.
+    private func command(_ detail: String, within file: String?) -> some View {
         ScrollView {
-            CommandBlock(text: detail)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { commandHeight = $0 }
+            Group {
+                if let file {
+                    Text(file)
+                        .font(Type.mono)
+                        .foregroundStyle(.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    CommandBlock(text: detail)
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { commandHeight = $0 }
         }
         .frame(height: min(commandHeight, commandLimit))
         .scrollBounceBehavior(.basedOnSize)
