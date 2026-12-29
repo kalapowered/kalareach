@@ -148,7 +148,9 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
     var keyboard by rememberSaveable { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
 
-    val remote = remember(ref) {
+    // A line that scrolls away keeps the colours it was drawn with, so the colours are set before
+    // anything is drawn, and a change of theme draws it all again.
+    val remote = remember(ref, p.dark) {
         Remote(model, mods).also { remote ->
             remote.emulator = TerminalEmulatorFactory.create(
                 looper = Looper.getMainLooper(),
@@ -161,13 +163,11 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 autoDetectUrls = true,
                 maxScrollbackLines = 5000,
             )
+            remote.emulator.setAnsiPalette((if (p.dark) ANSI_DARK else ANSI_LIGHT).map { it.toArgb() }.toIntArray())
+            remote.emulator.setDefaultColors(p.ttyText.toArgb(), p.tty.toArgb())
         }
     }
     val emulator = remote.emulator
-    LaunchedEffect(emulator, p.dark) {
-        emulator.setAnsiPalette((if (p.dark) ANSI_DARK else ANSI_LIGHT).map { it.toArgb() }.toIntArray())
-        emulator.setDefaultColors(p.ttyText.toArgb(), p.tty.toArgb())
-    }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val (cellWidth, cellHeight) = cell(typeface, with(density) { textSize.sp.toPx() })
@@ -180,7 +180,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
 
         // Only while the screen is in front: a shown session gets no push, and an answer from a
         // notification brings the connection up while the app is away.
-        LifecycleStartEffect(ref) {
+        LifecycleStartEffect(remote) {
             remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
             onStopOrDispose {
                 remote.link?.stop()
