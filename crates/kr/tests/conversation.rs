@@ -532,6 +532,24 @@ async fn a_phone_follows_a_real_shell() {
     shell.done(&server).await;
     shell.prompt().await;
 
+    // ssh and its like read as open, also before they turn anything on: at a password prompt
+    // nothing is working. A script that goes by one of those names waits in the same way.
+    let prompt = "import sys\nprint('Password: ', end='', flush=True)\nsys.stdin.readline()\n";
+    std::fs::write(work.join("telnet"), prompt).unwrap();
+    let line = "python3 ./telnet";
+    shell.start_program(line).await;
+    wait("open, not working", || {
+        let open = shell.items().iter().any(|item| {
+            matches!(&item.what, What::Ran { title, state: RunState::Open, .. } if title == line)
+        });
+        (open && shell.now().state == SessionState::Idle).then_some(())
+    })
+    .await;
+    shell.say("x", Vec::new());
+    shell.done(line).await;
+    shell.back().await;
+    shell.prompt().await;
+
     // A REPL shows its screen.
     shell.start_program("python3 -q").await;
     shell.kind(SessionKind::Screen).await;

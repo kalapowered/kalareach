@@ -213,6 +213,13 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Fron
     shows.then(|| Front::Screen(Screen::new(&program.name).saying(note)))
 }
 
+/// A shell or a file transfer on another computer. Whatever goes on there, it is the person it
+/// listens to: at its password prompt, and in a shell that turns nothing on that would say so.
+pub fn somewhere_else(program: &Program) -> bool {
+    let there = ["ssh", "mosh", "mosh-client", "telnet", "ftp", "sftp"];
+    there.contains(&program.name.as_str()) && reads_itself(program)
+}
+
 /// A program that reads what the person types in its own way, without taking the whole screen:
 /// shells somewhere else or as somebody else, and prompts such as a debugger's.
 fn reads_itself(program: &Program) -> bool {
