@@ -80,6 +80,14 @@ pub fn to_start(id: &str) -> Option<String> {
 pub fn known(program: &Program) -> Option<&'static Known> {
     let app =
         KNOWN.iter().find(|app| app.stays && app.commands.contains(&program.name.as_str()))?;
-    // `claude -p` and the like print and leave. Nobody talks to them.
-    (app.id != "claude" || !super::claude::prints_only(program)).then_some(app)
+    // `claude -p`, `codex exec`, `node -e` and the like print and leave. Nobody talks to them.
+    let has = |wanted: &[&str]| program.args.iter().any(|arg| wanted.contains(&arg.as_str()));
+    let leaves = match app.id {
+        "claude" => super::claude::prints_only(program),
+        "codex" => has(&["exec"]),
+        "python" => has(&["-c"]),
+        "node" => has(&["-e", "--eval", "-p", "--print"]),
+        _ => false,
+    };
+    (!leaves).then_some(app)
 }
