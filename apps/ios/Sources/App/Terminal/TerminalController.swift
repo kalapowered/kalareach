@@ -32,6 +32,19 @@ final class TerminalController {
     @ObservationIgnored fileprivate let open: (URL) -> Void
     /// Lays the emulator out at a new size at once: what is drawn next is made for it.
     @ObservationIgnored var resized: (TermSize) -> Void = { _ in }
+    /// Something was drawn, which may reach further down the screen than before.
+    @ObservationIgnored var showed: () -> Void = {}
+
+    /// The rows down to the last one in use: the cursor's, or the last with text on it.
+    var rowsInUse: Int {
+        let terminal = view.getTerminal()
+        let cursor = terminal.getCursorLocation().y
+        let last = stride(from: terminal.rows - 1, to: cursor, by: -1).first { row in
+            let text = terminal.getLine(row: row)?.translateToString(trimRight: true) ?? ""
+            return text.contains { $0 != " " && $0 != "\0" }
+        }
+        return min((last ?? cursor) + 1, terminal.rows)
+    }
 
     init(
         core: any CoreProtocol, ref: SessionRef, tell: @escaping (String) -> Void, open: @escaping (URL) -> Void
@@ -89,6 +102,7 @@ final class TerminalController {
         }
         feed(bytes)
         drawn = true
+        showed()
     }
 
     /// The core draws after every clear.

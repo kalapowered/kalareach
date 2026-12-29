@@ -57,6 +57,7 @@ struct TerminalSurface: UIViewRepresentable {
                 // Not the parameter: the controller keeps this closure, and would keep itself by it.
                 self.controller.view.layoutIfNeeded()
             }
+            controller.showed = { [weak self] in self?.setNeedsLayout() }
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Container, _) in self.colours() }
         }
 
@@ -118,8 +119,9 @@ struct TerminalSurface: UIViewRepresentable {
             controller.view.bounds = CGRect(origin: controller.view.bounds.origin, size: size)
             controller.view.transform = CGAffineTransform(scaleX: scale, y: scale)
             let shown = CGSize(width: size.width * scale, height: size.height * scale)
-            // If it is taller than the room, the bottom is what shows: that is where programs write.
-            let top = min(0, room.height - shown.height)
+            // If it is taller than the room, what shows ends at the last row in use: that is where
+            // programs write. A wide window turned sideways may have nothing further down.
+            let top = min(0, room.height - CGFloat(controller.rowsInUse) * cell.height * scale)
             controller.view.center = CGPoint(x: shown.width / 2, y: top + shown.height / 2)
             pan.frame = bounds.insetBy(dx: margin, dy: 0)
             pan.contentSize = CGSize(width: shown.width, height: room.height)
