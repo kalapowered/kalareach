@@ -15,9 +15,9 @@ mod files;
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
-pub use files::write_files;
+pub use files::{quoted, write_files};
 #[cfg(unix)]
-pub use unix::{add, remove, shells};
+pub use unix::{add, remove, reread, shells};
 
 #[cfg(windows)]
 mod windows;

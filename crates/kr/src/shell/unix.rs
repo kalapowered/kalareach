@@ -38,6 +38,12 @@ pub fn add(shell: Shell) -> io::Result<()> {
     Ok(())
 }
 
+/// The start file that a window which is open already loads, to get what a new one gets. bash on a
+/// Mac has two with the lines, and its windows there are login shells, which read the second.
+pub fn reread(shell: Shell) -> PathBuf {
+    reads(shell, &home()).pop().unwrap_or_default()
+}
+
 /// Takes the lines out again and leaves the rest of each file as it was.
 pub fn remove(shell: Shell) -> io::Result<()> {
     let home = home();

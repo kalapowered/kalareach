@@ -4,6 +4,7 @@
 //! Both are safe to run twice.
 
 mod install;
+mod next;
 mod traces;
 mod uninstall;
 #[cfg(windows)]
@@ -41,12 +42,26 @@ mod interrupt {
         }
         #[cfg(unix)]
         for signal in SIGNALS {
-            extern "C" fn note(_: libc::c_int) {
-                ASKED.store(true, Ordering::SeqCst);
-            }
-            // SAFETY: the handler only stores to an atomic, which is allowed in one.
-            unsafe { libc::signal(signal, note as extern "C" fn(libc::c_int) as usize) };
+            catch(signal);
         }
+    }
+
+    /// While the code is on the screen, Ctrl-C ends the pairing and not this, which still has to
+    /// say what to type next.
+    pub fn hold_ctrl_c() {
+        #[cfg(windows)]
+        hold();
+        #[cfg(unix)]
+        catch(libc::SIGINT);
+    }
+
+    #[cfg(unix)]
+    fn catch(signal: libc::c_int) {
+        extern "C" fn note(_: libc::c_int) {
+            ASKED.store(true, Ordering::SeqCst);
+        }
+        // SAFETY: the handler only stores to an atomic, which is allowed in one.
+        unsafe { libc::signal(signal, note as extern "C" fn(libc::c_int) as usize) };
     }
 
     /// Ctrl-C ends the program again.

@@ -20,7 +20,7 @@ pub use client::{Conn, Sender};
 pub use proto::{Desk, Ended, From, Info};
 pub use start::{Start, Started};
 #[cfg(unix)]
-pub use unix::{User, run, start, user};
+pub use unix::{User, program, run, start, user};
 #[cfg(windows)]
 pub use windows::{User, run, start, user};
 

@@ -3,7 +3,7 @@
 //! `kr setup`: puts this program in `~/.kalareach`, starts it at login and now, and shows the code
 //! that a phone pairs with.
 
-use super::{interrupt, traces, uninstall};
+use super::{interrupt, next, traces, uninstall};
 use crate::agents::apps::KNOWN;
 use crate::paths;
 use crate::shell;
@@ -70,19 +70,11 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     let missing = traces::missing();
-    let (joins, on_path) = add_lines();
+    let lines = add_lines();
     traces::note_made(&missing);
 
     println!("KalaReach {installed} is installed in {}. Its command is kr.", shown(&paths::root()));
     println!("To remove it: kr uninstall");
-    if !joins.is_empty() {
-        let shells = joins.join(", ");
-        println!("Open a new terminal to use kr. New ones ({shells}) show up on your phone.");
-    } else if on_path {
-        println!("Open a new terminal to use the kr command.");
-    } else {
-        println!("Start it in a terminal with: {}", shown(&paths::bin()));
-    }
     note_search_path();
     start();
     traces::note_made(&missing);
@@ -96,7 +88,10 @@ pub fn run(args: &[String]) -> ExitCode {
     if !found.is_empty() {
         println!("Found {}.", found.join(", "));
     }
+    interrupt::hold_ctrl_c();
     pair();
+    // The last thing on the screen, also when nobody paired.
+    next::say(fresh, &lines);
     ExitCode::SUCCESS
 }
 
@@ -147,34 +142,35 @@ fn place(test: bool) -> anyhow::Result<String> {
     Ok(VERSION.to_owned())
 }
 
-/// Has every new terminal join, in each shell that the person has. Returns the shells that join,
-/// and whether any has `kr` now.
-fn add_lines() -> (Vec<String>, bool) {
-    let mut joins = Vec::new();
-    let mut on_path = false;
+/// Has every new terminal join, in each shell that the person has. Returns the shells that have
+/// the lines now.
+fn add_lines() -> Vec<shell::Shell> {
     #[cfg(windows)]
     match super::windows::add_to_path() {
         Ok(added) => {
-            on_path = true;
             if added {
                 traces::note_path();
             }
         }
         Err(error) => println!("Couldn't add kr to your PATH: {error}"),
     }
-    for shell in shell::shells() {
-        match shell::add(shell) {
-            Ok(()) => {
-                on_path = true;
-                if shell.joins() {
-                    joins.push(shell.to_string());
-                }
-            }
-            // A start file that another tool keeps read-only is no reason to give up.
-            Err(error) => println!("Couldn't add kr to the {shell} start files: {error}"),
-        }
+    let mut wanted = shell::shells();
+    // Also the one that the person is in, however little they have set it up.
+    if let Some(current) = next::current().kind
+        && current.joins()
+        && !wanted.contains(&current)
+    {
+        wanted.push(current);
     }
-    (joins, on_path)
+    wanted.retain(|&shell| match shell::add(shell) {
+        Ok(()) => true,
+        // A start file that another tool keeps read-only is no reason to give up.
+        Err(error) => {
+            println!("Couldn't add kr to the {shell} start files: {error}");
+            false
+        }
+    });
+    wanted
 }
 
 /// Where the main process looks for installed programs: this PATH, without the folder of our own

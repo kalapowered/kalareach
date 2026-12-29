@@ -77,7 +77,8 @@ EOF
     chmod 755 "$work/kr"
 
     if [ "$channel" = test ]; then set -- --test; else set --; fi
-    "$work/kr" setup "$@" </dev/null
+    # Our parent is the shell that the person is in: setup says what to type in it.
+    KR_FROM=$PPID "$work/kr" setup "$@" </dev/null
 }
 
 stop() {
