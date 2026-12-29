@@ -144,6 +144,12 @@ pub fn input(rows: &[String]) -> bool {
             })
 }
 
+/// Claude Code is on its way out: it says how to come back, and waits for nothing.
+pub fn leaving(rows: &[String]) -> bool {
+    let drawn: Vec<&String> = rows.iter().filter(|row| !row.trim().is_empty()).collect();
+    packed_each(&drawn[drawn.len().saturating_sub(3)..]).contains("resumethissessionwith:")
+}
+
 /// The name in the rule above the prompt, "──── my work ─", which Claude Code puts there once a
 /// conversation has moved into the background.
 pub fn named(rows: &[String]) -> Option<&str> {
@@ -331,5 +337,7 @@ mod tests {
         );
         assert_eq!(trust_facts(&rows("Trust this folder?\n/tmp/x\n\u{276f} No, exit")), "");
         assert!(dialog(&rows("❯ a prompt")).is_none());
+        assert!(leaving(&rows("Resume this session with:\nclaude --resume 40f2a499\n\n")));
+        assert!(!leaving(&rows("Resume this session with:\none\ntwo\nthree")));
     }
 }

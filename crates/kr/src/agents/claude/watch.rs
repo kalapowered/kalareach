@@ -111,7 +111,11 @@ impl Follow {
         // Only what the person would see: a suspended one has left the terminal to the shell.
         let app = self.cx.info().and_then(|info| info.app);
         let started = self.screen.paste() || self.born.elapsed() > SLOW;
-        if app.as_deref() != Some("claude") || !started || screen::input(rows) {
+        if app.as_deref() != Some("claude")
+            || !started
+            || screen::input(rows)
+            || screen::leaving(rows)
+        {
             None
         } else if screen::list(rows) {
             Some("Claude Code shows its list of conversations.")
