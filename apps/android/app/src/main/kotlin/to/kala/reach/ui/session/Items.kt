@@ -47,10 +47,11 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -67,7 +68,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 import to.kala.reach.R
 import to.kala.reach.design.Radius
 import to.kala.reach.design.Signal
@@ -450,7 +450,7 @@ private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: Run
         running = running,
         trailing = { if (asked != null) AskMark(asked) else if (!running) RunMark(ran.state, ran.exit, ran.took) },
         content = if (ran.output.isBlank() && !ran.more) null else {
-            { Output(store, item.id, ran.output, ran.more) }
+            { Output(store, item.id, item.rev, ran.output, ran.more) }
         },
         under = true,
     )
@@ -496,21 +496,31 @@ private fun Command(model: AppModel, store: ConversationStore, item: Item, ran: 
                 Spacer(Modifier.width(Space.xs))
                 Text(Words.clock(context, item.at), style = Type.caption, color = p.inkThird)
             }
-            if (ran.output.isNotBlank() || ran.more) Output(store, item.id, ran.output, ran.more)
+            if (ran.output.isNotBlank() || ran.more) Output(store, item.id, item.rev, ran.output, ran.more)
         }
     }
 }
 
 /** Long output folds to "48 lines, show all". */
 @Composable
-private fun Output(store: ConversationStore, item: String, output: String, more: Boolean) {
+private fun Output(store: ConversationStore, item: String, rev: ULong, output: String, more: Boolean) {
     val p = kala
     var all by rememberSaveable(item) { mutableStateOf(false) }
-    var full by remember(item) { mutableStateOf<String?>(null) }
+    // All of it, and which state of the item it is: a command that goes on prints more.
+    var full by remember(item) { mutableStateOf<Pair<ULong, String>?>(null) }
     var failed by remember(item) { mutableStateOf<String?>(null) }
+    var attempt by remember(item) { mutableIntStateOf(0) }
     val didntWork = stringResource(R.string.didnt_work)
-    val scope = rememberCoroutineScope()
-    val text = full ?: output
+    LaunchedEffect(item, rev, all, attempt) {
+        if (!all || !more || full?.first == rev) return@LaunchedEffect
+        failed = null
+        try {
+            full = store.output(item)?.let { rev to it }
+        } catch (e: Trouble) {
+            failed = troubleWords(e) ?: didntWork
+        }
+    }
+    val text = full?.second.takeIf { more } ?: output
     val lines = text.trimEnd('\n').split('\n')
     val folded = !all && lines.size > SHORT
     val shown = if (folded) lines.takeLast(SHORT).joinToString("\n") else lines.joinToString("\n")
@@ -532,17 +542,7 @@ private fun Output(store: ConversationStore, item: String, output: String, more:
                 // Only the end is here when there is more, and its count would be wrong.
                 if (folded && !more) pluralStringResource(R.plurals.lines_show_all, lines.size, lines.size)
                 else stringResource(R.string.show_all),
-                {
-                    all = true
-                    if (more && full == null) scope.launch {
-                        failed = null
-                        try {
-                            full = store.output(item)
-                        } catch (e: Trouble) {
-                            failed = troubleWords(e) ?: didntWork
-                        }
-                    }
-                },
+                { all = true; attempt++ },
             )
         }
         failed?.let { Text(it, style = Type.footnote, color = p.danger) }
