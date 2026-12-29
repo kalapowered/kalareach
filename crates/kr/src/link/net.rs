@@ -99,7 +99,9 @@ pub async fn keep(link: Link) {
         for connection in link.inner.phones.connections() {
             connection.close(closed::RESTARTING.into(), b"");
         }
-        let _ = timeout(Duration::from_secs(1), endpoint.close()).await;
+        // Closing can take longer than the new one should wait for, and finishes by itself.
+        let closing = tokio::spawn(async move { endpoint.close().await });
+        let _ = timeout(Duration::from_secs(1), closing).await;
     }
 }
 
@@ -185,5 +187,6 @@ async fn reachable() -> bool {
     };
     // A name with a dot at the end is how a URL may spell it, not how it is looked up.
     let host = host.trim_end_matches('.').to_owned();
-    matches!(timeout(Duration::from_secs(2), TcpStream::connect((host, port))).await, Ok(Ok(_)))
+    // Short, so that a try that the outage still held doesn't keep the next one waiting.
+    matches!(timeout(Duration::from_secs(1), TcpStream::connect((host, port))).await, Ok(Ok(_)))
 }
