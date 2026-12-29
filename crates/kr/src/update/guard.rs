@@ -51,7 +51,7 @@ pub fn healthy() {
     }
     std::thread::spawn(|| {
         std::thread::sleep(PROVEN);
-        let Some(lock) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else { return };
+        let Ok(Some(lock)) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else { return };
         let _ = state::change(|state| {
             if state.trial.as_ref().is_some_and(|trial| trial.version == VERSION) {
                 state.trial = None;

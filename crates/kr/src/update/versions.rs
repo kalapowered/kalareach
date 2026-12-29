@@ -119,14 +119,12 @@ pub fn lock_updates() -> io::Result<Option<File>> {
 }
 
 /// The same lock, waiting a while for whoever has it.
-pub fn wait_for_updates(at_most: Duration) -> Option<File> {
+pub fn wait_for_updates(at_most: Duration) -> io::Result<Option<File>> {
     let start = Instant::now();
     loop {
-        match lock_updates() {
-            Ok(None) if start.elapsed() < at_most => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            got => return got.ok().flatten(),
+        match lock_updates()? {
+            None if start.elapsed() < at_most => std::thread::sleep(Duration::from_millis(100)),
+            got => return Ok(got),
         }
     }
 }

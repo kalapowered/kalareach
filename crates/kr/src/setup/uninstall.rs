@@ -33,7 +33,8 @@ pub fn run(args: &[String]) -> ExitCode {
     let root = paths::root();
     // Only in a folder of ours: taking the lock makes a file there.
     let _lock = if root.is_dir() && is_ours(&root) {
-        match versions::lock_updates() {
+        // The main process looks for updates as it starts, which takes a moment.
+        match versions::wait_for_updates(Duration::from_secs(90)) {
             Ok(Some(lock)) => Some(lock),
             _ => {
                 println!("KalaReach is updating. Try again in a minute.");

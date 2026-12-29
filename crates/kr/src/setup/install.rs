@@ -11,6 +11,7 @@ use crate::update::{self, VERSION, manifest, state, versions};
 use anyhow::Context;
 use std::io::IsTerminal;
 use std::process::ExitCode;
+use std::time::Duration;
 
 pub fn run(args: &[String]) -> ExitCode {
     let test = match args {
@@ -38,7 +39,8 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
     };
-    let lock = match versions::lock_updates() {
+    // The main process looks for updates as it starts, which takes a moment.
+    let lock = match versions::wait_for_updates(Duration::from_secs(90)) {
         Ok(Some(lock)) => lock,
         // Whoever has the lock is at work in the folder, so nothing is removed.
         Ok(None) => return failed("KalaReach is updating. Try again in a minute."),
