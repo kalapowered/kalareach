@@ -3,8 +3,6 @@
 //! A real `kr main` and a phone made of `kr-net`, over a relay and a pairing server on this
 //! computer: what a phone can do, and who can't get in.
 
-#![cfg(unix)]
-
 mod machine;
 
 use kr_net::iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -173,6 +171,14 @@ async fn a_request_with_a_key_is_done_once_also_after_a_restart() {
     assert_eq!(phone.control().await.name, "Two");
 }
 
+/// A command that prints `Mark-<tag>2`, which the typed line doesn't hold, and Enter.
+fn mark(tag: &str) -> String {
+    let line = format!("echo \"Mark-{tag}$({})\"", if cfg!(unix) { "(1+1)" } else { "1+1" });
+    line + ENTER
+}
+
+const ENTER: &str = if cfg!(unix) { "\n" } else { "\r" };
+
 /// What a terminal stream says, until the output holds `wanted`.
 async fn until(from: &mut Frames, wanted: &str, seen: &mut Vec<u8>) -> u64 {
     loop {
@@ -204,28 +210,28 @@ async fn a_terminal_types_once_and_comes_back_where_it_was() {
         Phone::open(&control.connection, terminal(&session, None)).await;
     assert!(matches!(opened, Opened::Terminal { .. }), "{opened:?}");
     let input = |number, bytes: &str| Term::Input { number, bytes: bytes.into() };
-    send_term(&mut to, &input(1, "echo Mark-a$((1+1))\n")).await.unwrap();
+    send_term(&mut to, &input(1, &mark("a"))).await.unwrap();
     let mut seen = Vec::new();
     let at = until(&mut from, "Mark-a2", &mut seen).await;
     send_term(&mut to, &Term::Seen { offset: at }).await.unwrap();
 
     // The connection goes and comes back, and the last input is sent again.
-    send_term(&mut to, &input(2, "echo Mark-b$((1+1))\n")).await.unwrap();
+    send_term(&mut to, &input(2, &mark("b"))).await.unwrap();
     let mut seen = Vec::new();
     let at = until(&mut from, "Mark-b2", &mut seen).await;
     control.connection.close(0u32.into(), b"");
     let control = phone.control().await;
     let (mut to, mut from, _) =
         Phone::open(&control.connection, terminal(&session, Some(at))).await;
-    send_term(&mut to, &input(2, "echo Mark-b$((1+1))\n")).await.unwrap();
-    send_term(&mut to, &input(3, "echo Mark-c$((1+1))\n")).await.unwrap();
+    send_term(&mut to, &input(2, &mark("b"))).await.unwrap();
+    send_term(&mut to, &input(3, &mark("c"))).await.unwrap();
     let mut after = Vec::new();
     until(&mut from, "Mark-c2", &mut after).await;
     let after = String::from_utf8_lossy(&after);
     assert!(!after.contains("Mark-a2") && !after.contains("Mark-b2"), "{after}");
 
     // The end of the shell is told.
-    send_term(&mut to, &input(4, "exit\n")).await.unwrap();
+    send_term(&mut to, &input(4, &format!("exit{ENTER}"))).await.unwrap();
     loop {
         match timeout(SOON, from.term()).await.unwrap().unwrap() {
             Some(Term::Ended) => break,
@@ -258,9 +264,16 @@ async fn files_go_both_ways_and_localhost_is_forwarded() {
     };
     let first = upload("../../notes.txt").await;
     let second = upload("notes.txt").await;
-    assert!(first.path.starts_with("/tmp/kalareach-"), "{}", first.path);
-    assert!(first.path.ends_with(&format!("/{session}/notes.txt")), "{}", first.path);
-    assert!(second.path.ends_with(&format!("/{session}/notes-2.txt")), "{}", second.path);
+    let ours = if cfg!(unix) { "/tmp/kalareach-" } else { r"\Temp\kalareach\" };
+    assert!(first.path.contains(ours), "{}", first.path);
+    let uploads = std::path::Path::new(&session);
+    assert!(
+        std::path::Path::new(&first.path).ends_with(uploads.join("notes.txt")),
+        "{}",
+        first.path
+    );
+    let second_one = std::path::Path::new(&second.path);
+    assert!(second_one.ends_with(uploads.join("notes-2.txt")), "{}", second.path);
 
     let open = Open::Download { path: second.path.clone() };
     let (_to, from, opened) = Phone::open(&connection, open).await;

@@ -5,13 +5,18 @@
 use kr_net::Code;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub const SOON: Duration = Duration::from_secs(20);
+
+/// What `kr main` listens on.
+#[cfg(unix)]
+pub type Socket = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+pub type Socket = kr_hold::windows::pipe::Stream;
 
 /// A home folder of its own with a `kr main` in it.
 pub struct Machine {
@@ -25,7 +30,8 @@ impl Machine {
         static NUMBER: AtomicU64 = AtomicU64::new(0);
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         // Short, because a socket's path has about 100 characters at most.
-        let home = PathBuf::from(format!("/tmp/kr-phones-{}-{number}", std::process::id()));
+        let base = if cfg!(unix) { "/tmp".into() } else { std::env::temp_dir() };
+        let home = base.join(format!("kr-phones-{}-{number}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let main = Self::spawn(&home);
         let machine = Machine { home, main, sessions: Vec::new() };
@@ -35,11 +41,17 @@ impl Machine {
 
     fn spawn(home: &PathBuf) -> Child {
         let local = kr_net::testing::local();
-        Command::new(env!("CARGO_BIN_EXE_kr"))
-            .arg("main")
-            .env_clear()
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kr"));
+        command.arg("main").env_clear();
+        // Windows doesn't work without some of its own.
+        #[cfg(windows)]
+        for name in ["SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "LOCALAPPDATA"] {
+            command.envs(std::env::var_os(name).map(|value| (name, value)));
+        }
+        command
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", home)
+            .env("USERPROFILE", home)
             .env("KR_HOME", home.join(".kalareach"))
             .env("KR_TEST_RELAY", &local.relay)
             .env("KR_TEST_API", &local.api)
@@ -56,18 +68,36 @@ impl Machine {
         self.socket();
     }
 
+    /// Asks it to end, as an update or uninstall does.
     fn stop(&mut self) {
+        #[cfg(unix)]
         // SAFETY: the id is of a child that hasn't been waited for.
-        unsafe { libc::kill(self.main.id() as i32, libc::SIGTERM) };
+        unsafe {
+            libc::kill(self.main.id() as i32, libc::SIGTERM)
+        };
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
+            let name = format!(r"Global\kalareach-{}-stop", self.main.id());
+            let name = kr_hold::windows::sys::wide(name);
+            // SAFETY: a name that ends in NUL, and the handle is closed after use.
+            unsafe {
+                let event = OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr());
+                assert!(!event.is_null(), "kr main doesn't listen for being asked to stop");
+                SetEvent(event);
+                CloseHandle(event);
+            }
+        }
         self.main.wait().unwrap();
     }
 
     /// The main process's socket, once it greets.
-    pub fn socket(&self) -> UnixStream {
-        let path = self.home.join(".kalareach/run/main");
+    pub fn socket(&self) -> Socket {
+        let path = self.home.join(".kalareach").join("run").join("main");
         let start = Instant::now();
         loop {
-            if let Ok(mut stream) = UnixStream::connect(&path) {
+            if let Ok(mut stream) = Socket::connect(&path) {
                 stream.set_read_timeout(Some(SOON)).unwrap();
                 if let Some(hello) = read(&mut stream) {
                     assert_eq!(hello["from"], "hello");
@@ -80,7 +110,7 @@ impl Machine {
     }
 
     /// Shows a code, as `kr pair` does, and returns the socket that hears what happens.
-    pub fn show_code(&self) -> (UnixStream, Code) {
+    pub fn show_code(&self) -> (Socket, Code) {
         let mut socket = self.socket();
         write(&mut socket, &json!({"to": "pair"}));
         loop {
@@ -116,11 +146,11 @@ impl Drop for Machine {
     }
 }
 
-pub fn write(socket: &mut UnixStream, value: &Value) {
+pub fn write(socket: &mut Socket, value: &Value) {
     socket.write_all(&kr_wire::frame(value)).unwrap();
 }
 
-pub fn read(socket: &mut UnixStream) -> Option<Value> {
+pub fn read(socket: &mut Socket) -> Option<Value> {
     let mut len = [0; 4];
     socket.read_exact(&mut len).ok()?;
     let mut json = vec![0; u32::from_be_bytes(len) as usize];
