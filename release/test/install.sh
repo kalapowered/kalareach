@@ -56,7 +56,7 @@ case $SHELL in
 esac
 snapshot() {
     find . -print | grep -v -e '_history$' -e '^\./\.local/share/fish' -e '^\./\.cache' \
-        -e '/fish_variables$' | sort |
+        -e '/fish_variables$' -e '/\.wget-hsts$' | sort |
         while IFS= read -r file; do
             if [ -L "$file" ]; then echo "$file -> $(readlink "$file")"
             elif [ -f "$file" ]; then echo "$(stat -c %a "$file") $(sha256sum "$file")"
@@ -71,8 +71,8 @@ same() { # one other what
     grep -vxF -f "$1" "$2" | sed 's/^/  after:  /' || :
     exit 1
 }
-# A shell makes folders of its own on its first run. That is not ours to put back.
-"$SHELL" -i -c true >/dev/null 2>&1 </dev/null || :
+# A shell makes folders of its own on its first run in a terminal. That is not ours to put back.
+(sleep 2; printf 'exit\r') | timeout 20 script -qec "$SHELL -i" /dev/null >/dev/null 2>&1 || :
 snapshot >/tmp/before
 if command -v curl >/dev/null; then get='curl -fsSL'; else get='wget -qO-'; fi
 started=$(date +%s)
