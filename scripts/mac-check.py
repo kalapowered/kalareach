@@ -2,13 +2,14 @@
 """Checks KalaReach on a Mac that has never seen it.
 
     python3 scripts/mac-check.py --vm NAME --ssh HOST --snapshot NAME --phone PATH --out DIR
-        [--updates DIR] [install pairing sessions restart update]
+        [--updates DIR] [install pairing sessions restart iterm update]
 
 The Mac is a virtual machine in Parallels with a snapshot that never saw KalaReach, a person who is
 logged in at its screen, and ssh. The phone is the program that
 `cargo build -p kr-core --example phone` makes. Every check starts from the snapshot. The report
 goes to DIR/report.txt, and pictures of what a person would see to DIR/shots, in order. `update`
-needs the versions that release/test/mac-update-build.sh makes, in --updates.
+needs the versions that release/test/mac-update-build.sh makes, in --updates. `iterm` is `restart`
+with iTerm2 in place of Terminal, which the check fetches from its makers.
 """
 
 import argparse
@@ -31,6 +32,7 @@ mac_vm = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mac_vm)
 
 KR = "~/.kalareach/bin/kr"
+ITERM = "https://iterm2.com/downloads/stable/iTerm2-3_7_3.zip"
 # Stamps in the person's own start files, to time a new window's prompt.
 STAMPS = {
     ".zshenv": "zmodload zsh/datetime; [[ -o interactive ]] && print -r -- $$ start $EPOCHREALTIME >>/tmp/stamps",
@@ -51,6 +53,8 @@ class Check:
         self.keys = pathlib.Path(tempfile.mkdtemp(prefix="kr-phones-"))
         self.phones = 0
         self.failed = 0
+        # What a person opens to type.
+        self.terminal = "Terminal"
 
     # What is said and kept.
 
@@ -144,10 +148,10 @@ class Check:
     def open_terminal(self):
         self.mac.chord("cmd+space")
         time.sleep(2)
-        self.mac.type("terminal")
+        self.mac.type(self.terminal.lower())
         time.sleep(1.5)
         self.mac.key("return")
-        self.until(lambda: "Terminal.app" in self.processes(), 30)
+        self.until(lambda: f"{self.terminal}.app" in self.processes(), 30)
         time.sleep(3)
 
     def new_window(self, wait=3):
@@ -183,6 +187,8 @@ class Check:
     def install(self):
         """The install line on a clean Mac, to a paired phone with every question allowed."""
         self.mac.reset(self.args.snapshot)
+        if self.terminal == "iTerm":
+            self.add_iterm()
         self.phones += 1
         self.shot("desktop")
         self.open_terminal()
@@ -196,6 +202,14 @@ class Check:
         self.mac.line("exit")
         self.holds("a session without a window opens the person's folders", self.opens_folders())
         return code
+
+    def add_iterm(self):
+        """iTerm2 on the clean Mac, set to open its windows again after a restart."""
+        fetch = f"curl -fsSL -o /tmp/iterm.zip {ITERM} && ditto -xk /tmp/iterm.zip /Applications"
+        self.must(fetch, timeout=300)
+        for setting in ("SUEnableAutomaticChecks -bool false", "NoSyncTipsDisabled -bool true",
+                        "NSQuitAlwaysKeepsWindows -bool true"):
+            self.must(f"defaults write com.googlecode.iterm2 {setting}")
 
     def opens_folders(self):
         session = self.start()
@@ -414,6 +428,13 @@ class Check:
         again = self.windows()
         self.holds("each window is back once", again == tabs, f"{tabs} before, {again} after")
 
+    def check_iterm(self):
+        self.terminal = "iTerm"
+        try:
+            self.check_restart()
+        finally:
+            self.terminal = "Terminal"
+
     # 11. Two updates under a long job whose window is closed and whose main process was killed.
 
     def check_update(self):
@@ -524,7 +545,7 @@ def shell_quote(text):
 
 
 def main():
-    checks = ["install", "pairing", "sessions", "restart", "update"]
+    checks = ["install", "pairing", "sessions", "restart", "iterm", "update"]
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("checks", nargs="*", help=f"of {', '.join(checks)}; all without any")
     parser.add_argument("--vm", required=True)
