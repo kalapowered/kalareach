@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
+//! How the main process talks to a holder. Windows have a smaller client of their own in `kr-hold`,
+//! over the same messages.
+
+use super::transport::{self, Stream};
+use kr_hold::proto::{self, Hello, Msg, Reply, Request};
+pub use kr_hold::{Desk, From, Info};
 use kr_wire::TermSize;
-use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use std::io;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::sync::{mpsc, oneshot};
 
 /// Who attaches to a session.
 #[derive(Clone, Debug)]
@@ -14,22 +21,11 @@ pub struct Screen {
     pub size: Option<TermSize>,
 }
 
-/// Where the output starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum From {
-    /// As far back as the holder has it.
-    Start,
-    /// This byte, if the holder still has it. Otherwise the first one that it has.
-    Offset(u64),
-    /// Only what comes from now on.
-    Now,
-}
-
 /// What a holder tells everybody who is attached.
 #[derive(Clone, Debug)]
 pub enum News {
     Output {
-        /// Of the first byte.
+        /// Of the first byte. A jump forward means that the holder no longer had what came between.
         offset: u64,
         bytes: Vec<u8>,
     },
@@ -39,39 +35,8 @@ pub enum News {
     Typed(u64),
     /// A window at the desk came or went, or somebody typed there.
     Desk(Desk),
-    /// The shell ended. Nothing follows.
+    /// The shell ended. Nothing follows. A holder that was killed only closes the channel.
     Ended,
-}
-
-/// Who is at the desk.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Desk {
-    /// A window shows this session now.
-    pub window: bool,
-    /// When somebody last typed in that window, in milliseconds since 1970.
-    pub typed: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Info {
-    /// The version of `kr` that holds this session.
-    pub version: String,
-    pub holder: u32,
-    pub shell: u32,
-    /// The process group in front of the terminal. Zero if the system doesn't say.
-    pub front: u32,
-    pub started: u64,
-    pub size: TermSize,
-    /// The bytes that the holder still has.
-    pub first: u64,
-    pub next: u64,
-    pub desk: Desk,
-    /// Started for somebody at the desk, not from a phone.
-    pub from_window: bool,
-    /// Only for a session whose window `kr` opened itself.
-    pub own_window: bool,
 }
 
 /// The holder isn't there any more.
@@ -87,49 +52,170 @@ impl std::fmt::Display for Closed {
 impl std::error::Error for Closed {}
 
 /// A connection to one holder. Clones share it.
+///
+/// Input and news go over one connection. Questions go over a second one, so that they are answered
+/// while the news wait to be read, and while a program doesn't read its input.
 #[derive(Clone)]
-pub struct Client {}
+pub struct Client {
+    typing: mpsc::Sender<Vec<u8>>,
+    calls: mpsc::Sender<Call>,
+    instance: u64,
+}
+
+struct Call {
+    request: Request,
+    blob: Vec<u8>,
+    answer: oneshot::Sender<(Box<Reply>, Vec<u8>)>,
+}
 
 impl Client {
     /// Attaches to a session. News starts with the output from `from`.
     pub async fn attach(
-        _session: &str,
-        _screen: Screen,
-        _from: From,
+        session: &str,
+        screen: Screen,
+        from: From,
     ) -> anyhow::Result<(Client, mpsc::Receiver<News>)> {
-        anyhow::bail!("not built yet")
+        let (mut stream, welcome) = connect(session, &screen.id).await?;
+        if let Some(size) = screen.size {
+            stream.write_all(&proto::fits(size, (0, 0))).await?;
+        }
+        let attach = Request::attach(1, from);
+        stream.write_all(&proto::with_blob(proto::REQUEST, &attach, &[])).await?;
+        let (read, write) = tokio::io::split(stream);
+        let (news, hear) = mpsc::channel(64);
+        let (typing, typed) = mpsc::channel(64);
+        let (calls, called) = mpsc::channel(16);
+        tokio::spawn(listen(read, news));
+        tokio::spawn(write_all(write, typed));
+        tokio::spawn(answer(session.to_owned(), screen.id, called));
+        Ok((Client { typing, calls, instance: welcome.instance }, hear))
     }
 
     pub async fn info(&self) -> Result<Info, Closed> {
-        Err(Closed)
+        let (reply, _) = self.call(Request::op(0, "info"), Vec::new()).await?;
+        reply.info.ok_or(Closed)
     }
 
     /// Types these bytes once. `number` goes up by one with every input from this screen.
-    pub async fn input(&self, _number: u64, _bytes: &[u8]) -> Result<(), Closed> {
-        Err(Closed)
+    pub async fn input(&self, number: u64, bytes: &[u8]) -> Result<(), Closed> {
+        self.send(proto::input(self.instance, number, bytes)).await
     }
 
     /// Like `input`, for somebody who doesn't count.
-    pub async fn type_in(&self, _bytes: &[u8]) -> Result<(), Closed> {
-        Err(Closed)
+    pub async fn type_in(&self, bytes: &[u8]) -> Result<(), Closed> {
+        self.send(proto::input(self.instance, 0, bytes)).await
     }
 
     /// The size that fits this screen now.
-    pub async fn fits(&self, _size: TermSize) -> Result<(), Closed> {
-        Err(Closed)
+    pub async fn fits(&self, size: TermSize) -> Result<(), Closed> {
+        self.send(proto::fits(size, (0, 0))).await
     }
 
     /// Keeps a blob with the session, for the next main process.
-    pub async fn stash(&self, _name: &str, _blob: Vec<u8>) -> Result<(), Closed> {
-        Err(Closed)
+    pub async fn stash(&self, name: &str, blob: Vec<u8>) -> Result<(), Closed> {
+        // One that doesn't fit is not kept. The session is still there.
+        self.call(Request::named(0, "stash", name), blob).await.map(drop)
     }
 
-    pub async fn stashed(&self, _name: &str) -> Result<Option<Vec<u8>>, Closed> {
-        Err(Closed)
+    pub async fn stashed(&self, name: &str) -> Result<Option<Vec<u8>>, Closed> {
+        let (reply, blob) = self.call(Request::named(0, "stashed", name), Vec::new()).await?;
+        Ok(reply.found.then_some(blob))
     }
 
     /// Ends the programs in the session the way a closed terminal does, and makes sure of it.
     pub async fn close(&self) -> Result<(), Closed> {
-        Err(Closed)
+        self.call(Request::op(0, "close"), Vec::new()).await.map(drop)
+    }
+
+    async fn send(&self, frame: Vec<u8>) -> Result<(), Closed> {
+        self.typing.send(frame).await.map_err(|_| Closed)
+    }
+
+    async fn call(&self, request: Request, blob: Vec<u8>) -> Result<(Box<Reply>, Vec<u8>), Closed> {
+        let (answer, reply) = oneshot::channel();
+        self.calls.send(Call { request, blob, answer }).await.map_err(|_| Closed)?;
+        reply.await.map_err(|_| Closed)
+    }
+}
+
+async fn connect(session: &str, screen: &str) -> io::Result<(Stream, proto::Welcome)> {
+    let mut stream = transport::connect(session).await?;
+    let version = env!("CARGO_PKG_VERSION").into();
+    let hello = Hello { client: screen.into(), window: false, version };
+    stream.write_all(&proto::json(proto::HELLO, &hello)).await?;
+    loop {
+        if let Msg::Welcome(welcome) = next(&mut stream).await? {
+            return Ok((stream, welcome));
+        }
+    }
+}
+
+async fn next(from: &mut (impl AsyncRead + Unpin)) -> io::Result<Msg> {
+    let mut head = [0; 5];
+    from.read_exact(&mut head).await?;
+    let mut body = vec![0; proto::length(&head)?];
+    from.read_exact(&mut body).await?;
+    Ok(Msg::decode(head[0], body))
+}
+
+/// Passes on what the holder says, until it has no more to say or nobody listens.
+async fn listen(mut from: ReadHalf<Stream>, news: mpsc::Sender<News>) {
+    let gone = news.clone();
+    let read = async move {
+        while let Ok(msg) = next(&mut from).await {
+            let item = match msg {
+                Msg::Output { offset, bytes } => News::Output { offset, bytes },
+                Msg::Size(size) => News::Size(size),
+                Msg::Typed(number) => News::Typed(number),
+                Msg::Desk(desk) => News::Desk(desk),
+                Msg::Ended(_) => News::Ended,
+                _ => continue,
+            };
+            if news.send(item).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = read => {}
+        () = gone.closed() => {}
+    }
+}
+
+async fn write_all(mut to: WriteHalf<Stream>, mut frames: mpsc::Receiver<Vec<u8>>) {
+    while let Some(frame) = frames.recv().await {
+        if to.write_all(&frame).await.is_err() {
+            return;
+        }
+    }
+    // Keep the connection open for whoever still listens: half a close would end the news.
+    std::future::pending::<()>().await;
+}
+
+/// Asks the holder one thing at a time.
+async fn answer(session: String, screen: String, mut calls: mpsc::Receiver<Call>) {
+    let mut stream = None;
+    let mut last = 0;
+    while let Some(mut call) = calls.recv().await {
+        if stream.is_none() {
+            stream = connect(&session, &screen).await.ok().map(|(stream, _)| stream);
+        }
+        let Some(open) = stream.as_mut() else { return };
+        last += 1;
+        call.request.id = last;
+        let frame = proto::with_blob(proto::REQUEST, &call.request, &call.blob);
+        if open.write_all(&frame).await.is_err() {
+            return;
+        }
+        loop {
+            match next(open).await {
+                Ok(Msg::Reply(reply, blob)) if reply.id == last => {
+                    let _ = call.answer.send((reply, blob));
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => return,
+            }
+        }
     }
 }
