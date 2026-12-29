@@ -383,6 +383,13 @@ async fn a_phone_follows_a_real_shell() {
     let offered =
         || shell.phone.cards.lock().unwrap()[0].apps.iter().any(|a| a.id == "alias/greet");
     wait("the alias in the list", || offered().then_some(())).await;
+    // The phone keeps the button, and never what it stands for.
+    let kept = wait("the list on the phone's disk", || {
+        let kept = std::fs::read_to_string(machine.home.join("phone/machines.json")).ok()?;
+        kept.contains("alias/greet").then_some(kept)
+    })
+    .await;
+    assert!(!kept.contains("echo hello from an alias"), "an alias is on disk");
     let folder = Some(work.to_string_lossy().into_owned());
     let app = Some("alias/greet".to_owned());
     let second =

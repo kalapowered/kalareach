@@ -58,6 +58,18 @@ impl From<Vec<KeptMachine>> for Saved {
     }
 }
 
+/// What an alias stands for can hold a secret. The buttons are kept, the words come again with the
+/// next connection.
+fn forget_aliases(record: &mut Record) {
+    let apps = record.apps.iter_mut().map(|app| (&app.id, &mut app.hint));
+    let sessions = record.sessions.iter_mut().flat_map(|session| &mut session.commands);
+    for (id, hint) in apps.chain(sessions.map(|command| (&command.id, &mut command.hint))) {
+        if id.starts_with("alias/") {
+            hint.clear();
+        }
+    }
+}
+
 pub(crate) struct Shared {
     pub setup: CoreSetup,
     pub folder: Folder,
@@ -181,8 +193,9 @@ impl Shared {
                     Some((talk_file(&key.0, &key.1), model.talks.get(key)?.written()))
                 })
                 .collect();
-            let saved =
-                Saved { machines: model.machines.clone(), leaving: lock(&self.leaving).clone() };
+            let mut machines = model.machines.clone();
+            machines.iter_mut().for_each(forget_aliases);
+            let saved = Saved { machines, leaving: lock(&self.leaving).clone() };
             let outbox = Outbox(model.outbox.0.clone());
             (saved, model.order.clone(), outbox, talks)
         };
