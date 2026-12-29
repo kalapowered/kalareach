@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The lines in the shells' start files, in real shells on a terminal: a session while `kr` works,
+//! and the person's own prompt when it is gone or stuck. Linux only: there `kr setup` finds the
+//! service manager by name, so a stand-in keeps the test away from the real one.
+
+#![cfg(target_os = "linux")]
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const SOON: Duration = Duration::from_secs(20);
+const DID_NOT: &str = "KalaReach did not start. This is a normal terminal.";
+
+/// A home folder of its own with `kr` set up in it.
+struct Home(PathBuf);
+
+impl Home {
+    fn new(shell: &str) -> Home {
+        let name = Path::new(shell).file_name().unwrap().to_string_lossy().into_owned();
+        let home = Home(PathBuf::from(format!("/tmp/kr-lines-{}-{name}", std::process::id())));
+        fs::create_dir_all(home.0.join("stubs")).unwrap();
+        for manager in ["systemctl", "loginctl"] {
+            script(&home.0.join("stubs").join(manager), "exit 1");
+        }
+        fs::write(home.0.join(".bashrc"), "PS1='PS> '\n").unwrap();
+        fs::write(home.0.join(".zshrc"), "PROMPT='PS> '\n").unwrap();
+        let setup = home.command(env!("CARGO_BIN_EXE_kr"), shell).arg("setup").output().unwrap();
+        assert!(setup.status.success(), "{}", String::from_utf8_lossy(&setup.stderr));
+        home
+    }
+
+    fn command(&self, program: &str, shell: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", self.0.join("stubs").display()))
+            .env("HOME", &self.0)
+            .env("SHELL", shell)
+            .env("TERM", "xterm")
+            .env("KR_DOWNLOADS", "http://127.0.0.1:1")
+            .current_dir(&self.0)
+            .stdin(Stdio::null());
+        command
+    }
+
+    fn kr(&self) -> PathBuf {
+        self.0.join(".kalareach/bin/kr")
+    }
+
+    fn sessions(&self) -> Vec<String> {
+        let names = fs::read_dir(self.0.join(".kalareach/run/s")).into_iter().flatten().flatten();
+        names.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let mut uninstall = self.command(env!("CARGO_BIN_EXE_kr"), "/bin/sh");
+        let _ = uninstall.args(["uninstall", "--yes"]).output();
+        // Whatever a failed test left. Only processes of this home have its path.
+        let _ = Command::new("pkill").args(["-9", "-f"]).arg(&self.0).status();
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn script(path: &Path, does: &str) {
+    fs::write(path, format!("#!/bin/sh\n{does}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A terminal window with a shell in it.
+struct Window {
+    master: File,
+    shell: Child,
+    seen: Vec<u8>,
+    at: usize,
+}
+
+impl Window {
+    fn open(home: &Home, shell: &str) -> Window {
+        let (mut master, mut slave) = (0, 0);
+        let size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: fills in the two descriptors and reads the size.
+        let opened = unsafe {
+            libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), &size)
+        };
+        assert_eq!(opened, 0);
+        // SAFETY: both were just opened, and nothing else owns them.
+        let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+        // SAFETY: sets a flag on a descriptor of our own.
+        unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
+        let mut command = home.command(shell, shell);
+        command.arg("-i");
+        command.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
+        // SAFETY: both calls are allowed between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                libc::ioctl(0, libc::TIOCSCTTY, 0);
+                Ok(())
+            })
+        };
+        let shell = command.spawn().unwrap();
+        Window { master, shell, seen: Vec::new(), at: 0 }
+    }
+
+    fn pump(&mut self) {
+        let mut ready =
+            libc::pollfd { fd: self.master.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one entry, as said.
+        if unsafe { libc::poll(&mut ready, 1, 50) } > 0 {
+            let mut buffer = [0; 4096];
+            // An error is a terminal with nobody left in it.
+            let n = self.master.read(&mut buffer).unwrap_or(0);
+            self.seen.extend_from_slice(&buffer[..n]);
+        }
+    }
+
+    fn expect(&mut self, text: &str) {
+        let until = Instant::now() + SOON;
+        loop {
+            let found = self.seen[self.at..].windows(text.len()).position(|w| w == text.as_bytes());
+            if let Some(found) = found {
+                self.at += found + text.len();
+                return;
+            }
+            let all = String::from_utf8_lossy(&self.seen);
+            assert!(Instant::now() < until, "no {text:?} in {all:?}");
+            self.pump();
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        self.master.write_all(format!("{text}\r").as_bytes()).unwrap();
+    }
+
+    fn closed(&mut self) -> ExitStatus {
+        let until = Instant::now() + SOON;
+        loop {
+            if let Some(status) = self.shell.try_wait().unwrap() {
+                return status;
+            }
+            assert!(Instant::now() < until, "the window stayed open");
+            self.pump();
+        }
+    }
+}
+
+/// The person's own prompt, in no session.
+fn plain(window: &mut Window) {
+    window.expect("PS> ");
+    window.line("echo out=$KR_SESSION.");
+    window.expect("out=.");
+    window.line("exit");
+    window.closed();
+}
+
+fn check(shell: &str) {
+    let home = Home::new(shell);
+
+    let mut window = Window::open(&home, shell);
+    window.expect("PS> ");
+    let sessions = home.sessions();
+    assert_eq!(sessions.len(), 1, "{shell}");
+    window.line("echo in=$KR_SESSION.");
+    window.expect(&format!("in={}.", sessions[0]));
+    // The window ends as the shell in the session does, and nothing stays.
+    window.line("exit 3");
+    assert_eq!(window.closed().code(), Some(3), "{shell}");
+
+    let kr = fs::read_link(home.kr()).unwrap();
+    fs::remove_file(home.kr()).unwrap();
+    plain(&mut Window::open(&home, shell));
+
+    script(&home.kr(), "exec sleep 30");
+    let began = Instant::now();
+    let mut window = Window::open(&home, shell);
+    window.expect(DID_NOT);
+    assert!(began.elapsed() < Duration::from_secs(10), "{shell}");
+    plain(&mut window);
+
+    script(&home.kr(), "kill -9 $$");
+    let mut window = Window::open(&home, shell);
+    window.expect(DID_NOT);
+    plain(&mut window);
+
+    fs::remove_file(home.kr()).unwrap();
+    symlink(kr, home.kr()).unwrap();
+}
+
+#[test]
+fn a_new_window_joins_or_keeps_its_prompt() {
+    for shell in ["/bin/bash", "/usr/bin/zsh"] {
+        if Path::new(shell).exists() {
+            check(shell);
+        }
+    }
+}
