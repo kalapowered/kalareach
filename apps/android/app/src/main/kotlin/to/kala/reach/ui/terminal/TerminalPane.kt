@@ -78,6 +78,7 @@ import to.kala.reach.ui.session.Commands
 import uniffi.kr_core.MachineLink
 import uniffi.kr_core.RemoteTerminal
 import uniffi.kr_core.TerminalScreen
+import uniffi.kr_core.safePaste
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
 import uniffi.kr_wire.TermSize
@@ -303,10 +304,8 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
 
 private fun paste(context: android.content.Context, emulator: TerminalEmulator) {
     val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
-    // Without its escapes, pasted text can't end the paste early and type commands of its own.
-    clip?.getItemAt(0)?.coerceToText(context)?.let {
-        emulator.pasteText(it.toString().filterNot { c -> c == '\u001b' || c == '\u009b' })
-    }
+    // Without its control characters, pasted text can't end the paste early and type commands of its own.
+    clip?.getItemAt(0)?.coerceToText(context)?.let { emulator.pasteText(safePaste(it.toString())) }
 }
 
 /**
