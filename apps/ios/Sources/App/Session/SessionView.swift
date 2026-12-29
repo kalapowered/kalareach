@@ -19,6 +19,8 @@ struct SessionView: View {
     @State private var forward = true
     @State private var closing = false
     @State private var web: WebTarget?
+    /// A file that a link in a reply names, while it comes.
+    @State private var linked: String?
 
     init(ref: SessionRef) { _ref = State(initialValue: ref) }
 
@@ -33,6 +35,9 @@ struct SessionView: View {
                 ref: ref, session: session, screenTitle: store.screen?.title, pane: $pane, move: move,
                 end: { if let session, model.wouldStop(session) == nil { model.end(ref) } else { closing = true } })
             LinkNotice(link: card?.link ?? store.link)
+            if let linked, let name = linked.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last {
+                QuietLine(text: "Getting \(name)", busy: true)
+            }
             ZStack {
                 ConversationPane(
                     store: store, session: session, visible: pane == .conversation,
@@ -51,7 +56,14 @@ struct SessionView: View {
             .animation(Motion.fade, value: pane)
         }
         .background(Color.ground.ignoresSafeArea())
-        .opensLinks(of: ref.machine, web: $web)
+        .opensLinks(of: ref.machine, web: $web) { url in
+            // Here a file that a reply names opens as its card would. Any other address opens nothing.
+            if url.isWebPage { return .systemAction }
+            guard let path = url.computerFile(in: session?.folder ?? "") else { return .discarded }
+            linked = path
+            return .handled
+        }
+        .modifier(LinkedFile(machine: ref.machine, path: $linked))
         .toolbar(.hidden, for: .navigationBar)
         .onAppear {
             model.onScreen = ref

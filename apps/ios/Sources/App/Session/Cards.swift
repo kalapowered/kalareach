@@ -3,9 +3,7 @@
 // Files, pictures, web apps and past asks as they sit in a conversation.
 
 import ImageIO
-import QuickLook
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct FileCard: View {
     let machine: String
@@ -18,9 +16,7 @@ struct FileCard: View {
     @State private var local: URL?
     /// The picture, small: in full, a huge one takes more memory than the app may have.
     @State private var thumbnail: UIImage?
-    @State private var preview: URL?
-    /// The same for a web page, which has a view of its own.
-    @State private var showsPage = false
+    @State private var shown: URL?
     @State private var failure: String?
     @State private var relay: TransferRelay?
     /// Tapped while it was coming by itself, so it opens when it is here.
@@ -34,7 +30,7 @@ struct FileCard: View {
     var body: some View {
         Button {
             if let local {
-                show(local)
+                shown = local
             } else if progress == nil {
                 fetch(thenShow: true)
             } else {
@@ -76,10 +72,7 @@ struct FileCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressStyle(scale: 0.99))
-        .quickLookPreview($preview)
-        .fullScreenCover(isPresented: $showsPage) {
-            if let local { FilePreview(url: local, name: file.name) }
-        }
+        .shows($shown)
         .onAppear {
             if picture, local == nil, progress == nil, file.size > 0, file.size <= Self.shownBySelf {
                 fetch(thenShow: false)
@@ -107,14 +100,6 @@ struct FileCard: View {
         return UIImage(cgImage: image)
     }
 
-    private func show(_ url: URL) {
-        if UTType(filenameExtension: url.pathExtension)?.conforms(to: .html) == true {
-            showsPage = true
-        } else {
-            preview = url
-        }
-    }
-
     private var symbol: String {
         if picture { return "photo" }
         if file.mime == "application/pdf" { return "doc.richtext" }
@@ -134,7 +119,7 @@ struct FileCard: View {
                 let path = try await model.core.download(machine: machine, path: file.path, progress: relay)
                 let url = URL(fileURLWithPath: path)
                 local = url
-                if thenShow || wanted { show(url) }
+                if thenShow || wanted { shown = url }
             } catch {
                 // What nobody asked for fails without a word.
                 if thenShow || wanted { failure = Trouble.words(error) }

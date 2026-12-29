@@ -16,17 +16,51 @@ extension URL {
 
     /// Web pages and mail open outside the app. Nothing else does: the text may be the agent's.
     var opensOutside: Bool { ["http", "https", "mailto"].contains(scheme?.lowercased() ?? "") }
+
+    var isWebPage: Bool { ["http", "https"].contains(scheme?.lowercased() ?? "") }
+
+    /// The file of the computer that a link in a reply names, without the line it points at: a whole
+    /// path, one from the session's folder, or "file://". Nil for any other address.
+    func computerFile(in folder: String) -> String? {
+        var link = absoluteString
+        if link.lowercased().hasPrefix("file://") {
+            link = String(link.dropFirst(7))
+            if link.lowercased().hasPrefix("localhost/") { link = String(link.dropFirst(9)) }
+            // "file:///C:/notes.txt" names a file on Windows.
+            if link.firstMatch(of: /^\/[A-Za-z]:/) != nil { link = String(link.dropFirst()) }
+        } else if let scheme = link.firstMatch(of: /^([A-Za-z][A-Za-z0-9+.\-]+):/) {
+            // "app.py:12" reads as a scheme too, but is a name with a line number.
+            guard link.firstMatch(of: /^[^\/:]+:[0-9]+(:[0-9]+)?$/) != nil,
+                  !["tel", "sms", "fax", "facetime", "geo"].contains(scheme.1.lowercased())
+            else { return nil }
+        }
+        link.replace(/(#L[0-9]+(C[0-9]+)?(-L?[0-9]+(C[0-9]+)?)?|(:[0-9]+){1,2})$/, with: "")
+        var path = link.removingPercentEncoding ?? link
+        // "#a-heading" points into the reply itself.
+        guard !path.isEmpty, !path.hasPrefix("#") else { return nil }
+        if path.hasPrefix("/") || path.hasPrefix("~/") || path.hasPrefix("\\")
+            || path.firstMatch(of: /^[A-Za-z]:[\/\\]/) != nil
+        {
+            return path
+        }
+        if path.hasPrefix("./") { path = String(path.dropFirst(2)) }
+        return folder + (folder.contains("\\") && !folder.contains("/") ? "\\" : "/") + path
+    }
 }
 
 extension View {
     /// An address tapped inside opens in the browser, or here where it means the computer itself.
-    func opensLinks(of machine: String, web: Binding<WebTarget?>) -> some View {
+    /// `other` says what becomes of an address that doesn't mean the computer.
+    func opensLinks(
+        of machine: String, web: Binding<WebTarget?>,
+        other: @escaping (URL) -> OpenURLAction.Result = { $0.opensOutside ? .systemAction : .discarded }
+    ) -> some View {
         environment(\.openURL, OpenURLAction { url in
             if let port = url.computerPort {
                 web.wrappedValue = WebTarget(port: port, address: url.absoluteString)
                 return .handled
             }
-            return url.opensOutside ? .systemAction : .discarded
+            return other(url)
         })
         .fullScreenCover(item: web) { WebAppView(machine: machine, port: $0.port, address: $0.address) }
     }
