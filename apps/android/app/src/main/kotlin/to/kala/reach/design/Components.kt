@@ -55,6 +55,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import to.kala.reach.R
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -108,6 +110,7 @@ fun KalaButton(
     enabled: Boolean = true,
     height: Dp = 54.dp,
     style: TextStyle = Type.bodyStrong,
+    busy: Boolean = false,
 ) {
     val p = kala
     val (ground, ink) = when (kind) {
@@ -126,7 +129,10 @@ fun KalaButton(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) {
+        if (busy) {
+            SignalMark(Signal.Working, stringResource(R.string.sending))
+            Spacer(Modifier.width(Space.xs))
+        } else if (icon != null) {
             Icon(icon, null, Modifier.size(20.dp), tint = ink)
             Spacer(Modifier.width(Space.xs))
         }
@@ -257,6 +263,8 @@ fun Chip(
     tinted: Boolean = false,
     mono: Boolean = false,
     onLongClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    busy: Boolean = false,
 ) {
     val p = kala
     Box(modifier.heightIn(min = TouchTarget), contentAlignment = Alignment.Center) {
@@ -264,13 +272,16 @@ fun Chip(
             Modifier
                 .clip(CircleShape)
                 .background(if (tinted) p.sageTint else p.fill)
-                .pressable(onClick, onLongClick = onLongClick)
+                .pressable(onClick, enabled = enabled, onLongClick = onLongClick)
                 .heightIn(min = 40.dp)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            val ink = if (tinted) p.sageText else p.ink
-            if (icon != null) {
+            val ink = if (!enabled) p.inkThird else if (tinted) p.sageText else p.ink
+            if (busy) {
+                SignalMark(Signal.Working, stringResource(R.string.sending))
+                Spacer(Modifier.width(6.dp))
+            } else if (icon != null) {
                 Icon(icon, null, Modifier.size(16.dp), tint = ink)
                 Spacer(Modifier.width(6.dp))
             }

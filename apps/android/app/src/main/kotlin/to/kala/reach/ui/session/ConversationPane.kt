@@ -182,6 +182,7 @@ fun ConversationPane(
 @Composable
 private fun Empty(session: Session, commands: Commands) {
     val starts = commands.starts
+    val tap = rememberTap(commands)
     Column(
         Modifier.fillMaxSize().padding(Space.page),
         verticalArrangement = Arrangement.Bottom,
@@ -198,9 +199,10 @@ private fun Empty(session: Session, commands: Commands) {
                     Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                         for (command in pair) {
                             KalaButton(
-                                command.name, { commands.run(command) },
+                                command.name, { tap(command, null) {} },
                                 Modifier.weight(1f).heightIn(min = 52.dp).testTag("start-${command.id}"),
                                 kind = ButtonKind.Quiet, height = 52.dp, style = Type.secondaryStrong,
+                                enabled = commands.sending == null, busy = commands.sending == command.id,
                             )
                         }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
