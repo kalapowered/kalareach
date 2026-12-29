@@ -85,6 +85,7 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
     var folder by remember(machine) { mutableStateOf(machine?.let(model.prefs::lastFolder)) }
     var window by remember { mutableStateOf(false) }
     val card = machine?.let(model::card)
+    // What the machine no longer has counts as a plain terminal, in the list and in what is asked for.
     val chosen = card?.apps?.firstOrNull { it.id == app }
 
     KalaSheet(onDismiss = { model.newSession = null }, state = sheet) {
@@ -101,7 +102,7 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                     if (card != null) {
                         Folders(model, card, folder) { folder = it }
                         SectionLabel(stringResource(R.string.start))
-                        Starts(card, app) { app = it }
+                        Starts(card, chosen?.id) { app = it }
                         if (card.machine.canShowWindows) {
                             SwitchRow(
                                 stringResource(R.string.open_window),
@@ -115,8 +116,8 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
             val id = machine
             if (card != null && id != null) {
                 KalaButton(
-                    stringResource(R.string.start_named, chosen?.name ?: stringResource(R.string.shell)),
-                    { model.startSession(id, app, folder, window) },
+                    chosen?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),
+                    { model.startSession(id, chosen?.id, folder, window) },
                     Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.s).testTag("start"),
                     enabled = !model.starting && card.link == MachineLink.Connected,
                 )
@@ -234,10 +235,10 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
 @Composable
 private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> Unit) {
     val p = kala
-    val shell = stringResource(R.string.shell)
-    // The agents, then the shell, then the rest, so that the common ones are seen at once.
+    val terminal = stringResource(R.string.terminal)
+    // The agents, then a plain terminal, then the rest, so that the common ones are seen at once.
     val (agents, others) = card.apps.partition { it.agent }
-    val choices = agents.map { it.id as String? to it.name } + (null to shell) + others.map { it.id as String? to it.name }
+    val choices = agents.map { it.id as String? to it.name } + (null to terminal) + others.map { it.id as String? to it.name }
     Column(Modifier.padding(horizontal = Space.page), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         for (pair in choices.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {

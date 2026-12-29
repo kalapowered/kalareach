@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
@@ -41,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
@@ -53,9 +56,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import to.kala.reach.R
 import to.kala.reach.design.IconAction
+import to.kala.reach.design.KalaButton
+import to.kala.reach.design.Radius
 import to.kala.reach.design.Signal
 import to.kala.reach.design.SignalMark
 import to.kala.reach.design.Space
+import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
 import to.kala.reach.design.Wordmark
 import to.kala.reach.design.kala
@@ -68,6 +74,7 @@ import to.kala.reach.ui.Confirm
 import to.kala.reach.ui.rememberNow
 import uniffi.kr_core.MachineCard
 import uniffi.kr_core.MachineLink
+import uniffi.kr_wire.InstalledApp
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionState
 
@@ -87,6 +94,10 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
             val id = card.machine.id
             item("m-$id") { MachineHeader(model, card, now) }
             if (card.link is MachineLink.Away || card.link == MachineLink.Removed || card.link == MachineLink.UpdateApp) continue
+            val fresh = card.apps.firstOrNull { it.new && it.agent }
+            if (fresh != null && card.link == MachineLink.Connected) {
+                item("n-$id") { NewApp(model, card, fresh) }
+            }
             val fold = card.sessions.size > FOLD_OVER && card.sessions.count(::quiet) > 1
             val open = id in opened
             val shown = if (fold && !open) card.sessions.filterNot(::quiet) else card.sessions
@@ -157,6 +168,34 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
             stringResource(R.string.end_session),
             onDismiss = { ending = null },
         ) { model.end(ref) }
+    }
+}
+
+/** A coding agent that the machine has had installed since the person last looked. */
+@Composable
+private fun NewApp(model: AppModel, card: MachineCard, app: InstalledApp) {
+    val id = card.machine.id
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.page, vertical = Space.xs)
+            .clip(RoundedCornerShape(Radius.card))
+            .background(kala.fill)
+            .padding(start = Space.m, end = Space.xs, top = Space.s, bottom = Space.xs),
+    ) {
+        Text(stringResource(R.string.app_now_on, app.name, card.machine.name), style = Type.secondaryStrong)
+        // One under the other where large text leaves no room beside.
+        FlowRow(Modifier.padding(top = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+            KalaButton(
+                stringResource(R.string.start_named, app.name),
+                {
+                    model.core.appSeen(id, app.id)
+                    model.startSession(id, app.id, model.prefs.lastFolder(id), false)
+                },
+                height = 40.dp, style = Type.secondaryStrong, enabled = !model.starting,
+            )
+            TextAction(stringResource(R.string.not_now), { model.core.appSeen(id, app.id) }, color = kala.inkSecond)
+        }
     }
 }
 
