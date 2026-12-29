@@ -177,7 +177,7 @@ pub fn new(args: &[String]) -> ExitCode {
     }
     // The shell reads standard output: a name to open, "@" and a name where this terminal is the
     // window that a phone asked for, "-" for nothing to do, or else why not.
-    if inside() || more_rights_than_usual() {
+    if inside() || more_rights_than_usual() || !console_to_show_it() {
         println!("-");
         return ExitCode::SUCCESS;
     }
@@ -213,6 +213,15 @@ pub fn new(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Git's own window can come without a console for the programs of Windows
+/// (`MSYS=disable_pcon`). A session couldn't be shown in it, so none is started for it.
+fn console_to_show_it() -> bool {
+    #[cfg(windows)]
+    return tty::input_is_a_console();
+    #[cfg(not(windows))]
+    true
 }
 
 /// Somebody chose to run this window as administrator. A session would let a phone, and every

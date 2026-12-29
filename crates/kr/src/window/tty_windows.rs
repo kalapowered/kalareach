@@ -35,6 +35,11 @@ fn mode(which: STD_HANDLE) -> Option<u32> {
     (unsafe { GetConsoleMode(handle(which), &mut mode) } != 0).then_some(mode)
 }
 
+/// Standard input is a console, whatever the output is.
+pub fn input_is_a_console() -> bool {
+    mode(STD_INPUT_HANDLE).is_some()
+}
+
 /// Standard input and output are both a console.
 pub fn on_a_terminal() -> bool {
     mode(STD_INPUT_HANDLE).is_some() && mode(STD_OUTPUT_HANDLE).is_some()
