@@ -40,10 +40,15 @@ struct MessageField: UIViewRepresentable {
         if view.font != font { view.font = font }
         view.textColor = UIColor(Color.ink)
         view.tintColor = UIColor(Color.sage)
-        view.autocorrectionType = mono ? .no : .default
-        view.autocapitalizationType = mono ? .none : .sentences
-        view.smartQuotesType = mono ? .no : .default
-        view.smartDashesType = mono ? .no : .default
+        let capitals: UITextAutocapitalizationType = mono ? .none : .sentences
+        if view.autocapitalizationType != capitals {
+            view.autocorrectionType = mono ? .no : .default
+            view.autocapitalizationType = capitals
+            view.smartQuotesType = mono ? .no : .default
+            view.smartDashesType = mono ? .no : .default
+            // An open keyboard keeps its old ways until it is told.
+            if view.isFirstResponder { view.reloadInputViews() }
+        }
         view.placeholder.text = placeholder
         view.placeholder.font = font
         view.accessibilityLabel = placeholder
