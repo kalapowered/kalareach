@@ -40,8 +40,11 @@ impl Awake {
     /// Whether the system still holds to it: a tool that isn't let in ends at once. To be asked now
     /// and then, as it also tells a desktop that has come up since.
     pub fn holds(&mut self) -> bool {
+        // There is no desktop to tell in WSL, where this is asked every few seconds.
         #[cfg(target_os = "linux")]
-        self.gnome.tell();
+        if super::wsl::distro().is_none() {
+            self.gnome.tell();
+        }
         let holds = matches!(self.tool.try_wait(), Ok(None));
         if !holds {
             // It has been waited for, so its number may be another's by now.

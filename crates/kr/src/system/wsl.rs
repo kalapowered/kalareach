@@ -94,6 +94,12 @@ fn held(program: PathBuf, args: &[&str]) -> Option<Child> {
     let folder = program.parent()?.to_owned();
     let mut command = Command::new(program);
     command.args(args).current_dir(folder);
+    // Through the system itself. Without systemd a main process has what its window had, and the
+    // program would end with that window.
+    let own = "/run/WSL/1_interop";
+    if std::path::Path::new(own).exists() {
+        command.env("WSL_INTEROP", own);
+    }
     command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
     command.spawn().ok()
 }

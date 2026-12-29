@@ -244,6 +244,17 @@ async fn follow_screen(hub: Arc<Hub>) {
     }
 }
 
+/// Seconds until it is looked at again whether the computer is kept awake. WSL stops 15 s after
+/// what holds it ends, so there it is soon.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+fn look_every(holding: bool) -> u64 {
+    #[cfg(target_os = "linux")]
+    if holding && system::wsl_distro().is_some() {
+        return 5;
+    }
+    60
+}
+
 /// Keeps the computer awake so that a phone can reach it at any time: on mains power for as long
 /// as a phone is paired, busy or not, and on battery only if the person asked for that.
 async fn stay_awake(hub: Arc<Hub>) {
@@ -280,9 +291,9 @@ async fn stay_awake(hub: Arc<Hub>) {
             awake = None;
         }
         hub.set_awake(state);
-        // Whoever unplugs a laptop or removes a phone sends no word, so it is looked at once a
-        // minute.
-        let next = Instant::now() + Duration::from_secs(60);
+        // Whoever unplugs a laptop or removes a phone sends no word, so it is looked at again
+        // after a while.
+        let next = Instant::now() + Duration::from_secs(look_every(awake.is_some()));
         loop {
             tokio::select! {
                 change = changes.recv() => match change {
