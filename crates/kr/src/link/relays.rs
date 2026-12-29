@@ -16,12 +16,15 @@ const LOOK: Duration = Duration::from_secs(5);
 pub(super) struct Relays {
     all: Vec<RelayUrl>,
     at: usize,
-    looked: Option<Instant>,
+    /// When the first relay was last looked for, and when the others were last asked. Each has its
+    /// own, or the second would put off the first for ever.
+    looked_back: Option<Instant>,
+    looked_on: Option<Instant>,
 }
 
 impl Relays {
     pub(super) fn new() -> Relays {
-        Relays { all: kr_net::relays(), at: 0, looked: None }
+        Relays { all: kr_net::relays(), at: 0, looked_back: None, looked_on: None }
     }
 
     pub(super) fn current(&self) -> &RelayUrl {
@@ -44,14 +47,17 @@ impl Relays {
     ) -> bool {
         let next = self.all.iter().position(|url| url == next);
         let Some(next) = next.filter(|_| self.current() == gone) else { return false };
-        self.looked = Some(Instant::now());
+        self.looked_back = Some(Instant::now());
         self.go(endpoint, next).await;
         true
     }
 
     /// Goes back to the first relay if it is time to look and it answers again.
     pub(super) async fn back(&mut self, endpoint: &Endpoint) -> bool {
-        if self.at == 0 || self.lately(BACK) || !kr_net::answers(endpoint, &self.all[0]).await {
+        if self.at == 0
+            || lately(&mut self.looked_back, BACK)
+            || !kr_net::answers(endpoint, &self.all[0]).await
+        {
             return false;
         }
         self.go(endpoint, 0).await;
@@ -61,7 +67,7 @@ impl Relays {
     /// For when the relay has been out of reach: moves to another one, if it is the relay that is
     /// gone and not this computer's network.
     pub(super) async fn move_on(&mut self, endpoint: &Endpoint) -> bool {
-        if self.lately(LOOK) {
+        if lately(&mut self.looked_on, LOOK) {
             return false;
         }
         let Some(next) = kr_net::instead_of(endpoint, self.current()).await else { return false };
@@ -70,18 +76,18 @@ impl Relays {
         true
     }
 
-    /// Whether the last look was less than `ago` ago. If not, this is one.
-    fn lately(&mut self, ago: Duration) -> bool {
-        if self.looked.is_some_and(|looked| looked.elapsed() < ago) {
-            return true;
-        }
-        self.looked = Some(Instant::now());
-        false
-    }
-
     async fn go(&mut self, endpoint: &Endpoint, to: usize) {
         tracing::info!("moving from {} to {}", self.all[self.at], self.all[to]);
         kr_net::move_relay(endpoint, &self.all[self.at], &self.all[to]).await;
         self.at = to;
     }
+}
+
+/// Whether the last look was less than `ago` ago. If not, this is one.
+fn lately(looked: &mut Option<Instant>, ago: Duration) -> bool {
+    if looked.is_some_and(|looked| looked.elapsed() < ago) {
+        return true;
+    }
+    *looked = Some(Instant::now());
+    false
 }
