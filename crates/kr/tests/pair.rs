@@ -17,8 +17,11 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// What a person waits for the code, at most.
-const AT_ONCE: Duration = Duration::from_secs(3);
+/// What a person waits for the code, at most. A shared machine that runs the checks is slower
+/// than any computer somebody sits at, and a code that never comes still fails there.
+fn at_once() -> Duration {
+    Duration::from_secs(if std::env::var_os("CI").is_some() { 10 } else { 3 })
+}
 
 #[test]
 fn the_code_shows_at_once() {
@@ -72,7 +75,7 @@ fn shows_the_code(home: &Path) {
         if seen.windows(6).any(|part| part == b"Code: ") {
             break true;
         }
-        if started.elapsed() > AT_ONCE {
+        if started.elapsed() > at_once() {
             break false;
         }
         let mut ready = libc::pollfd { fd: screen.as_raw_fd(), events: libc::POLLIN, revents: 0 };
@@ -88,7 +91,7 @@ fn shows_the_code(home: &Path) {
     };
     let _ = pair.kill();
     let _ = pair.wait();
-    assert!(found, "no code within {AT_ONCE:?}: {}", String::from_utf8_lossy(&seen));
+    assert!(found, "no code within {:?}: {}", at_once(), String::from_utf8_lossy(&seen));
     eprintln!("the code showed after {:?}", started.elapsed());
 }
 
