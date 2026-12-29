@@ -68,7 +68,8 @@ fun HomeScreen(model: AppModel) {
                         val only = model.machines.singleOrNull()?.machine?.id
                         model.newSession = NewSession(only)
                     },
-                    icon = { Icon(Icons.Rounded.Add, null) },
+                    // The button's words are left out for screen readers: the icon carries them.
+                    icon = { Icon(Icons.Rounded.Add, stringResource(R.string.new_session)) },
                     text = { Text(stringResource(R.string.new_session)) },
                     containerColor = p.sage,
                     contentColor = p.onSage,

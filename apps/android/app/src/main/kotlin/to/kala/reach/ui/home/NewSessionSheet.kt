@@ -4,7 +4,6 @@
 
 package to.kala.reach.ui.home
 
-import to.kala.reach.design.KalaSheet
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -42,16 +42,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import to.kala.reach.R
 import to.kala.reach.design.KalaButton
+import to.kala.reach.design.KalaSheet
 import to.kala.reach.design.Radius
 import to.kala.reach.design.SectionLabel
 import to.kala.reach.design.Space
@@ -179,11 +184,16 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
     val usual = if (model.prefs.lastFolder(id) == null) listOf(home) else emptyList()
     val rows = if (typing) found else (listOfNotNull(selected) + usual + recent).distinct().take(4)
     if (typing) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focus.requestFocus() }
         OutlinedTextField(
             like, { like = it; onSelect(it.ifBlank { null }) },
-            Modifier.fillMaxWidth().padding(horizontal = Space.page).testTag("folder"),
+            Modifier.fillMaxWidth().padding(horizontal = Space.page).focusRequester(focus).testTag("folder"),
             textStyle = Type.mono, singleLine = true,
             placeholder = { Text(stringResource(R.string.folder_hint), style = Type.mono) },
+            // A path is not prose.
+            keyboardOptions = KeyboardOptions(
+                capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
         )
     }
     Column {
@@ -225,7 +235,9 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
 private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> Unit) {
     val p = kala
     val shell = stringResource(R.string.shell)
-    val choices = card.apps.map { it.id as String? to it.name } + (null to shell)
+    // The agents, then the shell, then the rest, so that the common ones are seen at once.
+    val (agents, others) = card.apps.partition { it.agent }
+    val choices = agents.map { it.id as String? to it.name } + (null to shell) + others.map { it.id as String? to it.name }
     Column(Modifier.padding(horizontal = Space.page), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         for (pair in choices.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
