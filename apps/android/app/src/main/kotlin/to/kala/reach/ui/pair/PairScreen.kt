@@ -146,7 +146,10 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
         progress = Progress(PairStep.Looking, busy = true)
         job = scope.launch {
             try {
-                model.newest = model.core.pair(text, PairRelay { progress = Progress(it, busy = true) })
+                // A step can reach the screen after the failure that ended the try, and would hide it.
+                model.newest = model.core.pair(text, PairRelay {
+                    if (progress.problem == null) progress = Progress(it, busy = true)
+                })
                 model.welcome = true
                 delay(700)
                 // To Machines, where the new one comes first, with the question about notifications over it.
