@@ -147,16 +147,13 @@ private struct ItemList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var position = ScrollPosition(edge: .bottom)
-    /// What arrives brings the view along. The first scroll up ends that, until the end is reached
-    /// again.
+    /// What arrives brings the view along. A scroll up ends that, however small, until the person is
+    /// at the end again.
     @State private var following = true
     /// Something arrived while the person was reading further up.
     @State private var unread = false
     @State private var loadingOlder = false
-    /// What the hand does with the conversation.
-    @State private var phase = ScrollPhase.idle
-    /// A finger is on the conversation, or it still glides from one.
-    private var scrolling: Bool { phase == .tracking || phase == .interacting || phase == .decelerating }
+    @State private var hand = ScrollHand()
 
     var body: some View {
         ScrollView {
@@ -191,40 +188,46 @@ private struct ItemList: View {
             .padding(.vertical, Space.s)
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
+            .background {
+                ScrollHandProbe(hand: hand, up: stop) { reached($0, lifted: true) }
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         // The end stays in view as things grow, but only for somebody who follows it.
         .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
+        // The phase and the geometry arrive after the fact, so they never end the following. They only
+        // start it again, at the end with no finger on the conversation.
         .onScrollPhaseChange { _, new, context in
-            phase = new
-            // A drag ends the following, however small it is and however fast words arrive: from
-            // here nothing moves under the finger. It starts again where the end is reached.
-            if new == .interacting { following = false }
             if new == .idle { reached(context.geometry.below) }
         }
         .onScrollGeometryChange(for: CGFloat.self) { $0.below } action: { _, below in
-            // Not while a finger holds it: the first points of a scroll up would count as the end.
-            if phase != .interacting, below < 8 { return reached(below) }
+            reached(below)
             // The commands fold away only well above the end, because folding changes this distance,
             // and only under the hand: folding them also closes the list that they open.
-            if scrolling, !following, below > 120 { atEnd = false }
+            if !following, hand.scrolling, below > 120 { atEnd = false }
         }
-        .onChange(of: store.changes) { _, _ in
-            if !following {
-                unread = true
-            } else if !scrolling {
+        // One handler for all three, so that no second scroll cuts a glide short.
+        .onChange(of: [store.sending.count, store.items.count, store.changes]) { old, new in
+            if new[0] > old[0] {
+                // What the person just sent is always brought into view.
+                follow()
                 toEnd(animated: true)
+            } else if new[2] != old[2] {
+                if !following {
+                    unread = true
+                } else if !hand.scrolling {
+                    // A new line glides in. One that only grows is followed at once: with words ten
+                    // times a second a glide would always be under way when a finger lands.
+                    toEnd(animated: new[1] > old[1])
+                }
             }
         }
-        .onChange(of: store.sending.count) { old, new in
-            // What the person just sent is always brought into view.
-            guard new > old else { return }
-            follow()
-            toEnd(animated: true)
-        }
         .onAppear {
+            guard following else { return }
             follow()
             store.seen()
         }
@@ -242,6 +245,7 @@ private struct ItemList: View {
     private var toEndButton: some View {
         Button {
             follow()
+            store.seen()
             toEnd(animated: true)
         } label: {
             Image(systemName: "arrow.down")
@@ -259,9 +263,17 @@ private struct ItemList: View {
         .accessibilityIdentifier("to-end")
     }
 
-    /// At the end again, by the hand or by the button: what arrives brings the view along once more.
-    private func reached(_ below: CGFloat) {
-        guard below < 8, !following || !atEnd else { return }
+    /// A finger moved the page up: from here nothing brings it along.
+    private func stop() {
+        guard following else { return }
+        following = false
+        // The page is held at the end until SwiftUI counts the scroll as the person's. Say so now.
+        position.isPositionedByUser = true
+    }
+
+    /// At the end again with no finger on it: what arrives brings the view along once more.
+    private func reached(_ below: CGFloat, lifted: Bool = false) {
+        guard below < 1, lifted || !hand.down, !following || !atEnd else { return }
         follow()
         store.seen()
     }

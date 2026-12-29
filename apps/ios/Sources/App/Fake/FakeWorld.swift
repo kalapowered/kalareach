@@ -217,14 +217,16 @@ final class FakeWorld {
         }
     }
 
-    /// A reply that arrives a few words at a time, as Claude Code's does.
+    /// A reply that arrives as fast as Claude Code's does, about a hundred words a second. In the
+    /// pause scenario it stops after one line, so that a test can act while nothing moves.
     private func stream(_ machine: String, _ session: String, words: Int) {
+        let pause = scenario == "stream-pause"
         let all = String(repeating: "The totals are kept in one place now, and every page reads them from there. ",
-                         count: 14).split(separator: " ")
+                         count: pause ? 400 : 150).split(separator: " ")
         let key = "\(machine)/\(session)"
-        after(150) { [self] in
-            let done = words + 4 >= all.count
-            let what = What.wrote(text: all.prefix(words + 4).joined(separator: " "), writing: !done)
+        after(pause && words == 16 ? 15_000 : 150) { [self] in
+            let done = words + 16 >= all.count
+            let what = What.wrote(text: all.prefix(words + 16).joined(separator: " "), writing: !done)
             if words == 0 {
                 add(machine, session, what)
             } else if var item = items[key]?.last, let count = items[key]?.count {
@@ -234,7 +236,7 @@ final class FakeWorld {
                 conversations[key]?.items(items: [item], fresh: false, older: false)
             }
             if !done {
-                stream(machine, session, words: words + 4)
+                stream(machine, session, words: words + 16)
             } else {
                 change(machine, session) { $0.state = .finished(at: Date.now.millis, failed: false) }
             }

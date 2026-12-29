@@ -178,7 +178,7 @@ enum FakeData {
                     .map { command("alias/\($0.0)", $0.0, $0.1, "") }
                 cards[0].sessions[i].commands += [work] + plain
             }
-        case "stream", "stream-long":
+        case "stream", "stream-long", "stream-pause":
             cards[0].asks = []
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
         case "newapp":
