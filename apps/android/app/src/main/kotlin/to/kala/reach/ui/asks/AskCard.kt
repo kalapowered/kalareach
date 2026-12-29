@@ -77,6 +77,7 @@ import to.kala.reach.model.isOnScreen
 import to.kala.reach.ui.session.DiffView
 import uniffi.kr_wire.Answer
 import uniffi.kr_wire.AskWhat
+import uniffi.kr_wire.Os
 import uniffi.kr_wire.Question
 import uniffi.kr_wire.QuestionReply
 
@@ -116,7 +117,9 @@ fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = M
             Leaf()
             Text(
                 menu ?: line, Modifier.weight(1f), style = Type.secondaryStrong,
-                maxLines = if (menu == null) 2 else 4, overflow = TextOverflow.Ellipsis)
+                // What an Allow is for is never cut: it may name a server or a tool.
+                maxLines = if (what is AskWhat.Permission) Int.MAX_VALUE else if (menu == null) 2 else 4,
+                overflow = TextOverflow.Ellipsis)
             if (waiting > 1) Text(stringResource(R.string.one_of, waiting), style = Type.footnote, color = p.inkThird)
         }
         // A short question is the headline, in full: what is asked has to be there before it is answered.
@@ -211,7 +214,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     }
 
     // The file of a change that is inside the session's folder: its path from there says it all.
-    val inside = diff?.let { insideFolder(what.detail, open.ask.folder) }
+    val inside = diff?.let { insideFolder(what.detail, open.ask.folder, open.machine.os == Os.WINDOWS) }
     if (inside != null) {
         Box(Modifier.padding(vertical = Space.xs).heightIn(max = if (compact) 128.dp else 200.dp).verticalScroll(detail)) {
             Text(inside, style = Type.mono, color = p.ink)
@@ -315,18 +318,20 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
                         }
                     }, { more = false; allow(choice.id) })
                 }
-                DropdownMenuItem({ Text(stringResource(R.string.tell_instead)) }, { more = false; say = "" })
+                DropdownMenuItem({ Text(stringResource(R.string.tell_instead)) }, { more = false; work.say = "" })
             }
         }
     }
 }
 
 /** [path] as seen from [folder], or null when it is not inside it. */
-internal fun insideFolder(path: String, folder: String): String? {
-    val top = folder.trimEnd('/', '\\')
+internal fun insideFolder(path: String, folder: String, windows: Boolean): String? {
+    // On Linux and macOS a "\" is part of a name: "shop\config" is beside "shop", not inside it.
+    val separators = if (windows) charArrayOf('/', '\\') else charArrayOf('/')
+    val top = folder.trimEnd(*separators)
     // More than one line says more than a path, so it stays as it came.
     if ('\n' in path) return null
-    if (top.isEmpty() || !path.startsWith(top) || path.getOrNull(top.length) !in setOf('/', '\\')) return null
+    if (top.isEmpty() || !path.startsWith(top) || path.getOrNull(top.length)?.let { it in separators } != true) return null
     return path.substring(top.length + 1).ifEmpty { null }
 }
 
