@@ -73,6 +73,7 @@ import to.kala.reach.design.Mono
 import to.kala.reach.design.Radius
 import to.kala.reach.design.Space
 import to.kala.reach.design.Type
+import to.kala.reach.design.fadeEnd
 import to.kala.reach.design.kala
 
 private val parser: Parser = Parser.builder()
@@ -150,7 +151,8 @@ private fun Table(table: TableBlock, onLink: (String) -> Unit) {
         if (section is TableHead || section is TableBody) section.children().filterIsInstance<TableRow>().map { head to it }
         else emptySequence()
     }.toList()
-    Box(Modifier.horizontalScroll(rememberScrollState())) {
+    val across = rememberScrollState()
+    Box(Modifier.fadeEnd(across).horizontalScroll(across)) {
         Column(Modifier.clip(RoundedCornerShape(Radius.small)).background(p.fill).width(IntrinsicSize.Max)) {
             for ((head, row) in rows) {
                 Row(Modifier.padding(horizontal = Space.s, vertical = 6.dp)) {

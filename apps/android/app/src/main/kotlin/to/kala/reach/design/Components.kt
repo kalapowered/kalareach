@@ -202,14 +202,20 @@ fun CodeBlock(
     content: @Composable () -> Unit,
 ) {
     val p = kala
+    // What goes on past the right edge fades there, so that nobody takes the cut line for all of it.
+    val across = rememberScrollState()
     Box(
         modifier
             .clip(RoundedCornerShape(Radius.block))
             .background(p.block)
-            .then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
-            .padding(horizontal = Space.m, vertical = Space.s),
+            .padding(vertical = Space.s),
     ) {
-        CompositionLocalProvider(LocalContentColor provides p.blockText, content = content)
+        Box(
+            (if (scroll) Modifier.fadeEnd(across).horizontalScroll(across) else Modifier)
+                .padding(horizontal = Space.m),
+        ) {
+            CompositionLocalProvider(LocalContentColor provides p.blockText, content = content)
+        }
     }
 }
 
