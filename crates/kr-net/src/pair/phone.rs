@@ -7,15 +7,19 @@
 //! answer to `Keep` is lost, the phone asks the machine over the protocol of paired phones.
 
 use super::ANSWER;
-use super::proof::Exchange;
+use super::proof::{Exchange, Proofs};
 use crate::{Code, Frames, Intro, address, closed_with, plain_name, send};
 use iroh::endpoint::{Connection, SendStream};
 use iroh::{Endpoint, EndpointId};
 use kr_wire::{Event, Hello, Open, PairFromMachine, PairFromPhone, PairRefused};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+/// How long older keys under a label have to answer, once a newer one has.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Who the phone says it is.
 #[derive(Clone, Debug)]
@@ -104,38 +108,39 @@ pub async fn pair(
     }
 
     step(Step::Connecting);
-    // Several machines can show a code with the same label, and anybody can leave a key there, so
-    // all are tried at once and the one that knows the code wins.
+    // Several machines can show a code with the same label, and anybody can leave a key there. All
+    // are greeted at once, which gives nothing away, and then one of them gets the phone's proof.
+    // Whoever gets that has had a guess at the code, so a try of the phone is one guess. It goes to
+    // the oldest key that answers: one that is left after the code showed comes after the real one.
     let mut tries = JoinSet::new();
-    let (connected, mut checking) = mpsc::channel(1);
-    for machine in found {
+    let (connected, checking) = mpsc::channel(1);
+    // The server lists the newest first.
+    for (age, machine) in found.into_iter().rev().enumerate() {
         let (endpoint, code, connected) = (endpoint.clone(), code.clone(), connected.clone());
         tries.spawn(async move {
-            let address = address(machine);
-            let connection = timeout(ANSWER, endpoint.connect(address, kr_wire::PAIR_ALPN)).await;
-            let connection = connection.ok()?.ok()?;
-            let _ = connected.try_send(());
+            let greeting = async {
+                let connection = endpoint.connect(address(machine), kr_wire::PAIR_ALPN).await;
+                let connection = connection.map_err(|_| PairError::Unreachable)?;
+                let _ = connected.try_send(());
+                greet(endpoint.id(), connection, &code).await
+            };
             // Anybody can leave a key under the label, and then say nothing at any step.
-            timeout(2 * ANSWER, check(endpoint.id(), connection, &code)).await.ok()
+            let greeted = timeout(2 * ANSWER, greeting).await;
+            (age, greeted.unwrap_or(Err(PairError::Unreachable)))
         });
     }
     drop(connected);
-    let mut failed = PairError::Unreachable;
-    loop {
-        tokio::select! {
-            biased;
-            Some(()) = checking.recv() => {
-                checking.close();
-                step(Step::Checking);
-            }
-            tried = tries.join_next() => match tried {
-                Some(Ok(Some(Ok(checked)))) => return finish(endpoint, checked, about, keep).await,
-                Some(Ok(Some(Err(error)))) if weight(&error) > weight(&failed) => failed = error,
-                Some(_) => {}
-                None => return Err(failed),
-            }
-        }
-    }
+    let greeted = oldest(tries, checking, &mut step).await?;
+    let checked = prove(greeted).await?;
+    finish(endpoint, checked, about, keep).await
+}
+
+/// A machine that answered, and so far knows nothing of the code from us.
+struct Greeted {
+    connection: Connection,
+    to: SendStream,
+    from: Frames,
+    proofs: Proofs,
 }
 
 /// A machine that proved that it knows the code.
@@ -146,7 +151,7 @@ struct Checked {
     paired: Paired,
 }
 
-async fn check(me: EndpointId, connection: Connection, code: &Code) -> Result<Checked, PairError> {
+async fn greet(me: EndpointId, connection: Connection, code: &Code) -> Result<Greeted, PairError> {
     let machine = connection.remote_id();
     let (mut to, from) = connection.open_bi().await.map_err(|_| PairError::Unreachable)?;
     let mut from = Frames::new(from);
@@ -159,7 +164,59 @@ async fn check(me: EndpointId, connection: Connection, code: &Code) -> Result<Ch
         return Err(PairError::Unreachable);
     };
     let proofs = half.finish(&spake).ok_or(PairError::Wrong)?;
+    Ok(Greeted { connection, to, from, proofs })
+}
 
+/// The oldest of the keys under the label that answers. `tries` are numbered by age, from 0.
+async fn oldest(
+    mut tries: JoinSet<(usize, Result<Greeted, PairError>)>,
+    mut checking: mpsc::Receiver<()>,
+    step: &mut impl FnMut(Step),
+) -> Result<Greeted, PairError> {
+    let mut out: BTreeSet<usize> = (0..tries.len()).collect();
+    let mut answered = BTreeMap::new();
+    let mut failed = PairError::Unreachable;
+    let mut until = None;
+    // Until there is an answer with no older key still out.
+    while answered.keys().next().is_none_or(|first| out.first().is_some_and(|older| older < first))
+    {
+        tokio::select! {
+            biased;
+            Some(()) = checking.recv() => {
+                checking.close();
+                step(Step::Checking);
+            }
+            tried = tries.join_next() => {
+                let Some(tried) = tried else { break };
+                let Ok((age, tried)) = tried else { continue };
+                out.remove(&age);
+                match tried {
+                    Ok(greeted) => {
+                        answered.insert(age, greeted);
+                        until.get_or_insert_with(|| Instant::now() + PATIENCE);
+                    }
+                    Err(error) if weight(&error) > weight(&failed) => failed = error,
+                    Err(_) => {}
+                }
+            }
+            () = at(until) => break,
+        }
+    }
+    answered.pop_first().map(|(_, greeted)| greeted).ok_or(failed)
+}
+
+/// Sleeps until `until`, or for ever without it.
+async fn at(until: Option<Instant>) {
+    match until {
+        Some(until) => sleep_until(until).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Shows the machine that the phone knows the code, and has it show the same. Whatever it says to
+/// that is the answer: no other machine gets the proof in this try.
+async fn prove(greeted: Greeted) -> Result<Checked, PairError> {
+    let Greeted { connection, mut to, mut from, proofs } = greeted;
     say(&mut to, &PairFromPhone::Confirm { mac: proofs.of_phone() }).await?;
     let PairFromMachine::Confirm { mac, pairing, name } = hear(&mut from).await? else {
         return Err(PairError::Unreachable);
@@ -167,6 +224,7 @@ async fn check(me: EndpointId, connection: Connection, code: &Code) -> Result<Ch
     if !proofs.machine_is_right(&mac) || pairing.is_empty() || pairing.len() > 64 {
         return Err(PairError::Wrong);
     }
+    let machine = connection.remote_id();
     let paired = Paired { machine, pairing, name: plain_name(&name, "Computer") };
     Ok(Checked { connection, to, from, paired })
 }

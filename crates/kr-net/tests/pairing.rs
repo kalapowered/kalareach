@@ -5,7 +5,11 @@
 use kr_net::iroh::endpoint::Connection;
 use kr_net::iroh::{Endpoint, SecretKey};
 use kr_net::{About, Code, Frames, Intro, NewPhone, Offer, PairError, Paired, Tried, send};
-use kr_wire::{Event, Machine, MachineSettings, Open, Os};
+use kr_wire::{
+    Event, Machine, MachineSettings, Open, Os, PairFromMachine, PairFromPhone, PairRefused,
+};
+use spake2::{Ed25519Group, Identity, Password, Spake2};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -281,10 +285,69 @@ async fn a_stranger_under_the_same_label_gets_nowhere() {
     let host = Host::start().await;
     let stranger = Host::start().await;
     let label = host.code().label().to_owned();
-    // The stranger claims the label, after the real machine, so that it is tried first.
+    // The stranger claims the label after the real machine, as whoever saw the code would have to.
     Intro::new(&stranger.endpoint).announce(&stranger.key, &label, kr_net::LIVES).await.unwrap();
     let phone = phone().await;
     let paired = pair(&phone, &host.code()).await.unwrap();
     assert_eq!(paired.machine, host.key.public());
     assert!(stranger.phones().is_empty());
+}
+
+/// A key under `label` that answers as a machine does, to learn what a phone tells it. It counts
+/// the proofs that it gets.
+async fn rogue(label: String, proofs: Arc<AtomicUsize>) -> Endpoint {
+    let key = SecretKey::generate();
+    let endpoint = kr_net::endpoint(key.clone(), &[kr_wire::PAIR_ALPN]).await.unwrap();
+    endpoint.online().await;
+    Intro::new(&endpoint).announce(&key, &label, kr_net::LIVES).await.unwrap();
+    let accepting = endpoint.clone();
+    tokio::spawn(async move {
+        while let Some(incoming) = accepting.accept().await {
+            let proofs = proofs.clone();
+            tokio::spawn(async move {
+                let Ok(connection) = incoming.await else { return };
+                let Ok((mut to, from)) = connection.accept_bi().await else { return };
+                let mut from = Frames::new(from);
+                let Ok(Some(PairFromPhone::Start { .. })) = from.next().await else { return };
+                let guess = Spake2::<Ed25519Group>::start_b(
+                    &Password::new(b"a guess"),
+                    &Identity::new(b"phone"),
+                    &Identity::new(b"machine"),
+                );
+                send(&mut to, &PairFromMachine::Start { spake: guess.1 }).await.unwrap();
+                let Ok(Some(PairFromPhone::Confirm { .. })) = from.next().await else { return };
+                proofs.fetch_add(1, Ordering::SeqCst);
+                let why = PairRefused::Wrong;
+                send(&mut to, &PairFromMachine::No { why }).await.unwrap();
+                connection.closed().await;
+            });
+        }
+    });
+    endpoint
+}
+
+#[tokio::test]
+async fn a_try_of_the_phone_shows_one_machine_that_it_knows_the_code() {
+    let proofs = Arc::new(AtomicUsize::new(0));
+    let phone = phone().await;
+
+    // Keys that are left after the code showed come after the real one and learn nothing.
+    let host = Host::start().await;
+    let mut rogues = Vec::new();
+    for _ in 0..3 {
+        rogues.push(rogue(host.code().label().to_owned(), proofs.clone()).await);
+    }
+    let paired = pair(&phone, &host.code()).await.unwrap();
+    assert_eq!(paired.machine, host.key.public());
+    assert_eq!(proofs.load(Ordering::SeqCst), 0);
+
+    // Keys that were there first cost the try, and only one of them hears the proof.
+    let host = Host::start().await;
+    for _ in 0..3 {
+        rogues.push(rogue(host.code().label().to_owned(), proofs.clone()).await);
+    }
+    host.announce().await;
+    assert_eq!(pair(&phone, &host.code()).await, Err(PairError::Wrong));
+    assert_eq!(proofs.load(Ordering::SeqCst), 1);
+    assert!(host.phones().is_empty());
 }
