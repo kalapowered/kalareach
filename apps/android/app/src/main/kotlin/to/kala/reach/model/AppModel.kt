@@ -372,18 +372,21 @@ class AppModel(
     var starting by mutableStateOf<String?>(null)
         private set
 
-    /** [started] is called once the machine has started it. */
-    fun startSession(machine: String, app: String?, folder: String?, started: () -> Unit = {}) {
+    fun startSession(machine: String, app: String?, folder: String?) {
         if (starting != null) return
         starting = machine
         // The sheet that asked, if one did. What comes of this moves nobody who has gone on since.
         val asked = newSession
+        val card = card(machine)
         // A window opens there too if that was chosen and the computer can show one.
-        val window = prefs.openWindow && card(machine)?.machine?.canShowWindows == true
+        val window = prefs.openWindow && card?.machine?.canShowWindows == true
+        val news = card?.apps?.firstOrNull { it.id == app && it.new }?.id
         scope.launch {
             try {
                 val session = core.start(machine, app, folder, window)
-                started()
+                // What was started is no news any more, wherever it was started from.
+                news?.let { core.appSeen(machine, it) }
+                prefs.lastMachine = machine
                 folder?.let { prefs.setLastFolder(machine, it) }
                 prefs.setLastApp(machine, app.orEmpty())
                 if (machine == newest) welcome = false

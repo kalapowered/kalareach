@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
@@ -82,7 +83,12 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
     val p = kala
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val connected = model.machines.filter { it.link == MachineLink.Connected }
-    var machine by remember(request) { mutableStateOf(request.machine ?: connected.firstOrNull()?.machine?.id) }
+    // The one asked for, else where something was started last, else the first that answers.
+    var machine by remember(request) {
+        val last = model.prefs.lastMachine
+        val usual = connected.firstOrNull { it.machine.id == last } ?: connected.firstOrNull()
+        mutableStateOf(request.machine ?: usual?.machine?.id)
+    }
     // What was asked for, else what was started here last (the empty string is the shell), else the first agent.
     var app by remember(request, machine) {
         val last = machine?.let(model.prefs::lastApp)
@@ -111,7 +117,10 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                     if (card != null) {
                         Folders(model, card, folder) { folder = it }
                         SectionLabel(stringResource(R.string.start))
-                        Starts(card, chosen?.id) { app = it }
+                        Starts(card, chosen?.id) { picked ->
+                            app = picked
+                            if (card.apps.any { it.id == picked && it.new }) model.core.appSeen(card.machine.id, picked!!)
+                        }
                     }
                 }
             }
@@ -266,23 +275,23 @@ private fun Folders(model: AppModel, card: MachineCard, selected: String?, onSel
 
 private const val AT_FIRST = 6
 
-private data class Start(val id: String?, val name: String, val hint: String)
+private data class Start(val id: String?, val name: String, val hint: String, val new: Boolean)
 
 /** The programs of this machine, two in a row: the six most used, and the rest behind More. */
 @Composable
 private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> Unit) {
     val p = kala
     var all by remember(card.machine.id) { mutableStateOf(false) }
-    val terminal = Start(null, stringResource(R.string.terminal), "")
+    val terminal = Start(null, stringResource(R.string.terminal), "", new = false)
     // The machine's apps come with the most used first. A plain terminal is always among the six.
-    val apps = card.apps.map { Start(it.id, it.name, it.hint) }
+    val apps = card.apps.map { Start(it.id, it.name, it.hint, it.new) }
     var few = apps.take(AT_FIRST - 1)
     if (selected != null && few.none { it.id == selected }) few = few.dropLast(1) + apps.filter { it.id == selected }
     val choices = (if (all) apps else few) + terminal
     Column(Modifier.padding(horizontal = Space.page), verticalArrangement = Arrangement.spacedBy(Space.xs)) {
         for (pair in choices.chunked(2)) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-                for ((id, name, hint) in pair) {
+                for ((id, name, hint, new) in pair) {
                     val on = id == selected
                     Box(
                         Modifier
@@ -296,7 +305,18 @@ private fun Starts(card: MachineCard, selected: String?, onSelect: (String?) -> 
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(name, style = Type.secondaryStrong, maxLines = 2)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    name, Modifier.weight(1f, fill = false).alignByBaseline(),
+                                    style = Type.secondaryStrong, maxLines = 2,
+                                )
+                                if (new) {
+                                    Text(
+                                        stringResource(R.string.new_mark), Modifier.alignByBaseline(),
+                                        style = Type.caption, fontWeight = FontWeight.Bold, color = p.sageText,
+                                    )
+                                }
+                            }
                             if (hint.isNotBlank()) {
                                 Text(hint, style = Type.caption, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }

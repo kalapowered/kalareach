@@ -51,6 +51,11 @@ class Prefs(context: Context) {
         get() = file.getStringSet("declined", emptySet()).orEmpty()
         set(value) = file.edit { putStringSet("declined", value) }
 
+    /** Where the last new session started. */
+    var lastMachine: String?
+        get() = file.getString("machine", null)
+        set(value) = file.edit { putString("machine", value) }
+
     fun lastFolder(machine: String): String? = file.getString("folder.$machine", null)
     fun setLastFolder(machine: String, folder: String) = file.edit { putString("folder.$machine", folder) }
     fun lastApp(machine: String): String? = file.getString("app.$machine", null)
