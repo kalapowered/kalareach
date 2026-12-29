@@ -42,6 +42,8 @@ import uniffi.kr_wire.Ask
 import uniffi.kr_wire.AskWhat
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionState
+import androidx.compose.foundation.layout.widthIn
+import to.kala.reach.design.FolderText
 
 val Session.signal: Signal
     get() = when (val s = state) {
@@ -66,7 +68,10 @@ fun SessionRow(
     val res = LocalContext.current.resources
     val needs = session.state is SessionState.NeedsYou && !faded
     val words = if (faded) "" else Words.state(res, session, now)
-    val oneLine = !needs && !(session.state is SessionState.Working && session.line.isNotBlank())
+    val away = stringResource(R.string.asleep)
+    // Tells idle shells apart: what was last run there.
+    val before = session.detail.takeIf { session.state is SessionState.Idle && it.isNotBlank() }
+    val oneLine = !needs && before == null && !(session.state is SessionState.Working && session.line.isNotBlank())
     Row(
         modifier
             .fillMaxWidth()
@@ -81,12 +86,13 @@ fun SessionRow(
         Box(Modifier.width(Space.rowText + 8.dp).padding(top = if (oneLine) 0.dp else 12.dp), contentAlignment = Alignment.TopCenter) {
             if (needs) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    SignalMark(Signal.NeedsYou, stringResource(R.string.needs_you))
+                    // The words beside the mark say it, so TalkBack hears it once.
+                    SignalMark(Signal.NeedsYou, null)
                     Beam(Modifier.height(36.dp))
                 }
             } else {
                 Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
-                    SignalMark(if (faded) Signal.Offline else session.signal, words)
+                    SignalMark(if (faded) Signal.Offline else session.signal, away.takeIf { faded })
                 }
             }
         }
@@ -98,14 +104,10 @@ fun SessionRow(
                         Words.name(res, session),
                         // Quieter while away, and still easy to read; the moon says why.
                         style = Type.bodyStrong, color = if (faded) p.inkSecond else p.ink,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp),
                     )
                     Spacer(Modifier.width(Space.xs))
-                    Text(
-                        Words.folder(session.folder, home),
-                        style = Type.monoSmall, color = p.inkThird, maxLines = 1, overflow = TextOverflow.StartEllipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
+                    FolderText(Words.folder(session.folder, home), Type.monoSmall, Modifier.weight(1f, fill = false), p.inkThird)
                 }
                 Spacer(Modifier.width(Space.xs))
                 Text(
@@ -130,6 +132,9 @@ fun SessionRow(
                 session.line.isNotBlank() && session.state is SessionState.Working -> Text(
                     session.line.trim(),
                     style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                before != null -> Text(
+                    before, style = Type.monoSmall, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
