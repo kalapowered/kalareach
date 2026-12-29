@@ -84,12 +84,9 @@ private struct CommandChip: View {
         Group {
             if case .pick(let choices, let now) = command.does {
                 Menu {
-                    ForEach(choices) { choice in
-                        Button {
-                            commands.run(command, value: choice.id)
-                        } label: {
-                            if choice.id == now { Label(choice.name, systemImage: "checkmark") } else { Text(choice.name) }
-                        }
+                    // The system keeps room for the tick on every row, so the names stand in one line.
+                    Picker(command.name, selection: Binding(get: { now ?? "" }, set: { commands.run(command, value: $0) })) {
+                        ForEach(choices) { Text($0.name).tag($0.id) }
                     }
                 } label: {
                     label
