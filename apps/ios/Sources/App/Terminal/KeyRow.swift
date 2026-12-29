@@ -198,14 +198,20 @@ private struct Hold: UIGestureRecognizerRepresentable {
     /// False when the system took the touch away.
     let ended: (Bool) -> Void
 
-    final class Coordinator {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var from = CGPoint.zero
+
+        // The button under the finger has a recogniser of its own, which would hold this one back.
+        func gestureRecognizer(
+            _: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer
+        ) -> Bool { true }
     }
 
     func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
 
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let press = UILongPressGestureRecognizer()
+        press.delegate = context.coordinator
         press.minimumPressDuration = 0.25
         press.allowableMovement = 8
         return press
