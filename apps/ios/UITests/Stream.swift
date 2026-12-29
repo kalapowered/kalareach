@@ -7,9 +7,14 @@ import XCTest
 
 @MainActor
 final class StreamedReply: XCTestCase {
-    func testFirstReply() {
+    func testFirstReply() { reply("stream") }
+
+    /// Below more than a screen of conversation.
+    func testFirstReplyFurtherDown() { reply("stream-long") }
+
+    private func reply(_ scenario: String) {
         let app = XCUIApplication()
-        app.launchArguments = ["-fake", "stream"]
+        app.launchArguments = ["-fake", scenario]
         app.launch()
         let any = app.descendants(matching: .any)
         let later = any.matching(identifier: "not-now").firstMatch

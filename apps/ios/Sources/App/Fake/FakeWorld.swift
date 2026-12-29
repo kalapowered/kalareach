@@ -167,7 +167,7 @@ final class FakeWorld {
                 $0.state = .working(since: Date.now.millis)
                 $0.canQueue = true
             }
-            if scenario == "stream" { return stream(machine, session, words: 0) }
+            if scenario.hasPrefix("stream") { return stream(machine, session, words: 0) }
             after(2500) { [self] in
                 add(machine, session, .wrote(text: "Done. Tell me if you want it another way.", writing: false))
                 change(machine, session) {

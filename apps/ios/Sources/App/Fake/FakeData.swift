@@ -133,7 +133,7 @@ enum FakeData {
         switch name {
         case "empty":
             return []
-        case "stream":
+        case "stream", "stream-long":
             cards[0].asks = []
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
         case "newapp":
