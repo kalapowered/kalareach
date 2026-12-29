@@ -31,6 +31,13 @@ serde_json.workspace = true
 spake2 = "=0.4.0"
 tokio.workspace = true
 
+# The local time of day, for when a limit goes on.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Time"] }
+
 [dev-dependencies]
 kr-net = { path = ".", features = ["testing"] }
 

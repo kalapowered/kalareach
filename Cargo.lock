@@ -2054,6 +2054,7 @@ dependencies = [
  "kr-brand",
  "kr-net",
  "kr-wire",
+ "libc",
  "n0-error",
  "reqwest",
  "ring",
@@ -2061,6 +2062,7 @@ dependencies = [
  "serde_json",
  "spake2",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

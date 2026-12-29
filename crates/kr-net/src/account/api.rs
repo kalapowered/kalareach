@@ -3,6 +3,7 @@
 //! The account requests to our server. It is not trusted with more than saying who is there:
 //! everything that lets a device in is signed by a phone and checked by the device that gets it.
 
+use super::when;
 use crate::endpoint::api;
 use crate::{Intro, IntroError};
 use iroh::{Endpoint, SecretKey};
@@ -70,7 +71,8 @@ pub enum AccountError {
     WrongCode,
     /// The code expired or was tried too often. A new one is needed.
     CodeGone,
-    TooMany,
+    /// A limit of ours, and the moment at which it goes on, in seconds since 1970.
+    TooMany(Option<u64>),
     /// This device is no longer on the account.
     SignedOut,
     /// The account has all the devices that it can have.
@@ -84,10 +86,13 @@ pub enum AccountError {
 
 impl std::fmt::Display for AccountError {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let AccountError::TooMany(Some(then)) = self {
+            return write!(out, "That was too often. Try again {}.", when::words(*then));
+        }
         out.write_str(match self {
             AccountError::WrongCode => "That isn't the code. Try again.",
             AccountError::CodeGone => "That code has expired. Ask for a new one.",
-            AccountError::TooMany => "That was too often. Try again later.",
+            AccountError::TooMany(_) => "That was too often. Try again later.",
             AccountError::SignedOut => "This device is signed out.",
             AccountError::Full => "This account has too many devices. Remove one first.",
             AccountError::Refused => "That didn't work. Check what you typed.",
@@ -274,8 +279,27 @@ fn refusal(status: StatusCode, answer: &[u8]) -> AccountError {
         Some("code_gone") => AccountError::CodeGone,
         Some("signed_out") => AccountError::SignedOut,
         Some("full") => AccountError::Full,
-        _ if status == StatusCode::TOO_MANY_REQUESTS => AccountError::TooMany,
+        _ if status == StatusCode::TOO_MANY_REQUESTS => {
+            // No limit of ours is longer than a day.
+            let wait = word["retry"].as_u64().map(|wait| wait.min(86_400));
+            AccountError::TooMany(wait.map(|wait| when::now() + wait))
+        }
         _ if status == StatusCode::BAD_REQUEST => AccountError::Refused,
         _ => AccountError::Unreachable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_when_a_limit_goes_on() {
+        let said = refusal(StatusCode::TOO_MANY_REQUESTS, br#"{"error":"too_many","retry":90}"#);
+        let text = said.to_string();
+        let time = text.strip_suffix('.').and_then(|text| text.rsplit_once("at ")).expect(&text).1;
+        assert!(time.len() == 5 && time.as_bytes()[2] == b':', "{text}");
+        let without = refusal(StatusCode::TOO_MANY_REQUESTS, b"{}");
+        assert_eq!(without.to_string(), "That was too often. Try again later.");
     }
 }

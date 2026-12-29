@@ -6,6 +6,7 @@
 mod api;
 mod join;
 mod signed;
+mod when;
 
 pub use api::{AccountError, Accounts, Answer, CanGetIn, Listed, Listing, SignedIn};
 pub use join::{Comparison, JoinError, Me, Stream, answer, ask_to_look, dial, show_grant};
