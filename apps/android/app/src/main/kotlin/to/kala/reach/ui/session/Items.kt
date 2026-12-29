@@ -224,13 +224,26 @@ fun ItemView(
     }
 }
 
-fun openLink(model: AppModel, ref: SessionRef, url: String) {
+/** A link of a reply or of a program's screen: a web page, or a file of the computer as its card opens it. */
+fun openLink(model: AppModel, ref: SessionRef, link: String) {
+    when (val target = linkTarget(link, model.session(ref)?.folder)) {
+        is LinkTarget.Web -> openPage(model, ref, target.url)
+        is LinkTarget.OnComputer -> {
+            val extension = target.name.substringAfterLast('.', "").lowercase()
+            val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension).orEmpty()
+            model.go(Go.File(ref.machine, target.path, target.name, mime))
+        }
+        LinkTarget.Nowhere -> {}
+    }
+}
+
+private fun openPage(model: AppModel, ref: SessionRef, url: String) {
     val uri = android.net.Uri.parse(url)
     val local = uri.host in setOf("localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]")
     if (local) {
         val path = uri.encodedPath.orEmpty() + (uri.encodedQuery?.let { "?$it" } ?: "") + (uri.encodedFragment?.let { "#$it" } ?: "")
         model.go(Go.Web(ref.machine, if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80, path))
-    } else if (uri.scheme == "http" || uri.scheme == "https") {
+    } else {
         model.openWeb(url)
     }
 }

@@ -435,6 +435,13 @@ async fn files_go_both_ways_and_localhost_is_forwarded() {
     let (.., opened) = Phone::open(&connection, open).await;
     assert!(matches!(opened, Opened::No { failure } if failure.why == Why::Gone));
 
+    // A link in a reply may name a folder: the phone says which.
+    let open = Open::Download { path: machine.home.to_string_lossy().into_owned() };
+    let (.., opened) = Phone::open(&connection, open).await;
+    let name = machine.home.file_name().unwrap_or_default().to_string_lossy();
+    let folder = format!("This is a folder: {name}.");
+    assert!(matches!(opened, Opened::No { failure } if failure.text == folder));
+
     let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = server.local_addr().unwrap().port();
     tokio::spawn(async move {

@@ -337,6 +337,10 @@ fn open(path: &str) -> Result<(File, FileRef), Failure> {
         _ => failure(Why::Other, "That file can't be read."),
     })?;
     let found = file.metadata().map_err(|_| gone())?;
+    if found.is_dir() {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(failure(Why::Other, &format!("This is a folder: {name}.")));
+    }
     if !found.is_file() {
         return Err(failure(Why::Other, "That isn't a file that can be sent."));
     }
