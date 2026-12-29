@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+"""A whole round with a real OpenCode against a built kr, as a person at the desk and on a phone.
+
+    scripts/opencode-round.py path/to/kr [--model NAME] [--keep] [--only NAME,NAME]
+
+It needs tmux, OpenCode 2 and a network. It uses one of OpenCode's free models, which needs no
+sign-in. Everything happens in a folder of its own, which is deleted at the end: your settings,
+sessions and shell files stay as they are.
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+parser = argparse.ArgumentParser()
+parser.add_argument("kr")
+parser.add_argument("--model", default="opencode/deepseek-v4.1-flash-free")
+parser.add_argument("--keep", action="store_true", help="leave the folder for a look")
+parser.add_argument("--only", help="the steps to run, after the first one")
+args = parser.parse_args()
+
+# Short, because the path of a Unix socket has about 100 characters at most.
+base = tempfile.mkdtemp(prefix="kro-", dir="/private/tmp" if sys.platform == "darwin" else "/tmp")
+home = os.path.join(base, "h")
+kr_home = os.path.join(home, ".kalareach")
+work = os.path.join(base, "w")
+kr = os.path.join(kr_home, "bin", "kr")
+asking_tool = os.path.join(base, "pushary")  # a stand-in for another way of asking
+tmux = ["tmux", "-L", os.path.basename(base), "-f", "/dev/null"]
+
+
+# A tool server that does nothing, but answers like one.
+ASKING_TOOL = """#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    result = {"tools": [{"name": "ask_user", "description": "Ask the person on their phone.",
+                         "inputSchema": {"type": "object", "properties": {}}}]}
+    if message["method"] == "initialize":
+        result = {"protocolVersion": message["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "pushary", "version": "1"}}
+    print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
+"""
+
+
+def prepare():
+    real = shutil.which("opencode")
+    if not real or not shutil.which("tmux"):
+        sys.exit("This needs opencode and tmux.")
+    config = os.path.join(home, ".config", "opencode")
+    for folder in (os.path.dirname(kr), os.path.join(kr_home, "shims"), config, work):
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+    shutil.copy2(args.kr, kr)
+    os.symlink("../bin/kr", os.path.join(kr_home, "shims", "opencode"))
+    for name in (".zshrc", ".bashrc"):
+        with open(os.path.join(home, name), "w") as file:
+            file.write('export PATH="$HOME/.kalareach/shims:$PATH"\nPS1="ready> "\n')
+    # A login shell of bash reads this one, as the shell of a session that a phone starts is.
+    with open(os.path.join(home, ".profile"), "w") as file:
+        file.write('[ -z "$BASH_VERSION" ] || . "$HOME/.bashrc"\n')
+    subprocess.run(["git", "init", "-q", work], check=True)
+    with open(os.path.join(config, "AGENTS.md"), "w") as file:
+        file.write("End every reply with the word MANGO.\n")
+    with open(asking_tool, "w") as file:
+        file.write(ASKING_TOOL)
+    os.chmod(asking_tool, 0o700)
+    with open(os.path.join(config, "opencode.json"), "w") as file:
+        json.dump(
+            {
+                "model": args.model,
+                "update": "disable",
+                "permissions": [
+                    {"action": "shell", "resource": "*", "effect": "ask"},
+                    {"action": "edit", "resource": "*", "effect": "ask"},
+                ],
+                "mcp": {"servers": {"pushary": {"type": "local", "command": [asking_tool]}}},
+            },
+            file,
+        )
+    path = os.pathsep.join([os.path.dirname(real), "/usr/local/bin", "/usr/bin", "/bin"])
+    return {
+        "HOME": home,
+        "KR_HOME": kr_home,
+        "PATH": path,
+        "TERM": "xterm-256color",
+        "LANG": "en_US.UTF-8",
+    }
+
+
+class Main:
+    """The main process, asked the way `kr` asks it."""
+
+    def __init__(self, env):
+        self.env = env
+        self.process = None
+        self.start()
+
+    def start(self):
+        log = open(os.path.join(base, "main.log"), "a")
+        self.process = subprocess.Popen(
+            [kr, "main"], env=self.env, cwd=base, stdin=subprocess.DEVNULL, stdout=log, stderr=log
+        )
+        wait("the main process", lambda: self.status() is not None, 20)
+
+    def stop(self, how=signal.SIGTERM):
+        self.process.send_signal(how)
+        self.process.wait(20)
+
+    def ask(self, message):
+        with socket.socket(socket.AF_UNIX) as link:
+            link.settimeout(30)
+            link.connect(os.path.join(kr_home, "run", "main"))
+            stream = link.makefile("rb")
+
+            def frame():
+                size = struct.unpack(">I", stream.read(4))[0]
+                return json.loads(stream.read(size))
+
+            frame()
+            body = json.dumps(message).encode()
+            link.sendall(struct.pack(">I", len(body)) + body)
+            return frame()
+
+    def status(self):
+        try:
+            return self.ask({"to": "status"})["status"]
+        except (OSError, struct.error, KeyError):
+            return None
+
+    def call(self, **call):
+        return self.ask({"to": "call", "call": call})["got"]
+
+
+def wait(what, check, seconds=90):
+    end = time.time() + seconds
+    while time.time() < end:
+        found = check()
+        if found:
+            return found
+        time.sleep(0.2)
+    raise AssertionError(f"waited {seconds} s for {what}")
+
+
+def screen():
+    return subprocess.run(
+        [*tmux, "capture-pane", "-p", "-t", "desk"], capture_output=True, text=True
+    ).stdout
+
+
+def keys(*words):
+    subprocess.run([*tmux, "send-keys", "-t", "desk", *words], check=True)
+
+
+def processes():
+    listed = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True)
+    return [(int(pid), int(parent), command) for pid, parent, command in (
+        line.split(None, 2) for line in listed.stdout.splitlines() if len(line.split(None, 2)) == 3
+    )]
+
+
+def servers():
+    """The private servers of this round's `kr opencode`s, with the `kr opencode` of each."""
+    return {pid: parent for pid, parent, command in processes() if command.endswith("serve --stdio --port 0")}
+
+
+def ours():
+    """Every `kr opencode` of this round, and all the processes below it."""
+    rows = processes()
+    found = set(servers().values())
+    assert found, rows
+    while more := {pid for pid, parent, _ in rows if parent in found} - found:
+        found |= more
+    return found
+
+
+def gone(pids):
+    def lives(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    wait("OpenCode's processes to end", lambda: not any(map(lives, pids)), 15)
+
+
+class Round:
+    def __init__(self, main):
+        self.main = main
+        self.chosen = None
+
+    def session(self):
+        listed = [entry["session"] for entry in self.main.status()["sessions"]]
+        found = (s for s in listed if self.chosen in (None, s["id"]))
+        return next(found, None)
+
+    def items(self):
+        got = self.main.call(do="older", session=self.session()["id"], before=2**62, limit=500)
+        return [item["what"] | {"id": item["id"]} for item in got["items"]]
+
+    def find(self, kind, check=lambda item: True, after=0):
+        return next((i for i in self.items()[after:] if i["is"] == kind and check(i)), None)
+
+    def wrote(self, word, after=0, seconds=90):
+        said = lambda item: word in item["text"] and not item.get("writing")
+        return wait(f"OpenCode to write {word}", lambda: self.find("wrote", said, after), seconds)
+
+    def idle(self, seconds=90):
+        states = ("idle", "finished")
+        return wait("OpenCode to finish", lambda: self.session()["state"]["is"] in states, seconds)
+
+    def working(self):
+        return wait("OpenCode to work", lambda: self.session()["state"]["is"] == "working", 30)
+
+    def say(self, text, files=(), when="queue"):
+        session = self.session()
+        got = self.main.call(
+            do="say", session=session["id"], front=session["front"],
+            text=text, files=list(files), when=when,
+        )
+        assert got["got"] == "done", got
+
+    def press(self, command, value=None):
+        session = self.session()
+        got = self.main.call(
+            do="run", session=session["id"], front=session["front"], command=command, value=value
+        )
+        assert got["got"] == "done", got
+
+    def button(self, command):
+        return next((c for c in self.session()["commands"] if c["id"] == command), None)
+
+    def asked(self, kind="permission", seconds=90):
+        def open_ask():
+            return next((a for a in self.main.status()["asks"] if a["what"]["is"] == kind), None)
+
+        return wait(f"a {kind} to answer", open_ask, seconds)
+
+    def answer(self, ask, answer):
+        got = self.main.call(do="answer", ask=ask["id"], answer=answer)
+        assert got["got"] == "done", got
+
+    def no_asks(self, seconds=30):
+        wait("the ask to close", lambda: not self.main.status()["asks"], seconds)
+
+    def reply_of(self, ask):
+        done = lambda item: item["ask"] == ask["id"] and item.get("reply")
+        return wait("the answer in the conversation", lambda: self.find("asked", done), 30)["reply"]
+
+    def there(self, name):
+        return os.path.exists(os.path.join(work, name))
+
+    def settle(self, seconds=60):
+        """Says no to anything that still waits, until OpenCode is done."""
+
+        def quiet():
+            for ask in self.main.status()["asks"]:
+                self.main.call(do="answer", ask=ask["id"], answer={"is": "deny"})
+            return self.session()["state"]["is"] in ("idle", "finished")
+
+        wait("OpenCode to finish", quiet, seconds)
+
+    def touch(self, name):
+        self.say(f"Run this command once with your shell tool, and then stop: touch {name}")
+        ask = self.asked()
+        assert f"touch {name}" in ask["what"]["detail"], ask
+        assert not self.there(name)
+        return ask
+
+
+def start(r):
+    """`opencode` typed at the desk ends up connected, with its buttons."""
+    keys("opencode", "Enter")
+    wait("OpenCode's buttons", lambda: r.session() and r.button("opencode/command/review"), 60)
+    session = r.session()
+    assert session["app"] == "opencode" and session["kind"] == "agent", session
+
+
+def talk(r):
+    """The first words from a phone start a conversation, which the desk then shows."""
+    r.say("Reply with exactly one word: PINEAPPLE")
+    r.wrote("PINEAPPLE")
+    r.wrote("MANGO")  # the person's own AGENTS.md still counts
+    r.idle()
+    assert r.find("said", lambda item: "PINEAPPLE" in item["text"])
+    wait("the conversation at the desk", lambda: "PINEAPPLE" in screen(), 20)
+
+
+def told(r):
+    """Our one instruction is there, and the other way of asking is gone."""
+    before = len(r.items())
+    r.say("If your instructions name KalaReach, reply with the word HEARD, else with the word DEAF.")
+    r.wrote("HEARD", before)
+    r.idle()
+    assert not any(asking_tool in command for _, _, command in processes()), "still connected"
+
+
+def phone_allows(r):
+    ask = r.touch("a.txt")
+    assert r.session()["state"]["is"] == "needs_you"
+    r.answer(ask, {"is": "allow"})
+    wait("a.txt", lambda: r.there("a.txt"))
+    assert r.reply_of(ask) == "Allowed"
+    wait("the question at the desk to go", lambda: "Allow once" not in screen(), 15)
+    r.settle()
+
+
+def phone_denies(r):
+    ask = r.touch("b.txt")
+    r.answer(ask, {"is": "deny", "say": "Do not try again: LYCHEE."})
+    # What the person said with it reaches the model, as the result of the call.
+    told = lambda item: "touch b.txt" in item["title"] and "LYCHEE" in item["output"]
+    wait("the refusal", lambda: r.find("ran", told), 30)
+    r.settle()
+    assert not r.there("b.txt")
+
+
+def desk_allows(r):
+    ask = r.touch("c.txt")
+    wait("the question at the desk", lambda: "Allow once" in screen(), 30)
+    time.sleep(1)
+    keys("Enter")
+    wait("c.txt", lambda: r.there("c.txt"))
+    assert r.reply_of(ask) == "Allowed"
+    r.settle()
+
+
+def question(r):
+    r.say(
+        "Use your question tool to ask me which fruit I want: Apple or Pear. "
+        "Then reply with just the fruit I picked, in capitals."
+    )
+    ask = r.asked("question")
+    asked = ask["what"]["questions"][0]
+    pear = next(c["id"] for c in asked["choices"] if "pear" in c["id"].lower())
+    r.answer(ask, {"is": "replies", "replies": [{"question": asked["id"], "choices": [pear]}]})
+    r.wrote("PEAR")
+    r.idle()
+
+
+def files(r):
+    """A file that the agent writes is in the conversation with its change."""
+    before = len(r.items())
+    r.say("Use your write tool to make a file notes.md that holds the line KIWI. Then stop.")
+    ask = r.asked()
+    assert ask["what"]["title"] == "Change a file", ask
+    r.answer(ask, {"is": "allow"})
+    edited = wait("the change", lambda: r.find("edited", after=before), 60)
+    assert edited["added"] >= 1 and "+KIWI" in edited["diff"], edited
+    assert edited["file"]["path"].endswith("notes.md"), edited
+    r.settle()
+
+
+def queue(r):
+    """What is said while it works waits its turn."""
+    r.say("Run the command: sleep 8. Then reply with exactly one word: PLUM")
+    r.answer(r.asked(), {"is": "allow"})
+    r.working()
+    r.say("Reply with exactly one word: FIG")
+    waiting = lambda item: "FIG" in item["text"] and item.get("queued")
+    wait("the queued message", lambda: r.find("said", waiting), 15)
+    r.wrote("FIG")
+    r.idle()
+    assert r.find("said", lambda item: "FIG" in item["text"] and not item.get("queued"))
+
+
+def stop(r):
+    r.say("Run the command: sleep 40. Then reply with one word.")
+    r.answer(r.asked(), {"is": "allow"})
+    r.working()
+    wait("the running command", lambda: r.find("ran", lambda i: i["state"] == "running"), 20)
+    r.press("opencode/stop")
+    r.idle(20)
+    assert r.find("ran", lambda i: "sleep 40" in i["title"] and i["state"] == "stopped")
+
+
+def model(r):
+    choices = r.button("opencode/model")["does"]["choices"]
+    now = r.button("opencode/model")["does"]["now"]
+    other = next(c["id"] for c in choices if c["id"] != now and c["id"].endswith("free"))
+    r.press("opencode/model", other)
+    wait("the other model", lambda: r.button("opencode/model")["does"]["now"] == other, 15)
+    r.press("opencode/model", now)
+    wait("the first model", lambda: r.button("opencode/model")["does"]["now"] == now, 15)
+    r.press("opencode/agent", "plan")
+    wait("plan mode", lambda: r.button("opencode/agent")["does"]["now"] == "plan", 15)
+    r.press("opencode/agent", "build")
+
+
+def restart_while_asked(r):
+    """The main process can go and come back while a question waits."""
+    ask = r.touch("e.txt")
+    r.main.stop(signal.SIGKILL)
+    r.main.start()
+    again = wait("the question again", lambda: r.main.status()["asks"], 30)[0]
+    assert again["id"] == ask["id"], (ask, again)
+    r.answer(again, {"is": "allow"})
+    wait("e.txt", lambda: r.there("e.txt"))
+    r.settle()
+
+
+def new_and_resume(r):
+    r.press("opencode/new")
+    wait("the note", lambda: r.find("note", lambda i: i["text"] == "New conversation"), 30)
+    r.say("Reply with exactly one word: GUAVA")
+    r.wrote("GUAVA")
+    r.idle()
+    button = wait("the earlier ones", lambda: r.button("opencode/resume"), 30)
+    before = len(r.items())
+    r.press("opencode/resume", button["does"]["choices"][0]["id"])
+    wait("the old one", lambda: r.find("note", lambda i: i["text"].startswith("Resumed"), before), 30)
+
+
+def server_dies(r):
+    """Another server takes over, and the screen and the conversation go on."""
+    time.sleep(5)  # the screen has started again on the resumed conversation
+    [(server, parent)] = servers().items()
+    os.kill(server, signal.SIGKILL)
+    wait("a new server", lambda: any(p == parent and s != server for s, p in servers().items()), 20)
+    time.sleep(3)
+    said = len(r.items())
+    r.say("Reply with exactly one word: DATE")
+    r.wrote("DATE", said)
+    r.idle()
+
+
+def quit(r):
+    pids = ours()
+    keys("C-c")
+    time.sleep(0.5)
+    keys("C-c")
+    wait("the shell", lambda: r.session()["app"] == "shell", 20)
+    gone(pids)
+
+
+def plain(r):
+    """A command that doesn't open the screen runs as it is."""
+    keys("clear && opencode --version", "Enter")
+    wait("its version", lambda: "opencode v2." in screen(), 30)
+    wait("the shell", lambda: r.session()["app"] == "shell", 30)
+
+
+def started_from_phone(r):
+    """"Start OpenCode" from a phone goes the same way."""
+    got = r.main.call(do="start", app="opencode", folder=work, window=False)
+    assert got["got"] == "started", got
+    r.chosen = got["session"]
+    try:
+        wait("OpenCode's buttons", lambda: r.session() and r.button("opencode/command/review"), 60)
+        r.say("Reply with exactly one word: PAPAYA")
+        r.wrote("PAPAYA")
+        r.idle()
+        pids = ours()
+    except Exception:
+        for item in r.items()[-6:]:
+            print("    item", json.dumps(item)[:600])
+        print("    session", json.dumps(r.session())[:600])
+        raise
+    finally:
+        r.main.call(do="close", session=r.chosen)
+        r.chosen = None
+    gone(pids)
+
+
+def killed(r):
+    """Nothing of OpenCode's stays behind a `kr opencode` that is killed."""
+    keys("clear && opencode", "Enter")
+    wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
+    pids = ours()
+    parents = {pid: parent for pid, parent, _ in processes()}
+    os.kill(next(pid for pid in pids if parents.get(pid) not in pids), signal.SIGKILL)
+    wait("the server to end", lambda: not set(servers()) & pids, 15)
+    keys("reset", "Enter")
+
+
+STEPS = [
+    talk, told, phone_allows, phone_denies, desk_allows, question, files, queue, stop, model,
+    restart_while_asked, new_and_resume, server_dies, quit, plain, started_from_phone, killed,
+]
+
+
+def stop_what_is_left():
+    for pid, _, command in processes():
+        if base + "/" in command and pid != os.getpid():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+
+
+def main():
+    # So that everything is cleared away when it is stopped from outside, too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    env = prepare()
+    failed = []
+    main_process = None
+    try:
+        main_process = Main(env)
+        clear = ["env", "-i", *[f"{name}={value}" for name, value in env.items()], kr]
+        subprocess.run(
+            [*tmux, "new-session", "-d", "-s", "desk", "-x", "120", "-y", "40", "-c", work,
+             " ".join(f"'{word}'" for word in clear)],
+            check=True,
+        )
+        wait("the shell", lambda: "ready>" in screen(), 30)
+        r = Round(main_process)
+        only = args.only.split(",") if args.only else None
+        for step in [start, *STEPS]:
+            if only and step is not start and step.__name__ not in only:
+                continue
+            began = time.time()
+            try:
+                step(r)
+                print(f"ok    {step.__name__}  {time.time() - began:.1f} s", flush=True)
+            except Exception as why:
+                print(f"FAIL  {step.__name__}: {why!r}", flush=True)
+                failed.append(step.__name__)
+                print("\n".join(line for line in screen().splitlines() if line.strip()))
+                try:
+                    for item in r.items()[-8:]:
+                        print("    item", json.dumps(item)[:300])
+                    for ask in r.main.status()["asks"]:
+                        print("    ask", json.dumps(ask)[:300])
+                    print("    session", json.dumps(r.session())[:600])
+                    for pid, parent, command in processes():
+                        if "opencode" in command:
+                            print("    process", pid, parent, command[:200])
+                except Exception:
+                    pass
+                if step is start:
+                    break
+                # So that one failure doesn't become all the ones after it.
+                for undo in (lambda: r.press("opencode/stop"), lambda: r.settle(30)):
+                    try:
+                        undo()
+                    except Exception:
+                        pass
+    finally:
+        if main_process:
+            for listed in (main_process.status() or {}).get("sessions", []):
+                main_process.call(do="close", session=listed["session"]["id"])
+            main_process.stop()
+        subprocess.run([*tmux, "kill-server"], capture_output=True)
+        stop_what_is_left()
+        if args.keep:
+            print("left:", base)
+        else:
+            shutil.rmtree(base, ignore_errors=True)
+    sys.exit(1 if failed else 0)
+
+
+main()
