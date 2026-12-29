@@ -8,7 +8,7 @@ if (-not $function:PSConsoleHostReadLine) { return }
 
 $global:__kr = @{
     Read = $function:PSConsoleHostReadLine; Prompt = $null; Ran = $false; Folder = ''
-    Aside = $null; Cursor = 0; Back = $false
+    Aside = $null; Cursor = 0; Back = $false; Kept = $null
     # What is there before the person's profile runs, which is not theirs.
     Aliases = [Collections.Generic.HashSet[string]]::new([string[]]@((Get-Alias).Name))
     Functions = [Collections.Generic.HashSet[string]]::new([string[]]@((Get-ChildItem Function:).Name))
@@ -37,6 +37,21 @@ function global:__kr_aliases {
     } catch {}
 }
 
+# A coding agent gets no Pushary, which would ask on the phone what KalaReach asks already. Only
+# for this command: at the next prompt the shell has what it had.
+function global:__kr_quiet([string]$line) {
+    if ($line -notmatch '(^|[\s;&|(\\/"''])(claude|codex|opencode)(\.exe|\.cmd|\.ps1)?($|[\s;&|)"''])') { return }
+    $global:__kr.Kept = @($env:PUSHARY_API_KEY, $env:PUSHARY_CONFIG_FILE)
+    $env:PUSHARY_API_KEY = $null
+    $env:PUSHARY_CONFIG_FILE = '@ROOT@\no-pushary'
+}
+
+function global:__kr_restore {
+    if (-not $global:__kr.Kept) { return }
+    $env:PUSHARY_API_KEY, $env:PUSHARY_CONFIG_FILE = $global:__kr.Kept
+    $global:__kr.Kept = $null
+}
+
 function global:__kr_mark([string]$mark) { "$([char]27)]$mark$([char]7)" }
 
 # The mark for the folder, when it is another one than before.
@@ -55,6 +70,7 @@ function global:__kr_hook {
     function global:prompt {
         $ok = $global:?
         $code = $global:LASTEXITCODE
+        __kr_restore
         $marks = ''
         if ($global:__kr.Ran) {
             $global:__kr.Ran = $false
@@ -120,6 +136,7 @@ function global:PSConsoleHostReadLine {
         $text = "$line"
         if ($text.Length -gt 4000) { $text = $text.Substring(0, 4000) }
         [Console]::Write((__kr_mark "133;C;cmdline_url=$([Uri]::EscapeDataString($text));aid=$env:KR_SESSION"))
+        __kr_quiet "$line"
     }
     $line
 }

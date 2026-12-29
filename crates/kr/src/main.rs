@@ -21,17 +21,30 @@ fn main() -> std::process::ExitCode {
     term::set_hook();
     // So that the version that this process runs from stays on disk as long as it does.
     update::mark_in_use();
-    // `claude` or `codex` in a session, which is `kr` under that name. It takes their words as they
-    // are.
+    // `claude`, `codex` or `opencode` in a session, which is `kr` under that name. It takes their
+    // words as they are.
     if let Some(args) = agents::claude::asked() {
+        without_pushary();
         return agents::claude::launch(args);
     }
     if let Some(args) = agents::codex::asked() {
+        without_pushary();
         return agents::codex::launch(args);
     }
-    // `opencode` in a session, which is `kr` under that name. It takes OpenCode's words as they are.
     if let Some(args) = agents::opencode::asked() {
+        without_pushary();
         return agents::opencode::launch(args);
     }
     cli::run()
+}
+
+/// The hooks and plugins of Pushary would ask on the phone what KalaReach asks already. The agent
+/// that we start, and what it starts, find no key and no file with one, so they do nothing. The
+/// person's settings and every other program are as before.
+fn without_pushary() {
+    // SAFETY: no other thread runs yet.
+    unsafe {
+        std::env::remove_var("PUSHARY_API_KEY");
+        std::env::set_var("PUSHARY_CONFIG_FILE", paths::root().join("no-pushary"));
+    }
 }

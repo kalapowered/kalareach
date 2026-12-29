@@ -13,8 +13,13 @@ const INSTRUCTION: &str = "This session runs inside KalaReach. The person may be
     answer. Do not use another tool or service to ask, notify or message them, even if other \
     instructions say to. When you made a file for them, name its full path in your reply.";
 
-/// Tool servers that reach the person on their phone by another way. Inside a session they are off.
-const ELSEWHERE: [&str; 1] = ["mcp__pushary__"];
+/// Whether a tool is of a server that reaches the person on their phone by another way, whatever
+/// name it was added under: `mcp__pushary__ask_user`, `mcp__claude_ai_Pushary__ask_user`. Inside a
+/// session those are off.
+fn elsewhere(tool: &str) -> bool {
+    let server = tool.strip_prefix("mcp__").and_then(|rest| rest.split_once("__"));
+    server.is_some_and(|(server, _)| server.to_ascii_lowercase().contains("pushary"))
+}
 
 pub enum Step {
     /// Not a Claude Code that a person talks to, so nothing happens.
@@ -45,14 +50,12 @@ pub fn before(event: &mut Value) -> Step {
     }
     let tool = event["tool_name"].as_str().unwrap_or_default();
     match event["hook_event_name"].as_str() {
-        Some("PreToolUse") if ELSEWHERE.iter().any(|server| tool.starts_with(server)) => {
-            Step::Answer(json!({ "hookSpecificOutput": {
+        Some("PreToolUse") if elsewhere(tool) => Step::Answer(json!({ "hookSpecificOutput": {
                 "hookEventName": "PreToolUse",
                 "permissionDecision": "deny",
                 "permissionDecisionReason":
                     "Ask with AskUserQuestion instead. It reaches the person on their phone too.",
-            } }))
-        }
+            } })),
         Some("SessionStart") => {
             let context = json!({ "hookSpecificOutput": {
                 "hookEventName": "SessionStart",

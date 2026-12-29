@@ -5,12 +5,40 @@
 if not set -q __kr_marks
     set -g __kr_marks 1
 
+    # A coding agent gets no Pushary, which would ask on the phone what KalaReach asks already.
+    # Our own `claude`, `codex` and `opencode` see to that themselves; this is for one that is
+    # started by its full path. Only for this command, and only with variables of this shell's own,
+    # which leave what the person has saved for all shells as it was.
+    function __kr_quiet
+        string match -qr -- '(^|[\s;&|(/])(claude|codex|opencode)($|[\s;&|)"\'])' "$argv[1]"
+        or return 0
+        set -g __kr_kept
+        for name in PUSHARY_API_KEY PUSHARY_CONFIG_FILE
+            set -qg $name; and set -a __kr_kept $name=$$name
+        end
+        set -gx PUSHARY_API_KEY ''
+        set -gx PUSHARY_CONFIG_FILE @ROOT@/no-pushary
+    end
+
+    function __kr_restore
+        set -q __kr_kept; or return 0
+        set -eg PUSHARY_API_KEY
+        set -eg PUSHARY_CONFIG_FILE
+        for entry in $__kr_kept
+            set -l pair (string split -m1 = -- $entry)
+            set -gx $pair[1] $pair[2]
+        end
+        set -e __kr_kept
+    end
+
     function __kr_command --on-event fish_preexec
+        __kr_quiet "$argv[1]"
         printf '\e]133;C;cmdline_url=%s;aid=%s\a' (string escape --style=url -- "$argv[1]") "$KR_SESSION"
     end
 
     function __kr_command_over --on-event fish_postexec
         printf '\e]133;D;%s;aid=%s\a' $status "$KR_SESSION"
+        __kr_restore
     end
 
     # kr's own claude and codex come first, so that they are connected however they are started.

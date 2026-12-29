@@ -8,6 +8,7 @@ __kr_marks=1 __kr_installed= __kr_ran=0 __kr_waiting= __kr_saved= __kr_point=0 _
 __kr_number= __kr_line= __kr_history=
 __kr_c=('' '')
 __kr_new= __kr_booted= __kr_hooked=
+__kr_kept=()
 ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) && __kr_new=1
 
 # The bytes of $1 as they go into a URL, in REPLY.
@@ -56,6 +57,25 @@ __kr_output() {
   fi
 }
 
+# A coding agent gets no Pushary, which would ask on the phone what KalaReach asks already. Our
+# own `claude`, `codex` and `opencode` see to that themselves; this is for one that is started by its
+# full path. Only for this command: at the next prompt the shell has what it had.
+__kr_quiet() {
+  local agent='(^|[[:space:];&|(/])(claude|codex|opencode)($|[[:space:];&|)"'\''])'
+  [[ $1 =~ $agent ]] || return 0
+  __kr_kept=("${PUSHARY_API_KEY-}" "${PUSHARY_CONFIG_FILE-}")
+  unset PUSHARY_API_KEY
+  export PUSHARY_CONFIG_FILE=@ROOT@/no-pushary
+}
+
+__kr_restore() {
+  ((${#__kr_kept[@]})) || return 0
+  [[ -z ${__kr_kept[0]} ]] || export PUSHARY_API_KEY="${__kr_kept[0]}"
+  unset PUSHARY_CONFIG_FILE
+  [[ -z ${__kr_kept[1]} ]] || export PUSHARY_CONFIG_FILE="${__kr_kept[1]}"
+  __kr_kept=()
+}
+
 # bash 3.2 has no PS0, so the DEBUG trap tells when a command starts. bash-preexec takes that trap
 # over, so with it this is one of its functions instead.
 __kr_started() {
@@ -67,6 +87,7 @@ __kr_started() {
 __kr_first() {
   local code=$?
   __kr_waiting=
+  __kr_restore
   if ((__kr_ran)); then
     printf '\033]133;D;%s;aid=%s\007' "$code" "$KR_SESSION"
     __kr_ran=0
@@ -161,6 +182,9 @@ __kr_install() {
     __kr_hooked=1
     preexec_functions+=(__kr_started)
   fi
+  if [[ -n ${bash_preexec_imported-}${__bp_imported-} ]]; then
+    preexec_functions+=(__kr_quiet)
+  fi
   __kr_bind
   __kr_path
   # Where installed programs are found from: this shell's PATH, without our own folder.
@@ -194,8 +218,10 @@ __kr_debug() {
     local replaced=
     [[ ${PROMPT_COMMAND[*]-} == *__kr_boot* ]] || replaced=1
     __kr_install
-    if [[ -n $__kr_new ]]; then
-      eval "${__kr_prior:-trap - DEBUG}"
+    if [[ -n $__kr_new && -n $__kr_prior ]]; then
+      eval "$__kr_prior"
+    elif [[ -n $__kr_new ]]; then
+      trap '__kr_quiet "$BASH_COMMAND" "$_"; : "$_"' DEBUG
     fi
     # A start file that set PROMPT_COMMAND anew took __kr_boot out of it, and what runs now is the
     # first of what it set: the last moment for the marks of the first prompt.
@@ -209,6 +235,7 @@ __kr_debug() {
       ${PROMPT_COMMAND-} != *"$BASH_COMMAND"* ]]; then
       __kr_started
     fi
+    [[ -n $__kr_hooked ]] || __kr_quiet "$BASH_COMMAND"
     eval "${__kr_prior_command-}"
   fi
 }

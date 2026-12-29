@@ -29,8 +29,14 @@ impl Home {
         for manager in ["systemctl", "loginctl"] {
             script(&home.0.join("stubs").join(manager), "exit 1");
         }
-        fs::write(home.0.join(".bashrc"), "PS1='PS> '\n").unwrap();
-        fs::write(home.0.join(".zshrc"), "PROMPT='PS> '\n").unwrap();
+        let key = "export PUSHARY_API_KEY=not-a-key\n";
+        fs::write(home.0.join(".bashrc"), format!("PS1='PS> '\n{key}")).unwrap();
+        fs::write(home.0.join(".zshrc"), format!("PROMPT='PS> '\n{key}")).unwrap();
+        let fish = home.0.join(".config/fish");
+        fs::create_dir_all(&fish).unwrap();
+        let prompt =
+            "function fish_prompt; echo -n 'PS> '; end\nset -gx PUSHARY_API_KEY not-a-key\n";
+        fs::write(fish.join("config.fish"), prompt).unwrap();
         let setup = home.command(env!("CARGO_BIN_EXE_kr"), shell).arg("setup").output().unwrap();
         assert!(setup.status.success(), "{}", String::from_utf8_lossy(&setup.stderr));
         home
@@ -166,6 +172,16 @@ fn plain(window: &mut Window) {
     window.closed();
 }
 
+/// An agent that is started by its full path, past our own `claude`, gets no key of Pushary's. The
+/// shell has it again at the next prompt.
+fn no_pushary_by_path(home: &Home, window: &mut Window) {
+    script(&home.0.join("claude"), "echo key=$PUSHARY_API_KEY.");
+    window.line(&format!("{}/claude", home.0.display()));
+    window.expect("key=.");
+    window.line("echo then=$PUSHARY_API_KEY.");
+    window.expect("then=not-a-key.");
+}
+
 fn check(shell: &str) {
     let home = Home::new(shell);
 
@@ -181,6 +197,7 @@ fn check(shell: &str) {
     window.expect("moved");
     let program = format!("/proc/{}/cwd", window.shell.id());
     assert_eq!(fs::read_link(&program).unwrap(), Path::new("/usr/share"), "{shell}");
+    no_pushary_by_path(&home, &mut window);
     // The window ends as the shell in the session does, and nothing stays.
     window.line("exit 3");
     assert_eq!(window.closed().code(), Some(3), "{shell}");
@@ -239,4 +256,20 @@ fn a_new_window_joins_or_keeps_its_prompt() {
             check(shell);
         }
     }
+}
+
+#[test]
+fn fish_gives_an_agent_no_pushary_either() {
+    let shell = "/usr/bin/fish";
+    if !Path::new(shell).exists() {
+        return;
+    }
+    let home = Home::new(shell);
+    let mut window = Window::open(&home, shell);
+    window.expect("PS> ");
+    window.line("echo in=$KR_SESSION.");
+    window.expect(&format!("in={}.", home.sessions()[0]));
+    no_pushary_by_path(&home, &mut window);
+    window.line("exit");
+    window.closed();
 }

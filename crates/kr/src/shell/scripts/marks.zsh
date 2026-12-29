@@ -4,6 +4,7 @@
 
 (( ${+__kr_marks} )) && return 0
 typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd=
+typeset -ga __kr_kept=()
 
 # The bytes of $1 as they go into a URL, in REPLY.
 __kr_encode() {
@@ -20,8 +21,28 @@ __kr_eol() {
   typeset -g PROMPT_EOL_MARK=$'%{\e]133;E;aid='$KR_SESSION$'\a%}'${PROMPT_EOL_MARK-'%B%S%#%s%b'}
 }
 
+# A coding agent gets no Pushary, which would ask on the phone what KalaReach asks already. Our
+# own `claude`, `codex` and `opencode` see to that themselves; this is for one that is started by its
+# full path. Only for this command: at the next prompt the shell has what it had.
+__kr_quiet() {
+  local agent='(^|[[:space:];&|(/])(claude|codex|opencode)($|[[:space:];&|)"'\''])'
+  [[ $1 =~ $agent ]] || return 0
+  __kr_kept=("${PUSHARY_API_KEY-}" "${PUSHARY_CONFIG_FILE-}")
+  unset PUSHARY_API_KEY
+  export PUSHARY_CONFIG_FILE=@ROOT@/no-pushary
+}
+
+__kr_restore() {
+  (( $#__kr_kept )) || return 0
+  [[ -z $__kr_kept[1] ]] || export PUSHARY_API_KEY=$__kr_kept[1]
+  unset PUSHARY_CONFIG_FILE
+  [[ -z $__kr_kept[2] ]] || export PUSHARY_CONFIG_FILE=$__kr_kept[2]
+  __kr_kept=()
+}
+
 __kr_precmd() {
   local -i code=$?
+  __kr_restore
   if (( __kr_ran )); then
     print -n "\e]133;D;$code;aid=$KR_SESSION\a"
     __kr_ran=0
@@ -39,6 +60,7 @@ __kr_precmd() {
 
 __kr_preexec() {
   local REPLY
+  __kr_quiet "$3"
   __kr_encode "${1:-$3}"
   print -n "\e]133;C;cmdline_url=$REPLY;aid=$KR_SESSION\a"
   __kr_ran=1
