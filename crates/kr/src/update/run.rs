@@ -87,9 +87,16 @@ pub fn nudge() {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            // Closing this terminal must not end it.
+            // In a session of its own, off this terminal: closing the window neither ends it
+            // nor makes the terminal ask about it.
             #[cfg(unix)]
-            std::os::unix::process::CommandExt::process_group(&mut look, 0);
+            // SAFETY: setsid is safe to call between fork and exec.
+            unsafe {
+                std::os::unix::process::CommandExt::pre_exec(&mut look, || {
+                    libc::setsid();
+                    Ok(())
+                });
+            }
             let _ = look.spawn();
         }
         _ => {}
