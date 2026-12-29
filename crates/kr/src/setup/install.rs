@@ -27,9 +27,25 @@ pub fn run(args: &[String]) -> ExitCode {
         println!("Run this again without sudo, so that KalaReach belongs to you.");
         return ExitCode::FAILURE;
     }
+    // `KR_HOME` can name any folder. One with other things in it isn't taken over.
+    let root = paths::root();
+    let taken = std::fs::read_dir(&root).is_ok_and(|mut entries| entries.next().is_some());
+    if taken && !uninstall::is_ours(&root) {
+        return failed("KR_HOME names a folder with other things in it. Name an empty one.");
+    }
     interrupt::hold();
-    let existed = paths::root().exists();
-    // Nothing of ours of any value, so a failure may take the folder away again.
+    let existed = root.exists();
+    // The main process looks for updates as it starts, which takes a moment.
+    let lock = match versions::wait_for_updates(Duration::from_secs(90)) {
+        Ok(Some(lock)) => lock,
+        // Whoever has the lock is at work in the folder, so nothing is removed.
+        Ok(None) => return failed("KalaReach is updating. Try again in a minute."),
+        Err(error) => {
+            return failed(&format!("Couldn't write to {}: {error}.", shown(&root)));
+        }
+    };
+    // Looked at with the lock: two installs at once must not both think they are the first.
+    // Nothing of ours of any value is there then, so a failure may take the folder away again.
     let fresh = !paths::versions().is_dir() && !paths::machine_key().exists();
     let undo = || {
         if fresh {
@@ -39,15 +55,9 @@ pub fn run(args: &[String]) -> ExitCode {
             }
         }
     };
-    // The main process looks for updates as it starts, which takes a moment.
-    let lock = match versions::wait_for_updates(Duration::from_secs(90)) {
-        Ok(Some(lock)) => lock,
-        // Whoever has the lock is at work in the folder, so nothing is removed.
-        Ok(None) => return failed("KalaReach is updating. Try again in a minute."),
-        Err(error) => {
-            return failed(&format!("Couldn't write to {}: {error}.", shown(&paths::root())));
-        }
-    };
+    if let Err(error) = traces::mark() {
+        return failed(&format!("Couldn't write to {}: {error}.", shown(&root)));
+    }
     let installed = match place(test) {
         Ok(installed) if !interrupt::asked() => installed,
         result => {
@@ -59,9 +69,9 @@ pub fn run(args: &[String]) -> ExitCode {
             };
         }
     };
-    traces::note_folders();
+    let missing = traces::missing();
     let (joins, on_path) = add_lines();
-    drop(lock);
+    traces::note_made(&missing);
 
     println!("KalaReach {installed} is installed in {}.", shown(&paths::root()));
     if !joins.is_empty() {
@@ -73,11 +83,13 @@ pub fn run(args: &[String]) -> ExitCode {
         println!("Start it in a terminal with: {}", shown(&paths::bin()));
     }
     start();
+    traces::note_made(&missing);
     if interrupt::asked() {
         undo();
         return failed("Stopped.");
     }
     interrupt::release();
+    drop(lock);
     let found = programs();
     if !found.is_empty() {
         println!("Found {}.", found.join(", "));
@@ -97,7 +109,9 @@ fn failed(why: &str) -> ExitCode {
 fn place(test: bool) -> anyhow::Result<String> {
     paths_are_private()?;
     let before = versions::installed().filter(|installed| versions::program(installed).exists());
+    // A build from source is what somebody wants to have now, whatever its number says.
     if let Some(installed) = &before
+        && update::RELEASED
         && manifest::is_newer(installed, VERSION)
     {
         return Ok(installed.clone());
@@ -113,12 +127,19 @@ fn place(test: bool) -> anyhow::Result<String> {
         // Somebody installs it on purpose, so it gets another chance.
         state.failed = None;
         state.bad.retain(|version| version != VERSION);
-        state.trial = state.trial.take().filter(|trial| trial.version == VERSION);
+        // One of this version or of the installed one still says what to go back to.
+        state.trial = state
+            .trial
+            .take()
+            .filter(|trial| trial.version == VERSION || Some(&trial.version) == before.as_ref());
     })?;
-    // Over another version, the one that worked stays as the one to go back to.
+    // Over another version it has to pass the same test as an update, and the one that worked
+    // stays as the one to go back to.
     if let Some(before) = before
         && before != VERSION
     {
+        update::check(&versions::program(VERSION), VERSION)
+            .with_context(|| format!("You keep version {before}."))?;
         update::put_on_trial(VERSION, &before)?;
     }
     versions::point_to(VERSION).context("Couldn't set up the kr command.")?;

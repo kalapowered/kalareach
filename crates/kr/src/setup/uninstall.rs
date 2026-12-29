@@ -4,12 +4,9 @@
 //! that are open keep running until they are closed.
 
 use super::traces;
-use crate::hub::client::Main;
-use crate::hub::{FromMain, ToMain};
-use crate::paths;
 use crate::shell::{self, Shell};
 use crate::update::{self, versions};
-use kr_wire::Call;
+use crate::{link, paths};
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
@@ -25,8 +22,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let hidden = windowless();
-    if !yes && !confirmed(hidden.len()) {
+    if !yes && !confirmed(windowless().len()) {
         println!("Nothing was removed.");
         return ExitCode::FAILURE;
     }
@@ -44,7 +40,6 @@ pub fn run(args: &[String]) -> ExitCode {
     } else {
         None
     };
-    close(hidden);
     if remove_all() {
         println!("KalaReach is removed. Open terminals keep running until you close them.");
         ExitCode::SUCCESS
@@ -53,25 +48,16 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
-/// The sessions that no window shows. Nobody could reach them afterwards.
-fn windowless() -> Vec<String> {
-    let status = Main::start().and_then(|mut main| Ok(main.ask(&ToMain::Status)?));
-    match status {
-        Ok(FromMain::Status { status }) => status
-            .sessions
-            .into_iter()
-            .filter(|listed| !listed.session.window)
-            .map(|listed| listed.session.id)
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn close(sessions: Vec<String>) {
-    for session in sessions {
-        let call = ToMain::Call { call: Call::Close { session }, key: None };
-        let _ = Main::connect().and_then(|mut main| main.ask(&call));
-    }
+/// The sessions that no window shows. Nobody could reach them afterwards. Their holders say so,
+/// also when the main process can't start.
+fn windowless() -> Vec<kr_hold::Conn> {
+    let sockets = std::fs::read_dir(paths::sockets()).into_iter().flatten().flatten();
+    sockets
+        .filter_map(|entry| kr_hold::Conn::connect(&entry.path(), "uninstall", false).ok())
+        .filter_map(|mut holder| {
+            holder.info().is_ok_and(|info| !info.desk.window).then_some(holder)
+        })
+        .collect()
 }
 
 fn confirmed(hidden: usize) -> bool {
@@ -102,8 +88,15 @@ pub fn remove_all() -> bool {
         update::end(main);
     }
     if !ended() {
-        println!("KalaReach's background part is still running. It ends when you log out.");
-        clean = false;
+        println!("KalaReach didn't stop, so the rest stays. Log out and in, then try again.");
+        return false;
+    }
+    // Looked at again now: nothing starts sessions any more.
+    for mut holder in windowless() {
+        if holder.close().is_err() {
+            println!("A session without a window didn't end.");
+            clean = false;
+        }
     }
     // All of them, not only the ones that are there now.
     for each in Shell::ALL {
@@ -125,6 +118,10 @@ pub fn remove_all() -> bool {
         println!("Couldn't remove {}: {error}", root.display());
         clean = false;
     }
+    // What phones sent. Another `KR_HOME` shares the place, so only the real one takes it along.
+    if std::env::var_os("KR_HOME").is_none() {
+        let _ = std::fs::remove_dir_all(link::files_folder());
+    }
     traces::undo(&made);
     clean
 }
@@ -141,12 +138,11 @@ fn ended() -> bool {
     false
 }
 
-/// `KR_HOME` can name any folder, so only one that is ours is deleted.
-fn is_ours(root: &Path) -> bool {
+/// `KR_HOME` can name any folder, so only one that setup marked is taken for ours.
+pub fn is_ours(root: &Path) -> bool {
     let home = std::env::home_dir();
     root.is_absolute()
         && root.parent().is_some()
         && home.as_deref() != Some(root)
-        && (home.is_some_and(|home| root == home.join(".kalareach"))
-            || root.join("versions").is_dir())
+        && (home.is_some_and(|home| root == home.join(".kalareach")) || root.join("made").is_file())
 }

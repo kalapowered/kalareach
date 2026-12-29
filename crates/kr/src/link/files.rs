@@ -140,14 +140,19 @@ async fn save(
     Ok(FileRef { mime: mime(&name).into(), path: path.to_string_lossy().into_owned(), name, size })
 }
 
+/// Where the files of all sessions go: `/tmp/kalareach-<uid>`.
+pub fn base() -> PathBuf {
+    #[cfg(unix)]
+    // SAFETY: getuid has no conditions.
+    return PathBuf::from(format!("/tmp/kalareach-{}", unsafe { libc::getuid() }));
+    #[cfg(windows)]
+    std::env::temp_dir().join("kalareach")
+}
+
 /// `/tmp/kalareach-<uid>/<session>`, which only this person can open. When somebody else on this
 /// computer has taken that name, a folder of our own in `~/.kalareach` instead.
 fn folder(session: &str) -> io::Result<PathBuf> {
-    #[cfg(unix)]
-    // SAFETY: getuid has no conditions.
-    let mut base = PathBuf::from(format!("/tmp/kalareach-{}", unsafe { libc::getuid() }));
-    #[cfg(windows)]
-    let mut base = std::env::temp_dir().join("kalareach");
+    let mut base = base();
     if let Err(error) = own_folder(&base) {
         tracing::warn!("{error}");
         base = paths::root().join("uploads");

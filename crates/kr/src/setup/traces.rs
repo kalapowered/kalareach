@@ -5,6 +5,8 @@
 //! Windows the entry in PATH. It is written down, so that uninstall can put it back.
 
 use crate::paths;
+use std::fs::File;
+use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -12,18 +14,19 @@ use std::process::{Command, Stdio};
 const LINGER: &str = "linger";
 const PATH: &str = "path";
 
-/// Call before anything is added.
-pub fn note_folders() {
-    let file = file();
-    // The first time says how the computer was before.
-    if file.exists() {
-        return;
-    }
+/// Says that the folder is ours, which is what allows uninstall to delete it.
+pub fn mark() -> io::Result<()> {
+    std::fs::create_dir_all(paths::root())?;
+    File::options().create(true).append(true).open(file()).map(drop)
+}
+
+/// The folders that setup may have to make, of which these aren't there yet.
+pub fn missing() -> Vec<PathBuf> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .unwrap_or_else(|| paths::home().join(".config"));
-    let folders = [
+    let mut folders = vec![
         config.clone(),
         config.join("systemd"),
         config.join("systemd/user"),
@@ -32,12 +35,15 @@ pub fn note_folders() {
         config.join("fish/conf.d"),
         paths::home().join("Library/LaunchAgents"),
     ];
-    let missing: String = folders
-        .iter()
-        .filter(|folder| !folder.exists())
-        .map(|folder| format!("{}\n", folder.display()))
-        .collect();
-    let _ = std::fs::write(file, missing);
+    folders.retain(|folder| !folder.exists());
+    folders
+}
+
+/// Writes down which of the missing ones are there now. Outer ones are listed before inner ones.
+pub fn note_made(missing: &[PathBuf]) {
+    for folder in missing.iter().filter(|folder| folder.is_dir()) {
+        note(&folder.display().to_string());
+    }
 }
 
 /// Whether this person's services already stay after logout.

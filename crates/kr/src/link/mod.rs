@@ -15,7 +15,7 @@ mod show;
 mod stream;
 mod terminal;
 
-pub use files::file_ref;
+pub use files::{base as files_folder, file_ref};
 pub use pairing::PairNews;
 pub use show::{can_show, get_the_app, how_to_remove, show_pairing};
 
