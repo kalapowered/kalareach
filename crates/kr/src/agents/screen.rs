@@ -103,6 +103,9 @@ impl Screen {
                 let rest = if files.is_empty() { text } else { rest.trim() };
                 bytes.extend(typed(rest, self.paste));
             }
+            Some(state) if state.prompt == nano::Prompt::Help => {
+                return agents::no(Why::NotNow, "Close the help first.");
+            }
             Some(_) => {
                 bytes.extend(typed(&agents::with_files(text, files, str::to_owned), false));
                 bytes.push(b'\r');
@@ -136,7 +139,7 @@ impl Screen {
         let mut bytes = Vec::new();
         if let Some(read) = nano::read(view) {
             let Some(cursor) = read.screen.cursor else {
-                return agents::no(Why::NotNow, "nano is asking something first.");
+                return agents::no(Why::NotNow, "Answer nano or close its help first.");
             };
             let rows = read.screen.rows.len().max(1) as u32;
             let row = to.row.min(rows - 1);
@@ -164,7 +167,9 @@ impl Screen {
         let page = count >= usize::from(view.dimensions().rows) / 2;
         let key = |key| key_bytes(key, view.app_cursor()).unwrap_or_default();
         let bytes: Vec<u8> = match self.nano {
-            Some(_) if page => (if back { "\x19" } else { "\x16" }).into(),
+            Some(state) if page || state.prompt == nano::Prompt::Help => {
+                (if back { "\x19" } else { "\x16" }).into()
+            }
             Some(state) if !state.pico => {
                 (if back { "\x1b-" } else { "\x1b=" }).repeat(count).into()
             }

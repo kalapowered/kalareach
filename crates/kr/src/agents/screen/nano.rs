@@ -19,6 +19,8 @@ pub enum Prompt {
     Name,
     /// A search, a line number and the like.
     Line,
+    /// It shows its own help.
+    Help,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +43,9 @@ pub fn read(view: &View) -> Option<Read> {
     let plain = view.text_rows();
     let head = plain.first()?.trim();
     let pico = head.starts_with("UW PICO");
+    if let Some(read) = help_of(view, &plain) {
+        return Some(read);
+    }
     let rest = head.strip_prefix(if pico { "UW PICO" } else { "GNU nano" })?.trim_start();
     let (version, rest) = rest.split_once(' ').unwrap_or((rest, ""));
     let name = rest.trim().trim_start_matches("File:").trim_start();
@@ -87,6 +92,27 @@ pub fn read(view: &View) -> Option<Read> {
     Some(Read { screen, state, top: top as u16 })
 }
 
+/// nano's help has a title of its own, pico's keeps the title of the file. Both say at the bottom
+/// how to leave it.
+fn help_of(view: &View, plain: &[String]) -> Option<Read> {
+    let head = plain.first()?.trim();
+    let pico = head.starts_with("UW PICO");
+    let end = plain.len().checked_sub(2)?;
+    let bottom = |wanted| plain[end..].iter().any(|row| row.contains(wanted));
+    let nano = head.to_ascii_lowercase().ends_with("help text") && bottom("^X Close");
+    if !(nano || pico && bottom("^X Exit Help")) {
+        return None;
+    }
+    let first = (1..end).find(|&row| !plain[row].is_empty())?;
+    let last = (first..end).rev().find(|&row| !plain[row].is_empty())?;
+    let mut rows = view.rows();
+    rows.truncate(last + 1);
+    rows.drain(..first);
+    let screen = ScreenText { title: "Help".into(), rows, cursor: None, status: String::new() };
+    let state = State { pico, prompt: Prompt::Help, named: false };
+    Some(Read { screen, state, top: first as u16 })
+}
+
 pub fn palette(state: State) -> Vec<PaletteCommand> {
     let cancel = button("nano/cancel", "Cancel", "^C", "");
     match state.prompt {
@@ -117,6 +143,11 @@ pub fn palette(state: State) -> Vec<PaletteCommand> {
             vec![button("nano/yes", "Yes", "Y", "save"), button("nano/no", "No", "N", ""), cancel]
         }
         Prompt::Name => vec![button("nano/ok", "Save", "Enter", "save"), cancel],
+        Prompt::Help => vec![
+            button("nano/close", "Close help", "^X", "exit"),
+            button("nano/page-up", "Page up", "^Y", ""),
+            button("nano/page-down", "Page down", "^V", ""),
+        ],
         Prompt::Line => vec![button("nano/ok", "OK", "Enter", ""), cancel],
     }
 }
@@ -127,7 +158,7 @@ pub fn keys(command: &str, value: &str, state: State, app_cursor: bool) -> Optio
     Some(match command.strip_prefix("nano/")? {
         "save" if state.named => typed("\x0f\r"),
         "save" => typed("\x0f"),
-        "exit" => typed("\x18"),
+        "exit" | "close" => typed("\x18"),
         "find" => typed(&format!("\x17{value}\r")),
         "cut" => typed("\x0b"),
         "paste" => typed("\x15"),
@@ -145,4 +176,57 @@ pub fn keys(command: &str, value: &str, state: State, app_cursor: bool) -> Optio
         key @ ("up" | "down" | "left" | "right") => key_bytes(key, app_cursor)?,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the screen says after each step of a recording of nano and of macOS's pico. Run with
+    /// `KR_BLESS=1` to write the files again.
+    #[test]
+    fn reads_recordings() {
+        let nano = [708, 823, 917, 1300, 1758, 2147, 2561, 2637, 2708, 2752, 4498, 5176, 5254];
+        let pico = [1353, 1939, 2914, 2995, 3472, 4194, 4200, 4433, 4830];
+        golden("nano", &nano);
+        golden("pico", &pico);
+        golden("pico-help", &[2786]);
+    }
+
+    fn golden(name: &str, cuts: &[usize]) {
+        let folder = format!("{}/testdata/term", env!("CARGO_MANIFEST_DIR"));
+        let output = std::fs::read(format!("{folder}/{name}.raw")).unwrap();
+        let mut view = View::new(kr_wire::TermSize { cols: 80, rows: 24 }, 0);
+        let mut fed = 0;
+        let mut text = String::new();
+        for &cut in cuts {
+            view.output(&output[fed..cut]);
+            fed = cut;
+            text += &format!("== after {cut} bytes\n");
+            let Some(Read { screen, state, top }) = read(&view) else {
+                text += "not nano\n";
+                continue;
+            };
+            let cursor = screen.cursor.map(|c| (c.row, c.col));
+            text += &format!(
+                "title {:?}, status {:?}, cursor {cursor:?}, top {top}, {:?}\n",
+                screen.title, screen.status, state.prompt
+            );
+            for row in &screen.rows {
+                text += &format!("|{}\n", plain(row));
+            }
+        }
+        let expected = format!("{folder}/{name}.txt");
+        if std::env::var_os("KR_BLESS").is_some() {
+            std::fs::write(&expected, &text).unwrap();
+        }
+        assert_eq!(text, std::fs::read_to_string(&expected).unwrap_or_default(), "{name}");
+    }
+
+    fn plain(styled: &str) -> String {
+        let mut parts = styled.split('\x1b');
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        out.extend(parts.map(|part| part.split_once('m').map_or("", |(_, text)| text)));
+        out
+    }
 }

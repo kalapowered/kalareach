@@ -6,6 +6,8 @@
 
 #![cfg(unix)]
 
+// The other tests use the rest of it.
+#[allow(dead_code)]
 mod machine;
 
 use kr_core::*;
@@ -59,9 +61,7 @@ impl ConversationListener for Phone {
         }
     }
     fn sending(&self, sending: Vec<Sending>) {
-        for failed in sending.iter().filter(|s| s.failed.is_some()) {
-            panic!("not sent: {failed:?}");
-        }
+        assert!(sending.iter().all(|s| s.failed.is_none()), "not sent: {sending:?}");
     }
     fn session(&self, session: Session) {
         *self.session.lock().unwrap() = Some(session);
