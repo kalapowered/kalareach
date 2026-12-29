@@ -216,6 +216,7 @@ class Round:
 
     def claude(self, more="", line=None):
         """Types the command in the shell, as the person would."""
+        self.wait("nothing to wait", lambda: not self.asks(), 10)
         self.desk(*(line or COMMAND + more), "enter")
         self.wait("Claude Code in front", lambda: self.info().get("app") == "claude", 30)
         end = time.time() + 20
@@ -272,6 +273,12 @@ class Failed(Exception):
 def check(truth, what):
     if not truth:
         raise Failed(what)
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def red_square(path):
@@ -484,6 +491,23 @@ def queue(r):
     check(len(mine) == 1 and not mine[0].get("queued"), f"my message once, not queued: {mine}")
 
 
+def queue_after(r):
+    """A message that waits for the end of an answer without tools: Claude Code then takes it as
+    a new message, with a record of its own."""
+    mark = r.place()
+    r.say("Write 600 words about lighthouses.")
+    r.wait("working", lambda: r.state() == "working", 15)
+    time.sleep(1)
+    r.say("And reply with the word BANANA.")
+    r.wait("my message in the queue", lambda: any(i["what"].get("queued") for i in r.items()), 10)
+    r.wait("banana", lambda: "BANANA" in r.said_by_claude(mark).upper(), 90)
+    r.finished()
+    time.sleep(1)
+    mine = [i["what"] for i in r.items()
+            if i["place"] > mark and i["what"]["is"] == "said" and "BANANA" in i["what"]["text"]]
+    check(len(mine) == 1 and not mine[0].get("queued"), f"my message once, not queued: {mine}")
+
+
 def attach(r):
     path = os.path.join(r.scratch, "a red square.png")
     red_square(path)
@@ -543,16 +567,20 @@ def pickers(r):
     for wanted in ("claude/new", "claude/mode", "claude/effort", "claude/compact",
                    "claude/cmd/magic"):
         check(wanted in have, f"{wanted} in {sorted(have)}")
-    r.run("claude/mode", "plan")
-    check("planmodeon" in r.footer(), r.footer())
-    r.run("claude/mode", "default")
-    check("manualmodeon" in r.footer(), r.footer())
-    r.run("claude/model", "sonnet")
-    check(r.now("claude/model") == "sonnet", r.now("claude/model"))
-    r.run("claude/effort", "low")
-    check(r.now("claude/effort") == "low", r.now("claude/effort"))
-    r.run("claude/model", "haiku")
-    check(r.now("claude/model") == "haiku", r.now("claude/model"))
+
+    def chooses(picker, value, shown=None):
+        r.run(picker, value)
+        r.wait(f"{picker} {value}",
+               lambda: shown() if shown else r.commands()[picker]["does"].get("now") == value, 30)
+        time.sleep(1)
+
+    chooses("claude/mode", "plan", lambda: "planmodeon" in r.footer())
+    chooses("claude/mode", "default", lambda: "manualmodeon" in r.footer())
+    chooses("claude/model", "sonnet")
+    chooses("claude/effort", "low")
+    chooses("claude/model", "haiku")
+    bad = [i["what"] for i in r.items() if i["what"]["is"] == "note" and i["what"].get("bad")]
+    check(not bad, bad)
 
 
 def own_command(r):
@@ -579,15 +607,30 @@ def new_and_back(r):
 
 
 def web_app(r):
-    ask = r.ask_for("Start `python3 -m http.server 8799` with Bash in the background, "
-                    "then reply done.")
+    link = lambda port: [i["what"] for i in r.items()
+                         if i["what"]["is"] == "link" and i["what"]["port"] == port]
+    up = lambda port: lambda: link(port) and link(port)[-1]["up"]
+    down = lambda port: lambda: link(port) and not link(port)[-1]["up"]
+    # One that leaves its parents, as `nohup ... &` does.
+    port = free_port()
+    ask = r.ask_for(f"Run exactly this with Bash: nohup python3 -m http.server {port} "
+                    "> /dev/null 2>&1 & sleep 1")
     r.answer(ask, **{"is": "allow"})
-    link = lambda: [i["what"] for i in r.items() if i["what"]["is"] == "link"]
-    r.wait("the link", lambda: link() and link()[-1]["up"], 30)
-    check(link()[-1]["port"] == 8799, link())
+    r.wait("the link", up(port), 30)
+    r.finished()
+    ask = r.ask_for(f"Run exactly this with Bash: pkill -f 'http.server {port}'")
+    r.answer(ask, **{"is": "allow"})
+    r.wait("the link to go", down(port), 30)
+    r.finished()
+    # One that Claude Code keeps as its own background work, and stops as it leaves.
+    port = free_port()
+    ask = r.ask_for(f"Start `python3 -m http.server {port}` with the Bash tool's "
+                    "run_in_background, then reply done.")
+    r.answer(ask, **{"is": "allow"})
+    r.wait("the link", up(port), 30)
     r.finished()
     r.quit_claude_with_work()
-    r.wait("the link to go", lambda: not link()[-1]["up"], 15)
+    r.wait("the link to go", down(port), 15)
     r.claude(" --continue")
 
 
@@ -644,9 +687,9 @@ def quit(r):
 
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
-STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no, question, interrupt, queue,
-         attach, restart, plan, resume, stream, pickers, own_command, new_and_back, web_app,
-         suspend, print_mode, from_make, hooks_off, quit]
+STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
+         question, interrupt, queue, queue_after, attach, restart, plan, resume, stream, pickers,
+         own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, quit]
 
 
 def main():
