@@ -15,10 +15,15 @@ struct AskCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.verticalSizeClass) private var screenHeight
     @State private var commandHeight: CGFloat = 52
+    /// Not known before the change is laid out, and until then it counts as more than fits.
+    @State private var changeHeight: CGFloat?
     @State private var whole = false
 
     private var answering: Answering? { model.answering[open.id] }
     private var commandLimit: CGFloat { roomy ? 240 : 112 }
+    private var changeLimit: CGFloat { screenHeight == .compact ? 48 : roomy ? 220 : 112 }
+    /// More lines than any card shows: the rest is not worth laying out.
+    private static let changeLines = 40
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s) {
@@ -26,26 +31,37 @@ struct AskCard: View {
             case .permission(let title, let detail, let why, let diff, let always):
                 headline(wants(title))
                 command(detail)
-                if roomy {
-                    if let why, !why.isEmpty {
-                        Text(why).font(Type.second).foregroundStyle(.inkSecond)
-                    }
-                    if let diff, !diff.isEmpty { DiffView(diff: diff) }
+                if roomy, let why, !why.isEmpty {
+                    Text(why).font(Type.second).foregroundStyle(.inkSecond)
                 }
+                if !open.ask.changed.isEmpty {
+                    Text(open.ask.changed)
+                        .font(Type.noteStrong)
+                        .foregroundStyle(.inkSecond)
+                        .accessibilityIdentifier("ask-changed")
+                }
+                let longChange = diff.map(isLong) == true
+                if let diff, !diff.isEmpty { change(diff, long: longChange) }
                 // The computer couldn't send all of it, or it hides characters: no Allow from here.
                 let hidden = open.ask.partlyShown
-                let cut = commandHeight > commandLimit || diff.map(DiffView.isCut) == true
-                if hidden || cut {
-                    Text(hidden ? "Not all of it can be shown here" : "Too long to show here")
-                        .font(Type.noteStrong)
-                        .foregroundStyle(.amberText)
-                        .accessibilityIdentifier("ask-cut")
+                let longCommand = commandHeight > commandLimit
+                if hidden || longCommand || longChange {
+                    Text(
+                        hidden ? "Not all of it can be shown here"
+                            : longCommand ? "Too long to show here" : "Only the start is shown"
+                    )
+                    .font(Type.noteStrong)
+                    .foregroundStyle(.amberText)
+                    .accessibilityIdentifier("ask-cut")
                 }
+                // A command is allowed only where all of it is, and so is a change that the computer
+                // says has to be seen.
+                let unseen = longCommand || longChange && open.ask.seeFirst
                 PermissionAnswer(
                     open: open, always: always, answering: answering,
                     instead: hidden
                         ? openTerminal.map { PermissionAnswer.Instead(title: "Open Terminal", id: "ask-terminal", action: $0) }
-                        : cut ? PermissionAnswer.Instead(title: "Show all", id: "show-whole", action: { whole = true }) : nil,
+                        : unseen ? PermissionAnswer.Instead(title: "Show all", id: "show-whole", action: { whole = true }) : nil,
                     allows: !hidden)
                     .sheet(isPresented: $whole) {
                         WholeAsk(
@@ -108,6 +124,34 @@ struct AskCard: View {
         }
     }
 
+    private func isLong(_ diff: String) -> Bool {
+        DiffView.isCut(diff, most: Self.changeLines) || changeHeight.map { $0 > changeLimit } ?? true
+    }
+
+    /// As much of the change as fits. A tap shows all of it.
+    private func change(_ diff: String, long: Bool) -> some View {
+        Button {
+            whole = true
+        } label: {
+            DiffView(diff: diff, most: Self.changeLines, wraps: true)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { changeHeight = $0 }
+                .frame(height: min(changeHeight ?? changeLimit, changeLimit), alignment: .top)
+                .clipped()
+                .mask {
+                    VStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(colors: [.black, long ? .clear : .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: 24)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.99))
+        .accessibilityHint("Shows the whole change")
+        .accessibilityIdentifier("ask-change")
+    }
+
     /// The command in full. A long one scrolls inside the card, so the buttons stay where they are.
     private func command(_ detail: String) -> some View {
         ScrollView {
@@ -153,7 +197,10 @@ private struct WholeAsk: View {
                     Text(title).font(Type.name).fixedSize(horizontal: false, vertical: true)
                     CommandBlock(text: detail)
                     if let why, !why.isEmpty { Text(why).font(Type.second).foregroundStyle(.inkSecond) }
-                    if let diff, !diff.isEmpty { DiffView(diff: diff, most: .max) }
+                    if !open.ask.changed.isEmpty {
+                        Text(open.ask.changed).font(Type.noteStrong).foregroundStyle(.inkSecond)
+                    }
+                    if let diff, !diff.isEmpty { DiffView(diff: diff, most: .max, wraps: true) }
                     PermissionAnswer(open: open, always: always, answering: model.answering[open.id])
                         .settled()
                     AnswerFailed(answering: model.answering[open.id])

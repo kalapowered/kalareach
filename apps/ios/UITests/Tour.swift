@@ -260,6 +260,34 @@ class Screens: XCTestCase {
             .waitForNonExistence(timeout: 6), "the card stayed")
     }
 
+    func testChangeToAFile() {
+        open("edit")
+        XCTAssertTrue(exists("ask-changed"))
+        XCTAssertTrue(app.staticTexts["Only the start is shown"].exists)
+        XCTAssertTrue(app.buttons["allow"].exists, "a file in the project is allowed from the card")
+        shot("53-change")
+        tap("ask-change")
+        XCTAssertTrue(app.navigationBars.buttons["Close"].waitForExistence(timeout: 6))
+        shot("54-change-whole")
+        button("Close")
+        notNow()
+        tap("session-claude")
+        XCTAssertTrue(exists("ask-change"), "no change on the card in the conversation")
+        shot("55-change-conversation")
+
+        open("edit-see")
+        XCTAssertTrue(exists("show-whole"))
+        XCTAssertFalse(app.buttons["allow"].exists, "Allow without having seen the change")
+        shot("56-change-see-first")
+        tap("show-whole")
+        XCTAssertTrue(app.navigationBars.buttons["Close"].waitForExistence(timeout: 6))
+        XCTAssertFalse(app.buttons["allow"].firstMatch.isHittable, "Allow before the end of the change")
+        app.swipeUp(velocity: .fast)
+        app.swipeUp(velocity: .fast)
+        app.swipeUp(velocity: .fast)
+        XCTAssertTrue(app.buttons["allow"].firstMatch.isHittable, "no Allow at the end")
+    }
+
     func testPage() {
         open("page")
         notNow()

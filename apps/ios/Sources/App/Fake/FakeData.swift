@@ -126,6 +126,25 @@ enum FakeData {
         return ask
     }
 
+    /// A change to a file that is longer than a card shows. One to a file that runs by itself has
+    /// to be seen to its end before it can be allowed.
+    static func edit(seeFirst: Bool) -> Ask {
+        let removed = (1...6).map { "-  const total\($0) = cart.total;" }
+        let added = (1...48).map { n in
+            n == 3 ? "+  // A code is checked as it is typed, and the total below shows what it takes off the cart."
+                : "+  const step\(n) = apply(code, cart.total);"
+        }
+        let diff = (["@@ -18,6 +18,48 @@ export function Checkout() {"] + removed + added).joined(separator: "\n")
+        let path = home + "/work/shop/" + (seeFirst ? ".zshrc" : "src/pages/Checkout.tsx")
+        var ask = Ask(
+            id: "ask-edit", session: "claude", app: "claude", appName: "Claude Code",
+            folder: home + "/work/shop", since: ago(30),
+            what: .permission(title: "Edit a file", detail: path, why: nil, diff: diff, always: []))
+        ask.seeFirst = seeFirst
+        ask.changed = "48 lines added, 6 removed"
+        return ask
+    }
+
     static func demo() -> [MachineCard] {
         [
             MachineCard(
@@ -181,6 +200,8 @@ enum FakeData {
         case "stream", "stream-long", "stream-pause":
             cards[0].asks = []
             if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
+        case "edit", "edit-see":
+            cards[0].asks = [edit(seeFirst: name == "edit-see")]
         case "newapp":
             cards[0].apps[2].new = true
         case "nothing":
