@@ -12,7 +12,28 @@ final class StreamedReply: XCTestCase {
     /// Below more than a screen of conversation.
     func testFirstReplyFurtherDown() { reply("stream-long") }
 
-    private func reply(_ scenario: String) {
+    /// A scroll up, however small, ends the following; the end starts it again.
+    func testScrollUpIsKept() {
+        let app = reply("stream-long", settle: 2)
+        let mine = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "You said: Keep the totals in one place")).firstMatch
+        XCTAssertTrue(mine.waitForExistence(timeout: 3), "no message")
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 60)),
+                     withVelocity: .slow, thenHoldForDuration: 0.3)
+        Thread.sleep(forTimeInterval: 0.5)
+        let left = mine.frame.minY
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertEqual(mine.frame.minY, left, accuracy: 2, "the words that arrived moved the page")
+
+        let end = app.descendants(matching: .any).matching(identifier: "to-end").firstMatch
+        XCTAssertTrue(end.waitForExistence(timeout: 3), "no way back to the end")
+        end.tap()
+        XCTAssertTrue(end.waitForNonExistence(timeout: 5), "not at the end")
+    }
+
+    @discardableResult
+    private func reply(_ scenario: String, settle: TimeInterval = 8) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-fake", scenario]
         app.launch()
@@ -23,6 +44,7 @@ final class StreamedReply: XCTestCase {
         any.matching(identifier: "message-field").firstMatch.tap()
         app.typeText("Keep the totals in one place")
         any.matching(identifier: "send").firstMatch.tap()
-        Thread.sleep(forTimeInterval: 8)
+        Thread.sleep(forTimeInterval: settle)
+        return app
     }
 }

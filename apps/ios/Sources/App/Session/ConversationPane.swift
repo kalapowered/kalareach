@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// The conversation: live, following the end unless the person scrolled up. Under it, in one stack
+// The conversation: live, following the end until the person scrolls up. Under it, in one stack
 // that nothing can push away: what waits for an answer, the commands, and the bar.
 
 import SwiftUI
@@ -148,11 +148,20 @@ private struct ItemList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduce
     @State private var position = ScrollPosition(edge: .bottom)
+    /// What arrives brings the view along. The first scroll up ends that, until the end is reached
+    /// again.
+    @State private var following = true
     /// Something arrived while the person was reading further up.
     @State private var unread = false
     @State private var loadingOlder = false
-    /// Only the person can leave the end. What grows by itself never counts.
+    /// A finger is on the conversation, or it still glides from one.
     @State private var scrolling = false
+
+    /// How far the conversation is scrolled, and how much of it is under the screen.
+    private struct Reading: Equatable {
+        let down: CGFloat
+        let below: CGFloat
+    }
 
     var body: some View {
         ScrollView {
@@ -189,60 +198,83 @@ private struct ItemList: View {
         }
         .scrollPosition($position)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
-        // The end stays in view as things grow, but only for somebody who is at the end.
-        .defaultScrollAnchor(atEnd ? .bottom : .top, for: .sizeChanges)
+        // The end stays in view as things grow, but only for somebody who follows it.
+        .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
         .onScrollPhaseChange { _, phase in
             scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
         }
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+        .onScrollGeometryChange(for: Reading.self) { geometry in
             // The visible rectangle reaches under the bottom stack, whose height is the inset.
-            geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
-        } action: { _, below in
-            // Two thresholds: the command row that folds away changes this distance by itself.
-            if below < 8, !atEnd {
-                atEnd = true
-                unread = false
-                store.seen()
-            } else if below > 120, atEnd, scrolling {
-                atEnd = false
+            Reading(
+                down: geometry.contentOffset.y,
+                below: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
+        } action: { old, new in
+            if new.below < 8 {
+                if !following || !atEnd {
+                    follow()
+                    store.seen()
+                }
+                return
             }
+            // The hand moved up: words that arrive lengthen what is below and leave the scroll alone.
+            if scrolling, new.down < old.down, new.below > 10 { following = false }
+            // The commands fold away only well above the end, because folding changes this distance,
+            // and only under the hand: folding them also closes the list that they open.
+            if scrolling, !following, new.below > 120 { atEnd = false }
         }
         .onChange(of: store.changes) { _, _ in
-            if atEnd { toEnd(animated: true) } else { unread = true }
+            if !following {
+                unread = true
+            } else if !scrolling {
+                toEnd(animated: true)
+            }
         }
         .onChange(of: store.sending.count) { old, new in
             // What the person just sent is always brought into view.
             guard new > old else { return }
-            atEnd = true
-            unread = false
+            follow()
             toEnd(animated: true)
         }
         .onAppear {
-            atEnd = true
+            follow()
             store.seen()
         }
         .overlay(alignment: .bottomTrailing) {
-            if !atEnd {
-                Button {
-                    toEnd(animated: true)
-                } label: {
-                    Image(systemName: "arrow.down")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(unread ? Color.onSage : Color.inkSecond)
-                        .frame(width: 40, height: 40)
-                        .background(unread ? Color.sageFill : .clear, in: Circle())
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .frame(width: 48, height: 48)
+            // Only the button fades: what arrives in the conversation must not move with it.
+            ZStack {
+                if !atEnd || unread {
+                    toEndButton
                 }
-                .buttonStyle(PressStyle(scale: 0.92))
-                .padding(Space.xs)
-                .transition(.opacity)
-                .accessibilityLabel(unread ? "Go to the new messages" : "Go to the end")
-                .accessibilityIdentifier("to-end")
             }
+            .animation(Motion.fade, value: !atEnd || unread)
         }
-        .animation(Motion.fade, value: atEnd)
+    }
+
+    private var toEndButton: some View {
+        Button {
+            follow()
+            toEnd(animated: true)
+        } label: {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(unread ? Color.onSage : Color.inkSecond)
+                .frame(width: 40, height: 40)
+                .background(unread ? Color.sageFill : .clear, in: Circle())
+                .glassEffect(.regular.interactive(), in: Circle())
+                .frame(width: 48, height: 48)
+        }
+        .buttonStyle(PressStyle(scale: 0.92))
+        .padding(Space.xs)
+        .transition(.opacity)
+        .accessibilityLabel(unread ? "Go to the new messages" : "Go to the end")
+        .accessibilityIdentifier("to-end")
+    }
+
+    private func follow() {
+        following = true
+        atEnd = true
+        unread = false
     }
 
     private var rows: [(item: Item, tight: Bool, asked: RunAsk?)] {
