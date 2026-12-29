@@ -222,7 +222,7 @@ async fn computer(
         .into_iter()
         .find(|device| device.id == id)
         .map_or_else(|| "the computer".to_owned(), |device| device.name);
-    let ask = format!("Type kr pair on {name}, then tap Add again.");
+    let ask = format!("Type kr pair on {name}, then tap Try again.");
     let Some(connection) = connect(endpoint, id).await else {
         return Err(format!("Can't reach {name}. Check that it is on. {ask}"));
     };
@@ -286,7 +286,7 @@ async fn computer(
             if !kept {
                 let name = &paired.name;
                 return Err(format!(
-                    "{name} didn't confirm it. If it doesn't show up, tap Add again."
+                    "{name} didn't confirm it. If it doesn't show up, tap Try again."
                 ));
             }
             Ok(paired.name)
@@ -304,10 +304,10 @@ async fn computer(
             }
             Err(match error {
                 _ if full => {
-                    "This phone couldn't save it. Free some space, then tap Add again.".into()
+                    "This phone couldn't save it. Free some space, then tap Try again.".into()
                 }
                 JoinError::Declined if asks => format!(
-                    "The digits typed on {} didn't match. Type kr pair there, then tap Add again.",
+                    "The digits typed on {} didn't match. Type kr pair there, then tap Try again.",
                     paired.name
                 ),
                 error => failed(error, &paired.name),

@@ -29,7 +29,7 @@ fn got(result: Result<Value, Refused>) -> Got {
 /// A phone never hears that something didn't happen when it may have.
 fn failed(refused: Refused) -> Got {
     match refused.unsure {
-        true => no(Why::Other, "OpenCode didn't answer. It may still have done it."),
+        true => no(Why::Other, "OpenCode didn't answer. Check before you try again."),
         false => no(Why::Other, &refused.words),
     }
 }

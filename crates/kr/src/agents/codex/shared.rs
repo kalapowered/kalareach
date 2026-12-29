@@ -63,7 +63,7 @@ impl State {
 }
 
 /// The request left, and no reply came: Codex may still carry it out.
-pub const UNHEARD: &str = "Codex didn't answer. It may still have done it.";
+pub const UNHEARD: &str = "Codex didn't answer. Check before you try again.";
 
 impl Shared {
     pub fn state(&self) -> MutexGuard<'_, State> {

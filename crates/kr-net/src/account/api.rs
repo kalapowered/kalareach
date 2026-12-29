@@ -79,6 +79,8 @@ pub enum AccountError {
     Full,
     /// The address doesn't look like one.
     Refused,
+    /// The right code came, and this computer couldn't write the sign-in down.
+    NotSaved,
     /// The mail with the code couldn't be sent, so the address may be wrong.
     NoMail,
     Unreachable,
@@ -91,11 +93,12 @@ impl std::fmt::Display for AccountError {
         }
         out.write_str(match self {
             AccountError::WrongCode => "That isn't the code. Try again.",
-            AccountError::CodeGone => "That code has expired. Ask for a new one.",
+            AccountError::CodeGone => "That code no longer works. Start again.",
             AccountError::TooMany(_) => "That was too often. Try again later.",
             AccountError::SignedOut => "This device is signed out.",
             AccountError::Full => "This account has too many devices. Remove one first.",
             AccountError::Refused => "That didn't work. Check what you typed.",
+            AccountError::NotSaved => "Couldn't save the sign-in. Try again.",
             AccountError::NoMail => {
                 "We couldn't mail a code to that address. Check it, or try again later."
             }

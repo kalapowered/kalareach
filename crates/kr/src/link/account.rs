@@ -177,7 +177,7 @@ impl Link {
         let kept = Kept { signed };
         self.inner.account.set(Some(kept)).map_err(|error| {
             tracing::error!("couldn't keep the sign-in: {error}");
-            AccountError::Refused
+            AccountError::NotSaved
         })
     }
 

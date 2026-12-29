@@ -367,7 +367,7 @@ fn unsealed(key: &str, sealed: &[u8]) -> Option<Note> {
 /// Opens the sealed text of a push (base64) with the keys in `keep`.
 #[uniffi::export]
 pub fn open_note(sealed: String, keep: Arc<dyn SecretStore>) -> Result<OpenedNote, Trouble> {
-    let unknown = || Trouble::here("Something on one of your machines needs you.");
+    let unknown = || Trouble::here("Open KalaReach to check your computers.");
     let sealed = BASE64.decode(sealed.trim().as_bytes()).map_err(|_| unknown())?;
     let machines = Secrets::new(keep).machines()?;
     machines

@@ -36,7 +36,7 @@ impl Trouble {
         if !sent {
             return Trouble::unreachable(name);
         }
-        Trouble::NoAnswer { text: format!("{name} didn't answer. It may still have done it.") }
+        Trouble::NoAnswer { text: format!("{name} didn't answer. Check before you try again.") }
     }
 
     pub(crate) fn not_paired(name: &str) -> Trouble {
