@@ -183,8 +183,13 @@ final class ConversationStore {
     // MARK: Saying
 
     var canSend: Bool {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = typed(in: session)
         return !uploading && (!text.isEmpty || files.contains { if case .ready = $0.state { true } else { false } })
+    }
+
+    /// An editor takes the text as it is, also the space at its start and the new lines at its end.
+    private func typed(in session: Session?) -> String {
+        session?.kind == .screen ? draft : draft.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Notes what a draft is written over. While an app that was started isn't in front yet, the draft
@@ -208,7 +213,7 @@ final class ConversationStore {
             if case .ready(let attachment) = file.state { return attachment }
             return nil
         }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = typed(in: screen)
         if !screen.isAgent, case .working = screen.state { concealed.insert(text) }
         draft = ""
         files = files.filter { if case .failed = $0.state { true } else { false } }
