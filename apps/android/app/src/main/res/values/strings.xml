@@ -82,6 +82,8 @@
     <string name="file_size">File, %1$s</string>
     <string name="folder">Folder</string>
     <string name="folder_hint">A folder on that machine</string>
+    <string name="go_to_end">Go to the end</string>
+    <string name="go_to_new">Go to the new messages</string>
     <string name="held">Held for the next key</string>
     <string name="hidden">Hidden</string>
     <string name="hide">Hide</string>

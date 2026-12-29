@@ -37,21 +37,26 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import to.kala.reach.R
 import to.kala.reach.design.KalaButton
+import to.kala.reach.design.LocalReducedMotion
 import to.kala.reach.design.ButtonKind
 import to.kala.reach.design.Space
 import to.kala.reach.design.Type
@@ -84,8 +89,12 @@ fun ConversationPane(
 ) {
     val res = LocalContext.current.resources
     val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val reduced = LocalReducedMotion.current
     val shell = session.kind == SessionKind.SHELL
     var following by remember { mutableStateOf(true) }
+    // Something arrived while the person was reading further up.
+    var unread by remember { mutableStateOf(false) }
     val cards = model.cards(store.ref)
     val inCard = cards.firstOrNull()?.id
     val carded = cards.mapTo(HashSet()) { it.ask.id }
@@ -118,6 +127,26 @@ fun ConversationPane(
         snapshotFlow { list.isScrollInProgress to (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset < 80) }
             .collect { (scrolling, atEnd) -> if (scrolling) following = atEnd else if (atEnd) following = true }
     }
+    // Far enough up that the end is out of sight and there is something to go back to.
+    val far = with(LocalDensity.current) { 120.dp.toPx() }
+    val farUp by remember {
+        derivedStateOf { list.firstVisibleItemIndex > 0 || list.firstVisibleItemScrollOffset > far }
+    }
+    var seenChange by remember { mutableIntStateOf(store.changes) }
+    var sent by remember { mutableIntStateOf(store.sending.size) }
+    LaunchedEffect(store.changes) {
+        if (!following && store.changes != seenChange) unread = true
+        seenChange = store.changes
+    }
+    LaunchedEffect(following) { if (following) unread = false }
+    // What the person just sent is always brought into view.
+    LaunchedEffect(store.sending.size) {
+        if (store.sending.size > sent) {
+            following = true
+            list.scrollToItem(0)
+        }
+        sent = store.sending.size
+    }
     // Asked for before the list is measured, so that a new line is never shown a frame late.
     DisposableEffect(store.changes, store.sending.size, announced != null, since != null) {
         if (following && !list.isScrollInProgress) list.requestScrollToItem(0)
@@ -138,36 +167,47 @@ fun ConversationPane(
 
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
-            // What runs on under a card fades out above it.
-            Box(Modifier.fillMaxSize().fadeBottom(cards.isNotEmpty())) {
-                if (empty) {
-                    Empty(session, commands)
-                } else {
-                    LazyColumn(
-                        Modifier.fillMaxSize().testTag("conversation"),
-                        state = list,
-                        reverseLayout = true,
-                        // One rhythm within a turn; more air only before what the person says.
-                        verticalArrangement = Arrangement.spacedBy(Space.xs, Alignment.Top),
-                        // Room for the fade, so that the newest line is never in it.
-                        contentPadding = PaddingValues(top = Space.s, bottom = if (cards.isEmpty()) Space.s else Space.l),
-                    ) {
-                        announced?.let { name ->
-                            item("line-starting") { StartingLine(name, late) { model.wantTerminal = store.ref } }
-                        }
-                        since?.let { item("line-working") { WorkingLine(Words.name(res, session), it) } }
-                        items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
-                        items(items, key = { it.id }, contentType = { it.what::class }) { item ->
-                            ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
-                        }
-                        if (store.older) {
-                            item("older") {
-                                Text(
-                                    stringResource(R.string.earlier), Modifier.fillMaxWidth(), style = Type.caption,
-                                    color = kala.inkThird, textAlign = TextAlign.Center,
-                                )
+            // What runs on under a card fades out above it. The button to the end does not.
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                Box(Modifier.fillMaxSize().fadeBottom(cards.isNotEmpty())) {
+                    if (empty) {
+                        Empty(session, commands)
+                    } else {
+                        LazyColumn(
+                            Modifier.fillMaxSize().testTag("conversation"),
+                            state = list,
+                            reverseLayout = true,
+                            // One rhythm within a turn; more air only before what the person says.
+                            verticalArrangement = Arrangement.spacedBy(Space.xs, Alignment.Top),
+                            // Room for the fade, so that the newest line is never in it.
+                            contentPadding = PaddingValues(top = Space.s, bottom = if (cards.isEmpty()) Space.s else Space.l),
+                        ) {
+                            announced?.let { name ->
+                                item("line-starting") { StartingLine(name, late) { model.wantTerminal = store.ref } }
+                            }
+                            since?.let { item("line-working") { WorkingLine(Words.name(res, session), it) } }
+                            items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
+                            items(items, key = { it.id }, contentType = { it.what::class }) { item ->
+                                ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
+                            }
+                            if (store.older) {
+                                item("older") {
+                                    Text(
+                                        stringResource(R.string.earlier), Modifier.fillMaxWidth(), style = Type.caption,
+                                        color = kala.inkThird, textAlign = TextAlign.Center,
+                                    )
+                                }
                             }
                         }
+                    }
+                }
+                ToEnd(
+                    shown = !empty && !following && (farUp || unread), unread = unread,
+                    Modifier.align(Alignment.BottomEnd),
+                ) {
+                    scope.launch {
+                        if (reduced) list.scrollToItem(0) else list.animateScrollToItem(0)
+                        following = true
                     }
                 }
             }
