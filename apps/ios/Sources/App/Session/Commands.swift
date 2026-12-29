@@ -143,12 +143,14 @@ extension PaletteCommand {
 }
 
 extension View {
-    /// The line that a fill command asks for.
-    func fillAlert(_ commands: Commands) -> some View {
+    /// The line that a fill command asks for. Only one view may ask at a time: a second box, behind an
+    /// open list, closes the list and both boxes.
+    func fillAlert(_ commands: Commands, when: Bool = true) -> some View {
         @Bindable var commands = commands
         return alert(
             commands.filling?.name ?? "",
-            isPresented: Binding(get: { commands.filling != nil }, set: { if !$0 { commands.filling = nil } }),
+            isPresented: Binding(
+                get: { when && commands.filling != nil }, set: { if !$0 { commands.filling = nil } }),
             presenting: commands.filling
         ) { command in
             TextField(hint(command), text: $commands.fill)

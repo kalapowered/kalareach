@@ -91,7 +91,6 @@ struct ConversationPane: View {
                typing || atEnd || store.screen != nil {
                 CommandRow(commands: commands, working: working && cards.isEmpty, offered: offered)
                     .transition(.opacity)
-                    .fillAlert(commands)
             }
             Composer(store: store, session: session, ready: starting == nil, focused: $typing)
         }

@@ -71,6 +71,8 @@ struct CommandRow: View {
         }
         .frame(minHeight: 44)
         .sheet(isPresented: $all) { PaletteSheet(commands: commands) }
+        // While the whole list is open, it asks for the line itself.
+        .fillAlert(commands, when: !all)
     }
 }
 
