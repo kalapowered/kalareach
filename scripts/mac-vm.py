@@ -5,7 +5,7 @@ Used by mac-check.py, and by hand:
 
     python3 scripts/mac-vm.py --vm NAME c:cmd+space s:2 t:terminal k:return shot:/tmp/a.png
 
-k:key[*times]  t:text  f:file (types what is in it)  c:mod+key  s:seconds  shot:file
+k:key[*times]  t:text  f:file (types what is in it)  c:mod+key  allow  s:seconds  shot:file
 """
 
 import json
@@ -15,7 +15,7 @@ import time
 
 KEYS = {
     "return": 36, "tab": 23, "space": 65, "esc": 9, "up": 98, "down": 104, "left": 100,
-    "right": 102, "bs": 22, "cmd": 115, "ctrl": 37, "opt": 64, "shift": 50, "f5": 71,
+    "right": 102, "end": 103, "bs": 22, "cmd": 115, "ctrl": 37, "opt": 64, "shift": 50, "f5": 71,
 }
 _ROWS = {"1234567890": 10, "-=": 20, "qwertyuiop[]": 24, "asdfghjkl;'`": 38, "\\zxcvbnm,./": 51}
 CHARS = {char: base + at for chars, base in _ROWS.items() for at, char in enumerate(chars)}
@@ -69,14 +69,13 @@ class Mac:
     def shot(self, file):
         self.parallels("capture", self.vm, "--file", file)
 
-    def press_button(self, steps):
-        """Presses a button of the dialog on the screen with VoiceOver: `steps` to the right of
-        where VoiceOver starts. Keys alone can't press a permission dialog's buttons."""
+    def allow(self):
+        """Presses Allow on the permission question on the screen. Keys alone can't, so VoiceOver
+        goes to the last thing in the dialog, which is that button."""
         self.chord("cmd+f5")
-        time.sleep(5)
-        for _ in range(steps):
-            self.chord("ctrl+opt+right")
-            time.sleep(1.2)
+        time.sleep(6)
+        self.chord("ctrl+opt+end")
+        time.sleep(1.5)
         self.chord("ctrl+opt+space")
         time.sleep(1.5)
         self.chord("cmd+f5")
@@ -106,7 +105,7 @@ class Mac:
         until = time.time() + seconds
         while time.time() < until:
             # The desktop, not only the network: keys go nowhere before it.
-            if self.answers() and self.run("pgrep -x Dock && pgrep -x Finder", check=False):
+            if self.answers() and self.run("pgrep -x Dock >/dev/null && pgrep -x Finder >/dev/null && echo up", check=False):
                 time.sleep(15)
                 return
             time.sleep(3)
@@ -137,8 +136,8 @@ def act(mac, step):
             mac.type(file.read().strip())
     elif kind == "c":
         mac.chord(value)
-    elif kind == "b":
-        mac.press_button(int(value))
+    elif kind == "allow":
+        mac.allow()
     elif kind == "s":
         time.sleep(float(value))
     elif kind == "shot":

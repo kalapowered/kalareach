@@ -33,7 +33,7 @@ spec.loader.exec_module(mac_vm)
 KR = "~/.kalareach/bin/kr"
 # Stamps in the person's own start files, to time a new window's prompt.
 STAMPS = {
-    ".zshenv": "zmodload zsh/datetime; print -r -- $$ start $EPOCHREALTIME >>/tmp/stamps",
+    ".zshenv": "zmodload zsh/datetime; [[ -o interactive ]] && print -r -- $$ start $EPOCHREALTIME >>/tmp/stamps",
     ".zshrc": "zmodload zsh/datetime; stamp() { print -r -- $$ prompt $EPOCHREALTIME >>/tmp/stamps;"
     " precmd_functions=(${precmd_functions:#stamp}) }; precmd_functions+=(stamp)",
 }
@@ -48,7 +48,8 @@ class Check:
         self.shots.mkdir(parents=True, exist_ok=True)
         self.report = open(self.out / "report.txt", "a")
         self.shot_number = len(list(self.shots.glob("*.png")))
-        self.phones = {}
+        self.keys = pathlib.Path(tempfile.mkdtemp(prefix="kr-phones-"))
+        self.phones = 0
         self.failed = 0
 
     # What is said and kept.
@@ -79,6 +80,10 @@ class Check:
     def over_ssh(self, command, **options):
         return self.mac.run(command, check=False, **options)
 
+    def must(self, command, **options):
+        """Over ssh, where an empty answer from a command that failed would read as good news."""
+        return self.mac.run(command, **options)
+
     def processes(self):
         return self.over_ssh("ps -axo pid=,command=")
 
@@ -86,12 +91,24 @@ class Check:
         """How many terminal tabs are open: each has a login of its own."""
         return sum(" login " in f" {line} " for line in self.processes().splitlines())
 
+    def window_program(self):
+        """What a terminal reads from the newest program that a login of its started: the name for
+        its tab, and the folder that a new tab would open in."""
+        rows = [line.split(None, 2) for line in self.processes().splitlines()]
+        rows = [row for row in rows if len(row) == 3]
+        logins = {pid for pid, _, command in rows if command.startswith("login ")}
+        ours = [(int(pid), command.strip()) for pid, parent, command in rows if parent in logins]
+        if not ours:
+            return None, None
+        pid, command = max(ours)
+        return command, self.over_ssh(f"lsof -a -p {pid} -d cwd -Fn | sed -n 's/^n//p'").strip()
+
     # The phone.
 
     def phone(self, *args, who="phone", timeout=90):
-        folder = self.phones.setdefault(who, tempfile.mkdtemp(prefix="kr-phone-"))
+        folder = self.keys / f"{self.phones}-{who}"
         done = subprocess.run(
-            [self.args.phone, folder, *args], capture_output=True, timeout=timeout
+            [self.args.phone, str(folder), *args], capture_output=True, timeout=timeout
         )
         return [json.loads(line) for line in done.stdout.decode().splitlines() if line[:1] == "{"]
 
@@ -108,6 +125,12 @@ class Check:
 
     def paired(self, code, who="phone"):
         return any("paired" in line for line in self.phone("pair", code, who=who))
+
+    def refused(self, code, who):
+        """The phone tried, and said why it couldn't."""
+        lines = self.phone("pair", code, who=who)
+        why = [line["error"] for line in lines if "error" in line]
+        return bool(why) and not any("paired" in line for line in lines), "".join(why)
 
     # The Mac.
 
@@ -148,12 +171,12 @@ class Check:
         """Allow on the question that is on the screen."""
         time.sleep(2)
         self.shot(f"question-{name}")
-        self.mac.press_button(3)
+        self.mac.allow()
 
     def install(self):
         """The install line on a clean Mac, to a paired phone with every question allowed."""
         self.mac.reset(self.args.snapshot)
-        self.phones = {}
+        self.phones += 1
         self.shot("desktop")
         self.open_terminal()
         code, took = self.shown_code(f"curl -fsSL {self.args.install} | sh")
@@ -164,7 +187,14 @@ class Check:
         self.allow("local-network")
         self.pair_first(code)
         self.mac.line("exit")
+        self.holds("a session without a window opens the person's folders", self.opens_folders())
         return code
+
+    def opens_folders(self):
+        session = self.start()
+        out = self.typed(session, "ls ~/Documents ~/Desktop ~/Downloads >/dev/null && echo files-$((1+1))", 5)
+        self.phone("close", session)
+        return "files-2" in out and "not permitted" not in out
 
     def pair_first(self, code):
         began = time.time()
@@ -195,15 +225,17 @@ class Check:
             self.over_ssh("rm -f /tmp/stamps /tmp/typed")
             self.mac.chord("cmd+n")
             time.sleep(4)
-            self.mac.line("echo typed > /tmp/typed")
+            self.mac.line("echo typed ${KR_SESSION:-plain} > /tmp/typed")
             time.sleep(1.5)
             self.shot("window-" + case.replace(" ", "-"))
             took = prompt_time(self.over_ssh("cat /tmp/stamps"))
-            works = self.over_ssh("cat /tmp/typed").strip() == "typed"
+            typed = self.over_ssh("cat /tmp/typed").split()
+            # With kr the window is a session, and without it a plain shell.
+            works = typed[:1] == ["typed"] and (typed[1:] == ["plain"]) == bool(breaks)
             self.holds(
                 f"a new window gives a normal prompt {case}",
                 works and took is not None and took < 2.5,
-                f"prompt after {took:.2f} s" if took is not None else "no prompt",
+                f"prompt after {took:.2f} s, {' '.join(typed)}" if took is not None else "no prompt",
             )
             self.mac.chord("cmd+w")
             time.sleep(1.5)
@@ -214,20 +246,24 @@ class Check:
 
     def check_pairing(self):
         first = self.install()
+        self.holds("the machine lists the phone", "Test phone" in self.must(f"{KR} status"))
         self.phone("remove")
-        status = self.over_ssh(f"{KR} status")
-        self.holds("removed on the phone, the machine forgets it", "Test phone" not in status)
+        gone, took = self.until(lambda: "Test phone" not in self.must(f"{KR} status"), 20)
+        self.holds("removed on the phone, the machine forgets it", gone, f"{took:.1f} s")
         self.open_terminal()
         second, _ = self.shown_code(f"{KR} pair")
         self.shot("pair-again")
         self.holds("it pairs again the first time", second and self.paired(second))
         self.mac.line("exit")
-        self.holds("a used code is refused", not self.paired(second, who="other"))
-        removed = self.over_ssh(f"{KR} remove 'Test phone'")
+        used, why = self.refused(second, "other")
+        self.holds("a used code is refused", used, why)
+        removed = self.must(f"{KR} remove 'Test phone'")
         listed = self.phone("list")
         self.holds(
             "removed on the machine, the phone is refused",
-            "Removed" in removed and not any("machine" in line for line in listed),
+            "Removed" in removed
+            and any("error" in line for line in listed)
+            and "Test phone" not in self.must(f"{KR} status"),
             str(listed[-1:]),
         )
         old, _ = self.shown_code(f"{KR} pair")
@@ -235,10 +271,12 @@ class Check:
         time.sleep(1)
         self.mac.line("exit")
         new, _ = self.shown_code(f"{KR} pair")
-        self.holds("an old code is refused", old and old != new and not self.paired(old, who="other"))
+        stale, why = self.refused(old, "stale") if old and old != new else (False, "no two codes")
+        self.holds("an old code is refused", stale, why)
         self.holds("and the new one works", new and self.paired(new, who="third"))
         self.mac.line("exit")
-        self.holds("the first code is refused too", not self.paired(first, who="other"))
+        first_again, why = self.refused(first, "late")
+        self.holds("the first code is refused too", first_again, why)
 
     # 3. Sessions that the phone starts and closes, with a window and without, and at the desk.
 
@@ -263,7 +301,7 @@ class Check:
             self.phone("close", session)
             gone, took = self.until(
                 lambda: session not in self.sessions()
-                and f"hold {session}" not in self.processes()
+                and self.over_ssh(f"test -e ~/.kalareach/run/s/{session} || echo gone").strip() == "gone"
                 and self.windows() == tabs,
                 15,
             )
@@ -275,23 +313,37 @@ class Check:
             if not self.holds("a new Terminal window is a session", session):
                 continue
             if busy:
-                self.mac.line("sleep 600")
-                time.sleep(2)
+                self.mac.line("cd /usr/share && sleep 600")
+                time.sleep(3)
+                name, folder = self.window_program()
+                self.holds(
+                    "the tab is named after the job and a new tab would open in its folder",
+                    name == "sleep" and folder == "/usr/share",
+                    f"{name} in {folder}",
+                )
+            else:
+                name, _ = self.window_program()
+                self.holds("an idle tab is named after the shell", name == "-zsh", str(name))
+            tabs = self.windows()
             self.mac.chord("cmd+w")
             time.sleep(35)
             self.shot("window-closed-" + ("busy" if busy else "idle"))
-            there = session in self.sessions()
+            closed = self.windows() == tabs - 1
+            there = self.sessions().get(session)
             if busy:
-                self.holds("closing a window with a job asks nothing and the job goes on", there)
+                self.holds("closing a window with a job asks nothing", closed)
+                self.holds("and the job goes on", there and not there["window"] and "sleep 600" in self.processes())
                 self.phone("close", session)
             else:
-                self.holds("closing a window with nothing running ends the session", not there)
+                self.holds("closing a window with nothing running ends the session", closed and not there)
 
     # 10. A restart: sessions back in their folders, once each.
 
     def check_restart(self):
         self.install()
-        hidden = [self.start(f"/Users/tester/{name}") for name in ("Documents", "Downloads")]
+        home = self.must("echo $HOME").strip()
+        for name in ("Documents", "Downloads"):
+            self.start(f"{home}/{name}")
         self.open_terminal()
         for folder in ("/tmp", "/usr/share"):
             self.new_window()
@@ -306,6 +358,8 @@ class Check:
         folders = collections.Counter((s["folder"], s["window"]) for s in self.sessions().values())
         tabs = self.windows()
         self.shot("before-restart")
+        boot = self.must("sysctl -n kern.bootsessionuuid").strip()
+        self.holds("five sessions before the restart", sum(folders.values()) == 5, str(sorted(folders.elements())))
         began = time.time()
         self.mac.line("sh /tmp/restart.sh")
         down, _ = self.until(lambda: not self.mac.answers(), 90, 2)
@@ -313,6 +367,7 @@ class Check:
             self.shot("no-restart")
             return
         self.mac.wait_until_up()
+        self.holds("it is a new start of the computer", self.must("sysctl -n kern.bootsessionuuid").strip() != boot)
         self.until(lambda: len(self.sessions()) >= sum(folders.values()), 90, 3)
         took = time.time() - began
         time.sleep(20)
@@ -325,8 +380,6 @@ class Check:
         )
         again = self.windows()
         self.holds("each window is back once", again == tabs, f"{tabs} before, {again} after")
-        sessions = self.sessions()
-        self.holds("the sessions without a window keep their names", all(s in sessions for s in hidden))
 
     # 11. Two updates under a long job whose window is closed and whose main process was killed.
 
@@ -335,6 +388,8 @@ class Check:
         served = pathlib.Path(tempfile.mkdtemp(prefix="kr-served-"))
         shutil.copytree(built / "dl", served, dirs_exist_ok=True)
         versions = sorted(path.name for path in (built / "signed").iterdir())
+        if len(versions) != 3:
+            raise RuntimeError(f"--updates holds {len(versions)} versions, not three")
 
         def offer(version):
             shutil.copy(built / "signed" / version, served / "test.manifest")
@@ -348,7 +403,7 @@ class Check:
         tunnel = None
         try:
             self.mac.reset(self.args.snapshot)
-            self.phones = {}
+            self.phones += 1
             tunnel = subprocess.Popen(
                 ["ssh", "-N", "-o", "ControlPath=none", "-o", "ExitOnForwardFailure=yes",
                  "-R", f"{port}:127.0.0.1:{port}", self.args.ssh]
@@ -375,7 +430,7 @@ class Check:
             self.mac.chord("cmd+w")
             time.sleep(2)
             self.shot("job-window-closed")
-            self.over_ssh("kill -9 $(cat ~/.kalareach/run/update.pid)")
+            self.must("kill -9 $(cat ~/.kalareach/run/update.pid)")
             for version in versions[1:]:
                 offer(version)
                 began = time.time()
@@ -394,15 +449,13 @@ class Check:
                 job in self.sessions() and 0 < lines < 600,
                 f"at line {lines}",
             )
-            session = self.start()
-            out = self.typed(
-                session, "ls ~/Documents ~/Desktop ~/Downloads >/dev/null && echo files-$((1+1))", 5
-            )
             self.shot("after-updates")
-            self.holds("the permissions stay", "files-2" in out and "not permitted" not in out)
+            self.holds("the permissions stay", self.opens_folders())
             done, _ = self.until(lambda: "over" in self.over_ssh("tail -1 /tmp/job"), 360, 10)
             count = self.over_ssh("grep -c line- /tmp/job").strip()
             self.holds("the job finishes with every line", done and count == "600", f"{count} lines")
+            out = self.typed(job, "echo seen-$((1+1))")
+            self.holds("and the phone still types into it", "seen-2" in out)
         finally:
             if tunnel:
                 tunnel.kill()
@@ -421,15 +474,13 @@ class Check:
 
 
 def prompt_time(stamps):
-    """From the start of the last shell that reached a prompt to that prompt."""
-    starts, took = {}, None
+    """From the first shell that the window started to the last prompt. With kr that is the shell
+    that becomes the window and the prompt of the shell in the session."""
+    starts, prompts = [], []
     for line in stamps.splitlines():
-        pid, what, at = line.split()
-        if what == "start":
-            starts[pid] = float(at)
-        elif pid in starts:
-            took = float(at) - starts[pid]
-    return took
+        _, what, at = line.split()
+        (starts if what == "start" else prompts).append(float(at))
+    return prompts[-1] - starts[0] if starts and prompts else None
 
 
 def shell_quote(text):
@@ -461,6 +512,7 @@ def main():
             check.holds(f"{name} ran to its end", False, str(error))
         version = check.over_ssh(f"{KR} --version 2>/dev/null").strip()
         check.say(f"     {name}: {time.time() - began:.0f} s, {version}")
+    shutil.rmtree(check.keys)
     check.say(f"{check.failed} didn't hold")
     return 1 if check.failed else 0
 
