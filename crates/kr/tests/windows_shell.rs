@@ -160,6 +160,41 @@ fn check(shell: &Path) {
     window.until("KalaReachdidnotstart.Thisisanormalterminal.");
     window.type_in("'st' + 'ill'\r");
     window.until("still");
+    fs::remove_file(&kr).unwrap();
+    fs::rename(root.join(r"bin\kr.old"), &kr).unwrap();
+
+    // Just after signing in a `kr` that answers late is waited for, with a word about it. On any
+    // other day it isn't, and the session that it still starts ends.
+    let lines = root.join(r"shell\join.ps1");
+    let was = fs::read_to_string(&lines).unwrap();
+    let ask = "New-Object Diagnostics.ProcessStartInfo $kr, \"new --shell `\"$shell`\"\"";
+    let late = "New-Object Diagnostics.ProcessStartInfo 'cmd.exe', \
+        \"/d /s /c `\"ping -n 4 127.0.0.1 >nul & `\"$kr`\" new --shell `\"$shell`\"`\"\"";
+    let signed_in = "$desktop -and ([DateTime]::Now - $desktop.StartTime).TotalMinutes -lt 3";
+    assert!(was.contains(ask) && was.contains(signed_in));
+    let was = was.replace(ask, late);
+    for (now, joins) in [("$true", true), ("$false", false)] {
+        fs::write(&lines, was.replace(signed_in, now)).unwrap();
+        let before = sessions(&machine);
+        let mut window = Terminal::open(&machine.home, shell, &["-NoLogo", "-NoProfile"]);
+        prompt(&mut window);
+        window.type_in(&load);
+        if joins {
+            window.until("StartingKalaReach...");
+            prompt(&mut window);
+            window.type_in("\"in=$env:KR_SESSION.\"\r");
+            window.until("in=");
+            window.until(".");
+            let new = sessions(&machine).into_iter().find(|session| !before.contains(session));
+            window.until(&format!("in={}.", new.expect("a session")));
+            window.type_in("exit\r");
+            window.ended();
+        } else {
+            window.until("KalaReachdidnotstart.Thisisanormalterminal.");
+            std::thread::sleep(Duration::from_secs(6));
+            assert_eq!(sessions(&machine), before, "the late session stays");
+        }
+    }
 }
 
 #[test]

@@ -34,11 +34,26 @@ $ask.RedirectStandardOutput = $true
 $ask.StandardOutputEncoding = New-Object Text.UTF8Encoding $false
 try {
     $asked = [Diagnostics.Process]::Start($ask)
-    $line = $asked.StandardOutput.ReadLineAsync()
+    if (-not $asked.WaitForExit(1500)) {
+        # Just after signing in everything is slow, and then it gets up to ten seconds, with a word
+        # about it. The desktop came up when the person signed in.
+        $desktop = [Diagnostics.Process]::GetProcessesByName('explorer') |
+            Where-Object { $_.SessionId -eq $asked.SessionId } | Sort-Object StartTime |
+            Select-Object -First 1
+        if ($desktop -and ([DateTime]::Now - $desktop.StartTime).TotalMinutes -lt 3) {
+            Write-Host -NoNewline 'Starting KalaReach ...'
+            $null = $asked.WaitForExit(8500)
+            Write-Host -NoNewline "`r                      `r"
+        }
+    }
     # A child of its own can keep the output open after it has ended.
-    if (-not $line.Wait(1500) -or -not $asked.WaitForExit(500)) {
-        try { $asked.Kill() } catch {}
+    $line = if ($asked.HasExited) { $asked.StandardOutput.ReadLineAsync() }
+    if (-not $line -or -not $line.Wait(500)) {
         Write-Host $gone
+        # With nobody left to hear it, a late kr ends the session that it still starts. It gets a
+        # moment for that: one that hangs mustn't stay at the keyboard.
+        if (-not $line) { $asked.StandardOutput.Close() }
+        if (-not $asked.WaitForExit(2000)) { try { $asked.Kill() } catch {} }
         return
     }
     $session = "$($line.Result)"
