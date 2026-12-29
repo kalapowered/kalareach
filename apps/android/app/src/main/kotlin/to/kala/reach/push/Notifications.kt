@@ -59,6 +59,8 @@ object Notifications {
     private const val DAY = 24 * 3_600_000L
     /** The tag of the summary that a waiting notification has, under the same number as itself. */
     private const val SUMMARY = "summary"
+    /** The start of a waiting notification's group. NotificationCompat puts silent ones in its own. */
+    private const val WAITING = "waiting."
 
     // What a notification is sure to show of its text, by itself and above its own rows of choices.
     private const val TEXT_LINES = 8
@@ -285,7 +287,7 @@ object Notifications {
         manager.notify(id, notification)
         // A group of its own needs a summary, or the system puts it into a group with others all the
         // same. The system shows no summary of a single notification.
-        val group = notification.group ?: return manager.cancel(SUMMARY, id)
+        val group = notification.group?.takeIf { it.startsWith(WAITING) } ?: return manager.cancel(SUMMARY, id)
         manager.notify(
             SUMMARY, id,
             builder(context).setGroup(group).setGroupSummary(true)
@@ -347,7 +349,7 @@ object Notifications {
             .setSilent(!loud)
         // What waits for an answer stands by itself: in a group with older ones, its buttons are a
         // second tap away on a locked phone.
-        if (what !is NoteWhat.Finished) b.setGroup("waiting.$push")
+        if (what !is NoteWhat.Finished) b.setGroup(WAITING + push)
         val screen = context.resources.configuration
         val fit = NoteFit(screen.screenWidthDp, screen.fontScale)
         val session = note.session.ifEmpty { null }
