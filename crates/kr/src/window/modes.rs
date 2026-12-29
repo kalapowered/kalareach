@@ -3,7 +3,7 @@
 //! What the programs in the session have changed about the window's terminal, so that all of it,
 //! and nothing else, can be put back when the window leaves.
 
-use super::seq::{Control, Cutter, Piece};
+use kr_vt::{Control, Cutter, Piece};
 use std::collections::BTreeSet;
 
 /// Modes that are off in a fresh terminal: cursor keys, reverse colours, origin, mouse, focus,

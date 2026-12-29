@@ -12,8 +12,6 @@ mod history;
 mod modes;
 #[cfg_attr(windows, allow(dead_code))]
 mod replies;
-#[cfg_attr(windows, allow(dead_code))]
-mod seq;
 
 #[cfg(target_os = "macos")]
 mod close;

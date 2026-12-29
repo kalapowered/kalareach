@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What `kr` and the apps' core both need to know about terminal output: where each escape sequence
+//! starts and ends, and which of them would make a terminal that draws them do something.
+
+mod cut;
+mod query;
+
+pub use cut::{Control, Cutter, Piece};
+pub use query::{asks, command_number};

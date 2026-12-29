@@ -17,6 +17,7 @@ flate2 = "1"
 kr-brand.workspace = true
 kr-hold.workspace = true
 kr-net = { workspace = true, features = ["portmapper"] }
+kr-vt.workspace = true
 kr-wire.workspace = true
 qrcodegen = "1.8"
 reqwest.workspace = true

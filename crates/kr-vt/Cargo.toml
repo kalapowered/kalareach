@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+[package]
+name = "kr-vt"
+description = "What KalaReach's computer and phone programs both need to know about terminal output"
+license-file = "../../LICENSE"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true

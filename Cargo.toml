@@ -14,6 +14,7 @@ homepage = "https://reach.kala.to"
 kr-brand = { path = "brand" }
 kr-hold = { path = "crates/kr-hold" }
 kr-net = { path = "crates/kr-net" }
+kr-vt = { path = "crates/kr-vt" }
 kr-wire = { path = "crates/kr-wire" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 ring = "0.17"

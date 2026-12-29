@@ -3,7 +3,7 @@
 //! Tells what a person did from what their terminal said by itself. Only the person counts: an
 //! answer to a program's question must not take the size back from a phone.
 
-use super::seq::{Control, Cutter, Piece};
+use kr_vt::{Control, Cutter, Piece};
 
 /// Nothing in these bytes was done by a person.
 pub fn only_the_terminal(typed: &[u8]) -> bool {

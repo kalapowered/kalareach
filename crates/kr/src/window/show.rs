@@ -6,12 +6,12 @@
 use super::history::redraw;
 use super::modes::Modes;
 use super::replies::only_the_terminal;
-use super::seq::Cutter;
 use super::tty::{self, Raw, Signals};
 use super::unix::Back;
 use crate::paths;
 use kr_hold::proto::Msg;
 use kr_hold::{Conn, Ended, From, Sender};
+use kr_vt::Cutter;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;

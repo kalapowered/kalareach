@@ -1979,6 +1979,7 @@ dependencies = [
  "kr-core",
  "kr-hold",
  "kr-net",
+ "kr-vt",
  "kr-wire",
  "libc",
  "qrcodegen",
@@ -2050,6 +2051,10 @@ dependencies = [
  "spake2",
  "tokio",
 ]
+
+[[package]]
+name = "kr-vt"
+version = "0.1.0"
 
 [[package]]
 name = "kr-wire"

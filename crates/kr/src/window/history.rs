@@ -4,7 +4,7 @@
 //! question may be asked of the terminal again, or its answer would arrive as typing, and no bell,
 //! notification or clipboard write may happen a second time.
 
-use super::seq::{Control, Cutter, Piece};
+use kr_vt::{Cutter, Piece, asks, command_number};
 
 /// Appends what of `output` may be drawn again.
 pub fn redraw(cutter: &mut Cutter, output: &[u8], to: &mut Vec<u8>) {
@@ -19,40 +19,9 @@ pub fn redraw(cutter: &mut Cutter, output: &[u8], to: &mut Vec<u8>) {
     });
 }
 
+/// A question, or a command that writes the clipboard or raises a notification.
 fn acts(sequence: &[u8]) -> bool {
-    match sequence.get(1) {
-        Some(b'[') => Control::of(sequence).is_some_and(|control| asks(&control)),
-        Some(b']') => command(&sequence[2..]),
-        // Capability and setting queries, and graphics queries.
-        Some(b'P') => sequence[2..].starts_with(b"+q") || sequence[2..].starts_with(b"$q"),
-        Some(b'_') => sequence.windows(4).any(|part| part == b"a=q," || part == b"a=q;"),
-        Some(b'Z') => true,
-        _ => false,
-    }
-}
-
-fn asks(control: &Control) -> bool {
-    match (control.private, control.inter, control.last) {
-        // Device attributes, status reports, mode queries, version, keyboard flags.
-        (None | Some(b'>' | b'='), b"", b'c') => true,
-        (None | Some(b'?'), b"", b'n') => true,
-        (_, b"$", b'p') => true,
-        (Some(b'>'), b"", b'q') => true,
-        (Some(b'?'), b"", b'u' | b'S') => true,
-        // Reports about the window.
-        (None, b"", b't') => matches!(control.number(0), 11 | 13..=16 | 18..=21),
-        _ => false,
-    }
-}
-
-/// An `ESC ]` command: colour queries, the clipboard, notifications.
-fn command(body: &[u8]) -> bool {
-    let body = body.strip_suffix(b"\x07").or_else(|| body.strip_suffix(b"\x1b\\")).unwrap_or(body);
-    let mut parts = body.split(|&byte| byte == b';');
-    match parts.next() {
-        Some(b"52" | b"9" | b"99" | b"777") => true,
-        _ => parts.any(|part| part == b"?"),
-    }
+    asks(sequence) || matches!(command_number(sequence), Some(52 | 9 | 99 | 777))
 }
 
 #[cfg(test)]
