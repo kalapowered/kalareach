@@ -242,6 +242,11 @@ pub fn shell(start: &Start, pty: &Pty) -> io::Result<Child> {
     let folders = [Some(start.folder.clone()), home, Some(PathBuf::from("/"))];
     let folder = folders.into_iter().flatten().find(|folder| folder.is_dir());
     if let Some(folder) = folder {
+        // A shell names its folder by PWD where that leads there, and else by where the folder
+        // really is: a Mac's /tmp would be listed as /private/tmp once its shell started again.
+        if start.var("PWD").is_none() {
+            command.env("PWD", &folder);
+        }
         command.current_dir(folder);
     }
     // SAFETY: only calls that are safe between fork and exec.

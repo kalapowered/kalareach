@@ -194,6 +194,18 @@ fn output_is_all_there_after_the_window_went_and_the_program_was_replaced() {
 }
 
 #[test]
+fn a_shell_names_its_folder_as_it_was_asked_for() {
+    // A folder behind a link, as /tmp is on a Mac.
+    let session = Session::start_as("link", |start| {
+        std::os::unix::fs::symlink(&start.folder, start.folder.join("link")).unwrap();
+        start.folder.push("link");
+    });
+    let mut desk = session.attach("desk");
+    desk.type_in(1, "echo in=$PWD.\n");
+    desk.until(&format!("in={}.", session.folder.join("link").display()));
+}
+
+#[test]
 fn what_a_removed_phone_typed_and_nothing_has_read_is_dropped() {
     let session = Session::start("removed");
     let mut desk = session.attach_as("desk", true);
