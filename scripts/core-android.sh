@@ -4,6 +4,8 @@
 # arm64 and x86_64 in jniLibs/, the Kotlin files that UniFFI makes, and Android.kt, in kotlin/.
 # The app's module needs net.java.dev.jna:jna (as aar) and kotlinx-coroutines-android.
 # Needs ANDROID_NDK_HOME, version 28 or later for 16 KB pages.
+# With CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true the library obeys KR_TEST_RELAY and KR_TEST_API,
+# which the app sets (setenv) before it makes the Core. Never ship a library built that way.
 set -eu
 cd "$(dirname "$0")/.."
 

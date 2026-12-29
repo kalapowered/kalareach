@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 # Builds crates/kr-core for the iPhone app, into apps/ios/Core: KrCore.xcframework (devices and
 # Apple silicon simulators) and the Swift files that UniFFI makes, in Swift/.
+# With CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true the library obeys KR_TEST_RELAY and KR_TEST_API,
+# which the app sets (setenv) before it makes the Core. Never ship a library built that way.
 set -eu
 cd "$(dirname "$0")/.."
 
