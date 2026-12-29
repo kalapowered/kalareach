@@ -49,7 +49,8 @@ struct DialogAnswer: View {
                         .accessibilityIdentifier("ask-cut")
                 }
             } else if !rows.isEmpty {
-                screen(menu: nil, id: "ask-rows")
+                // A menu without numbers is read on the screen itself: its choices come into view.
+                screen(menu: cursorMenu, thirds: 1, id: "ask-rows")
             }
             ForEach(Array(codes.enumerated()), id: \.offset) { codeRow($1) }
             VStack(spacing: Space.xs) {
@@ -59,7 +60,7 @@ struct DialogAnswer: View {
             .allowsHitTesting(still)
             if numbered {
                 if more {
-                    screen(menu: menuRow, id: "ask-screen")
+                    screen(menu: menuRow.map { ($0, $0) }, thirds: 2, id: "ask-screen")
                     keypad(others, menu: true).allowsHitTesting(still)
                 } else {
                     Button("More") { more = true }
@@ -133,6 +134,16 @@ struct DialogAnswer: View {
         }
     }
 
+    /// For a menu without numbers, as in Claude Code's list of themes: the row where the block of
+    /// lines with the cursor starts, and the cursor's own.
+    private var cursorMenu: (start: Int, cursor: Int)? {
+        let lines = rows.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " │┃║")) }
+        guard let cursor = lines.lastIndex(where: { $0.hasPrefix("❯ ") || $0.hasPrefix("› ") }) else { return nil }
+        var start = cursor
+        while start > 0, !lines[start - 1].isEmpty { start -= 1 }
+        return (start, cursor)
+    }
+
     /// What stands above the menu, as words: the frames and rules drawn around them say nothing.
     /// Every row with words stays. Where a dialog begins is not for the phone to guess: a cut could
     /// lose its title, or the price of what Enter buys.
@@ -176,8 +187,9 @@ struct DialogAnswer: View {
     }
 
     /// The rows line up as they do on the screen, so a long one scrolls sideways and doesn't wrap.
-    /// `menu` is the row where a menu starts whose choices are on buttons.
-    private func screen(menu: Int?, id: String) -> some View {
+    /// `menu` is the row where a menu starts, to stand so many thirds down, and the row that stays in
+    /// view however long the menu is.
+    private func screen(menu: (start: Int, cursor: Int)?, thirds: CGFloat, id: String) -> some View {
         ScrollView([.horizontal, .vertical]) {
             Text(Links.linked(Ansi.attributed(rows.joined(separator: "\n"))))
                 .textSelection(.enabled)
@@ -191,7 +203,9 @@ struct DialogAnswer: View {
         // What is asked stands at the end.
         .defaultScrollAnchor(.bottomLeading)
         .scrollPosition($position)
-        .onChange(of: [height, CGFloat(menu ?? -1)], initial: true) { reveal(menu) }
+        .onChange(of: [height, CGFloat(menu?.start ?? -1), CGFloat(menu?.cursor ?? -1)], initial: true) {
+            reveal(menu, thirds: thirds)
+        }
         .scrollBounceBehavior(.basedOnSize, axes: [.horizontal, .vertical])
         .fadingEdges()
         .frame(height: min(height == 0 ? 80 : height, Self.window))
@@ -200,12 +214,14 @@ struct DialogAnswer: View {
         .accessibilityIdentifier(id)
     }
 
-    /// What is asked stands above its menu, so the menu's start goes no higher than two thirds down,
-    /// however much follows it.
-    private func reveal(_ menu: Int?) {
+    /// What is asked stands above its menu, so the menu's start goes no higher than that, however
+    /// much follows it.
+    private func reveal(_ menu: (start: Int, cursor: Int)?, thirds: CGFloat) {
         guard let menu, height > Self.window else { return }
-        let start = Space.s + CGFloat(menu) * (height - 2 * Space.s) / CGFloat(rows.count)
-        position.scrollTo(y: min(max(0, start - Self.window * 2 / 3), height - Self.window))
+        let row = (height - 2 * Space.s) / CGFloat(rows.count)
+        let placed = CGFloat(menu.start) * row + Space.s - Self.window * thirds / 3
+        let cursorInView = CGFloat(menu.cursor + 1) * row + Space.s - Self.window
+        position.scrollTo(y: min(max(0, placed, cursorInView), height - Self.window))
     }
 
     /// A choice of the menu, by its words; it presses the digit that stands before it on the screen.
