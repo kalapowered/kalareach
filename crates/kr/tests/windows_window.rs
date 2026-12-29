@@ -75,7 +75,7 @@ fn kr_typed_in_a_console_shows_a_session_and_gives_the_console_back() {
 
 #[test]
 fn a_session_outlives_its_window_and_opens_in_another() {
-    let machine = Machine::start();
+    let mut machine = Machine::start();
     let kr = env!("CARGO_BIN_EXE_kr");
     let mut first = Terminal::open(&machine.home, &cmd(), &["/d"]);
     first.until(">");
@@ -86,6 +86,16 @@ fn a_session_outlives_its_window_and_opens_in_another() {
     // The window is closed, as by its close button.
     drop(first);
     std::thread::sleep(std::time::Duration::from_secs(5));
+    assert_eq!(sessions(&machine), std::slice::from_ref(&session));
+
+    // Somebody else takes the name that the main process had, which others can see while it runs.
+    // The next one starts under another.
+    let mut taken = None;
+    machine.restart_after(|home| {
+        let socket = home.join(".kalareach").join("run").join("main");
+        taken = kr_hold::windows::pipe::Listener::bind(&socket).unwrap();
+    });
+    assert!(taken.is_some());
     assert_eq!(sessions(&machine), std::slice::from_ref(&session));
 
     let mut second = Terminal::open(&machine.home, &cmd(), &["/d"]);

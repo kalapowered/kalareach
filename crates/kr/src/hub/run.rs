@@ -35,6 +35,13 @@ fn run() -> anyhow::Result<()> {
             return Err(error);
         }
     };
+    // Its pipe and the events that ask it for something have names that nobody can know before.
+    #[cfg(windows)]
+    {
+        let number: String =
+            system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
+        kr_hold::windows::pipe::renumber(&paths::main_socket(), &number)?;
+    }
     // Before anything else: a new version that can't start gives way to the old one. Only the one
     // that got the lock counts as a start.
     update::on_start();

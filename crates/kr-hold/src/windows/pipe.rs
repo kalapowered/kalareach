@@ -37,15 +37,31 @@ use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, WaitForSingl
 const BUSY: Duration = Duration::from_secs(5);
 const BUFFER: u32 = 64 * 1024;
 
-/// The pipe of this socket path: "\\.\pipe\kalareach-<account>-<path>". The account keeps people
-/// apart, the path keeps folders apart.
+/// The pipe of this socket path: "\\.\pipe\kalareach-<account>-<path>", and the number that
+/// [`renumber`] gave it, if it did. The account keeps people apart, the path keeps folders apart.
 pub fn name(socket: &Path) -> io::Result<String> {
     let path = std::path::absolute(socket)?.to_string_lossy().to_lowercase();
     // FNV-1a, because every version of `kr` has to come to the same name.
     let hash = path.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
     });
-    Ok(format!(r"\\.\pipe\kalareach-{}-{hash:016x}", user_sid()?))
+    Ok(format!(r"\\.\pipe\kalareach-{}-{hash:016x}{}", user_sid()?, number(socket)?))
+}
+
+/// Gives the pipe of this path a number that only this person can read. Its name can't be known
+/// before it is there, so nobody else on this computer can take it first and keep the server from
+/// starting.
+pub fn renumber(socket: &Path, number: &str) -> io::Result<()> {
+    std::fs::write(socket.with_extension("pipe"), number)
+}
+
+/// What [`name`] ends with for a path that has a number, and nothing for the others.
+pub fn number(socket: &Path) -> io::Result<String> {
+    match std::fs::read_to_string(socket.with_extension("pipe")) {
+        Ok(number) => Ok(format!("-{number}")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Only this person. And where somebody chose to run this program as administrator, only programs

@@ -4,7 +4,8 @@
 
 use super::{Program, names};
 use crate::agents::apps;
-use kr_hold::windows::{console, sys};
+use crate::paths;
+use kr_hold::windows::{console, pipe, sys};
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
 use std::os::windows::ffi::OsStringExt;
@@ -405,9 +406,11 @@ pub fn system_version() -> String {
     format!("{name} {edition}").trim_end().to_owned()
 }
 
-/// The name of the event by which `process` is asked for `what`.
-fn event_name(process: u32, what: &str) -> Vec<u16> {
-    sys::wide(OsStr::new(&format!(r"Global\kalareach-{process}-{what}")))
+/// The name of the event by which the main process `process` is asked for `what`. It has that
+/// process's number in it, so that nobody else can have the name first.
+fn event_name(process: u32, what: &str) -> io::Result<Vec<u16>> {
+    let number = pipe::number(&paths::main_socket())?;
+    Ok(sys::wide(OsStr::new(&format!(r"Global\kalareach-{process}{number}-{what}"))))
 }
 
 /// Hears when another program of this person asks this process for `what`. It takes the place of
@@ -420,7 +423,7 @@ pub fn asked(what: &str) -> io::Result<mpsc::Receiver<()>> {
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: 0,
     };
-    let name = event_name(std::process::id(), what);
+    let name = event_name(std::process::id(), what)?;
     // SAFETY: attributes and a name that live through the call.
     let (event, existed) = unsafe {
         let event = CreateEventW(&attributes, 0, 0, name.as_ptr());
@@ -442,7 +445,7 @@ pub fn asked(what: &str) -> io::Result<mpsc::Receiver<()>> {
 
 /// Asks `process`, which is one of ours.
 pub fn ask(process: u32, what: &str) {
-    let name = event_name(process, what);
+    let Ok(name) = event_name(process, what) else { return };
     // SAFETY: a name that ends in NUL.
     if let Some(event) = owned(unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) }) {
         // SAFETY: a handle that lives.

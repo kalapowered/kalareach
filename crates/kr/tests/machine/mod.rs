@@ -50,7 +50,13 @@ impl Machine {
     }
 
     pub fn restart(&mut self) {
+        self.restart_after(|_| {});
+    }
+
+    /// Does `between` while no main process runs.
+    pub fn restart_after(&mut self, between: impl FnOnce(&Path)) {
         self.stop();
+        between(&self.home);
         self.main = Self::spawn(&self.home);
         self.socket();
     }
@@ -66,7 +72,9 @@ impl Machine {
         {
             use windows_sys::Win32::Foundation::CloseHandle;
             use windows_sys::Win32::System::Threading::{EVENT_MODIFY_STATE, OpenEventW, SetEvent};
-            let name = format!(r"Global\kalareach-{}-stop", self.main.id());
+            let socket = self.home.join(".kalareach").join("run").join("main");
+            let number = kr_hold::windows::pipe::number(&socket).unwrap();
+            let name = format!(r"Global\kalareach-{}{number}-stop", self.main.id());
             let name = kr_hold::windows::sys::wide(name);
             // SAFETY: a name that ends in NUL, and the handle is closed after use.
             unsafe {
@@ -85,9 +93,11 @@ impl Machine {
         let start = Instant::now();
         loop {
             if let Ok(mut stream) = Socket::connect(&path) {
-                stream.set_read_timeout(Some(SOON)).unwrap();
+                // A greeting comes at once. Whoever stays silent is not the main process.
+                stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
                 if let Some(hello) = read(&mut stream) {
                     assert_eq!(hello["from"], "hello");
+                    stream.set_read_timeout(Some(SOON)).unwrap();
                     return stream;
                 }
             }
