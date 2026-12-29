@@ -172,6 +172,14 @@ final class AppModel {
     func startingName(_ ref: SessionRef) -> String? {
         let session = session(ref)
         if let session, session.isAgent, session.commands.isEmpty { return session.displayName }
+        return awaitedName(ref)
+    }
+
+    /// A program that this phone started and that isn't in front yet: what is typed now would go to
+    /// the shell. Once it is there, the computer keeps a message until the program can take it, or
+    /// says why it can't, whatever buttons it has.
+    func awaitedName(_ ref: SessionRef) -> String? {
+        let session = session(ref)
         guard let app = starting[ref], !(session.map { inFront(app, $0) } ?? false) else { return nil }
         return card(ref.machine)?.apps.first { $0.id == app }?.name
     }

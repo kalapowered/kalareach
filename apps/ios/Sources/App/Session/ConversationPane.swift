@@ -146,7 +146,7 @@ struct ConversationPane: View {
             if let question = session?.password {
                 PasswordBar(store: store, question: question, typing: $typing).id(question)
             } else {
-                Composer(store: store, session: session, ready: starting == nil, focused: $typing)
+                Composer(store: store, session: session, ready: model.awaitedName(store.ref) == nil, focused: $typing)
             }
         }
         .padding(.top, Space.xxs)
