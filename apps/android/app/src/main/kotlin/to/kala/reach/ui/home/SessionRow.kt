@@ -4,6 +4,7 @@
 
 package to.kala.reach.ui.home
 
+import to.kala.reach.ui.asks.wanted
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -143,7 +144,7 @@ fun SessionRow(
 
 @Composable
 private fun askShort(ask: Ask): String = when (val what = ask.what) {
-    is AskWhat.Permission -> stringResource(R.string.wants_permission)
+    is AskWhat.Permission -> wanted(what.title, R.string.wants_to)
     is AskWhat.Question -> what.questions.firstOrNull()?.text.orEmpty()
     is AskWhat.InTerminal -> stringResource(R.string.asks_in_terminal)
     AskWhat.Unknown -> stringResource(R.string.needs_you)

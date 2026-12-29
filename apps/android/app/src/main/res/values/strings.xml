@@ -206,6 +206,8 @@
     <string name="shift_tab">Shift Tab</string>
     <string name="show">Show</string>
     <string name="show_all">Show all</string>
+    <string name="wants_to">Wants to %1$s</string>
+    <string name="asked_to">Asked to %1$s</string>
     <string name="show_keyboard">Show the keyboard</string>
     <string name="smaller">Smaller text</string>
     <string name="something_else">Or write your own</string>
@@ -248,7 +250,6 @@
     <string name="waiting">Waiting</string>
     <string name="waiting_for">Waiting %1$s</string>
     <string name="waiting_line">%1$s · %2$s</string>
-    <string name="wants_permission">Wants your permission</string>
     <string name="web_app">Web app</string>
     <string name="update_web_view">Update Android System WebView to open web apps.</string>
     <string name="when_finishes">When work finishes</string>

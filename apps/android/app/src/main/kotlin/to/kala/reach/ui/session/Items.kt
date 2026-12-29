@@ -5,6 +5,11 @@
 
 package to.kala.reach.ui.session
 
+import to.kala.reach.ui.asks.wanted
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -203,7 +208,7 @@ fun ItemView(
             // What was asked, and under it what was answered.
             is What.Asked -> Column {
                 Text(
-                    listOf(what.title, what.detail).filter { it.isNotBlank() }.joinToString(" · "),
+                    listOf(wanted(what.title, R.string.asked_to), what.detail).filter { it.isNotBlank() }.joinToString(" · "),
                     style = Type.footnote, color = p.inkThird, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
