@@ -231,19 +231,13 @@ fn two_type_at_once_and_what_is_sent_twice_is_typed_once() {
 fn a_screen_that_reads_nothing_holds_up_nobody() {
     let session = Session::start("stalled");
     let mut stalled = session.attach("stalled");
-    let mut reader = Conn::connect(&session.socket, "reader", false).unwrap();
-    let mut sender = reader.sender().unwrap();
-    reader.attach(From::Start).unwrap();
-    sender.input(1, b"yes | head -c 20000000; echo end''mark\n").unwrap();
-    // The reader gets to the end at its own pace, whatever the other one does.
-    let began = Instant::now();
-    let mut tail = Vec::new();
-    while !tail.windows(7).any(|part| part == b"endmark") {
-        assert!(began.elapsed() < SOON, "the output stopped");
-        if let Msg::Output { bytes, .. } = reader.receive().unwrap().unwrap() {
-            tail.drain(..tail.len().saturating_sub(16));
-            tail.extend(bytes);
-        }
+    let mut reader = session.attach("reader");
+    reader.type_in(1, "yes | head -c 20000000; echo end''mark\n");
+    // The reader gets to the end at its own pace, whatever the other one does. `hear` fails the
+    // test when the output stops. How long 20 MB take depends on the computer.
+    while !reader.seen.windows(7).any(|part| part == b"endmark") {
+        reader.seen.drain(..reader.seen.len().saturating_sub(16));
+        reader.hear();
     }
     // The stalled one is told what is left, and goes on from there.
     while !stalled.seen.windows(7).any(|part| part == b"endmark") {
@@ -258,9 +252,7 @@ const FLOOD: &str = "head -c 8000000 /dev/zero | tr '\\0' a; echo; echo end''mar
 
 /// Reads until the flood's end is there, keeping little of it.
 fn drain(screen: &mut Screen, pause: Duration) {
-    let began = Instant::now();
     while !screen.seen.windows(7).any(|part| part == b"endmark") {
-        assert!(began.elapsed() < SOON, "the output stopped");
         screen.seen.drain(..screen.seen.len().saturating_sub(16));
         screen.hear();
         std::thread::sleep(pause);
