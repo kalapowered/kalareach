@@ -142,9 +142,9 @@ impl holder::Pty for System {
         console::alone(self.shell)
     }
 
-    fn hang_up(&self) {
+    fn hang_up(&self) -> Option<thread::JoinHandle<()>> {
         let (console, shell) = (self.console.clone(), self.shell);
-        let _ = holder::spawn(move || {
+        holder::spawn(move || {
             // Handles, so that a number that Windows gives to a new process is never hit.
             let mut users = console::users(shell).unwrap_or_default();
             users.push(shell);
@@ -168,7 +168,8 @@ impl holder::Pty for System {
                     }
                 }
             }
-        });
+        })
+        .ok()
     }
 }
 
@@ -185,6 +186,7 @@ fn accept(holder: &Arc<Holder>, mut listener: Listener) -> io::Result<()> {
             }
         }
     })
+    .map(drop)
 }
 
 /// Waits for the shell, lets the last output through, and closes the pseudoconsole, which ends the
@@ -212,6 +214,7 @@ fn watch(
         let _ = code.send(known.then_some(exit as i32));
         console.close();
     })
+    .map(drop)
 }
 
 /// Puts everything the pseudoconsole prints into the ring, until it ends.
@@ -238,6 +241,7 @@ fn read(
         let exit = ended.recv().unwrap_or_default();
         holder.end(Ended { exit, ..Ended::default() });
     })
+    .map(drop)
 }
 
 /// The pseudoconsole starts by naming the window after the shell's file, which would replace the
