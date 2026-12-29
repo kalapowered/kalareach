@@ -81,6 +81,9 @@ fn found(turn: &Turn) -> Vec<PathBuf> {
     for name in named(&turn.reply) {
         add(resolve(name, &turn.folder, &home), true);
     }
+    for target in links(&turn.reply) {
+        add(resolve(&decoded(target), &turn.folder, &home), true);
+    }
     for (command, folder) in &turn.ran {
         for word in words(command) {
             add(resolve(word, folder, &home), false);
@@ -98,12 +101,16 @@ fn found(turn: &Turn) -> Vec<PathBuf> {
 /// What may be a path in what was written: whole links and backquoted pieces, which may have
 /// spaces, then single words.
 fn named(reply: &str) -> impl Iterator<Item = &str> {
-    let links = reply.split("](").skip(1).filter_map(|rest| {
+    let quoted = reply.split('`').skip(1).step_by(2).filter(|piece| !piece.contains('\n'));
+    links(reply).chain(quoted).chain(words(reply))
+}
+
+/// Where the Markdown links of a reply point, as they are written.
+fn links(reply: &str) -> impl Iterator<Item = &str> {
+    reply.split("](").skip(1).filter_map(|rest| {
         let target = &rest[..rest.find(')')?];
         Some(target.trim_start_matches('<').trim_end_matches('>'))
-    });
-    let quoted = reply.split('`').skip(1).step_by(2).filter(|piece| !piece.contains('\n'));
-    links.chain(quoted).chain(words(reply))
+    })
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -197,9 +204,15 @@ fn fresh(path: &Path, turn: &Turn, said: bool) -> bool {
     !tools
         && !kept_away
         && path.metadata().is_ok_and(|found| {
-            found.is_file() && found.modified().is_ok_and(|at| at + COARSE >= turn.since)
+            found.is_file() && found.modified().is_ok_and(|at| at >= before(turn.since))
         })
         && !secret(path)
+}
+
+/// The earliest time a file may carry and count as changed since `since`. A file can carry any
+/// time at all, so the start is moved back and nothing is added to the file's.
+fn before(since: SystemTime) -> SystemTime {
+    since.checked_sub(COARSE).unwrap_or(SystemTime::UNIX_EPOCH)
 }
 
 /// What changed at the top of the folder since the turn began, oldest first.
@@ -209,7 +222,7 @@ fn latest(folder: &Path, since: SystemTime) -> Vec<PathBuf> {
         .map(|entry| entry.path())
         .filter(|path| extension(path).is_some())
         .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
-        .filter(|(at, _)| *at + COARSE >= since)
+        .filter(|(at, _)| *at >= before(since))
         .collect();
     files.sort();
     files.into_iter().map(|(_, path)| path).collect()
@@ -261,6 +274,21 @@ mod tests {
         turn.shown.push(folder.join("main.rs"));
         let found = found(&turn);
         assert_eq!(names(&found), ["b.html", "my report.pdf", "a.png", "c d.csv", "e.zip"]);
+        std::fs::remove_dir_all(&folder).expect("gone");
+    }
+
+    #[test]
+    fn reads_an_encoded_link_and_outlives_a_file_from_the_end_of_time() {
+        let folder = folder("odd");
+        std::fs::write(folder.join("my report.pdf"), "x").expect("a file");
+        std::fs::write(folder.join("later.png"), "x").expect("a file");
+        let file = std::fs::File::options().write(true).open(folder.join("later.png"));
+        let end = SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(i64::MAX as u64));
+        // Not every disk takes such a time.
+        let _ = file.expect("opens").set_modified(end.unwrap_or_else(SystemTime::now));
+        let mut turn = turn(&folder, "Here is [the report](my%20report.pdf).");
+        turn.ran.push(("make later.png".into(), folder.clone()));
+        assert_eq!(names(&found(&turn)), ["my report.pdf", "later.png"]);
         std::fs::remove_dir_all(&folder).expect("gone");
     }
 
