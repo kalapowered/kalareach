@@ -15,15 +15,17 @@ pub mod apps;
 pub mod claude;
 mod screen;
 mod shell;
+mod typing;
 
 pub use claude::Claude;
 pub use screen::Screen;
 pub use shell::Shell;
+pub use typing::{file_name, quote, type_in, typed, with_files};
 
 use crate::hub::{Cx, Hook};
 use crate::system::Program;
 use crate::term::{Marked, View};
-use kr_wire::{Failure, Got, Spot, When, Why};
+use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
 
 /// The module for the program in front of one session.
 ///
@@ -95,30 +97,114 @@ impl Front {
     }
 
     /// Gets back what `stash` gave, after the main process restarted.
-    pub fn restore(&mut self, _cx: &Cx, blob: &[u8]) {
-        if let Front::Claude(claude) = self {
-            claude.restore(blob);
+    pub fn restore(&mut self, cx: &Cx, blob: &[u8]) {
+        match self {
+            Front::Shell(shell) => shell.restore(cx, blob),
+            Front::Screen(screen) => screen.restore(cx, blob),
+            Front::Claude(claude) => claude.restore(blob),
         }
     }
 
     /// It is in front now: its palette and its kind of Conversation go out.
-    pub fn shown(&mut self, _cx: &Cx, _view: &View) {
-        if let Front::Claude(claude) = self {
-            claude.shown();
+    pub fn shown(&mut self, cx: &Cx, view: &View) {
+        match self {
+            Front::Shell(shell) => shell.shown(cx, view),
+            Front::Screen(screen) => screen.shown(cx, view),
+            Front::Claude(claude) => claude.shown(),
         }
     }
 }
 
 /// The module for a program that has just come in front, or nothing for a command that only prints.
-pub fn for_program(cx: &Cx, program: &Program, _full_screen: bool) -> Option<Front> {
-    let claude = apps::known(program).is_some_and(|app| app.id == "claude");
-    claude.then(|| Front::Claude(Claude::new(cx)))
+pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Front> {
+    let app = apps::known(program);
+    if app.is_some_and(|app| app.id == "claude") {
+        return Some(Front::Claude(Claude::new(cx)));
+    }
+    let shows = full_screen || app.is_some() || reads_itself(program);
+    shows.then(|| Front::Screen(Screen::new(&program.name)))
+}
+
+/// A program that reads what the person types in its own way, without taking the whole screen:
+/// shells somewhere else or as somebody else, and prompts such as a debugger's.
+fn reads_itself(program: &Program) -> bool {
+    let args: Vec<&str> = program.args.iter().skip(1).map(String::as_str).collect();
+    let has = |all: &[&str]| args.iter().any(|arg| all.contains(arg));
+    let plain = || args.iter().filter(|arg| !arg.starts_with('-')).count();
+    match program.name.as_str() {
+        "ssh" => !runs_a_command(&args),
+        "mosh" | "mosh-client" | "telnet" | "ftp" | "sftp" | "su" | "irb" | "ghci" | "julia"
+        | "R" | "iex" | "erl" | "gdb" | "lldb" | "bc" => true,
+        "sh" | "dash" => plain() == 0,
+        "sudo" | "doas" => has(&["-s", "-i", "su", "--shell", "--login"]),
+        "docker" | "podman" | "kubectl" => {
+            has(&["compose"]) && has(&["exec", "run"])
+                || has(&["exec", "run", "attach"])
+                    && has(&["-it", "-ti", "-i", "-t", "--interactive", "--tty", "--stdin"])
+        }
+        "mysql" | "mariadb" | "redis-cli" | "mongosh" => !has(&["-e", "--execute", "--eval"]),
+        _ => false,
+    }
+}
+
+/// `ssh host make` runs one command there. `ssh host` opens a shell.
+fn runs_a_command(args: &[&str]) -> bool {
+    let mut plain = 0;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.strip_prefix('-') {
+            Some("t" | "tt") => return false,
+            // These take the next argument as their value.
+            Some(flag) if flag.len() == 1 && "bcDEeFIiJLlmOopPQRSWw".contains(flag) => {
+                args.next();
+            }
+            Some(_) => {}
+            None => plain += 1,
+        }
+    }
+    plain > 1
+}
+
+/// A button that runs when it is tapped.
+pub fn button(id: &str, name: &str, hint: &str, icon: &str) -> PaletteCommand {
+    PaletteCommand {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        hint: hint.to_owned(),
+        icon: icon.to_owned(),
+        does: Does::Run,
+        order: 0,
+    }
+}
+
+/// A button that asks for a line of text first.
+pub fn fill(id: &str, name: &str, hint: &str, icon: &str, ask: &str) -> PaletteCommand {
+    PaletteCommand { does: Does::Fill { hint: ask.to_owned() }, ..button(id, name, hint, icon) }
+}
+
+/// A button that shows choices first.
+pub fn pick(
+    id: &str,
+    name: &str,
+    hint: &str,
+    icon: &str,
+    choices: Vec<PickChoice>,
+) -> PaletteCommand {
+    PaletteCommand { does: Does::Pick { choices, now: None }, ..button(id, name, hint, icon) }
+}
+
+/// The buttons in the order they are given.
+pub fn numbered(mut all: Vec<PaletteCommand>) -> Vec<PaletteCommand> {
+    for (order, command) in (0..).zip(&mut all) {
+        command.order = order;
+    }
+    all
 }
 
 pub fn no(why: Why, text: &str) -> Got {
     Got::No { failure: Failure { why, text: text.to_owned() } }
 }
 
-fn not_now() -> Got {
+pub fn not_now() -> Got {
     no(Why::NotNow, "That doesn't work in this program.")
 }

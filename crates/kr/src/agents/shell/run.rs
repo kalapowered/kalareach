@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! One command and its output, as the item in the conversation that it becomes.
+
+use super::links::Links;
+use crate::hub::Cx;
+use crate::term::Settler;
+use kr_wire::{RunState, What};
+use serde::{Deserialize, Serialize};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::time::{Instant, sleep};
+
+/// The raw output kept for one command. The holder keeps the rest of the terminal.
+const KEEP: usize = 1 << 20;
+/// How much of the end the item is made from.
+const PREVIEW: usize = 32 << 10;
+const LINES: usize = 40;
+/// The item changes at most this often while the command runs.
+const EVERY: Duration = Duration::from_millis(200);
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Output {
+    pub raw: Vec<u8>,
+    /// The start was dropped.
+    pub trimmed: bool,
+    pub cols: u16,
+}
+
+impl Output {
+    pub fn new(cols: u16) -> Output {
+        Output { raw: Vec::new(), trimmed: false, cols }
+    }
+
+    fn add(&mut self, bytes: &[u8]) {
+        self.raw.extend_from_slice(bytes);
+        // Dropped in larger pieces, so that a flood doesn't move it all every time.
+        if self.raw.len() > KEEP + KEEP / 4 {
+            let drop = self.raw.len() - KEEP;
+            self.raw.drain(..drop);
+            self.trimmed = true;
+        }
+    }
+
+    /// The last `most` bytes, from the start of a line when some are left out.
+    pub fn end(&self, most: usize) -> &[u8] {
+        if self.raw.len() <= most {
+            return &self.raw;
+        }
+        let end = &self.raw[self.raw.len() - most..];
+        end.iter().position(|&b| b == b'\n').map_or(end, |at| &end[at + 1..])
+    }
+
+    /// Everything that is kept, as it looked.
+    pub fn text(&self) -> String {
+        let mut settler = Settler::new(self.cols);
+        settler.feed(self.end(KEEP));
+        settler.tail(usize::MAX).0
+    }
+}
+
+pub struct Command {
+    pub id: String,
+    pub title: String,
+    /// Given when it isn't the folder of the command before.
+    pub folder: Option<String>,
+    pub since: Instant,
+    /// An agent, whose own module shows what it does.
+    pub agent: bool,
+    pub output: Output,
+    state: RunState,
+    exit: Option<i32>,
+    took: Option<u64>,
+}
+
+impl Command {
+    pub fn new(id: String, title: String, output: Output) -> Command {
+        Command {
+            id,
+            title,
+            folder: None,
+            since: Instant::now(),
+            agent: false,
+            output,
+            state: RunState::Running,
+            exit: None,
+            took: None,
+        }
+    }
+
+    fn put(&self, cx: &Cx, links: &Links) {
+        let mut settler = Settler::new(self.output.cols);
+        let end = self.output.end(PREVIEW);
+        settler.feed(end);
+        let (output, above) = settler.tail(LINES);
+        links.look(cx, &output);
+        let more = above || self.output.trimmed || end.len() < self.output.raw.len();
+        cx.put(
+            self.id.clone(),
+            What::Ran {
+                title: self.title.clone(),
+                detail: String::new(),
+                state: self.state,
+                output,
+                more,
+                exit: self.exit,
+                took: self.took,
+                folder: self.folder.clone(),
+            },
+        );
+    }
+}
+
+/// The command that runs, and the task that keeps its item up to date.
+pub struct Run {
+    shared: Arc<Mutex<Command>>,
+    changed: Arc<Notify>,
+}
+
+fn lock(command: &Mutex<Command>) -> MutexGuard<'_, Command> {
+    command.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+impl Run {
+    pub fn start(cx: &Cx, links: &Links, command: Command) -> Run {
+        command.put(cx, links);
+        let shared = Arc::new(Mutex::new(command));
+        let changed = Arc::new(Notify::new());
+        let (weak, woken) = (Arc::downgrade(&shared), changed.clone());
+        let (cx, links) = (cx.clone(), links.clone());
+        tokio::spawn(async move {
+            loop {
+                woken.notified().await;
+                sleep(EVERY).await;
+                // Gone once the command has ended, and then the last word is said.
+                let Some(command) = weak.upgrade() else { break };
+                let command = lock(&command);
+                if command.state != RunState::Running {
+                    break;
+                }
+                command.put(&cx, &links);
+            }
+        });
+        Run { shared, changed }
+    }
+
+    pub fn command(&self) -> MutexGuard<'_, Command> {
+        lock(&self.shared)
+    }
+
+    pub fn add(&self, bytes: &[u8], cols: u16) {
+        let mut command = self.command();
+        command.output.cols = cols;
+        if !command.agent {
+            command.output.add(bytes);
+            self.changed.notify_one();
+        }
+    }
+
+    /// Ends it and gives back what is kept of it.
+    pub fn end(self, cx: &Cx, links: &Links, exit: Option<i32>) -> (String, Output) {
+        let mut command = self.command();
+        command.state = match exit {
+            None | Some(0) => RunState::Good,
+            // Ctrl+C and a polite kill.
+            Some(130 | 143) => RunState::Stopped,
+            Some(_) => RunState::Failed,
+        };
+        command.exit = exit;
+        command.took = Some(command.since.elapsed().as_millis() as u64);
+        command.put(cx, links);
+        self.changed.notify_one();
+        (command.id.clone(), command.output.clone())
+    }
+}

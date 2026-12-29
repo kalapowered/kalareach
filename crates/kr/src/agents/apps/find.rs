@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Which of the known programs are installed, looked for where the person's own shell looks.
+
+use super::KNOWN;
+use crate::hub::Hub;
+use crate::{paths, system};
+use kr_wire::InstalledApp;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
+
+/// How often it looks whether a folder has changed. A look costs one `stat` for each folder.
+const EVERY: Duration = Duration::from_secs(5);
+
+/// Where installers put programs without the folder always being in the PATH.
+const EXTRA: &[&str] = &[
+    ".local/bin",
+    ".claude/local",
+    ".cargo/bin",
+    ".bun/bin",
+    ".deno/bin",
+    ".opencode/bin",
+    ".npm-global/bin",
+    ".volta/bin",
+    ".local/share/mise/shims",
+    ".asdf/shims",
+    "go/bin",
+];
+#[cfg(unix)]
+const SYSTEM: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+#[cfg(windows)]
+const SYSTEM: &[&str] = &[];
+
+/// What to type to start each program that was found, by id.
+static COMMANDS: Mutex<BTreeMap<&'static str, String>> = Mutex::new(BTreeMap::new());
+
+/// The programs that the person has been told about.
+#[derive(Default, Serialize, Deserialize)]
+struct Seen {
+    seen: BTreeSet<String>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What to type for a program. Its name, or its whole path when the shell wouldn't find it.
+pub fn command(id: &str) -> Option<String> {
+    lock(&COMMANDS).get(id).cloned()
+}
+
+/// Looks which of them are installed, and again when that may have changed.
+pub async fn follow(hub: Arc<Hub>) {
+    let mut before = None;
+    loop {
+        let (path, all) = folders();
+        let stamps: Vec<(PathBuf, Option<SystemTime>)> =
+            all.iter().map(|dir| (dir.clone(), modified(dir))).collect();
+        if before.as_ref() != Some(&stamps) {
+            look(&hub, &path, &all);
+            before = Some(stamps);
+        }
+        tokio::time::sleep(EVERY).await;
+    }
+}
+
+/// A phone has seen that this program is new.
+pub fn seen(hub: &Hub, app: &str) {
+    let mut seen = read_seen().unwrap_or_default();
+    if seen.seen.insert(app.to_owned()) {
+        write_seen(&seen);
+    }
+    let mut apps = hub.apps();
+    apps.iter_mut().filter(|known| known.id == app).for_each(|known| known.new = false);
+    hub.set_apps(apps);
+}
+
+fn look(hub: &Hub, path: &[PathBuf], all: &[PathBuf]) {
+    let mut commands = BTreeMap::new();
+    for app in KNOWN {
+        let found = app.commands.iter().find_map(|command| {
+            let dir = all.iter().find(|dir| runnable(dir, command))?;
+            Some(match path.contains(dir) {
+                true => (*command).to_owned(),
+                false => dir.join(command).to_string_lossy().into_owned(),
+            })
+        });
+        if let Some(found) = found {
+            commands.insert(app.id, found);
+        }
+    }
+    let stored = read_seen();
+    // The first time, everything that is here has been here all along.
+    let first = stored.is_none();
+    let mut seen = stored.unwrap_or_default();
+    if first {
+        seen.seen = commands.keys().map(|id| (*id).to_owned()).collect();
+        write_seen(&seen);
+    }
+    let apps = KNOWN
+        .iter()
+        .filter(|app| commands.contains_key(app.id))
+        .map(|app| InstalledApp {
+            id: app.id.to_owned(),
+            name: app.name.to_owned(),
+            new: !seen.seen.contains(app.id),
+            agent: app.agent,
+        })
+        .collect();
+    *lock(&COMMANDS) = commands;
+    hub.set_apps(apps);
+}
+
+/// The folders of the person's PATH, and all the folders to look in.
+fn folders() -> (Vec<PathBuf>, Vec<PathBuf>) {
+    // The shell lines write the PATH of the person's own shell. Services have a shorter one.
+    let written = std::fs::read_to_string(paths::root().join("path")).ok();
+    let text = written.map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
+    let path: Vec<PathBuf> = text
+        .map(|text| std::env::split_paths(text.to_string_lossy().trim()).collect())
+        .unwrap_or_default();
+    let home = paths::home();
+    let extra = EXTRA.iter().map(|dir| home.join(dir)).chain(SYSTEM.iter().map(PathBuf::from));
+    let mut all = Vec::new();
+    for dir in path.iter().cloned().chain(extra) {
+        if dir.is_absolute() && !all.contains(&dir) {
+            all.push(dir);
+        }
+    }
+    (path, all)
+}
+
+fn modified(dir: &Path) -> Option<SystemTime> {
+    std::fs::metadata(dir).and_then(|found| found.modified()).ok()
+}
+
+#[cfg(unix)]
+fn runnable(dir: &Path, command: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(dir.join(command))
+        .is_ok_and(|found| found.is_file() && found.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(windows)]
+fn runnable(dir: &Path, command: &str) -> bool {
+    ["exe", "cmd", "bat", "ps1"].iter().any(|end| dir.join(command).with_extension(end).is_file())
+}
+
+fn seen_file() -> PathBuf {
+    paths::root().join("apps.json")
+}
+
+fn read_seen() -> Option<Seen> {
+    serde_json::from_slice(&std::fs::read(seen_file()).ok()?).ok()
+}
+
+fn write_seen(seen: &Seen) {
+    let file = seen_file();
+    let Ok(bytes) = serde_json::to_vec(seen) else { return };
+    if std::fs::write(&file, bytes).is_ok() {
+        let _ = system::make_private(&file);
+    }
+}

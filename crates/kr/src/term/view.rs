@@ -8,6 +8,7 @@ use super::marks::{self, Mark, Marked};
 use super::scan::{Found, Scanner, Sequence};
 use super::snapshot;
 use alacritty_terminal::term::TermMode;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use kr_wire::TermSize;
 use std::collections::BTreeSet;
 
@@ -333,7 +334,7 @@ impl View {
         self.each_row(draw::plain)
     }
 
-    fn each_row(&self, show: fn(&[alacritty_terminal::term::cell::Cell]) -> String) -> Vec<String> {
+    fn each_row(&self, show: fn(&[Cell]) -> String) -> Vec<String> {
         let grid = self.emulator.term.grid();
         (0..i32::from(self.size.rows)).map(|line| show(draw::row(grid, line))).collect()
     }
@@ -341,6 +342,29 @@ impl View {
     #[cfg(test)]
     pub(super) fn emulator(&mut self) -> &mut Emulator {
         &mut self.emulator
+    }
+
+    /// The program hasn't hidden the cursor.
+    pub fn cursor_shown(&self) -> bool {
+        self.mode().contains(TermMode::SHOW_CURSOR)
+    }
+
+    /// The column after the last character that shows on a screen row.
+    pub fn row_end(&self, row: u16) -> u16 {
+        draw::used(self.row(row), false) as u16
+    }
+
+    /// How many characters of a screen row are between two columns: as often as an arrow key has
+    /// to be pressed to get from one to the other.
+    pub fn chars(&self, row: u16, from: u16, to: u16) -> usize {
+        let row = self.row(row);
+        let to = usize::from(to).min(row.len());
+        let from = usize::from(from).min(to);
+        row[from..to].iter().filter(|cell| !cell.flags.contains(Flags::WIDE_CHAR_SPACER)).count()
+    }
+
+    fn row(&self, row: u16) -> &[Cell] {
+        draw::row(self.emulator.term.grid(), i32::from(row.min(self.size.rows - 1)))
     }
 
     /// Row and column, from zero.

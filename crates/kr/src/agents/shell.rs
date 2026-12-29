@@ -1,34 +1,323 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The shell itself: a command and its output for each item, and buttons that start programs.
+//! The shell itself: an item for each command with its output, and buttons that start programs.
+//!
+//! A command starts only at the mark for it, so a prompt that redraws adds nothing.
 
+mod files;
+mod links;
+mod palette;
+mod run;
+
+use crate::agents::{self, apps, quote, screen};
 use crate::hub::Cx;
-use crate::term::{Marked, View};
-use kr_wire::{Got, When};
+use crate::shell::SET_ASIDE;
+use crate::term::{Mark, Marked, View};
+use data_encoding::BASE64;
+use kr_wire::{Got, PaletteCommand, SessionKind, When, Why};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::time::Duration;
+use tokio::time::Instant;
+
+const HISTORY: usize = 50;
+const FOLDERS: usize = 20;
+/// The output of ended commands that is kept for when somebody wants all of one.
+const KEPT: usize = 2 << 20;
+/// How much of a running command's output is kept over a restart of the main process.
+const SAVED: usize = 64 << 10;
 
 #[derive(Default)]
-pub struct Shell {}
+pub struct Shell {
+    run: Option<run::Run>,
+    kept: VecDeque<(String, run::Output)>,
+    history: VecDeque<String>,
+    folders: VecDeque<String>,
+    folder: String,
+    /// The folder of the last item that said one.
+    told: String,
+    /// The shell prints our marks, so it can be asked to put a half typed line aside.
+    marked: bool,
+    /// From the last output: what typing has to look like.
+    paste: bool,
+    app_cursor: bool,
+    /// The program reads what the person types by itself, so its screen shows.
+    live: Option<screen::text::Sender>,
+    links: links::Links,
+    files: files::Files,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Stash {
+    marked: bool,
+    folder: String,
+    told: String,
+    history: VecDeque<String>,
+    folders: VecDeque<String>,
+    run: Option<Saved>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    id: String,
+    title: String,
+    folder: Option<String>,
+    ran: u64,
+    trimmed: bool,
+    cols: u16,
+    raw: String,
+}
 
 impl Shell {
     pub fn new() -> Shell {
-        Shell {}
+        Shell::default()
     }
 
-    pub fn output(&mut self, _cx: &Cx, _view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {}
-
-    pub async fn say(&mut self, _cx: &Cx, _text: &str, _files: &[String], _when: When) -> Got {
-        super::not_now()
+    /// `at` is the offset of the first byte. An agent's output isn't given, only its marks.
+    pub fn output(&mut self, cx: &Cx, view: &View, at: u64, bytes: &[u8], marks: &[Marked]) {
+        self.paste = view.bracketed_paste();
+        self.app_cursor = view.app_cursor();
+        let cols = view.dimensions().cols;
+        let place = |offset: u64| (offset.saturating_sub(at) as usize).min(bytes.len());
+        // Where the output that belongs to the running command goes on.
+        let mut next = 0;
+        for marked in marks {
+            let before = &bytes[next..place(marked.from).max(next)];
+            match &marked.mark {
+                Mark::Started { line } => {
+                    self.add(before, cols);
+                    self.end(cx, None);
+                    self.begin(cx, marked.at, line.as_deref(), cols);
+                }
+                Mark::Ended { exit } => {
+                    self.add(before, cols);
+                    self.marked = true;
+                    self.end(cx, *exit);
+                }
+                Mark::Prompt => {
+                    self.add(before, cols);
+                    self.marked = true;
+                    self.end(cx, None);
+                    cx.commands(self.palette(cx));
+                }
+                Mark::Ready => {
+                    self.marked = true;
+                    continue;
+                }
+                Mark::Folder(folder) => {
+                    remember(&mut self.folders, folder, FOLDERS);
+                    self.folder.clone_from(folder);
+                    continue;
+                }
+                Mark::Gave(gift) => {
+                    if self.run.is_some() {
+                        self.files.give(cx, marked.at, gift);
+                    }
+                    continue;
+                }
+                Mark::Title(_) | Mark::Bell | Mark::FullScreen(_) => continue,
+            }
+            next = place(marked.at);
+        }
+        self.add(&bytes[next..], cols);
+        self.show_typing(cx, view);
     }
 
-    pub async fn run(&mut self, _cx: &Cx, _command: &str, _value: Option<&str>) -> Got {
-        super::not_now()
+    fn add(&self, bytes: &[u8], cols: u16) {
+        if let Some(run) = &self.run
+            && !bytes.is_empty()
+        {
+            run.add(bytes, cols);
+        }
     }
 
-    pub async fn full_output(&mut self, _cx: &Cx, _item: &str) -> Got {
-        super::not_now()
+    fn begin(&mut self, cx: &Cx, at: u64, line: Option<&str>, cols: u16) {
+        let line = line.map(str::trim).filter(|line| !line.is_empty());
+        if let Some(line) = line {
+            remember(&mut self.history, line, HISTORY);
+        }
+        let title = line.unwrap_or("Command").to_owned();
+        let agent = is_agent(&title);
+        let mut command = run::Command::new(format!("run-{at}"), title, run::Output::new(cols));
+        command.agent = agent;
+        if !self.folder.is_empty() && self.folder != self.told {
+            self.told.clone_from(&self.folder);
+            command.folder = Some(self.folder.clone());
+        }
+        self.run = Some(run::Run::start(cx, &self.links, command));
+        cx.commands(palette::running());
+    }
+
+    fn end(&mut self, cx: &Cx, exit: Option<i32>) {
+        let Some(run) = self.run.take() else { return };
+        self.kept.push_back(run.end(cx, &self.links, exit));
+        while self.kept.len() > 1
+            && self.kept.iter().map(|(_, output)| output.raw.len()).sum::<usize>() > KEPT
+        {
+            self.kept.pop_front();
+        }
+        if self.live.take().is_some() {
+            cx.kind(SessionKind::Shell);
+        }
+        cx.commands(self.palette(cx));
+    }
+
+    /// A program that turns bracketed paste on while it runs reads lines itself: a shell over ssh,
+    /// `sudo -s`, a REPL, an agent that we don't know. Its screen shows.
+    fn show_typing(&mut self, cx: &Cx, view: &View) {
+        let Some(run) = &self.run else { return };
+        if view.full_screen() || run.command().agent {
+            return;
+        }
+        if self.live.is_none()
+            && view.bracketed_paste()
+            && cx.info().is_some_and(|info| info.kind == SessionKind::Shell)
+        {
+            self.live = Some(screen::text::Sender::default());
+            cx.kind(SessionKind::Screen);
+            cx.commands(self.palette(cx));
+        }
+        if let Some(live) = &self.live {
+            live.send(cx, screen::text::of(view));
+        }
+    }
+
+    fn palette(&self, cx: &Cx) -> Vec<PaletteCommand> {
+        if self.live.is_some() {
+            agents::numbered(screen::keys_palette())
+        } else if self.run.is_some() {
+            palette::running()
+        } else {
+            palette::prompt(&cx.apps(), &self.history, &self.folders, &self.folder)
+        }
+    }
+
+    pub fn shown(&mut self, cx: &Cx, view: &View) {
+        self.paste = view.bracketed_paste();
+        if self.live.is_some() {
+            cx.kind(SessionKind::Screen);
+        }
+        cx.commands(self.palette(cx));
+    }
+
+    /// Types the line and submits it. While a command runs, it goes to that command.
+    pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], _when: When) -> Got {
+        let mut bytes = Vec::new();
+        if self.run.is_none() && self.marked {
+            bytes.extend_from_slice(SET_ASIDE);
+        }
+        bytes.extend(agents::typed(&agents::with_files(text, files, quote), self.paste));
+        bytes.push(b'\r');
+        agents::type_in(cx, &bytes).await
+    }
+
+    /// Types a command at the prompt.
+    async fn submit(&mut self, cx: &Cx, line: &str) -> Got {
+        if self.run.is_some() {
+            return agents::no(Why::NotNow, "A command is still running.");
+        }
+        self.say(cx, line, &[], When::Queue).await
+    }
+
+    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
+        match (command, value) {
+            ("shell/enter", _) => agents::type_in(cx, b"\r").await,
+            ("shell/yes", _) => agents::type_in(cx, b"y\r").await,
+            ("shell/no", _) => agents::type_in(cx, b"n\r").await,
+            ("shell/clear", _) if self.run.is_none() => agents::type_in(cx, b"\x0c").await,
+            ("shell/history", Some(line)) => self.submit(cx, line).await,
+            ("shell/folder", Some(folder)) => {
+                self.submit(cx, &format!("cd {}", quote(folder))).await
+            }
+            _ => {
+                if let Some(app) = command.strip_prefix("start/") {
+                    let program = apps::command(app).unwrap_or_else(|| app.to_owned());
+                    let program = match program.contains(['/', '\\', ' ']) {
+                        true => quote(&program),
+                        false => program,
+                    };
+                    let line = value.map(|value| format!("{program} {value}")).unwrap_or(program);
+                    return self.submit(cx, &line).await;
+                }
+                match screen::screen_keys(command, "", self.app_cursor) {
+                    Some(keys) if self.live.is_some() => agents::type_in(cx, &keys).await,
+                    _ => agents::not_now(),
+                }
+            }
+        }
+    }
+
+    pub async fn full_output(&mut self, _cx: &Cx, item: &str) -> Got {
+        let running = self.run.as_ref().map(run::Run::command);
+        let running = running.filter(|command| command.id == item);
+        let text = running.map(|command| command.output.text()).or_else(|| {
+            self.kept.iter().rev().find(|(id, _)| id == item).map(|(_, output)| output.text())
+        });
+        match text {
+            Some(text) => Got::Text { text },
+            None => agents::no(Why::Gone, "That output isn't kept any more."),
+        }
     }
 
     pub fn stash(&self) -> Option<Vec<u8>> {
-        None
+        let run = self.run.as_ref().map(|run| {
+            let command = run.command();
+            let end = command.output.end(SAVED);
+            Saved {
+                id: command.id.clone(),
+                title: command.title.clone(),
+                folder: command.folder.clone(),
+                ran: command.since.elapsed().as_millis() as u64,
+                trimmed: command.output.trimmed || end.len() < command.output.raw.len(),
+                cols: command.output.cols,
+                raw: BASE64.encode(end),
+            }
+        });
+        serde_json::to_vec(&Stash {
+            marked: self.marked,
+            folder: self.folder.clone(),
+            told: self.told.clone(),
+            history: self.history.clone(),
+            folders: self.folders.clone(),
+            run,
+        })
+        .ok()
     }
+
+    pub fn restore(&mut self, cx: &Cx, blob: &[u8]) {
+        let Ok(stash) = serde_json::from_slice::<Stash>(blob) else { return };
+        self.marked = stash.marked;
+        self.folder = stash.folder;
+        self.told = stash.told;
+        self.history = stash.history;
+        self.folders = stash.folders;
+        let Some(saved) = stash.run else { return };
+        let mut output = run::Output::new(saved.cols);
+        output.raw = BASE64.decode(saved.raw.as_bytes()).unwrap_or_default();
+        output.trimmed = saved.trimmed;
+        let agent = is_agent(&saved.title);
+        let mut command = run::Command::new(saved.id, saved.title, output);
+        command.agent = agent;
+        command.folder = saved.folder;
+        let now = Instant::now();
+        command.since = now.checked_sub(Duration::from_millis(saved.ran)).unwrap_or(now);
+        self.run = Some(run::Run::start(cx, &self.links, command));
+    }
+}
+
+/// Puts it at the end of the list, once.
+fn remember(list: &mut VecDeque<String>, entry: &str, most: usize) {
+    list.retain(|old| old != entry);
+    list.push_back(entry.to_owned());
+    if list.len() > most {
+        list.pop_front();
+    }
+}
+
+/// The command line starts a coding agent.
+fn is_agent(line: &str) -> bool {
+    let first = line.split_whitespace().next().unwrap_or_default();
+    let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
+    apps::KNOWN.iter().any(|app| app.agent && app.commands.contains(&name))
 }
