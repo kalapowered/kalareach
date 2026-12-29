@@ -171,8 +171,13 @@ class Check:
         began = time.time()
         self.mac.key("return")
 
+        skipped = []
+
         def code():
             text = self.over_ssh("cat /tmp/code.log")
+            # Setup asks for an email address before the code, and Enter skips that.
+            if "Enter to skip" in text and not skipped:
+                skipped.append(self.mac.key("return"))
             found = [line.split("Code:")[1].strip() for line in text.splitlines() if "Code:" in line]
             return found[-1] if found else None
 
