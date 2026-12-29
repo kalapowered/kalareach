@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What Claude Code waits for, and what its hook prints when a person has decided.
+
+use super::text::{short, start_of};
+use super::tools;
+use kr_wire::{Answer, AskWhat, Choice, Question};
+use serde_json::{Value, json};
+
+/// The most of a command, a path or a plan that goes into an ask.
+const DETAIL: usize = 16 * 1024;
+/// A plan can be approved with edits going through from then on.
+const EDITS: &str = "edits";
+
+pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
+    if tool == "AskUserQuestion" {
+        return AskWhat::Question { questions: questions(input) };
+    }
+    let field = |key: &str| input[key].as_str().unwrap_or_default().to_owned();
+    let mut why = None;
+    let mut diff = None;
+    let (title, detail) = match tool {
+        "Bash" | "PowerShell" => {
+            why = input["description"].as_str().map(str::to_owned);
+            ("Run a command".to_owned(), field("command"))
+        }
+        "Edit" => {
+            diff = Some(tools::change(&field("old_string"), &field("new_string")));
+            ("Change a file".to_owned(), field("file_path"))
+        }
+        "Write" => {
+            diff = Some(tools::change("", &field("content")));
+            ("Write a file".to_owned(), field("file_path"))
+        }
+        "NotebookEdit" => ("Change a notebook".to_owned(), field("notebook_path")),
+        "Read" => ("Read a file".to_owned(), field("file_path")),
+        "Glob" | "Grep" => {
+            let detail = format!("{} {}", field("pattern"), field("path"));
+            ("Look through files".to_owned(), detail.trim_end().to_owned())
+        }
+        "WebFetch" => ("Open a web page".to_owned(), field("url")),
+        "WebSearch" => ("Search the web".to_owned(), field("query")),
+        "ExitPlanMode" => ("Start on this plan?".to_owned(), field("plan")),
+        _ => match tool.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
+            Some((server, name)) => (format!("Use {server}"), format!("{name} {input}")),
+            None => (format!("Use {tool}"), input.to_string()),
+        },
+    };
+    let always = match tool {
+        "ExitPlanMode" => vec![Choice {
+            id: EDITS.to_owned(),
+            name: "Yes, and accept edits".to_owned(),
+            detail: String::new(),
+        }],
+        _ => always(suggestions),
+    };
+    AskWhat::Permission { title, detail: start_of(&detail, DETAIL), why, diff, always }
+}
+
+/// The ask as a line of the conversation.
+pub fn headline(what: &AskWhat) -> (String, String) {
+    match what {
+        AskWhat::Permission { title, detail, .. } => (title.clone(), detail.clone()),
+        AskWhat::Question { questions } => {
+            let first = questions.first().map(|question| question.text.as_str());
+            (short(first.unwrap_or_default(), 120), String::new())
+        }
+        AskWhat::InTerminal { text } => (text.clone(), String::new()),
+        AskWhat::Unknown => (String::new(), String::new()),
+    }
+}
+
+fn questions(input: &Value) -> Vec<Question> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let questions = input["questions"].as_array().into_iter().flatten().enumerate();
+    questions
+        .map(|(number, question)| {
+            let options = question["options"].as_array().into_iter().flatten();
+            let choices = options
+                .map(|option| Choice {
+                    id: text(&option["label"]),
+                    name: text(&option["label"]),
+                    detail: text(&option["description"]),
+                })
+                .collect();
+            Question {
+                id: number.to_string(),
+                text: text(&question["question"]),
+                choices,
+                many: question["multiSelect"] == true,
+                free: true,
+                secret: false,
+            }
+        })
+        .collect()
+}
+
+/// The ways of "and don't ask again" that Claude Code offers. A choice's id is its place in the
+/// list.
+fn always(suggestions: &Value) -> Vec<Choice> {
+    let suggestions = suggestions.as_array().into_iter().flatten().enumerate();
+    suggestions
+        .filter_map(|(number, suggestion)| {
+            let each = |key: &str| {
+                let list = suggestion[key].as_array().into_iter().flatten();
+                list.cloned().collect::<Vec<_>>()
+            };
+            let name = match suggestion["type"].as_str()? {
+                "addRules" if suggestion["behavior"] == "allow" => {
+                    let rules = each("rules").into_iter().map(|rule| {
+                        let what = rule["ruleContent"].as_str().or(rule["toolName"].as_str());
+                        what.unwrap_or_default().to_owned()
+                    });
+                    format!("Always allow {}", short(&rules.collect::<Vec<_>>().join(", "), 80))
+                }
+                "setMode" if suggestion["mode"] == "acceptEdits" => "Allow all edits".to_owned(),
+                "addDirectories" => {
+                    let folders = each("directories");
+                    let folders: Vec<_> = folders.iter().filter_map(Value::as_str).collect();
+                    format!("Allow the folder {}", short(&folders.join(", "), 80))
+                }
+                _ => return None,
+            };
+            let detail = match suggestion["destination"].as_str() {
+                Some("session") => "Until Claude Code quits",
+                Some("localSettings") => "In this project, for you",
+                Some("projectSettings") => "In this project, for everybody",
+                Some("userSettings") => "Everywhere",
+                _ => "",
+            };
+            Some(Choice { id: number.to_string(), name, detail: detail.to_owned() })
+        })
+        .collect()
+}
+
+/// What the `PermissionRequest` hook prints for this answer.
+pub fn output(answer: &Answer, tool: &str, input: &Value, suggestions: &Value) -> Option<Value> {
+    let decision = match answer {
+        Answer::Allow { always } => {
+            let mut decision = json!({ "behavior": "allow" });
+            // For these two, Claude Code takes a yes only with the input beside it.
+            if matches!(tool, "ExitPlanMode" | "AskUserQuestion") {
+                decision["updatedInput"] = input.clone();
+            }
+            let also = always.as_deref().and_then(|id| match id {
+                EDITS if tool == "ExitPlanMode" => Some(json!(
+                    { "type": "setMode", "mode": "acceptEdits", "destination": "session" }
+                )),
+                id => suggestions.get(id.parse::<usize>().ok()?).cloned(),
+            });
+            if let Some(also) = also {
+                decision["updatedPermissions"] = json!([also]);
+            }
+            decision
+        }
+        Answer::Deny { say } => match say.as_deref().map(str::trim).filter(|say| !say.is_empty()) {
+            Some(say) => json!({
+                "behavior": "deny",
+                "message": format!("The person said no, and wrote: {say}"),
+            }),
+            // Like "No" at the desk: it stops and waits to be told something.
+            None => {
+                json!({ "behavior": "deny", "message": "The person said no.", "interrupt": true })
+            }
+        },
+        Answer::Replies { replies } => {
+            let questions = questions(input);
+            let answers: serde_json::Map<String, Value> = replies
+                .iter()
+                .filter_map(|reply| {
+                    let question = questions.iter().find(|one| one.id == reply.question)?;
+                    let said = reply.choices.iter().chain(&reply.text);
+                    let said: Vec<_> = said.filter(|one| !one.is_empty()).cloned().collect();
+                    Some((question.text.clone(), Value::String(said.join(", "))))
+                })
+                .collect();
+            let mut updated = input.clone();
+            updated["answers"] = Value::Object(answers);
+            json!({ "behavior": "allow", "updatedInput": updated })
+        }
+        Answer::Unknown => return None,
+    };
+    Some(json!(
+        { "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }
+    ))
+}
+
+/// The answer as a few words for the conversation.
+pub fn in_words(answer: &Answer) -> String {
+    match answer {
+        Answer::Allow { always: None } => "Allowed".to_owned(),
+        Answer::Allow { always: Some(_) } => "Always allowed".to_owned(),
+        Answer::Deny { say: Some(say) } if !say.trim().is_empty() => format!("Denied: {say}"),
+        Answer::Deny { .. } => "Denied".to_owned(),
+        Answer::Replies { replies } => {
+            let said = replies.iter().flat_map(|reply| reply.choices.iter().chain(&reply.text));
+            said.cloned().collect::<Vec<_>>().join(", ")
+        }
+        Answer::Unknown => String::new(),
+    }
+}

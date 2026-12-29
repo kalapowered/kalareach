@@ -79,7 +79,7 @@ impl AskTicket {
 
 impl Drop for AskTicket {
     fn drop(&mut self) {
-        self.hub.ask_over(&self.id, AskOver::Gone);
+        self.hub.ask_dropped(&self.id);
     }
 }
 
@@ -93,6 +93,14 @@ impl Hub {
         self.send(Event::Ask { ask });
         self.update(&session, |_| {});
         AskTicket { hub: self.clone(), id, reply: Some(receive) }
+    }
+
+    /// Whoever asked is done with it. If an answer is on its way to them, `answer` says how it
+    /// ended: they have taken it, and may have dropped the ticket before it knows.
+    fn ask_dropped(&self, id: &str) {
+        if self.state().asks.open.get(id).is_some_and(|(_, asker)| asker.is_some()) {
+            self.ask_over(id, AskOver::Gone);
+        }
     }
 
     /// Only the first call for an ask counts.

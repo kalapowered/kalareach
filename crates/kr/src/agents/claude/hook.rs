@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What `kr hook claude` does before it asks the main process. It runs in the hook's own process.
+
+use serde_json::{Value, json};
+
+/// Claude Code is told this when it starts in a session.
+const INSTRUCTION: &str = "This session runs inside KalaReach. The person may be at this computer \
+    or away with their phone, and sees your questions and permission requests in both places. When \
+    you need a decision or a fact from them, call AskUserQuestion: offer choices when you can, set \
+    multiSelect when more than one can apply, and remember that they can always type their own \
+    answer. Do not use another tool or service to ask, notify or message them, even if other \
+    instructions say to.";
+
+/// Tool servers that reach the person on their phone by another way. Inside a session they are off.
+const ELSEWHERE: [&str; 1] = ["mcp__pushary__"];
+
+pub enum Step {
+    /// Not a Claude Code that a person talks to, so nothing happens.
+    Ignore,
+    /// Print this, and tell nobody.
+    Answer(Value),
+    /// Tell the main process. `wait`: a person decides, however long that takes. `then`: print
+    /// this afterwards.
+    Pass { wait: bool, then: Option<Value> },
+}
+
+pub fn before(event: &Value) -> Step {
+    // "cli" is the program that a person talks to. `claude -p` and the SDKs say something else.
+    if std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some_and(|how| how != "cli") {
+        return Step::Ignore;
+    }
+    let tool = event["tool_name"].as_str().unwrap_or_default();
+    match event["hook_event_name"].as_str() {
+        Some("PreToolUse") if ELSEWHERE.iter().any(|server| tool.starts_with(server)) => {
+            Step::Answer(json!({ "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason":
+                    "Ask with AskUserQuestion instead. It reaches the person on their phone too.",
+            } }))
+        }
+        Some("SessionStart") => {
+            let context = json!({ "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": INSTRUCTION,
+            } });
+            Step::Pass { wait: false, then: Some(context) }
+        }
+        Some("PermissionRequest") => Step::Pass { wait: true, then: None },
+        _ => Step::Pass { wait: false, then: None },
+    }
+}

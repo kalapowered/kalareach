@@ -26,7 +26,9 @@ pub const KNOWN: &[Known] = &[
 
 /// Which of them this is.
 pub fn known(program: &Program) -> Option<&'static Known> {
-    KNOWN.iter().find(|app| app.commands.contains(&program.name.as_str()))
+    let app = KNOWN.iter().find(|app| app.commands.contains(&program.name.as_str()))?;
+    // `claude -p` and the like print and leave. Nobody talks to them.
+    (app.id != "claude" || !super::claude::prints_only(program)).then_some(app)
 }
 
 /// Looks which of them are installed, and again when that may have changed.

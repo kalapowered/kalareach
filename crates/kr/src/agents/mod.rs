@@ -12,7 +12,7 @@
 //! whole framework.
 
 pub mod apps;
-mod claude;
+pub mod claude;
 mod screen;
 mod shell;
 
@@ -95,15 +95,24 @@ impl Front {
     }
 
     /// Gets back what `stash` gave, after the main process restarted.
-    pub fn restore(&mut self, _cx: &Cx, _blob: &[u8]) {}
+    pub fn restore(&mut self, _cx: &Cx, blob: &[u8]) {
+        if let Front::Claude(claude) = self {
+            claude.restore(blob);
+        }
+    }
 
     /// It is in front now: its palette and its kind of Conversation go out.
-    pub fn shown(&mut self, _cx: &Cx, _view: &View) {}
+    pub fn shown(&mut self, _cx: &Cx, _view: &View) {
+        if let Front::Claude(claude) = self {
+            claude.shown();
+        }
+    }
 }
 
 /// The module for a program that has just come in front, or nothing for a command that only prints.
-pub fn for_program(_cx: &Cx, _program: &Program, _full_screen: bool) -> Option<Front> {
-    None
+pub fn for_program(cx: &Cx, program: &Program, _full_screen: bool) -> Option<Front> {
+    let claude = apps::known(program).is_some_and(|app| app.id == "claude");
+    claude.then(|| Front::Claude(Claude::new(cx)))
 }
 
 pub fn no(why: Why, text: &str) -> Got {

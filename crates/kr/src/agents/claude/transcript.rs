@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Claude Code's transcript, one JSON record a line, as items of a conversation.
+
+use super::text::{end_of, millis, short};
+use super::tools;
+use kr_wire::{RunState, TodoEntry, TodoState, What};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// The end of a run's output that goes with its item. The rest is asked for.
+const OUTPUT: usize = 4 * 1024;
+
+pub struct Entry {
+    pub id: String,
+    pub at: u64,
+    pub what: What,
+    /// The place in the transcript of the line that has the whole output of a run.
+    pub output_at: Option<u64>,
+}
+
+struct Call {
+    name: String,
+    input: Value,
+    at: u64,
+}
+
+#[derive(Default)]
+pub struct Reading {
+    /// Tool calls that have no result yet.
+    open: BTreeMap<String, Call>,
+    /// The ask that stands for a question or a plan, by tool call.
+    asks: BTreeMap<String, String>,
+    todo: Vec<(String, TodoEntry)>,
+    todo_id: String,
+    /// Messages that wait until Claude takes them: item id and text.
+    queued: Vec<(String, String)>,
+    /// Tool calls that have begun to run, because somebody or a rule said yes.
+    pub started: Vec<String>,
+}
+
+impl Reading {
+    /// The items that the line at this place makes or changes.
+    pub fn line(&mut self, place: u64, line: &str) -> Vec<Entry> {
+        let mut out = Vec::new();
+        let Ok(record) = serde_json::from_str::<Value>(line) else { return out };
+        if record["isSidechain"] == true {
+            return out;
+        }
+        let at = record["timestamp"].as_str().and_then(millis).unwrap_or(0);
+        let id = record["uuid"].as_str().unwrap_or_default();
+        match record["type"].as_str() {
+            Some("user") if record["isMeta"] != true && record["isCompactSummary"] != true => {
+                self.user(&record, place, id, at, &mut out);
+            }
+            Some("assistant") => self.assistant(&record, id, at, &mut out),
+            Some("system") if record["subtype"] == "compact_boundary" => {
+                let text = "Older messages were summarised to make room.".to_owned();
+                out.push(entry(id, at, What::Note { text, bad: false }));
+            }
+            Some("queue-operation") => self.queue(&record, at, &mut out),
+            Some("attachment") if record["attachment"]["type"] == "queued_command" => {
+                if let Some(text) = record["attachment"]["prompt"].as_str() {
+                    self.delivered(text.trim(), at, &mut out);
+                }
+            }
+            Some("call-started") => {
+                if let Some(call) = record["toolUseId"].as_str() {
+                    self.started.push(call.to_owned());
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// The call without a result that has this name and input.
+    pub fn open_call(&self, name: &str, input: &Value) -> Option<String> {
+        let found = self.open.iter().find(|(_, call)| call.name == name && call.input == *input);
+        found.map(|(id, _)| id.clone())
+    }
+
+    /// The question of this tool call is asked under this id.
+    pub fn asked(&mut self, call: &str, ask: &str) {
+        self.asks.insert(call.to_owned(), ask.to_owned());
+    }
+
+    fn user(&mut self, record: &Value, place: u64, id: &str, at: u64, out: &mut Vec<Entry>) {
+        let content = &record["message"]["content"];
+        if let Some(text) = content.as_str() {
+            return self.said(text, id, at, out);
+        }
+        let mut texts = Vec::new();
+        for block in content.as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("tool_result") => self.result(record, block, place, at, out),
+                Some("text") => texts.push(block["text"].as_str().unwrap_or_default()),
+                _ => {}
+            }
+        }
+        if !texts.is_empty() {
+            self.said(&texts.join("\n"), id, at, out);
+        }
+    }
+
+    fn said(&mut self, text: &str, id: &str, at: u64, out: &mut Vec<Entry>) {
+        /// What Claude Code writes under the person's name for itself.
+        const ITS_OWN: [&str; 5] = [
+            "<local-command-stdout>",
+            "<local-command-caveat>",
+            "<bash-stdout>",
+            "<task-notification>",
+            "<system-reminder>",
+        ];
+        let text = text.trim();
+        if text.is_empty() || ITS_OWN.iter().any(|own| text.starts_with(own)) {
+            return;
+        }
+        if let Some(name) = between(text, "<command-name>", "</command-name>") {
+            let args = between(text, "<command-args>", "</command-args>").unwrap_or_default();
+            return out.push(said(id, at, format!("{name} {args}").trim_end().to_owned(), false));
+        }
+        if let Some(line) = between(text, "<bash-input>", "</bash-input>") {
+            let what = tools::ran(format!("! {line}"), String::new(), RunState::Good);
+            return out.push(entry(id, at, what));
+        }
+        if text.starts_with("[Request interrupted") {
+            let what = What::Note { text: "Stopped.".to_owned(), bad: false };
+            return out.push(entry(id, at, what));
+        }
+        let text = without_paste_tags(text);
+        if self.queued.iter().any(|(_, waiting)| *waiting == text) {
+            return self.delivered(&text, at, out);
+        }
+        out.push(said(id, at, text, false));
+    }
+
+    fn assistant(&mut self, record: &Value, id: &str, at: u64, out: &mut Vec<Entry>) {
+        let blocks = record["message"]["content"].as_array();
+        for (number, block) in blocks.into_iter().flatten().enumerate() {
+            let id = if number == 0 { id.to_owned() } else { format!("{id}/{number}") };
+            match block["type"].as_str() {
+                Some("text") => {
+                    let text = block["text"].as_str().unwrap_or_default().trim().to_owned();
+                    if record["isApiErrorMessage"] == true {
+                        out.push(entry(&id, at, What::Note { text, bad: true }));
+                    } else if !text.is_empty() && text != "No response requested." {
+                        out.push(entry(&id, at, What::Wrote { text, writing: false }));
+                    }
+                }
+                Some("thinking") => {
+                    let text = block["thinking"].as_str().unwrap_or_default().trim().to_owned();
+                    if !text.is_empty() {
+                        out.push(entry(&id, at, What::Thought { text }));
+                    }
+                }
+                Some("tool_use") => self.call(block, at, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn call(&mut self, block: &Value, at: u64, out: &mut Vec<Entry>) {
+        let id = block["id"].as_str().unwrap_or_default();
+        let name = block["name"].as_str().unwrap_or_default();
+        let input = &block["input"];
+        self.open.insert(id.to_owned(), Call { name: name.to_owned(), input: input.clone(), at });
+        match name {
+            "TodoWrite" => {
+                let todos = input["todos"].as_array().into_iter().flatten().enumerate();
+                self.todo = todos
+                    .map(|(number, todo)| {
+                        let text = todo["content"].as_str().unwrap_or_default().to_owned();
+                        let entry = TodoEntry { text, state: todo_state(&todo["status"]) };
+                        (number.to_string(), entry)
+                    })
+                    .collect();
+                if self.todo_id.is_empty() {
+                    id.clone_into(&mut self.todo_id);
+                }
+                self.put_todo(at, out);
+            }
+            "TaskUpdate" => {
+                let task = input["taskId"].as_str().unwrap_or_default();
+                if input["status"] == "deleted" {
+                    self.todo.retain(|(id, _)| id != task);
+                } else if let Some((_, entry)) = self.todo.iter_mut().find(|(id, _)| id == task)
+                    && !input["status"].is_null()
+                {
+                    entry.state = todo_state(&input["status"]);
+                }
+                self.put_todo(at, out);
+            }
+            "AskUserQuestion" => out.push(entry(id, at, self.question(id, input, None))),
+            "ExitPlanMode" => {
+                let text = input["plan"].as_str().unwrap_or_default().to_owned();
+                out.push(entry(id, at, What::Plan { text }));
+            }
+            _ if tools::hidden(name) => {}
+            _ => {
+                let (title, detail) = tools::title(name, input);
+                out.push(entry(id, at, tools::ran(title, detail, RunState::Running)));
+            }
+        }
+    }
+
+    fn result(&mut self, record: &Value, block: &Value, place: u64, at: u64, out: &mut Vec<Entry>) {
+        let id = block["tool_use_id"].as_str().unwrap_or_default();
+        let Some(call) = self.open.remove(id) else { return };
+        let tool = &record["toolUseResult"];
+        let failed = block["is_error"] == true;
+        let text = tools::result_text(&block["content"]);
+        let stopped = failed
+            && (record["permissionDecision"]["decision"] == "reject"
+                || text.starts_with("The user doesn't want to proceed")
+                || text.starts_with("[Request interrupted"));
+        match call.name.as_str() {
+            "TaskCreate" if !failed => {
+                let task = tool["task"]["id"].as_str().unwrap_or_default().to_owned();
+                let subject = call.input["subject"].as_str().unwrap_or_default().to_owned();
+                if self.todo.iter().all(|(_, entry)| entry.state == TodoState::Done) {
+                    // The last list is finished, so this begins a new one.
+                    self.todo.clear();
+                    id.clone_into(&mut self.todo_id);
+                }
+                self.todo.push((task, TodoEntry { text: subject, state: TodoState::Open }));
+                self.put_todo(at, out);
+            }
+            "AskUserQuestion" => {
+                let answers = tools::answers(tool);
+                let reply = if answers.is_empty() { "Not answered".to_owned() } else { answers };
+                out.push(entry(id, at, self.question(id, &call.input, Some(reply))));
+            }
+            "ExitPlanMode" | "TodoWrite" | "TaskUpdate" => {}
+            name if tools::hidden(name) => {}
+            name => {
+                if !failed && let Some(edited) = tools::edited(name, tool) {
+                    return out.push(entry(id, at, edited));
+                }
+                let state = match (stopped, failed) {
+                    (true, _) => RunState::Stopped,
+                    (false, true) => RunState::Failed,
+                    (false, false) => RunState::Good,
+                };
+                let (title, mut detail) = tools::title(name, &call.input);
+                if tool["backgroundTaskId"].is_string() {
+                    "Runs in the background".clone_into(&mut detail);
+                }
+                let (output, more) = end_of(&text, OUTPUT);
+                let exit = text.strip_prefix("Exit code ").and_then(|rest| {
+                    rest.split_once('\n').map_or(rest, |(code, _)| code).trim().parse().ok()
+                });
+                let what = What::Ran {
+                    title,
+                    detail,
+                    state,
+                    output,
+                    more,
+                    exit,
+                    took: Some(at.saturating_sub(call.at)),
+                    folder: None,
+                };
+                out.push(Entry { output_at: more.then_some(place), ..entry(id, at, what) });
+            }
+        }
+    }
+
+    fn question(&self, call: &str, input: &Value, reply: Option<String>) -> What {
+        let first = input["questions"][0]["question"].as_str().unwrap_or_default();
+        What::Asked {
+            ask: self.asks.get(call).cloned().unwrap_or_default(),
+            title: short(first, 120),
+            detail: String::new(),
+            reply,
+        }
+    }
+
+    fn put_todo(&self, at: u64, out: &mut Vec<Entry>) {
+        if self.todo.is_empty() {
+            return;
+        }
+        let entries = self.todo.iter().map(|(_, entry)| entry.clone()).collect();
+        out.push(entry(&format!("todo:{}", self.todo_id), at, What::Todo { entries }));
+    }
+
+    /// Messages that the person sent while Claude worked.
+    fn queue(&mut self, record: &Value, at: u64, out: &mut Vec<Entry>) {
+        let text = record["content"].as_str().unwrap_or_default().trim();
+        match record["operation"].as_str() {
+            Some("enqueue") if !text.is_empty() && !text.starts_with('<') => {
+                let id = format!("queued:{}", record["timestamp"].as_str().unwrap_or_default());
+                let text = without_paste_tags(text);
+                out.push(said(&id, at, text.clone(), true));
+                self.queued.push((id, text));
+            }
+            Some("dequeue" | "remove") if !self.queued.is_empty() => {
+                let which = self.queued.iter().position(|(_, waiting)| waiting == text);
+                let (id, text) = self.queued.remove(which.unwrap_or(0));
+                out.push(said(&id, at, text, false));
+            }
+            Some("popAll") => {
+                for (id, text) in self.queued.drain(..) {
+                    out.push(said(&id, at, text, false));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn delivered(&mut self, text: &str, at: u64, out: &mut Vec<Entry>) {
+        let which = self.queued.iter().position(|(_, waiting)| waiting == text);
+        if let Some(which) = which {
+            let (id, text) = self.queued.remove(which);
+            out.push(said(&id, at, text, false));
+        }
+    }
+}
+
+fn entry(id: &str, at: u64, what: What) -> Entry {
+    Entry { id: id.to_owned(), at, what, output_at: None }
+}
+
+fn said(id: &str, at: u64, text: String, queued: bool) -> Entry {
+    entry(id, at, What::Said { text, files: Vec::new(), queued })
+}
+
+fn todo_state(status: &Value) -> TodoState {
+    match status.as_str() {
+        Some("in_progress") => TodoState::Doing,
+        Some("completed") => TodoState::Done,
+        _ => TodoState::Open,
+    }
+}
+
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let after = &text[text.find(open)? + open.len()..];
+    Some(&after[..after.find(close)?])
+}
+
+/// A long paste is wrapped in tags for the model. The person didn't write them.
+fn without_paste_tags(text: &str) -> String {
+    let lines = text.lines().filter(|line| {
+        !line.starts_with("<pasted_content ") && !line.starts_with("</pasted_content")
+    });
+    lines.collect::<Vec<_>>().join("\n").trim().to_owned()
+}

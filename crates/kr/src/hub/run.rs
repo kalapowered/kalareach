@@ -36,6 +36,9 @@ fn run() -> anyhow::Result<()> {
     // that got the lock counts as a start.
     update::on_start();
     log::start();
+    if let Err(error) = agents::claude::prepare() {
+        tracing::warn!("Claude Code won't be connected: {error}");
+    }
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let ran = runtime.block_on(serve());

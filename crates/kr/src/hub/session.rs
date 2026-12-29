@@ -131,7 +131,17 @@ impl Cx {
 
     /// Adds an item to the conversation, or replaces the one with this id where it stands.
     pub fn put(&self, id: impl Into<String>, what: What) {
-        self.hub.put(&self.session, Item { id: id.into(), rev: 0, place: 0, at: now(), what });
+        self.put_at(id, what, now());
+    }
+
+    /// The same for something that happened at another time than now.
+    pub fn put_at(&self, id: impl Into<String>, what: What, at: u64) {
+        self.hub.put(&self.session, Item { id: id.into(), rev: 0, place: 0, at, what });
+    }
+
+    /// Who is at the desk, and when they last typed there.
+    pub fn desk(&self) -> Desk {
+        self.hub.desk(&self.session).unwrap_or_default()
     }
 
     pub fn state(&self, state: SessionState) {

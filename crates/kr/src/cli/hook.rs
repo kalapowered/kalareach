@@ -3,9 +3,11 @@
 //! `kr hook <agent>`: passes on what an agent gave its hook and prints what comes back. Whatever
 //! goes wrong, it prints nothing and succeeds, so the agent goes on as if KalaReach weren't there.
 
+use crate::agents::claude::{self, Step};
 use crate::hub::client::Main;
 use crate::hub::{FromMain, ToMain};
 use crate::system;
+use serde_json::Value;
 use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -13,6 +15,8 @@ use std::time::{Duration, Instant};
 /// How long it tries to reach a main process that went away while it waited, for an update for
 /// example. A question that was asked must not get lost.
 const AGAIN: Duration = Duration::from_secs(60);
+/// How long it waits for the main process when nobody has to decide anything.
+const QUICK: Duration = Duration::from_secs(3);
 /// No agent gives a hook more than this. It fits into one frame.
 const MOST: u64 = 4 * 1024 * 1024;
 /// A main process that hangs up this often right after the question won't answer it.
@@ -29,19 +33,33 @@ fn pass_on(args: &[String]) -> Option<()> {
     let session = std::env::var("KR_SESSION").ok()?;
     let mut event = String::new();
     std::io::stdin().take(MOST).read_to_string(&mut event).ok()?;
-    let event = serde_json::from_str(&event).ok()?;
+    let event: Value = serde_json::from_str(&event).ok()?;
+    let (wait, then) = match agent.as_str() {
+        "claude" => match claude::before_hook(&event) {
+            Step::Ignore => return Some(()),
+            Step::Answer(value) => return print(&value),
+            Step::Pass { wait, then } => (wait, then),
+        },
+        _ => (true, None),
+    };
     let id = system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
     let question = ToMain::Hook { agent, session, id, event };
 
     let mut main = Main::connect().ok()?;
+    if !wait {
+        // It waits for the word back, so that what hooks tell arrives in their order.
+        main.wait_for(Some(QUICK)).ok()?;
+        main.send(&question).ok()?;
+        let _ = main.recv();
+        return then.map_or(Some(()), |value| print(&value));
+    }
     let mut hung_up = 0;
     while hung_up < HUNG_UP {
         let asked = Instant::now();
         if main.send(&question).and_then(|()| main.wait_for(None)).is_ok() {
             match main.recv() {
                 Ok(FromMain::Print { value }) => {
-                    let mut out = std::io::stdout().lock();
-                    writeln!(out, "{value}").and_then(|()| out.flush()).ok()?;
+                    print(&value)?;
                     // Only now does the agent have it.
                     return main.send(&ToMain::Printed).ok();
                 }
@@ -55,6 +73,11 @@ fn pass_on(args: &[String]) -> Option<()> {
         main = again()?;
     }
     None
+}
+
+fn print(value: &Value) -> Option<()> {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{value}").and_then(|()| out.flush()).ok()
 }
 
 fn again() -> Option<Main> {

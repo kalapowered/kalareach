@@ -9,7 +9,7 @@ mod phones;
 mod sessions;
 mod status;
 
-use crate::{hold, hub, setup, system, update, window};
+use crate::{agents, hold, hub, setup, system, update, window};
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
@@ -88,6 +88,8 @@ fn bare() -> ExitCode {
 fn prepare() {
     system::remember_terminal();
     update::nudge();
+    // Claude Code may be typed before the main process is up.
+    let _ = agents::claude::prepare();
     // Without a service that keeps it running, the first window starts the main process.
     std::thread::spawn(|| {
         let _ = system::ensure_main();
