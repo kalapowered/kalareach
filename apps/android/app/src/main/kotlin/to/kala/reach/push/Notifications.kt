@@ -380,8 +380,19 @@ object Notifications {
             is NoteWhat.Permission -> {
                 b.addAction(
                     NotificationCompat.Action.Builder(0, context.getString(R.string.deny), tap(Tap.DENY).service(context)).build())
-                if (fit.allows(note.body, note.cutOk, TEXT_LINES)) b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
-                else openButton()
+                if (fit.allows(note.body, note.cutOk, TEXT_LINES)) {
+                    b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
+                    // The note that drops in from the top has one line of text above these buttons. A
+                    // longer text stands there whole and without them: opening the note brings them.
+                    if (!fit.text(note.body, 1)) {
+                        val whole = RemoteViews(context.packageName, R.layout.notification_whole)
+                        whole.setTextViewText(R.id.title, note.title)
+                        whole.setTextViewText(R.id.body, note.body)
+                        b.setCustomHeadsUpContentView(whole)
+                    }
+                } else {
+                    openButton()
+                }
             }
             is NoteWhat.Question -> {
                 val choices = what.choices
