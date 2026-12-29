@@ -120,9 +120,10 @@ fn slash(text: &str) -> Option<&str> {
 }
 
 /// What the Init button asks, in place of Codex's own long words for `/init`.
-const INIT: &str = "Write AGENTS.md for this project, a short guide for contributors: how it is \
-laid out, how to build, run and test it, its code style, and how commits are made. If AGENTS.md is \
-there already, leave it as it is and say so.";
+const INIT: &str = "Create the file AGENTS.md in this folder, a short guide for contributors to \
+this project: how it is laid out, how to build, run and test it, its code style, and how commits \
+are made. Write down what you can see, however little. If AGENTS.md is there already, leave it as \
+it is and say so.";
 
 /// A button of the palette.
 pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -> Got {
