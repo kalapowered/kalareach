@@ -27,8 +27,10 @@ object RealCore {
         Keys(context),
     )
 
-    /** The name the person gave this phone, else its model. */
+    /** The name the person gave this phone, else its maker and model, so that two can be told apart. */
     private fun phoneName(context: Context): String =
         Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
-            ?: Build.MODEL
+            ?: maker().let { if (Build.MODEL.startsWith(it, ignoreCase = true)) Build.MODEL else "$it ${Build.MODEL}" }
+
+    private fun maker(): String = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
 }

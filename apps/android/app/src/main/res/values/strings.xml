@@ -7,7 +7,7 @@
     <string name="add_phone">Add a phone</string>
     <string name="add_phone_body">On %1$s, type kr pair and point the other phone at the code.</string>
     <string name="add_to_queue">Add to queue</string>
-    <string name="added_ago">Added %1$s</string>
+    <string name="paired_ago">Paired %1$s</string>
     <string name="all_commands">All commands</string>
     <string name="allow">Allow</string>
     <string name="allow_notifications">Turn on notifications</string>
@@ -285,4 +285,9 @@
         <item quantity="other">%1$d days</item>
     </plurals>
     <string name="enter_key">Enter</string>
+    <string name="connected_now">Connected now</string>
+    <string name="last_used_ago">Last used %1$s</string>
+    <string name="system">System</string>
+    <string name="kr_program">kr</string>
+    <string name="details">Details</string>
 </resources>

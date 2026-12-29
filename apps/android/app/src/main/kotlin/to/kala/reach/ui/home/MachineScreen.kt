@@ -4,6 +4,7 @@
 
 package to.kala.reach.ui.home
 
+import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,8 +18,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,6 +60,16 @@ import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.MachineSettings
 import uniffi.kr_wire.Phone
 
+/** When another phone was last here; for this one, when it was paired. */
+private fun phoneUse(res: Resources, phone: Phone, now: Long): String {
+    val seen = phone.seen
+    return when {
+        !phone.`this` && phone.here -> res.getString(R.string.connected_now)
+        !phone.`this` && seen != null -> res.getString(R.string.last_used_ago, Words.ago(res, seen, now))
+        else -> res.getString(R.string.paired_ago, Words.ago(res, phone.paired, now))
+    }
+}
+
 @Composable
 fun MachineScreen(model: AppModel, id: String) {
     val card = model.card(id)
@@ -72,6 +86,7 @@ fun MachineScreen(model: AppModel, id: String) {
     var removing by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<String?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var details by remember(id) { mutableStateOf(false) }
     var reload by remember { mutableStateOf(0) }
 
     LaunchedEffect(id, connected, reload) {
@@ -125,7 +140,7 @@ fun MachineScreen(model: AppModel, id: String) {
                         ) {
                             TitleAndNote(
                                 if (phone.`this`) stringResource(R.string.this_phone, phone.name) else phone.name,
-                                stringResource(R.string.added_ago, Words.ago(res, phone.paired, now)),
+                                phoneUse(res, phone, now),
                             )
                         }
                     }
@@ -147,6 +162,16 @@ fun MachineScreen(model: AppModel, id: String) {
                         Text(stringResource(R.string.rename), style = Type.body)
                     }
                 }
+            }
+            item {
+                PlainRow(
+                    onClick = { details = !details },
+                    trailing = { Icon(if (details) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = p.inkThird) },
+                ) { Text(stringResource(R.string.details), style = Type.body) }
+            }
+            if (details) {
+                item { PlainRow { TitleAndNote(stringResource(R.string.system), card.machine.system) } }
+                item { PlainRow { TitleAndNote(stringResource(R.string.kr_program), card.machine.version) } }
             }
             item {
                 TextAction(
