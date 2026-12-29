@@ -176,13 +176,14 @@ impl Waiting {
                     Outcome::Taken("Allowed".into())
                 }
                 Answer::Deny { say } => {
-                    if let Some(say) = say.as_deref().filter(|say| !say.trim().is_empty()) {
-                        if let Err(outcome) = self.close_the_screens_question(answered).await {
-                            return outcome;
-                        }
-                        if self.steer(say).await.is_err() {
-                            return Outcome::Lost;
-                        }
+                    // With words or without: somebody could still say yes at the screen.
+                    if let Err(outcome) = self.close_the_screens_question(answered).await {
+                        return outcome;
+                    }
+                    if let Some(say) = say.as_deref().filter(|say| !say.trim().is_empty())
+                        && self.steer(say).await.is_err()
+                    {
+                        return Outcome::Lost;
                     }
                     Outcome::Taken("Denied".into())
                 }

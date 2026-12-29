@@ -367,6 +367,18 @@ def plan(r):
     r.idle()
     wait("the question at the desk to go", lambda: "Implement this plan?" not in screen(), 15)
 
+    # Refused without a word, it is gone at the desk too, where somebody could still say yes.
+    r.press("codex/plan", "plan")
+    r.say("Propose another plan, to delete plan.txt. Don't ask me anything, and give it at once.")
+    ask = r.asked("permission")
+    wait("the question at the desk", lambda: "Implement this plan?" in screen(), 30)
+    r.answer(ask, {"is": "deny"})
+    wait("the question at the desk to go", lambda: "Implement this plan?" not in screen(), 30)
+    r.idle()
+    assert r.there("plan.txt")
+    r.press("codex/plan", "default")
+    wait("the usual mode", lambda: r.button("codex/plan")["does"].get("now") == "default", 30)
+
 
 def queue(r):
     r.say("Run the command: sleep 8. Then reply with exactly one word: PLUM")
