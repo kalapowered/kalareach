@@ -20,7 +20,7 @@ Sign in on it. Using an existing phone, indicate that it is yours. Both phones d
 
 ### Removing
 
-Deleting a phone or computer removes it from your account and from your other devices. Computers that are off are informed the next time they are on. Phones that had been let in by the deleted phone are unaffected: `kr status` on a computer shows all phones that have access. Signing out removes a device from your account, but what it was let into stays until you remove it. Deleting your account removes any record of it from our server. `kr remove` on a computer can always be used, regardless of whether you have an account.
+Removing a phone or computer takes it off your account and off your other devices. Computers that are off are informed the next time they are on. Phones that had been let in by the removed phone are unaffected: `kr status` on a computer shows all phones that have access. Signing out removes a device from your account, but what it was let into stays until you remove it. Deleting your account removes any record of it from our server. `kr remove` on a computer can always be used, regardless of whether you have an account.
 
 ## What a lying server can do
 
