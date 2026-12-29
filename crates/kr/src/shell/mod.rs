@@ -2,7 +2,7 @@
 
 //! The lines in the shells' start files that make new terminals join, and the marks that shells
 //! print around commands (OSC 133 and OSC 7). zsh, bash and fish, and on Windows the two
-//! PowerShells. Plain sh only finds the `kr` command.
+//! PowerShells and Git Bash, where there are no marks. Plain sh only finds the `kr` command.
 //!
 //! - `scripts/`: what the shells run. `start.*` is what the few lines in a start file load.
 //! - `files.rs`: writes them, and the links that stand in for `claude` and `codex`.
@@ -46,6 +46,8 @@ pub fn login_joins() -> bool {
 }
 
 /// A shell that `kr` has lines for.
+// The names are those of the programs.
+#[cfg_attr(windows, allow(clippy::enum_variant_names))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {
     #[cfg(unix)]
@@ -63,13 +65,16 @@ pub enum Shell {
     /// PowerShell 7, which a person installs.
     #[cfg(windows)]
     PowerShell,
+    /// The bash that comes with Git for Windows.
+    #[cfg(windows)]
+    GitBash,
 }
 
 impl Shell {
     #[cfg(unix)]
     pub const ALL: [Shell; 4] = [Shell::Zsh, Shell::Bash, Shell::Fish, Shell::Sh];
     #[cfg(windows)]
-    pub const ALL: [Shell; 2] = [Shell::WindowsPowerShell, Shell::PowerShell];
+    pub const ALL: [Shell; 3] = [Shell::WindowsPowerShell, Shell::PowerShell, Shell::GitBash];
 
     /// Whether a new terminal with this shell becomes a session.
     pub fn joins(self) -> bool {
@@ -93,6 +98,8 @@ impl Shell {
             Shell::WindowsPowerShell => "Windows PowerShell",
             #[cfg(windows)]
             Shell::PowerShell => "PowerShell",
+            #[cfg(windows)]
+            Shell::GitBash => "Git Bash",
         }
     }
 }

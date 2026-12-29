@@ -39,8 +39,15 @@ pub fn say(fresh: bool, added: &[Shell]) {
     match shell {
         Some(shell) if shell.joins() => {
             if fresh {
-                // On Windows only PowerShell joins: cmd has no start file that is safe to change.
-                let windows = if cfg!(windows) { "PowerShell" } else { "terminal" };
+                // Not cmd, on Windows: it has no start file that is safe to change.
+                #[cfg(windows)]
+                let windows = if added.contains(&Shell::GitBash) {
+                    "PowerShell and Git Bash"
+                } else {
+                    "PowerShell"
+                };
+                #[cfg(unix)]
+                let windows = "terminal";
                 println!("New {windows} windows show up on your phone by themselves.");
                 // Said below in full where this window is one of those.
                 if !left_alone() {
@@ -96,8 +103,7 @@ fn commands(kr: &str) {
 fn reread(shell: Shell) -> String {
     #[cfg(windows)]
     {
-        let _ = shell;
-        ". $PROFILE".to_owned()
+        if shell == Shell::GitBash { "source ~/.bashrc" } else { ". $PROFILE" }.to_owned()
     }
     #[cfg(unix)]
     {
@@ -187,6 +193,7 @@ fn kind(name: &str) -> Option<Shell> {
     match name {
         "powershell" => Some(Shell::WindowsPowerShell),
         "pwsh" => Some(Shell::PowerShell),
+        "bash" => Some(Shell::GitBash),
         _ => None,
     }
 }

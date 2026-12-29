@@ -11,7 +11,9 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
   ${__CFBundleIdentifier-} != com.jetbrains.* ]]; then
   __kr_asked=1
   __kr_join() {
-    local kr=@ROOT@/bin/kr session= login= int
+    local kr=@ROOT@/bin/kr session= login= int shell=$BASH
+    # Git Bash: kr is a program of Windows, which goes by the file's whole name.
+    [[ $OSTYPE == msys ]] && shell=${BASH%.exe}.exe
     shopt -q login_shell && login=--login
     int=$(trap -p INT)
     # The shell keeps the time: a program that hangs can't.
@@ -39,7 +41,7 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
         read -t $rest -r session && session=$head$session || session=
         [[ -n $waiting ]] && printf '\r\033[K'
       fi
-    } < <(KR_BEFORE=${OLDPWD-} "$kr" new --shell "$BASH" $login 2>/dev/null)
+    } < <(KR_BEFORE=${OLDPWD-} "$kr" new --shell "$shell" $login 2>/dev/null)
     eval "${int:-trap - INT}"
     [[ $session == - ]] && return
     # On a Mac kr writes the running program's name over the shell's, and the spaces make room.
@@ -54,6 +56,14 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
       # Not a name: kr said why, or said nothing at all.
       printf '%s\n' "${session:-KalaReach did not start. This is a normal terminal.}"
       return
+    fi
+    if [[ $OSTYPE == msys ]]; then
+      # Windows has no way to put kr in the shell's place: it runs as a child, and gives the
+      # window back with 199.
+      "$kr" window "$session" --back "$shell"
+      local code=$?
+      [[ $code == 199 ]] && return
+      exit $code
     fi
     # The terminal is kr's from here: closing it asks no questions, and a session that can't be
     # shown gives it back with a new shell. A terminal names a window after its program and the

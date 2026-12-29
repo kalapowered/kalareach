@@ -47,7 +47,8 @@ pub fn session_socket(session: &str) -> PathBuf {
 pub fn program_root() -> PathBuf {
     #[cfg(windows)]
     if std::env::var_os("KR_HOME").is_none()
-        // Installs up to 0.1.571 have the program in the root. Remove this once none is left.
+        // Installs from before 30 December 2026 have the program in the root. Remove this once
+        // none is left.
         && !root().join("versions").is_dir()
         && let Some(programs) = windows_program_root()
     {

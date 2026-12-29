@@ -262,7 +262,8 @@ pub fn parent_shell() -> Option<PathBuf> {
         let (_, name) = all.get(by)?;
         Some((*by, name.to_ascii_lowercase()))
     })?;
-    let shell = matches!(name.as_str(), "pwsh.exe" | "powershell.exe" | "cmd.exe" | "nu.exe");
+    let shells = ["pwsh.exe", "powershell.exe", "cmd.exe", "nu.exe", "bash.exe"];
+    let shell = shells.contains(&name.as_str());
     shell.then(|| exe(parent)).flatten()
 }
 

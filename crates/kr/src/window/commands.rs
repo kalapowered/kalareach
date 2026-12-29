@@ -113,7 +113,11 @@ pub fn run(args: &[String]) -> ExitCode {
     }
     let Some(session) = session else { return complain("That isn't a session.") };
     if !tty::on_a_terminal() {
-        return complain("kr needs a terminal.");
+        // Also the lines in a start file get their shell back.
+        return match shell {
+            Some(shell) => Back { shell, login }.take_over("kr needs a terminal."),
+            None => complain("kr needs a terminal."),
+        };
     }
     // A window of KalaReach's is named like one without it: after its shell. One that `kr` opened
     // has a login shell.

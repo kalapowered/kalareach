@@ -117,10 +117,18 @@ fn shell(console: &Pseudoconsole, start: &Start) -> io::Result<(OwnedHandle, u32
     let mut env: Vec<(OsString, OsString)> =
         start.env.iter().filter(|(name, _)| !ours(name)).cloned().collect();
     env.push(("KR_SESSION".into(), start.session.clone().into()));
-    // PowerShell would greet the person again in the same window.
     let name = start.shell.file_stem().map(OsStr::to_ascii_lowercase);
-    let powershell = name.is_some_and(|name| name == "pwsh" || name == "powershell");
-    let args: &[&OsStr] = if powershell { &[OsStr::new("-NoLogo")] } else { &[] };
+    let name = name.as_deref().and_then(OsStr::to_str).unwrap_or_default();
+    let args: &[&OsStr] = match name {
+        // PowerShell would greet the person again in the same window.
+        "pwsh" | "powershell" => &[OsStr::new("-NoLogo")],
+        // Git Bash, whose windows are login shells. Its profile would go to the home folder.
+        "bash" if start.login => {
+            env.push(("CHERE_INVOKING".into(), "1".into()));
+            &[OsStr::new("--login"), OsStr::new("-i")]
+        }
+        _ => &[],
+    };
     // The folder may be gone. A shell in the wrong folder beats no shell.
     let home = start.var("USERPROFILE").map(PathBuf::from);
     let folder = [Some(start.folder.clone()), home]

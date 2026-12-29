@@ -105,7 +105,8 @@ pub fn to_run(program: &str, shell: &str) -> String {
     }
     let quoted = quoter(shell)(program);
     // PowerShell would only print a quoted path.
-    let powershell = matches!(shell, "pwsh" | "powershell") || (cfg!(windows) && shell != "cmd");
+    let other = matches!(shell, "cmd" | "bash");
+    let powershell = matches!(shell, "pwsh" | "powershell") || (cfg!(windows) && !other);
     if powershell { format!("& {quoted}") } else { quoted }
 }
 

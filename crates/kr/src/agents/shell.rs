@@ -294,7 +294,13 @@ impl Shell {
     /// What the person is told about a shell that has printed no mark at all.
     fn silent(&self) -> String {
         let mut says = "This shell doesn't tell KalaReach what it does. Open Terminal".to_owned();
-        if ["zsh", "bash", "fish", "pwsh", "powershell"].contains(&self.name.as_str()) {
+        // Git Bash on Windows has no lines that would tell.
+        let has_lines: &[&str] = if cfg!(windows) {
+            &["pwsh", "powershell"]
+        } else {
+            &["zsh", "bash", "fish", "pwsh", "powershell"]
+        };
+        if has_lines.contains(&self.name.as_str()) {
             // Without our lines a Unix shell doesn't find `kr` either.
             let kr = paths::bin();
             let home = std::env::home_dir().unwrap_or_default();

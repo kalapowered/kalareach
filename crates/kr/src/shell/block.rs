@@ -19,7 +19,6 @@ const MADE: &[u8] = b"(made for these lines)";
 const BOM: &[u8] = b"\xef\xbb\xbf";
 /// That of UTF-16, in which Windows PowerShell writes a profile that a line is redirected into.
 const WIDE: &[u8] = b"\xff\xfe";
-const END: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 /// Where the lines are in a file, and whether the file was made for them.
 struct Found {
@@ -35,6 +34,9 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let made = old.is_none();
+    let powershell = file.extension().is_some_and(|extension| extension == "ps1");
+    // PowerShell's own line ends. bash takes a carriage return for part of a word.
+    let end = if powershell && cfg!(windows) { "\r\n" } else { "\n" };
     let old = old.unwrap_or_default();
     let found = find(&old, file)?;
     let made = found.as_ref().map_or(made, |found| found.made);
@@ -44,14 +46,14 @@ pub fn add(file: &Path, lines: &[u8]) -> io::Result<()> {
         block.push(b' ');
         block.extend(MADE);
     }
-    for part in [END.as_bytes(), lines, END.as_bytes(), LAST, END.as_bytes()] {
+    for part in [end.as_bytes(), lines, end.as_bytes(), LAST, end.as_bytes()] {
         block.extend(part);
     }
     if old.starts_with(WIDE) {
         let units = String::from_utf8_lossy(&block).encode_utf16().collect::<Vec<_>>();
         block = units.into_iter().flat_map(u16::to_le_bytes).collect();
     }
-    let top = top(&old, file.extension().is_some_and(|extension| extension == "ps1"));
+    let top = top(&old, powershell);
     let (from, to) = found.map_or((top, top), |found| (found.from, found.to));
     let new = [&old[..from], &block, &old[to..]].concat();
     if new == old && !made {
