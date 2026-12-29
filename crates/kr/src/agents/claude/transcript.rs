@@ -80,9 +80,15 @@ impl Reading {
         out
     }
 
-    /// The call without a result that has this name and input.
-    pub fn open_call(&self, name: &str, input: &Value) -> Option<String> {
-        let found = self.open.iter().find(|(_, call)| call.name == name && call.input == *input);
+    /// A call without a result that has this name and input, and that isn't `taken`.
+    pub fn open_call(
+        &self,
+        name: &str,
+        input: &Value,
+        taken: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let mut open = self.open.iter();
+        let found = open.find(|(id, call)| call.name == name && call.input == *input && !taken(id));
         found.map(|(id, _)| id.clone())
     }
 

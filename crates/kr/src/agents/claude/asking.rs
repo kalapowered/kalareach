@@ -48,16 +48,7 @@ impl Follow {
         if agent.is_some() && desk.window && now().saturating_sub(desk.typed) < AT_DESK {
             return;
         }
-        let call = match &agent {
-            None => self.reading.open_call(&tool, &input),
-            Some(_) => None,
-        };
-        let call = call.or_else(|| {
-            let mut calls = self.calls.iter().rev();
-            let found =
-                calls.find(|(of, name, with, _)| *of == agent && *name == tool && *with == input);
-            found.map(|(.., call)| call.clone())
-        });
+        let call = self.call_of(&agent, &tool, &input);
         let what = ask::what(&tool, &input, &suggestions);
         let (title, detail) = ask::headline(&what);
         // A question and its answer are one line of the conversation: the tool's own.
@@ -97,18 +88,49 @@ impl Follow {
 
     pub(super) fn ask_over(&mut self, ask: String, reply: Option<String>) {
         let Some(open) = self.asks.remove(&ask) else { return };
-        let Open { item, title, detail, .. } = open;
+        let Open { call, item, title, detail, .. } = open;
+        // That call was decided, so another one that is the same gets an ask of its own.
+        self.calls.retain(|(.., running)| Some(running) != call.as_ref());
         let reply = Some(reply.unwrap_or_else(|| "Not answered".to_owned()));
         self.cx.put(item, What::Asked { ask, title, detail, reply });
         self.palette();
     }
 
+    /// The tool call that a request for permission is about. Claude Code doesn't name it, so it is
+    /// the oldest one with this name and input that still runs and that no ask has yet: two that are
+    /// the same are asked about in the order that they were made.
+    fn call_of(&self, agent: &Option<String>, tool: &str, input: &Value) -> Option<String> {
+        let taken = |call: &str| self.asks.values().any(|open| open.call.as_deref() == Some(call));
+        let mut calls = self.calls.iter();
+        let found = calls.find(|(of, name, with, call)| {
+            of == agent && name == tool && with == input && !taken(call)
+        });
+        match found {
+            Some((.., call)) => Some(call.clone()),
+            None if agent.is_none() => self.reading.open_call(tool, input, taken),
+            None => None,
+        }
+    }
+
     /// A tool has run or failed, so what was asked about it is decided.
-    pub(super) fn settle_call(&mut self, call: &str, tool: &str, input: &Value, how: &str) {
-        for open in self.asks.values_mut() {
-            if open.call.as_deref() == Some(call) || (open.tool == tool && open.input == *input) {
-                open.settle(Some(how));
-            }
+    pub(super) fn settle_call(
+        &mut self,
+        call: &str,
+        agent: &Option<String>,
+        tool: &str,
+        input: &Value,
+        how: &str,
+    ) {
+        self.calls.retain(|(.., running)| running != call);
+        if let Some(open) = self.asks.values_mut().find(|open| open.call.as_deref() == Some(call)) {
+            return open.settle(Some(how));
+        }
+        // An ask whose call isn't known is told by name and input, if they fit that one only.
+        let mut same = self.asks.values_mut().filter(|open| {
+            open.call.is_none() && open.agent == *agent && open.tool == tool && open.input == *input
+        });
+        if let (Some(open), None) = (same.next(), same.next()) {
+            open.settle(Some(how));
         }
     }
 
@@ -124,12 +146,15 @@ impl Follow {
 
     /// The asks of Claude Code itself, or of one subagent, are stale.
     pub(super) fn settle_of(&mut self, agent: &Option<String>) {
+        // Its calls are over too, also the ones that never got a result because they were refused.
+        self.calls.retain(|(of, ..)| of != agent);
         self.asks.values_mut().filter(|open| open.agent == *agent).for_each(|open| {
             open.settle(None);
         });
     }
 
     pub(super) fn settle_all(&mut self) {
+        self.calls.clear();
         self.asks.values_mut().for_each(|open| open.settle(None));
     }
 
