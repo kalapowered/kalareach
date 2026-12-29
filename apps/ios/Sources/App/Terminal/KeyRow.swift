@@ -9,6 +9,7 @@ struct KeyRow: View {
     let terminal: TerminalController
     let session: Session?
 
+    @Environment(AppModel.self) private var model
     @State private var keyboard = false
 
     var body: some View {
@@ -41,9 +42,11 @@ struct KeyRow: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboard = true
+            model.typing = true
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboard = false
+            model.typing = false
         }
     }
 

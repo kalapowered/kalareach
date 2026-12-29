@@ -13,6 +13,7 @@ struct AskCard: View {
     var openTerminal: (() -> Void)? = nil
 
     @Environment(AppModel.self) private var model
+    @State private var commandHeight: CGFloat = 52
 
     private var answering: Answering? { model.answering[open.id] }
 
@@ -77,14 +78,13 @@ struct AskCard: View {
 
     /// The command in full. A long one scrolls inside the card, so the buttons stay where they are.
     private func command(_ detail: String) -> some View {
-        ViewThatFits(in: .vertical) {
+        ScrollView {
             CommandBlock(text: detail)
-            ScrollView { CommandBlock(text: detail) }
-                .scrollBounceBehavior(.basedOnSize)
-                .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { commandHeight = $0 }
         }
-        .frame(maxHeight: roomy ? 240 : 112)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: min(commandHeight, roomy ? 240 : 112))
+        .scrollBounceBehavior(.basedOnSize)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.block, style: .continuous))
         .accessibilityIdentifier("ask-command")
     }
 }

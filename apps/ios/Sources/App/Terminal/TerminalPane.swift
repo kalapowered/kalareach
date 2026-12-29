@@ -28,12 +28,8 @@ struct TerminalPane: View {
             if terminal == nil {
                 terminal = TerminalController(core: model.core, ref: ref, front: session?.front ?? 0)
             }
-            model.typing = true
         }
-        .onDisappear {
-            model.typing = false
-            terminal?.stop()
-        }
+        .onDisappear { terminal?.stop() }
         .onChange(of: session?.front) { _, front in terminal?.front = front ?? 0 }
     }
 }

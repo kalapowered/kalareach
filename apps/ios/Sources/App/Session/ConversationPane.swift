@@ -8,6 +8,8 @@ import SwiftUI
 struct ConversationPane: View {
     let store: ConversationStore
     let session: Session?
+    /// False while the terminal is in front of it.
+    let visible: Bool
     let openTerminal: () -> Void
 
     @Environment(AppModel.self) private var model
@@ -34,6 +36,7 @@ struct ConversationPane: View {
         }
         .onChange(of: session) { _, _ in commands?.reload() }
         .onChange(of: typing) { _, typing in model.typing = typing }
+        .onChange(of: visible) { _, visible in if !visible { typing = false } }
     }
 
     private var working: Bool {

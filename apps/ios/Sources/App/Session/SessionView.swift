@@ -33,7 +33,9 @@ struct SessionView: View {
                 end: { if let session, model.wouldStop(session) == nil { model.end(ref) } else { closing = true } })
             LinkNotice(link: card?.link ?? store.link)
             ZStack {
-                ConversationPane(store: store, session: session, openTerminal: { pane = .terminal })
+                ConversationPane(
+                    store: store, session: session, visible: pane == .conversation,
+                    openTerminal: { pane = .terminal })
                     .id(ref)
                     .transition(slide)
                     .opacity(pane == .conversation ? 1 : 0)

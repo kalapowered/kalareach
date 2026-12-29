@@ -41,9 +41,10 @@ final class TerminalController {
 
     /// Connects once the view knows what size would fit.
     func start(fits: TermSize) {
+        let same = self.fits == fits
         self.fits = fits
         if let remote {
-            remote.fits(size: fits)
+            if !same { remote.fits(size: fits) }
         } else {
             remote = core.terminal(
                 machine: ref.machine, session: ref.session, fits: fits, screen: Screen(self))

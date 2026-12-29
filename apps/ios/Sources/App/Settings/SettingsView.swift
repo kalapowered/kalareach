@@ -87,22 +87,26 @@ struct SettingsView: View {
 }
 
 private struct LicencesView: View {
-    @State private var text = ""
+    @State private var lines: [Substring] = []
 
     var body: some View {
+        // Half a megabyte of text, so only the lines in view are laid out.
         ScrollView {
-            Text(text)
-                .font(Type.monoSmall)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Space.page)
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(lines.indices, id: \.self) { i in
+                    Text(lines[i].isEmpty ? " " : lines[i]).font(Type.monoSmall)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(Space.page)
         }
         .background(Color.ground)
         .navigationTitle("Licences")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            if let url = Bundle.main.url(forResource: "Licences", withExtension: "txt") {
-                text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            if let url = Bundle.main.url(forResource: "Licences", withExtension: "txt"),
+               let text = try? String(contentsOf: url, encoding: .utf8) {
+                lines = text.split(separator: "\n", omittingEmptySubsequences: false)
             }
         }
     }

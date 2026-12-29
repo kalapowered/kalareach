@@ -34,6 +34,8 @@ struct RootView: View {
             if phase == .active { showAsks() }
         }
         .onChange(of: model.pairing) { _, _ in showAsks() }
+        .onChange(of: model.typing) { _, _ in showAsks() }
+        .onChange(of: model.onScreen) { _, _ in showAsks() }
     }
 
     private var waiting: [String] { model.asksToShow.map(\.id) }
