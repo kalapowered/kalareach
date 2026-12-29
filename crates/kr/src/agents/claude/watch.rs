@@ -25,6 +25,11 @@ impl Follow {
             self.left_behind();
             self.close_asks();
             self.drop_waiting();
+            if !(self.moved.viewer.is_some() && self.owner.is_some_and(system::alive)) {
+                for entry in self.reading.stop_background(now()) {
+                    self.cx.put(entry.id, entry.what);
+                }
+            }
             // What it started goes with it.
             for (id, what) in self.links.found(&Default::default()) {
                 self.cx.put(id, what);

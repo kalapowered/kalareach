@@ -413,6 +413,22 @@ impl Reading {
         }
     }
 
+    /// What goes on in the background outlasts the conversation that started it.
+    pub fn carry(&mut self, before: Reading) {
+        self.background = before.background;
+    }
+
+    /// Claude Code is gone, and its background work with it.
+    pub fn stop_background(&mut self, at: u64) -> Vec<Entry> {
+        let stopped = std::mem::take(&mut self.background).into_iter();
+        stopped
+            .map(|(id, call)| {
+                let (title, detail) = tools::title(&call.name, &call.input);
+                entry(&id, at, tools::ran(title, detail, RunState::Stopped))
+            })
+            .collect()
+    }
+
     /// Claude Code's word that work in the background ended: its row says so.
     fn background_ended(&mut self, text: &str, at: u64, out: &mut Vec<Entry>) {
         let state = match between(text, "<status>", "</status>") {
@@ -628,8 +644,13 @@ mod tests {
                 other => panic!("{other:?}"),
             })
             .collect();
-        use RunState::{Good, Running};
+        use RunState::{Good, Running, Stopped};
         assert_eq!(states, [("t1", Running, ""), ("t1", Running, ""), ("t1", Good, "")]);
+        // Claude Code that goes takes with it what has not ended.
+        reading.line(0, &records[0].to_string());
+        reading.line(0, &records[1].to_string());
+        let left = reading.stop_background(0);
+        assert!(matches!(&left[..], [Entry { what: What::Ran { state: Stopped, .. }, .. }]));
     }
 
     #[test]

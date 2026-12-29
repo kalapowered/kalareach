@@ -702,7 +702,8 @@ impl Follow {
 
     /// Reads a transcript from the start of its end. Lines before `shown` have their items already.
     fn load(&mut self, path: PathBuf, shown: u64) {
-        self.reading = Reading::default();
+        let before = std::mem::take(&mut self.reading);
+        self.reading.carry(before);
         // Where Claude Code keeps its plans, beside its conversations.
         let config = path.ancestors().nth(3);
         self.reading.plans = config.map(|config| config.join("plans")).unwrap_or_default();
