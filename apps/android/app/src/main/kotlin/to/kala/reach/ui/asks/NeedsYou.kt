@@ -71,7 +71,7 @@ private fun NeedsYouSheet(model: AppModel, open: OpenAsk, others: Int) {
     val asked = (open.ask.what as? AskWhat.Question)?.questions?.singleOrNull()?.text
     val title = when (open.ask.what) {
         is AskWhat.Question -> asked ?: stringResource(R.string.program_has_question, open.ask.appName)
-        else -> stringResource(
+        else -> menuHeadline(open.ask.what) ?: stringResource(
             if (open.ask.what.isOnScreen) R.string.program_waits_for_key else R.string.program_needs_you, open.ask.appName)
     }
     KalaSheet(

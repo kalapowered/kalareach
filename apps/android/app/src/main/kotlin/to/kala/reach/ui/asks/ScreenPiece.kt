@@ -5,6 +5,18 @@
 
 package to.kala.reach.ui.asks
 
+import to.kala.reach.design.fadeBottom
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.State
+import to.kala.reach.design.fadeTop
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -59,71 +71,165 @@ private val ARROWS = listOf(
 )
 private val ENDS = mapOf("tab" to "Tab", "space" to "Space", "esc" to "Esc", "enter" to "Enter")
 
-@OptIn(ExperimentalLayoutApi::class)
+/** What the headline says for a numbered menu with words of its own, or null. */
+internal fun menuHeadline(what: AskWhat): String? = (what as? AskWhat.InTerminal)
+    ?.takeIf { it.text.isNotBlank() && menuChoices(it.rows, it.keys).isNotEmpty() }?.text
+
+private val RULE = "─━═╌╭╮╰╯┌┐└┘├┤▔▁ -".toSet()
+
+/**
+ * What stands above the menu, as words: the frames and rules drawn around them say nothing, and
+ * [headline] has been said. Every row with words stays. Where a dialog begins is not for the phone
+ * to guess: a cut could lose its title, or the price of what Enter buys.
+ */
+private fun wordsAbove(rows: List<String>, headline: String): String {
+    val menu = rows.indexOfLast { row ->
+        val words = row.trimStart { it in " │┃║❯›▶" }
+        words.startsWith("1. ") || words.startsWith("1) ")
+    }
+    val lines = mutableListOf<String>()
+    for (row in rows.take(menu.coerceAtLeast(0))) {
+        val line = row.trim { it in " │┃║" }
+        // One blank row stands for a run of them, and none leads.
+        if (line.isNotEmpty() && line.all { it in RULE } || line.isEmpty() && lines.lastOrNull().isNullOrEmpty()) continue
+        if (lines.isEmpty() && line == headline) continue
+        lines += line
+    }
+    return lines.joinToString("\n").trimEnd()
+}
+
+/** A choice is taken by somebody who had all of the question before them. */
+private class Reading(val scroll: ScrollState, val whole: Boolean, above: State<Boolean>) {
+    /** More stands above what is in view. */
+    val more by above
+    val long get() = scroll.maxValue in 1 until Int.MAX_VALUE
+}
+
+@Composable
+private fun reading(words: String): Reading {
+    // Read at one width and text size is not read at another.
+    val shape = LocalConfiguration.current.let { it.screenWidthDp to it.fontScale }
+    val scroll = remember(words, shape) { ScrollState(0) }
+    var whole by remember(words, shape) { mutableStateOf(words.isEmpty()) }
+    LaunchedEffect(scroll) {
+        if (words.isEmpty()) return@LaunchedEffect
+        // It opens at the end, which is what stands next to the choices.
+        snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE }
+        scroll.scrollTo(scroll.maxValue)
+        // Words that don't fit are read once they have been scrolled to their start.
+        snapshotFlow { scroll.value }.first { it == 0 }
+        whole = true
+    }
+    return Reading(scroll, whole, remember(scroll) { derivedStateOf { scroll.value > 0 } })
+}
+
 @Composable
 fun ScreenPiece(model: AppModel, open: OpenAsk, what: AskWhat.InTerminal, compact: Boolean) {
     val press = model.keys[open.id]
     val sending = press != null && press.refused == null
     // A new picture has to rest like a new card: the tap may have been meant for the one before.
-    val still = remember(open.id, what.seen) { Still() }
+    val still = remember(open.id, what.seen, what.keys) { Still() }
     val down = rememberScrollState()
-    val choices = remember(what.seen, what.rows, what.keys) { menuChoices(what.rows, what.keys) }
-    // What waits is at the bottom; with its choices on buttons, what matters is the question above them.
-    LaunchedEffect(what.seen, down.maxValue) { down.scrollTo(if (choices.isEmpty()) down.maxValue else 0) }
+    // The keys can change on the same picture: kr takes the yes away and leaves only Esc.
+    val choices = remember(what.rows, what.keys) { menuChoices(what.rows, what.keys) }
+    // With a numbered menu, the screen and the other keys wait until somebody wants them.
+    var more by remember(open.id) { mutableStateOf(false) }
+    val numbered = choices.isNotEmpty()
+    val words = remember(what.rows, what.text, numbered) { if (numbered) wordsAbove(what.rows, what.text) else "" }
+    val read = reading(words)
+    // What waits is at the bottom.
+    LaunchedEffect(what.seen, down.maxValue) { down.scrollTo(down.maxValue) }
     Column(Modifier.fillMaxWidth()) {
-        if (what.text.isNotEmpty()) {
+        // The words of a numbered menu are the headline above this.
+        if (!numbered && what.text.isNotEmpty()) {
             Text(
                 what.text, Modifier.padding(top = Space.xxs), style = Type.bodyStrong, maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = if (compact) 176.dp else 240.dp)) {
-            Text(what.rows.joinToString("\n"), Modifier.verticalScroll(down), style = Type.monoSmall, softWrap = false)
+        val screen = @Composable {
+            CodeBlock(Modifier.padding(top = Space.xs).fillMaxWidth().heightIn(max = if (compact) 176.dp else 240.dp)) {
+                Text(what.rows.joinToString("\n"), Modifier.verticalScroll(down), style = Type.monoSmall, softWrap = false)
+            }
+        }
+        if (!numbered) screen()
+        if (words.isNotEmpty()) {
+            Text(
+                words,
+                Modifier.padding(top = Space.xs).heightIn(max = 200.dp).fadeTop(read.more)
+                    .fadeBottom(read.scroll.canScrollForward).verticalScroll(read.scroll)
+                    .testTag("ask-rows"),
+                style = Type.secondary, color = kala.inkSecond,
+            )
+        }
+        if (!read.whole && read.long) {
+            Text(
+                stringResource(R.string.scroll_up_first), Modifier.padding(top = Space.xs).testTag("ask-cut"),
+                style = Type.footnoteStrong, color = kala.amberText,
+            )
         }
         Column(Modifier.fillMaxWidth().padding(top = Space.xs).watched(still), Arrangement.spacedBy(Space.xs)) {
             val press = { key: String -> if (still.counts()) model.press(open, key, what.seen) }
-            for (choice in choices) Choice(choice, enabled = !sending) { press(choice.key) }
-            val keys = what.keys.filter { key -> choices.none { it.key == key } }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(Space.xs),
-                verticalArrangement = Arrangement.spacedBy(Space.xs),
-            ) {
-                @Composable
-                fun Key(key: String, label: String) = KalaButton(
-                    label,
-                    { press(key) },
-                    Modifier.widthIn(min = 48.dp),
-                    // Under a menu's choices none stands out.
-                    kind = if (key == "enter" && choices.isEmpty()) ButtonKind.Primary else ButtonKind.Quiet,
-                    height = 48.dp,
-                    enabled = !sending,
-                )
-                for (key in keys.filter { key -> key !in ENDS && ARROWS.none { it.first == key } }) Key(key, key)
-                val arrows = ARROWS.filter { it.first in keys }
-                if (arrows.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
-                        for ((key, icon, name) in arrows) {
-                            IconAction(
-                                icon, stringResource(name), { press(key) },
-                                ground = kala.fillStrong, tint = if (sending) kala.inkThird else kala.ink,
-                                enabled = !sending,
-                            )
-                        }
-                    }
-                }
-                for ((key, label) in ENDS) if (key in keys) Key(key, label)
+            for (choice in choices) Choice(choice, enabled = !sending && read.whole) { press(choice.key) }
+            if (numbered && !more) {
+                TextAction(stringResource(R.string.more), { more = true }, Modifier.testTag("more-keys"), color = kala.inkSecond)
+            } else {
+                if (numbered) screen()
+                Keys(what.keys.filter { key -> choices.none { it.key == key } }, numbered, sending, read.whole, press)
             }
         }
         press?.refused?.let {
             Text(it, Modifier.padding(top = Space.xs), style = Type.footnote, color = kala.danger)
         }
         // The sheet has this at its foot.
-        if (compact) {
+        if (compact && (!numbered || more)) {
             TextAction(
                 stringResource(R.string.open_terminal), { model.openTerminal(open) },
                 Modifier.align(Alignment.End),
             )
         }
+    }
+}
+
+/** The keys that are not choices of a menu. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Keys(
+    keys: List<String>,
+    underMenu: Boolean,
+    sending: Boolean,
+    read: Boolean,
+    press: (String) -> Unit,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        verticalArrangement = Arrangement.spacedBy(Space.xs),
+    ) {
+        @Composable
+        fun Key(key: String, label: String) = KalaButton(
+            label,
+            { press(key) },
+            Modifier.widthIn(min = 48.dp),
+            // Under a menu's choices none stands out.
+            kind = if (key == "enter" && !underMenu) ButtonKind.Primary else ButtonKind.Quiet,
+            height = 48.dp,
+            // Enter and Space take the choice that is marked, so they wait as the choices do.
+            enabled = !sending && (read || key != "enter" && key != "space"),
+        )
+        for (key in keys.filter { key -> key !in ENDS && ARROWS.none { it.first == key } }) Key(key, key)
+        val arrows = ARROWS.filter { it.first in keys }
+        if (arrows.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
+                for ((key, icon, name) in arrows) {
+                    IconAction(
+                        icon, stringResource(name), { press(key) },
+                        ground = kala.fillStrong, tint = if (sending) kala.inkThird else kala.ink,
+                        enabled = !sending,
+                    )
+                }
+            }
+        }
+        for ((key, label) in ENDS) if (key in keys) Key(key, label)
     }
 }
 

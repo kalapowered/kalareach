@@ -38,6 +38,17 @@ fun Modifier.fadeBottom(on: Boolean): Modifier = if (!on) this else this
         )
     }
 
+/** The first 24 dp at the top fade in, while [on]: something stands above. */
+fun Modifier.fadeTop(on: Boolean): Modifier = if (!on) this else this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        drawRect(
+            Brush.verticalGradient(listOf(Color.Transparent, Color.Black), startY = 0f, endY = 24.dp.toPx()),
+            blendMode = BlendMode.DstIn,
+        )
+    }
+
 /** Put it before the scrolling itself, so that it stays at the end that is seen. */
 fun Modifier.fadeEnd(state: ScrollableState): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)

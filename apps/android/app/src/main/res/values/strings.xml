@@ -22,6 +22,7 @@
     <string name="only_the_start">Only the start is shown</string>
     <string name="app_now_on">%1$s is now on %2$s</string>
     <string name="scroll_to_allow">Read to the end to allow</string>
+    <string name="scroll_up_first">Scroll up to read it all first</string>
     <string name="another_folder">Another folder</string>
     <string name="only_in_terminal">%1$s can only be answered in the terminal.</string>
     <string name="answer_title">Send this answer?</string>

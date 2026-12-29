@@ -110,9 +110,12 @@ fun AskCard(model: AppModel, open: OpenAsk, waiting: Int, modifier: Modifier = M
             else -> stringResource(
                 if (what.isOnScreen) R.string.program_waits_for_key else R.string.program_needs_you, open.ask.appName)
         }
+        val menu = remember(what) { menuHeadline(what) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
             Leaf()
-            Text(line, Modifier.weight(1f), style = Type.secondaryStrong, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                menu ?: line, Modifier.weight(1f), style = Type.secondaryStrong,
+                maxLines = if (menu == null) 2 else 4, overflow = TextOverflow.Ellipsis)
             if (waiting > 1) Text(stringResource(R.string.one_of, waiting), style = Type.footnote, color = p.inkThird)
         }
         // A short question is the headline, in full: what is asked has to be there before it is answered.
