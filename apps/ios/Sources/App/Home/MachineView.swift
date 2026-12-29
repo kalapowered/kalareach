@@ -93,7 +93,7 @@ struct MachineView: View {
                     Toggle(isOn: awake(card)) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Stay awake on battery")
-                            Text("While something runs there")
+                            Text("So you can reach it when it is not plugged in.")
                                 .font(Type.note)
                                 .foregroundStyle(.inkThird)
                         }
