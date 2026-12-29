@@ -39,6 +39,15 @@ struct ConversationPane: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
+        // Here, where nothing folds away: the row of commands does, when the keyboard goes.
+        .background {
+            if let commands {
+                Color.clear
+                    .sheet(isPresented: Bindable(commands).listOpen) { PaletteSheet(commands: commands) }
+                    // While the whole list is open, it asks for the line itself.
+                    .fillAlert(commands, when: !commands.listOpen)
+            }
+        }
         .onAppear {
             if commands == nil { commands = Commands(model: model, ref: store.ref) }
         }

@@ -12,6 +12,8 @@ struct PaletteSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var picking: PaletteCommand?
     @State private var find = ""
+    /// A command went out while this list was open.
+    @State private var sent = false
 
     private func matches(_ entry: PaletteEntry) -> Bool {
         find.isEmpty || entry.command.name.localizedCaseInsensitiveContains(find)
@@ -91,9 +93,8 @@ struct PaletteSheet: View {
         .fillAlert(commands)
         // Only a command that asked for a line of text is still on its way while this is open. Once
         // the computer has it, the list has done its work.
-        .onChange(of: commands.onItsWay) { sent, now in
-            if sent != nil, now == nil, model.problem == nil { dismiss() }
-        }
+        .onChange(of: commands.onItsWay) { _, now in if now != nil { sent = true } }
+        .onChange(of: commands.taken) { _, _ in if sent { dismiss() } }
     }
 
     private func row(_ entry: PaletteEntry) -> some View {

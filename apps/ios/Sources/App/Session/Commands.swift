@@ -28,6 +28,11 @@ final class Commands {
         entries = model.core.openPalette(machine: ref.machine, session: ref.session)
     }
 
+    /// Counts the commands that the computer took, for the list that closes on one.
+    private(set) var taken = 0
+    /// The whole list is open over the session.
+    var listOpen = false
+
     func reload() {
         entries = model.core.palette(machine: ref.machine, session: ref.session)
     }
@@ -74,6 +79,7 @@ final class Commands {
                 // What was said about one that failed is over.
                 model.problem = nil
                 self.reload()
+                self.taken += 1
             } catch {
                 model.problem = Trouble.words(error)
             }

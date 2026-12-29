@@ -11,7 +11,6 @@ struct CommandRow: View {
     /// What big buttons already offer, so that the row leaves it out.
     var offered: Set<String> = []
 
-    @State private var all = false
 
     /// The agent's own "Stop" would stand beside ours while it works.
     private var chips: [PaletteEntry] {
@@ -54,7 +53,7 @@ struct CommandRow: View {
             .disabled(commands.onItsWay != nil)
             Button {
                 commands.reload()
-                all = true
+                commands.listOpen = true
             } label: {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 16, weight: .semibold))
@@ -72,9 +71,6 @@ struct CommandRow: View {
             .accessibilityIdentifier("all-commands")
         }
         .frame(minHeight: 44)
-        .sheet(isPresented: $all) { PaletteSheet(commands: commands) }
-        // While the whole list is open, it asks for the line itself.
-        .fillAlert(commands, when: !all)
     }
 }
 
