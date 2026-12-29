@@ -95,6 +95,7 @@ fn folder(session: &str) -> io::Result<PathBuf> {
 /// Makes a private folder, or checks that the one that is there is private. Somebody else on this
 /// computer could have made it first.
 fn own_folder(path: &Path) -> io::Result<()> {
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

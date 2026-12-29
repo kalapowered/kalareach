@@ -315,3 +315,66 @@ impl Pump {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: TermSize = TermSize { cols: 80, rows: 24 };
+
+    /// What the phone draws: the frames' bytes at their offsets, each byte once and in order.
+    fn drawn(pump: &mut Pump, at: &mut u64, screen: &mut Vec<u8>) {
+        while let Some(frame) = pump.frame(true) {
+            match frame {
+                Term::Snapshot { offset, .. } => *at = offset,
+                Term::Output { offset, bytes } => {
+                    assert_eq!(offset, *at, "a gap or a repeat");
+                    *at += bytes.len() as u64;
+                    screen.extend(bytes);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn output(offset: u64, len: usize) -> Vec<u8> {
+        (offset..offset + len as u64).map(|at| at as u8).collect()
+    }
+
+    #[test]
+    fn output_that_comes_twice_is_drawn_once() {
+        let mut pump = Pump::new(10, SIZE);
+        pump.output(0, output(0, 30));
+        pump.output(20, output(20, 20));
+        let (mut at, mut screen) = (10, Vec::new());
+        drawn(&mut pump, &mut at, &mut screen);
+        assert_eq!(screen, output(10, 30));
+    }
+
+    #[test]
+    fn a_phone_that_falls_behind_goes_on_from_a_fresh_screen() {
+        let mut pump = Pump::new(0, SIZE);
+        let mut offset = 0;
+        for _ in 0..20 {
+            pump.output(offset, output(offset, CHUNK));
+            offset += CHUNK as u64;
+        }
+        assert!(pump.wants_screen(true));
+        assert!(pump.held <= BEHIND);
+        // The screen shows everything up to a little before the end.
+        let shown = offset - 100;
+        pump.draw(shown, SIZE, Vec::new());
+        let (mut at, mut screen) = (0, Vec::new());
+        drawn(&mut pump, &mut at, &mut screen);
+        assert_eq!(screen, output(shown, 100));
+        assert!(!pump.behind);
+
+        // A screen older than what is kept doesn't count: another one follows.
+        for _ in 0..20 {
+            pump.output(offset, output(offset, CHUNK));
+            offset += CHUNK as u64;
+        }
+        pump.draw(offset - 2 * BEHIND as u64, SIZE, Vec::new());
+        assert!(pump.behind);
+    }
+}
