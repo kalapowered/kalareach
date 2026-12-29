@@ -50,10 +50,16 @@ impl Talk {
         Some(self)
     }
 
-    /// Adds an item, or replaces the one with the same id in its old place.
+    /// Adds an item, or replaces the one with the same id in its old place. A message that waited
+    /// takes its place where the agent took it: after what was being done when it was said.
     pub fn put(&mut self, session: &str, mut item: Item) -> Event {
         self.rev += 1;
         item.rev = self.rev;
+        if matches!(item.what, What::Said { queued: false, .. }) {
+            self.items.retain(|old| {
+                old.id != item.id || !matches!(old.what, What::Said { queued: true, .. })
+            });
+        }
         match self.items.iter_mut().rev().find(|old| old.id == item.id) {
             Some(old) => {
                 item.place = old.place;
@@ -133,6 +139,26 @@ fn newest(items: &[Item], most: usize) -> &[Item] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_message_moves_to_where_it_was_taken() {
+        let mut talk = Talk::new("e".to_owned());
+        let item = |id: &str, what| Item { id: id.to_owned(), place: 0, rev: 0, at: 0, what };
+        let said = |queued| What::Said { text: "also".into(), files: Vec::new(), queued };
+        let note = |text: &str| What::Note { text: text.into(), bad: false };
+        talk.put("s", item("mine", said(true)));
+        talk.put("s", item("reply", note("done")));
+        talk.put("s", item("mine", said(false)));
+        let ids = |talk: &Talk| {
+            let (items, _) = talk.before(u64::MAX, 10);
+            items.into_iter().map(|item| item.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&talk), ["reply", "mine"]);
+        // Once taken it stays where it is, as when a history is read again.
+        talk.put("s", item("later", note("more")));
+        talk.put("s", item("mine", said(false)));
+        assert_eq!(ids(&talk), ["reply", "mine", "later"]);
+    }
 
     #[test]
     fn an_answer_to_a_phone_fits_a_frame() {
