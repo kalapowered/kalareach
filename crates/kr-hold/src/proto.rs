@@ -39,7 +39,8 @@ pub const OUTPUT: u8 = 67;
 pub const SIZE: u8 = 68;
 /// From the holder: `u64`, the first offset that is left. What came before it is gone.
 pub const GAP: u8 = 69;
-/// From the holder: `u64`, all input of this screen up to this number has been typed.
+/// From the holder, to who is attached: `u64`, all input of this screen up to this number has been
+/// typed.
 pub const TYPED: u8 = 70;
 /// From the holder: [`Desk`].
 pub const DESK: u8 = 71;
@@ -149,6 +150,8 @@ pub struct Ended {
     pub typed: bool,
     /// How long the session lived, in milliseconds.
     pub age: u64,
+    /// Somebody asked to close the session before the shell ended.
+    pub closed: bool,
 }
 
 impl Ended {

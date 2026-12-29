@@ -104,9 +104,12 @@ fn hold(start: Start) -> io::Result<()> {
         started: holder::now(),
         from_window: start.from_window,
         own_window: start.own_window,
+        socket: Some(start.socket.clone()),
     };
     let state = State::new(size, due);
-    let system = System { master: master.try_clone()?, shell: child.id() as i32 };
+    let shell = child.id() as i32;
+    let program = super::procs::program(shell);
+    let system = System { master: master.try_clone()?, shell, program };
     let holder = Holder::new(state, Box::new(system), crate::random(), facts);
     let (told, tell) = pipe()?;
     holder.types(master.try_clone()?)?;
@@ -124,6 +127,8 @@ fn hold(start: Start) -> io::Result<()> {
 struct System {
     master: File,
     shell: i32,
+    /// What the shell ran as when it started.
+    program: Option<String>,
 }
 
 impl holder::Pty for System {
@@ -137,13 +142,29 @@ impl holder::Pty for System {
 
     fn alone(&self) -> bool {
         let shell = self.shell;
-        super::procs::session(shell).iter().all(|process| process.pid == shell)
+        let others = super::procs::session(shell).iter().any(|process| process.pid != shell);
+        // `exec` can put a program where the shell was.
+        !others
+            && super::procs::program(shell)
+                .is_some_and(|now| Some(&now) == self.program.as_ref() || is_shell(&now))
     }
 
     fn hang_up(&self) -> Option<JoinHandle<()>> {
         let shell = self.shell;
-        holder::spawn(move || close::hang_up(shell)).ok()
+        let thread = holder::spawn(move || close::hang_up(shell));
+        // No room for a thread: here and now, then.
+        thread.map_err(|_| close::hang_up(shell)).ok()
     }
+}
+
+/// A shell under one of the usual names, with or without a version.
+fn is_shell(program: &str) -> bool {
+    const SHELLS: &[&str] = &[
+        "sh", "bash", "rbash", "zsh", "fish", "dash", "ash", "busybox", "ksh", "mksh", "tcsh",
+        "csh", "nu", "pwsh", "elvish",
+    ];
+    let name = program.split(['-', '.']).next().unwrap_or_default();
+    SHELLS.contains(&name.trim_end_matches(|c: char| c.is_ascii_digit()))
 }
 
 fn accept(holder: &Arc<Holder>, listener: UnixListener) -> io::Result<()> {

@@ -118,6 +118,10 @@ impl State {
     pub fn input(&mut self, conn: u64, number: u64, bytes: &[u8]) -> Option<Resize> {
         let who = self.conns.get_mut(&conn)?;
         let (client, window, fits) = (who.client.clone(), who.window, who.fits);
+        // Number 0 from a window is what its terminal said by itself.
+        if number == 0 && window && !self.answers(conn) {
+            return None;
+        }
         let mut resize = None;
         if number != 0 {
             let screen = self.screen(&client);
@@ -144,6 +148,14 @@ impl State {
         resize
     }
 
+    /// Every window at the desk shows what programs ask the terminal, and only one terminal may
+    /// answer: a second answer would arrive as typing. The one that typed last, or else the oldest.
+    fn answers(&self, conn: u64) -> bool {
+        let mut windows = self.conns.iter().filter(|(_, c)| c.window && c.at.is_some());
+        let typing = windows.clone().find(|(_, c)| c.client == self.owner);
+        typing.or_else(|| windows.next()).is_none_or(|(&id, _)| id == conn)
+    }
+
     fn screen(&mut self, id: &str) -> &mut Screen {
         let screen = match self.screens.iter().position(|screen| screen.id == id) {
             Some(at) => self.screens.remove(at),
@@ -168,7 +180,8 @@ impl State {
             screen.typed = screen.typed.max(number);
         }
         let frame = proto::frame(proto::TYPED, &[&number.to_be_bytes()]);
-        for conn in self.conns.values_mut().filter(|conn| conn.client == client) {
+        // Who hasn't attached only asks questions and reads nothing until it asks the next one.
+        for conn in self.conns.values_mut().filter(|c| c.client == client && c.at.is_some()) {
             conn.out.extend_from_slice(&frame);
         }
     }

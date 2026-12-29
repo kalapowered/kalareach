@@ -67,7 +67,11 @@ impl Session {
     }
 
     fn attach(&self, client: &str) -> Screen {
-        let mut conn = Conn::connect(&self.socket, client, false).unwrap();
+        self.attach_as(client, false)
+    }
+
+    fn attach_as(&self, client: &str, window: bool) -> Screen {
+        let mut conn = Conn::connect(&self.socket, client, window).unwrap();
         let sender = conn.sender().unwrap();
         let attached = conn.attach(From::Start).unwrap();
         Screen { conn, sender, seen: Vec::new(), next: attached.first, typed: 0, gaps: 0 }
@@ -157,8 +161,9 @@ fn number(text: &str, name: &str) -> i32 {
 fn output_is_all_there_after_the_window_went_and_the_program_was_replaced() {
     let session = Session::start("outlives");
     let mut first = session.attach("first");
-    first.type_in(1, "i=0; while [ $i -lt 400 ]; do echo line$i.; i=$((i+1)); sleep 0.005; done\n");
-    first.type_in(2, "echo all''done\n");
+    // One line: the echo of a second one could land in the middle of what the loop prints.
+    let job = "i=0; while [ $i -lt 400 ]; do echo line$i.; i=$((i+1)); sleep 0.005; done";
+    first.type_in(1, &format!("{job}; echo all''done\n"));
     first.until("line20.");
     drop(first);
     // Two updates while the job runs.
@@ -277,6 +282,52 @@ fn the_end_of_the_shell_is_told_and_nothing_stays() {
     assert!(String::from_utf8_lossy(&screen.seen).contains("bye"));
     drop(screen);
     until("the holder ends", || !alive(holder as i32) && !session.socket.exists());
+}
+
+#[test]
+fn a_program_that_took_the_shells_place_is_something_else() {
+    let session = Session::start("replaced");
+    let mut screen = session.attach("one");
+    let info = || Conn::connect(&session.socket, "look", false).unwrap().info().unwrap();
+    screen.type_in(1, "echo rea''dy\n");
+    screen.until("ready\r\n");
+    assert!(info().alone);
+    screen.type_in(2, "exec sleep 300\n");
+    until("the program is where the shell was", || !info().alone);
+    Conn::connect(&session.socket, "close", false).unwrap().close().unwrap();
+    let ended = loop {
+        if let Msg::Ended(ended) = screen.hear() {
+            break ended;
+        }
+    };
+    assert!(ended.closed);
+}
+
+#[test]
+fn a_session_that_nobody_can_reach_ends_with_its_last_window() {
+    let session = Session::start("unreachable");
+    let mut screen = session.attach("one");
+    let holder = Conn::connect(&session.socket, "look", false).unwrap().info().unwrap().holder;
+    std::fs::remove_file(&session.socket).unwrap();
+    // It goes on for as long as somebody is there.
+    screen.type_in(1, "echo st''ill\n");
+    screen.until("still\r\n");
+    drop(screen);
+    until("the holder ends", || !alive(holder as i32));
+}
+
+#[test]
+fn one_window_answers_what_a_program_asks() {
+    let session = Session::start("answers");
+    let mut first = session.attach_as("first", true);
+    let mut second = session.attach_as("second", true);
+    first.type_in(1, "stty -echo; echo g''o; read -r a; echo \"got $a.\"\n");
+    first.until("go\r\n");
+    // What a terminal says by itself comes with no number. Both terminals say it.
+    second.type_in(0, "second\n");
+    std::thread::sleep(Duration::from_millis(200));
+    first.type_in(0, "first\n");
+    first.until("got first.");
 }
 
 #[test]

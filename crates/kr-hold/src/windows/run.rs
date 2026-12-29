@@ -84,6 +84,8 @@ fn hold(start: Start) -> io::Result<()> {
         started: holder::now(),
         from_window: start.from_window,
         own_window: start.own_window,
+        // A pipe is there for as long as its holder is.
+        socket: None,
     };
     let closed = Arc::new(AtomicBool::new(false));
     let system = System { console: console.clone(), shell: pid, closed: closed.clone() };

@@ -247,7 +247,7 @@ fn begin(start: &Start) -> Result<(), String> {
 /// Shows the session until it ends. The error is what to tell the person.
 fn attach(session: &str, fresh: bool, back: Option<&Back>) -> Result<ExitCode, String> {
     match show(session, fresh, back) {
-        Ok(Over::Ended(how)) if how.failed() && !how.typed && how.age < YOUNG => {
+        Ok(Over::Ended(how)) if how.failed() && !how.typed && !how.closed && how.age < YOUNG => {
             Err("KalaReach: the session stopped right after it started.".into())
         }
         Ok(Over::Ended(how)) => Ok(as_the_shell(how)),

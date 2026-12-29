@@ -13,6 +13,7 @@ use kr_wire::TermSize;
 pub use state::State;
 use state::{Input, QUEUE, Resize};
 use std::io::{self, Read, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,7 +24,8 @@ const STACK: usize = 128 * 1024;
 const LAST: Duration = Duration::from_secs(2);
 /// How long a window that starts a session may take to attach.
 pub const WINDOW_DUE: Duration = Duration::from_secs(5);
-/// A session that a window started ends after this long with nobody connected and nothing running.
+/// A session that a window started ends after this long with nobody connected and nothing running,
+/// or up to twice that when something ran in it at first.
 const ORPHAN: Duration = Duration::from_secs(600);
 
 /// The terminal and what runs in it.
@@ -31,7 +33,7 @@ pub trait Pty: Send + Sync {
     fn resize(&self, size: TermSize, pixels: (u16, u16));
     /// The process group in front, or zero.
     fn front(&self) -> u32;
-    /// No process but the shell has this terminal.
+    /// No process but the shell has this terminal, and the shell is still a shell.
     fn alone(&self) -> bool;
     /// Hangs up the way a closed window does and makes sure of it. Returns at once, with the
     /// thread that does the making sure: the holder may not leave before it is done.
@@ -56,6 +58,8 @@ pub struct Facts {
     pub started: u64,
     pub from_window: bool,
     pub own_window: bool,
+    /// The socket that leads here, where it is a file that somebody can remove.
+    pub socket: Option<PathBuf>,
 }
 
 pub struct Holder {
@@ -97,6 +101,7 @@ impl Holder {
     pub fn end(&self, mut ended: Ended) {
         let mut state = self.state();
         ended.typed = state.typed_any;
+        ended.closed = state.closing;
         ended.age = now().saturating_sub(self.facts.started);
         state.ended = Some(ended);
         drop(state);
@@ -106,8 +111,12 @@ impl Holder {
     }
 
     pub fn close(&self) {
+        self.close_if(|_| true);
+    }
+
+    fn close_if(&self, still: impl FnOnce(&State) -> bool) {
         let mut state = self.state();
-        if std::mem::replace(&mut state.closing, true) {
+        if !still(&state) || std::mem::replace(&mut state.closing, true) {
             return;
         }
         drop(state);
@@ -122,7 +131,7 @@ impl Holder {
         let conn = self.state().join();
         self.life.notify_all();
         let holder = self.clone();
-        spawn(move || holder.writes(conn, out))?;
+        spawn(move || holder.writes(conn, out)).inspect_err(|_| self.leave(conn))?;
         let holder = self.clone();
         spawn(move || holder.reads(conn, wire)).inspect_err(|_| self.leave(conn))?;
         Ok(())
@@ -150,7 +159,10 @@ impl Holder {
                 }
                 proto::FITS => {
                     if let Some((size, pixels)) = proto::parse_fits(&body) {
-                        let resize = self.state().fits(conn, size, pixels);
+                        // Under the lock, so that two of these can't reach the terminal in another
+                        // order than the ring.
+                        let mut state = self.state();
+                        let resize = state.fits(conn, size, pixels);
                         self.apply(resize);
                     }
                 }
@@ -322,23 +334,38 @@ impl Holder {
     /// Returns when the holder has nothing left to do.
     pub fn keep(&self) {
         let mut state = self.state();
-        let mut empty_since = None;
+        // Since when nobody has been connected, and whether the shell was alone then.
+        let mut empty: Option<(Instant, bool)> = None;
         while state.ended.is_none() {
+            let nobody = state.conns.is_empty() && !state.closing;
+            // Nobody can come any more, as after `kr uninstall`: when the last window has gone, that
+            // is a terminal that was closed.
+            if nobody && self.unreachable() {
+                drop(state);
+                self.close_if(|state| state.conns.is_empty());
+                state = self.state();
+                continue;
+            }
             // Without the main process nobody else ends sessions that were left behind.
-            let waits = self.facts.from_window && state.conns.is_empty() && !state.closing;
-            if !waits {
-                empty_since = None;
+            if !(nobody && self.facts.from_window) {
+                empty = None;
                 state = self.life.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
                 continue;
             }
-            let left =
-                ORPHAN.saturating_sub(empty_since.get_or_insert_with(Instant::now).elapsed());
+            let Some((since, was_alone)) = empty else {
+                drop(state);
+                empty = Some((Instant::now(), self.pty.alone()));
+                state = self.state();
+                continue;
+            };
+            let left = ORPHAN.saturating_sub(since.elapsed());
             if left.is_zero() {
                 drop(state);
-                if self.pty.alone() {
-                    self.close();
+                if was_alone && self.pty.alone() {
+                    // Somebody may have come while we looked.
+                    self.close_if(|state| state.conns.is_empty());
                 }
-                empty_since = None;
+                empty = None;
                 state = self.state();
                 continue;
             }
@@ -365,6 +392,13 @@ impl Holder {
         if let Some(hanging) = hanging {
             let _ = hanging.join();
         }
+    }
+
+    fn unreachable(&self) -> bool {
+        let gone = |path: &PathBuf| {
+            std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        };
+        self.facts.socket.as_ref().is_some_and(gone)
     }
 }
 

@@ -28,6 +28,28 @@ pub fn session(leader: i32) -> Vec<Process> {
         .collect()
 }
 
+/// The name of the program that a process runs.
+#[cfg(target_os = "linux")]
+pub fn program(pid: i32) -> Option<String> {
+    let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let name = path.file_name()?.to_str()?;
+    Some(name.strip_suffix(" (deleted)").unwrap_or(name).to_owned())
+}
+
+#[cfg(target_os = "macos")]
+pub fn program(pid: i32) -> Option<String> {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is as long as the call is told.
+    let len = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    let path = std::str::from_utf8(path.get(..usize::try_from(len).ok()?)?).ok()?;
+    path.rsplit('/').next().filter(|name| !name.is_empty()).map(str::to_owned)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn program(_pid: i32) -> Option<String> {
+    None
+}
+
 /// It asked not to hear a hangup, the way `nohup` does.
 #[cfg(target_os = "linux")]
 pub fn ignores_hangup(pid: i32) -> bool {
