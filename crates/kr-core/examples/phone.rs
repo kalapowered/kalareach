@@ -128,8 +128,10 @@ fn plain(line: &str) -> String {
         }
         match chars.next() {
             Some('[') => drop(chars.find(|c| ('@'..='~').contains(c))),
-            // Ends with a bell, or with an escape and a backslash, whose escape is met next.
-            Some(']') => drop(chars.find(|c| *c == '\u{7}' || *c == '\u{1b}')),
+            // Ends with a bell, or with an escape and a backslash.
+            Some(']') if chars.find(|c| *c == '\u{7}' || *c == '\u{1b}') == Some('\u{1b}') => {
+                chars.next();
+            }
             _ => {}
         }
     }
