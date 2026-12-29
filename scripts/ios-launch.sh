@@ -8,7 +8,8 @@
 set -euo pipefail
 
 app=${1:?usage: scripts/ios-launch.sh <KalaReach.app>}
-type=$(xcrun simctl list devicetypes | grep -E '^iPhone [0-9]+ ' | tail -1 | sed 's/ (com\.apple.*//')
+# The newest plain iPhone. The list goes from new to old, which `tail` would get wrong.
+type=$(xcrun simctl list devicetypes | grep -E '^iPhone [0-9]+ \(' | sort -n -k2 | tail -1 | sed 's/ (com\.apple.*//')
 udid=$(xcrun simctl create kr-check "$type")
 trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1; xcrun simctl delete "$udid"' EXIT
 xcrun simctl boot "$udid"
