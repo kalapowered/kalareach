@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Web apps that Claude Code starts: a port that something below it listens on after a command of
+//! Web apps that Claude Code starts: a port that something of its listens on after a command of
 //! its shell, and didn't before.
 
 use super::text::short;
+use crate::system;
 use kr_wire::What;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,48 +92,68 @@ impl Links {
     }
 }
 
-/// The TCP ports that the processes below this one listen on. It blocks.
+/// The TCP ports of what this Claude Code started. It blocks. That is what listens below it, and
+/// also what left its parents (`nohup server &`) but still works in its folder.
 pub fn listening(pid: u32) -> BTreeSet<u16> {
     let below = below(pid);
-    if below.is_empty() {
-        return BTreeSet::new();
-    }
+    // In the home folder or at the top, that a program works there says nothing about who started it.
+    let folder = system::folder_of(pid).filter(|folder| {
+        folder.parent().is_some() && std::env::home_dir().as_ref() != Some(folder)
+    });
+    let ours = |of: u32| {
+        below.contains(&of)
+            || folder.as_ref().is_some_and(|folder| {
+                system::folder_of(of).is_some_and(|works| works.starts_with(folder))
+            })
+    };
+    let mut ports = BTreeSet::new();
     if cfg!(target_os = "linux") {
         // "LISTEN 0 511 127.0.0.1:8765 0.0.0.0:* users:(("python3",pid=12,fd=3))"
-        let ports = output("ss", &["-ltnpH"]);
-        let ours = ports.lines().filter(|line| {
+        for line in output("ss", &["-ltnpH"]).lines() {
             let mut pids = line.split("pid=").skip(1);
-            pids.any(|rest| rest.split(',').next().is_some_and(|pid| below.contains(pid)))
-        });
-        ours.filter_map(|line| port_of(line.split_whitespace().nth(3)?)).collect()
+            let found = pids.any(|rest| {
+                rest.split(',').next().and_then(|of| of.parse().ok()).is_some_and(ours)
+            });
+            if found {
+                ports.extend(line.split_whitespace().nth(3).and_then(port_of));
+            }
+        }
     } else {
         // One field a line: "p123" for a process, "n127.0.0.1:8765" for what it listens on.
-        let list = below.into_iter().collect::<Vec<_>>().join(",");
-        let ports =
-            output("/usr/sbin/lsof", &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn", "-p", &list]);
-        ports.lines().filter_map(|line| port_of(line.strip_prefix('n')?)).collect()
+        let list = output("/usr/sbin/lsof", &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn"]);
+        let mut theirs = false;
+        for line in list.lines() {
+            if let Some(of) = line.strip_prefix('p') {
+                theirs = of.parse().ok().is_some_and(ours);
+            } else if let Some(address) = line.strip_prefix('n')
+                && theirs
+            {
+                ports.extend(port_of(address));
+            }
+        }
     }
+    ports
 }
 
 fn port_of(address: &str) -> Option<u16> {
     address.rsplit_once(':')?.1.parse().ok()
 }
 
-fn below(pid: u32) -> BTreeSet<String> {
+fn below(pid: u32) -> BTreeSet<u32> {
     let table = output("ps", &["-ax", "-o", "pid=,ppid="]);
-    let pairs: Vec<(&str, &str)> = table
+    let pairs: Vec<(u32, u32)> = table
         .lines()
         .filter_map(|line| {
-            let mut fields = line.split_whitespace();
-            Some((fields.next()?, fields.next()?))
+            let mut fields = line.split_whitespace().map(str::parse);
+            Some((fields.next()?.ok()?, fields.next()?.ok()?))
         })
         .collect();
     let mut found = BTreeSet::new();
-    let mut parents = vec![pid.to_string()];
+    let mut parents = vec![pid];
     while let Some(parent) = parents.pop() {
-        for (child, of) in &pairs {
-            if *of == parent && found.insert((*child).to_owned()) {
-                parents.push((*child).to_owned());
+        for &(child, of) in &pairs {
+            if of == parent && found.insert(child) {
+                parents.push(child);
             }
         }
     }
