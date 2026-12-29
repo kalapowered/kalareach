@@ -37,8 +37,8 @@ mod unix {
     use crate::hold::{self, Start};
     use crate::hub::client::Main;
     use crate::hub::{FromMain, ToMain};
-    use crate::{paths, system, window};
-    use anyhow::{Context, bail, ensure};
+    use crate::{paths, system};
+    use anyhow::{Context, ensure};
     use std::fs::File;
     use std::io::{Read, Write};
     use std::os::fd::{FromRawFd, OwnedFd};
@@ -109,6 +109,8 @@ mod unix {
             .args(["window", session])
             .env_remove("KR_SESSION")
             .env_remove("KR_TTY")
+            // A window in the Mac's Terminal tidies up after itself. This one is not in it.
+            .env_remove("TERM_PROGRAM")
             .env("TERM", "xterm-256color")
             .stdin(terminal.try_clone()?)
             .stdout(terminal.try_clone()?)
@@ -150,11 +152,10 @@ mod unix {
         keyboard.write_all(b"exit\r")?;
         let start = Instant::now();
         loop {
+            // It ends as the shell did.
             if let Some(status) = window.0.try_wait()? {
-                if status.code() == Some(window::ENDED.into()) {
-                    return Ok(());
-                }
-                bail!("it ended with {status}");
+                ensure!(status.success(), "it ended with {status}");
+                return Ok(());
             }
             ensure!(start.elapsed() < STEP, "it doesn't close");
             // Its last words have to be read, or it can't finish writing them.
