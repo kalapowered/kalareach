@@ -9,6 +9,7 @@ use kr_wire::What;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The files that a session remembers, and the room for those that came in the output itself.
 const MOST: usize = 100;
@@ -17,7 +18,7 @@ const ROOM: u64 = 100 << 20;
 #[derive(Default)]
 pub struct Files {
     /// Those in the conversation already, so that each is there once.
-    shown: VecDeque<PathBuf>,
+    shown: Arc<Mutex<VecDeque<PathBuf>>>,
     /// Those written here, with their size.
     saved: VecDeque<(PathBuf, u64)>,
 }
@@ -30,28 +31,37 @@ impl Files {
         };
         // `ls` links every file it lists. Only what a person opens to look at counts.
         let wanted = ["image/", "video/", "application/pdf", "application/zip"];
-        let mime = link::file_ref(name).mime;
+        // By the name alone: a look at the file may hang, which this task must not.
+        let mime = link::mime(name);
         if !wanted.iter().any(|kind| mime.starts_with(kind)) {
             return;
         }
         let path = match gift {
             Gift::Path(path) => {
                 let path = PathBuf::from(path);
-                let here = path.is_absolute() && !system::elsewhere(&path);
-                Some(path).filter(|path| here && path.is_file())
+                Some(path).filter(|path| path.is_absolute() && !system::elsewhere(path))
             }
             Gift::Data { name, bytes } => self.save(cx.session(), at, name, bytes),
         };
         let Some(path) = path else { return };
-        if self.shown.contains(&path) {
-            return;
-        }
-        let file = link::file_ref(&path.to_string_lossy());
-        self.shown.push_back(path);
-        if self.shown.len() > MOST {
-            self.shown.pop_front();
-        }
-        cx.put(format!("file-{at}"), What::File { file });
+        let (cx, shown) = (cx.clone(), self.shown.clone());
+        tokio::spawn(async move {
+            // A disk on a server may not answer, and macOS may ask the person first.
+            let look =
+                move || path.is_file().then(|| (link::file_ref(&path.to_string_lossy()), path));
+            let Some(Some((file, path))) = system::aside(look).await else { return };
+            {
+                let mut shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+                if shown.contains(&path) {
+                    return;
+                }
+                shown.push_back(path);
+                if shown.len() > MOST {
+                    shown.pop_front();
+                }
+            }
+            cx.put(format!("file-{at}"), What::File { file });
+        });
     }
 
     /// Keeps a file that came in the output itself, beside what phones send to the session.

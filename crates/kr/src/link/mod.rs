@@ -19,7 +19,7 @@ mod show;
 mod stream;
 mod terminal;
 
-pub use files::{base as files_folder, file_ref, session_folder};
+pub use files::{base as files_folder, file_ref, mime, session_folder};
 pub use net::Reach;
 pub use pairing::PairNews;
 pub use show::{can_show, get_the_app, show_pairing};

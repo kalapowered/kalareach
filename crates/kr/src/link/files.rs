@@ -355,7 +355,7 @@ pub fn file_ref(path: &str) -> FileRef {
 }
 
 /// The kinds that a phone can show. Empty for the rest.
-fn mime(name: &str) -> &'static str {
+pub fn mime(name: &str) -> &'static str {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());
     match extension.as_deref() {
         Some("png") => "image/png",

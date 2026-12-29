@@ -866,6 +866,17 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.run("cat draft.txt").await;
     assert_eq!(done.output.trim_end(), "from the phone");
 
+    // A picture that a program links to stands in the conversation.
+    std::fs::write(work.join("chart.png"), "png").unwrap();
+    shell.run(r#"printf '\033]8;;file://%s\007chart\033]8;;\007\n' "$PWD/chart.png""#).await;
+    wait("the picture", || {
+        let linked = shell.items().into_iter().any(|item| {
+            matches!(item.what, What::File { file } if file.name == "chart.png" && file.size == 3)
+        });
+        linked.then_some(())
+    })
+    .await;
+
     // An attached file stands in brackets and arrives as its path.
     let photo = machine.home.join("photo.txt");
     std::fs::write(&photo, "from the phone\n").unwrap();
