@@ -143,8 +143,12 @@ async fn screen() {
 pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
     if saved.boot != system::boot_id() {
         saved.boot = system::boot_id();
+        // What came back last time and was never looked at doesn't come back again.
+        saved.sessions.retain(|entry| !entry.restored || entry.start);
         for entry in &mut saved.sessions {
-            entry.id = hold::new_id();
+            // Made from the old one, so that a main process that couldn't write it down arrives at
+            // the same and starts nothing twice.
+            entry.id = from_key(&format!("{} {}", entry.id, saved.boot));
             entry.restored = true;
             entry.start = true;
         }
@@ -156,33 +160,34 @@ pub async fn restore(hub: &Arc<Hub>, mut saved: list::Saved) {
     if saved.sessions.iter().any(|entry| entry.start) {
         screen().await;
     }
-    // A window that the system opened again after the restart stands for one of them.
-    let mut taken = Vec::new();
     for entry in saved.sessions.into_iter().filter(|entry| entry.start) {
         if hub.session(&entry.id).is_some() {
             continue;
         }
-        if let Some(window) = hub.window_session_in(&entry.folder, &taken) {
-            taken.push(window);
+        // A window that the system opened again after the restart stands for one of them.
+        if let Some(window) = hub.window_session_in(&entry.folder).await {
+            hub.stand_for(&window);
             continue;
         }
         let note = format!("Started again after {name} restarted.");
         let pending =
             Pending { startup: None, note: Some(note), restored: true, number: entry.number };
         hub.pending(&entry.id, pending);
-        let folder = Some(PathBuf::from(&entry.folder))
-            .filter(|folder| folder.is_dir())
-            .unwrap_or_else(paths::home);
+        let there = PathBuf::from(&entry.folder);
+        let folder = system::aside(move || there.is_dir().then_some(there)).await.flatten();
+        let folder = folder.unwrap_or_else(paths::home);
         if let Err(error) = headless(hub, &entry.id, &folder).await {
             tracing::warn!("couldn't start a session in {} again: {error:#}", entry.folder);
+            hub.keep_for_later(entry);
+            continue;
         }
         // Or one opened while this one started.
-        if let Some(window) = hub.window_session_in(&entry.folder, &taken) {
-            taken.push(window);
-            if let Some(mail) = hub.mail_of(&entry.id) {
-                let (done, _) = tokio::sync::oneshot::channel();
-                let _ = mail.try_send(session::Mail::Close { done });
-            }
+        if let Some(window) = hub.window_session_in(&entry.folder).await
+            && hub.stand_for(&window)
+            && let Some(mail) = hub.mail_of(&entry.id)
+        {
+            let (done, _) = tokio::sync::oneshot::channel();
+            let _ = mail.try_send(session::Mail::Close { done });
         }
     }
 }

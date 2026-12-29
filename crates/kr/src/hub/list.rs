@@ -36,10 +36,14 @@ pub struct Entry {
 }
 
 pub fn load() -> Saved {
-    std::fs::read(paths::sessions())
-        .ok()
-        .and_then(|json| serde_json::from_slice(&json).ok())
-        .unwrap_or_default()
+    let file = paths::sessions();
+    let Ok(json) = std::fs::read(&file) else { return Saved::default() };
+    serde_json::from_slice(&json).unwrap_or_else(|error| {
+        // Put aside before the next write takes its place, so that somebody can still look.
+        tracing::warn!("couldn't read the list of sessions: {error}");
+        let _ = std::fs::rename(&file, file.with_extension("bad"));
+        Saved::default()
+    })
 }
 
 pub fn write(saved: &Saved) -> std::io::Result<()> {
@@ -60,7 +64,10 @@ pub async fn keep(hub: Arc<Hub>) {
         if hub.frozen() {
             return;
         }
-        if let Err(error) = write(&hub.listed()) {
+        // Waiting for the disk is nothing for the threads that everything shares.
+        let listed = hub.listed();
+        let written = tokio::task::spawn_blocking(move || write(&listed)).await;
+        if let Ok(Err(error)) = written {
             tracing::warn!("couldn't write the list of sessions: {error}");
         }
     }

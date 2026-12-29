@@ -273,10 +273,34 @@ fn sessions_come_back_after_a_restart_of_the_computer() {
 
     // Once per restart.
     drop(_main);
-    let _main = Main::start(&home);
+    let second = Main::start(&home);
     until("both are found", || status(&home).len() == 2);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(status(&home).len(), 2);
+
+    // At the next one, only what somebody used comes back.
+    let used = back[0]["session"]["id"].as_str().unwrap();
+    call(&home, json!({ "do": "seen", "session": used }), None);
+    until("the list notes it", || {
+        let list = home.list();
+        let entries = list["sessions"].as_array().unwrap();
+        entries.iter().filter(|entry| entry["restored"] == true).count() == 1
+    });
+    drop(second);
+    for listed in &back {
+        let id = listed["session"]["id"].as_str().unwrap();
+        home.holder(id).close().unwrap();
+        until("the holder is gone", || !home.socket(id).exists());
+    }
+    let mut list = home.list();
+    list["boot"] = json!("yet another one");
+    std::fs::write(home.0.join("sessions.json"), list.to_string()).unwrap();
+
+    let _main = Main::start(&home);
+    until("one is back", || status(&home).len() == 1);
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(status(&home).len(), 1);
+    assert_eq!(status(&home)[0]["number"], 1);
 }
 
 #[test]

@@ -69,6 +69,9 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
 
     let pending = hub.take_pending(id);
     let entry = hub.entry(id);
+    // Only a window that has just been opened takes the place of a restored session, not one that
+    // was there before this main process.
+    let newcomer = left.is_none() && entry.is_none();
     let shell = system::folder_of(info.shell).map(|folder| folder.to_string_lossy().into_owned());
     let folder = shell
         .or_else(|| entry.as_ref().map(|entry| entry.folder.clone()))
@@ -165,16 +168,16 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
             hub.update_machine(|machine| machine.can_show_windows = can);
         });
     }
-    if info.from_window && !restored {
-        replace_restored(hub, id, &folder);
+    if info.from_window && !restored && newcomer {
+        replace_restored(hub, id, &folder).await;
     }
     true
 }
 
 /// A window that opens where a restored session is takes its place, because macOS opens its own
 /// windows again after a restart too.
-fn replace_restored(hub: &Arc<Hub>, new: &str, folder: &str) {
-    if let Some(mail) = hub.unused_restored(folder, new) {
+async fn replace_restored(hub: &Arc<Hub>, new: &str, folder: &str) {
+    if let Some(mail) = hub.unused_restored(folder, new).await {
         let (done, _) = tokio::sync::oneshot::channel();
         let _ = mail.try_send(Mail::Close { done });
     }

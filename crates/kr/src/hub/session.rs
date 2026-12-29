@@ -559,6 +559,8 @@ impl Task {
         self.cx.hub.update(&self.cx.session, |live| {
             live.info.window = desk.window;
             live.desk = desk;
+            // Somebody has a restored session in front of them.
+            live.restored &= !desk.window;
         });
         self.consider_leaving();
     }

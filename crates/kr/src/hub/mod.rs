@@ -37,7 +37,7 @@ use kr_wire::{
     Ask, AskWhat, Call, Event, Got, InstalledApp, Item, Machine, ScreenText, Session, SessionKind,
     SessionState, TermSize,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
@@ -80,6 +80,8 @@ struct State {
     lost: Vec<list::Entry>,
     /// The last sessions that ended. Their holders linger for a moment and are not taken in again.
     ended: Vec<String>,
+    /// Sessions of windows that have taken the place of a restored one. Each takes one.
+    stood_for: BTreeSet<String>,
 }
 
 /// A session that runs now.
@@ -144,6 +146,17 @@ fn same_folder(one: &str, other: &str) -> bool {
     one == other || real(one) == real(other)
 }
 
+/// The first of these sessions that is in this folder. The file system is asked, which may take a
+/// while and on a Mac may bring up a question, so that happens aside.
+async fn same_place(folder: &str, sessions: Vec<(String, String)>) -> Option<String> {
+    if sessions.is_empty() {
+        return None;
+    }
+    let folder = folder.to_owned();
+    let found = move || sessions.into_iter().find(|(_, theirs)| same_folder(theirs, &folder));
+    system::aside(found).await.flatten().map(|(id, _)| id)
+}
+
 /// What a phone gets when it connects.
 pub struct Now {
     pub machine: Machine,
@@ -183,6 +196,7 @@ impl Hub {
             before: Vec::new(),
             lost: Vec::new(),
             ended: Vec::new(),
+            stood_for: BTreeSet::new(),
         };
         Arc::new(Hub {
             state: Mutex::new(state),
@@ -377,10 +391,16 @@ impl Hub {
         Some(self.state().sessions.get(session)?.mail.clone())
     }
 
-    /// A window's session in this folder, other than those named.
-    fn window_session_in(&self, folder: &str, not: &[String]) -> Option<String> {
-        let windows = self.folders_of(|live| live.from_window && !not.contains(&live.info.id));
-        windows.into_iter().find(|(_, theirs)| same_folder(theirs, folder)).map(|(id, _)| id)
+    /// A window's session in this folder that doesn't stand for a restored one yet.
+    async fn window_session_in(&self, folder: &str) -> Option<String> {
+        let mut windows = self.folders_of(|live| live.from_window);
+        windows.retain(|(id, _)| !self.state().stood_for.contains(id));
+        same_place(folder, windows).await
+    }
+
+    /// Notes that this window's session takes the place of a restored one. False if it has before.
+    fn stand_for(&self, window: &str) -> bool {
+        self.state().stood_for.insert(window.to_owned())
     }
 
     /// Id and folder of each session that fits. Comparing folders asks the file system, which
@@ -391,14 +411,31 @@ impl Hub {
         fitting.map(|live| (live.info.id.clone(), live.info.folder.clone())).collect()
     }
 
-    /// A session that was started again after a reboot, in this folder, that nobody has used.
-    fn unused_restored(&self, folder: &str, not: &str) -> Option<mpsc::Sender<session::Mail>> {
-        let restored = self.folders_of(|live| live.restored && live.info.id != not);
-        let (id, _) = restored.into_iter().find(|(_, theirs)| same_folder(theirs, folder))?;
+    /// A session that was started again after a reboot, in this folder, that nobody has used. The
+    /// window's session `new` takes its place.
+    async fn unused_restored(
+        &self,
+        folder: &str,
+        new: &str,
+    ) -> Option<mpsc::Sender<session::Mail>> {
+        let restored = self.folders_of(|live| live.restored && live.info.id != new);
+        let id = same_place(folder, restored).await?;
         let mut state = self.state();
+        // It may have been used meanwhile, and the window may have taken a place already.
+        let unused = state.sessions.get(&id).is_some_and(|live| live.restored);
+        if !unused || !state.stood_for.insert(new.to_owned()) {
+            return None;
+        }
         let live = state.sessions.get_mut(&id)?;
         live.restored = false;
+        self.list.notify_one();
         Some(live.mail.clone())
+    }
+
+    /// A session that didn't start again stays in the list, for the next restart of the computer.
+    fn keep_for_later(&self, entry: list::Entry) {
+        self.state().lost.push(entry);
+        self.list.notify_one();
     }
 
     /// The holder of a session went without saying that the shell ended. It may only have lost the
@@ -455,8 +492,12 @@ impl Hub {
         let State { sessions, asks, .. } = &mut *state;
         let Some(live) = sessions.get_mut(session) else { return };
         let before = live.info.clone();
+        let unused = live.restored;
         change(live);
         live.refresh(asks);
+        if live.restored != unused {
+            self.list.notify_one();
+        }
         if live.info != before {
             live.dirty = true;
             live.wake.notify_one();
