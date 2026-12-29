@@ -382,6 +382,27 @@ async fn a_phone_follows_a_real_shell() {
     shell.run("true API_KEY=abc").await;
     ran("").await;
 
+    // The shell is followed into a folder while what it started there still runs.
+    let line = "mkdir deeper && cd deeper && sleep 5";
+    shell.start_program(line).await;
+    wait("the folder", || shell.now().folder.ends_with("/work/deeper").then_some(())).await;
+    assert!(matches!(shell.now().state, SessionState::Working { .. }), "{:?}", shell.now());
+    shell.done(line).await;
+    shell.back().await;
+    shell.run("cd ..").await;
+
+    // What a person stops with Ctrl-C was not a failure.
+    shell.start_program("sleep 30").await;
+    shell.press("ctrl+c");
+    shell.back().await;
+    assert!(!shell.now().line.contains("failed"), "{:?}", shell.now());
+
+    // A pager that leaves the screen as it is waits for the person all the same.
+    shell.start_program("seq 100 | LESS=FRX less").await;
+    shell.kind(SessionKind::Screen).await;
+    shell.button("screen/quit", None).await;
+    shell.back().await;
+
     // Progress bars end as their last line.
     let done = shell.run("printf '10%%\\r50%%\\r100%%\\n'").await;
     assert_eq!(done.output.trim(), "100%");
