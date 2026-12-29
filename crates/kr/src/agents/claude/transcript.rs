@@ -76,11 +76,12 @@ impl Reading {
                     None => self.printed(content, id, at, &mut out),
                 }
             }
-            // Such as "Unknown command", which only the terminal would show.
-            Some("system")
-                if record["subtype"] == "informational" && record["level"] == "warning" =>
-            {
-                if let Some(text) = record["content"].as_str() {
+            // Such as "Unknown command", which only the terminal would show, or that Claude Code
+            // goes on by itself once a limit is over.
+            Some("system") if record["subtype"] == "informational" => {
+                if let Some(text) = record["content"].as_str()
+                    && (record["level"] == "warning" || text.starts_with("Usage limit"))
+                {
                     out.push(entry(id, at, What::Note { text: plain(text), bad: false }));
                 }
             }
@@ -494,11 +495,17 @@ mod tests {
             printed("b", &format!("{out} \u{1b}[1mContext usage\u{1b}[22m\n21.8k tokens{end}")),
             printed("c", &format!("{out}Settings dialog dismissed{end}")),
             printed("d", &format!("{out}Usage: /btw &lt;your question&gt;{end}")),
+            json!({ "type": "system", "subtype": "informational", "level": "notice",
+                    "content": "Usage limit reached · set to continue automatically at 9:30pm",
+                    "uuid": "e", "timestamp": at })
+            .to_string(),
         ];
         let mut reading = Reading::default();
         let entries: Vec<Entry> =
             records.iter().flat_map(|record| reading.line(0, record)).collect();
-        assert_eq!(entries.len(), 2);
+        assert_eq!(entries.len(), 3);
+        assert!(matches!(&entries[2].what, What::Note { text, .. }
+            if text.ends_with("at 9:30pm")));
         assert!(matches!(&entries[0].what, What::Ran { title, output, .. }
             if title == "/context" && output == "Context usage\n21.8k tokens"));
         assert!(matches!(&entries[1].what, What::Note { text, .. }
