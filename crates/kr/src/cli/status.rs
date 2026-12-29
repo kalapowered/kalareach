@@ -151,7 +151,7 @@ fn row(listed: &Listed, home: &str, now: u64) -> [String; 4] {
         listed.number.to_string(),
         out::fit(&name, 24),
         out::fit(&out::folder(&clean(&session.folder), home), 32),
-        out::fit(&doing(session, now), 60),
+        out::fit(&doing(session, now), 64),
     ]
 }
 
