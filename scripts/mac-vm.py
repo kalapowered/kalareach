@@ -69,14 +69,17 @@ class Mac:
     def shot(self, file):
         self.parallels("capture", self.vm, "--file", file)
 
-    def allow(self):
+    def allow(self, after=0):
         """Presses Allow on the permission question on the screen. Keys alone can't, so VoiceOver
-        goes to the last thing in the dialog, which is that button."""
+        goes to the last thing in the dialog and then back `after` things, past a help button."""
         self.chord("cmd+f5")
         # The first start of VoiceOver on a Mac is the slow one.
         time.sleep(8)
         self.chord("ctrl+opt+end")
         time.sleep(1.5)
+        for _ in range(after):
+            self.chord("ctrl+opt+left")
+            time.sleep(1)
         self.chord("ctrl+opt+space")
         time.sleep(1.5)
         self.chord("cmd+f5")
