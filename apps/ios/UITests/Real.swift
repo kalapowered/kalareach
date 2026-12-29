@@ -8,7 +8,7 @@ import XCTest
 
 @MainActor
 final class Real: XCTestCase {
-    private let app = XCUIApplication()
+    let app = XCUIApplication()
 
     func testPairStartTypeAndClose() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -174,7 +174,7 @@ final class Real: XCTestCase {
         shot(name)
     }
 
-    private func pair(_ code: String) {
+    func pair(_ code: String) {
         tap("type-code")
         tap("code-field")
         app.typeText(code)
@@ -182,13 +182,13 @@ final class Real: XCTestCase {
         tap("not-now")
     }
 
-    private func say(_ words: String) {
+    func say(_ words: String) {
         tap("message-field")
         app.typeText(words)
         tap("send")
     }
 
-    private func text(beginning: String) -> XCUIElement {
+    func text(beginning: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", beginning)).firstMatch
     }
 
@@ -196,11 +196,11 @@ final class Real: XCTestCase {
         if (testRun?.failureCount ?? 0) > 0 { shot("89-real-failed") }
     }
 
-    private func element(_ id: String) -> XCUIElement {
+    func element(_ id: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
-    private func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+    func tap(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
         let element = element(id)
         XCTAssertTrue(element.waitForExistence(timeout: 20), "no \(id)", file: file, line: line)
         // A card takes no touches until it has stood still.
@@ -208,7 +208,7 @@ final class Real: XCTestCase {
         element.tap()
     }
 
-    private func shot(_ name: String) {
+    func shot(_ name: String) {
         Thread.sleep(forTimeInterval: 1)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = "\(name)-light"

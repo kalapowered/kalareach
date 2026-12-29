@@ -18,8 +18,11 @@ struct ConversationPane: View {
     @State private var atEnd = true
     @State private var typing = false
 
+    /// A finger holds one of the arrows under a full-screen program.
+    @State private var arrowHeld = false
     /// Counts what the person did that moves a full-screen program's cursor.
     @State private var acted = 0
+    @Environment(\.verticalSizeClass) private var tall
 
     var body: some View {
         Group {
@@ -61,8 +64,28 @@ struct ConversationPane: View {
         return session?.isAgent != true && !commands.starts.isEmpty
     }
 
+    /// Under a full-screen program the arrows are keys of their own, and while a file is being edited
+    /// a pull turns the pages, so the row of commands leaves both out.
+    private var keysElsewhere: Set<String> {
+        guard store.screen != nil, let commands else { return [] }
+        let ids = commands.shown.map(\.command.id)
+        let editing = ids.contains { $0.hasSuffix("/save") }
+        let elsewhere = ["up", "down", "left", "right"] + (editing ? ["page-up", "page-down"] : [])
+        return Set(ids.filter { id in elsewhere.contains { id.hasSuffix("/\($0)") } })
+    }
+
+    /// Goes at once, without the pause that a command has.
+    private func press(_ arrow: TerminalController.Arrow) {
+        guard let session else { return }
+        acted += 1
+        model.core.press(
+            machine: store.ref.machine, session: store.ref.session, front: session.front, keys: [arrow.key])
+    }
+
     private var bottom: some View {
-        let offered = showsStarts ? Set(commands?.starts.map(\.id) ?? []) : []
+        let offered = showsStarts ? Set(commands?.starts.map(\.id) ?? []) : keysElsewhere
+        // While something is typed on a low screen, the program's text needs the room.
+        let cramped = store.screen != nil && typing && tall == .compact
         let cards = model.cards(for: store.ref)
         let starting = model.startingName(store.ref)
         return VStack(spacing: Space.xxs) {
@@ -95,10 +118,14 @@ struct ConversationPane: View {
             }
             // The commands make room while the person reads back.
             // Under the big buttons of an empty shell it stays only for what they don't offer.
-            if let commands, starting == nil, commands.shown.contains(where: { !offered.contains($0.command.id) }),
+            if let commands, starting == nil, !cramped, commands.shown.contains(where: { !offered.contains($0.command.id) }),
                typing || atEnd || store.screen != nil {
                 CommandRow(commands: commands, working: working && cards.isEmpty, offered: offered)
                     .transition(.opacity)
+            }
+            if store.screen != nil {
+                Arrows(press: press, held: $arrowHeld, wide: true)
+                    .padding(.horizontal, Space.s)
             }
             Composer(store: store, session: session, ready: starting == nil, focused: $typing)
         }

@@ -140,7 +140,12 @@ final class TerminalController {
     }
 
     /// The keys that move the cursor. Home and End are sent the same way as the arrows.
-    enum Arrow: String { case up = "A", down = "B", right = "C", left = "D", home = "H", end = "F" }
+    enum Arrow: String {
+        case up = "A", down = "B", right = "C", left = "D", home = "H", end = "F"
+
+        /// What the computer calls it when it presses it in a full-screen program.
+        var key: String { "\(self)" }
+    }
 
     func press(_ arrow: Arrow) {
         let modifier = 1 + (alt != .off ? 2 : 0) + (ctrl != .off ? 4 : 0)
