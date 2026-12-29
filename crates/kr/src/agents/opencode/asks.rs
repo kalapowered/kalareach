@@ -5,9 +5,6 @@
 use kr_wire::{Answer, AskWhat, Choice, Question, QuestionReply};
 use serde_json::{Map, Number, Value, json};
 
-/// The most of a diff that goes with an ask.
-const DIFF: usize = 16 * 1024;
-
 /// What a request wants, which says how to answer it.
 pub enum Wanted {
     Permission,
@@ -46,14 +43,9 @@ pub fn permission(asked: &Value) -> (AskWhat, Wanted) {
     let list = |key: &str| -> Vec<&str> {
         asked[key].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
     };
-    let mut diff = String::new();
-    for file in asked["metadata"]["files"].as_array().into_iter().flatten() {
-        if let Some(patch) = file["patch"].as_str()
-            && diff.len() + patch.len() <= DIFF
-        {
-            diff.push_str(patch);
-        }
-    }
+    // All of it: the hub cuts what is too long, and says so beside Allow.
+    let files = asked["metadata"]["files"].as_array().into_iter().flatten();
+    let diff: String = files.filter_map(|file| file["patch"].as_str()).collect();
     let save = list("save");
     let always = match save.as_slice() {
         [] => Vec::new(),

@@ -6,6 +6,7 @@ use super::link::{Down, Up};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
+use tokio::time::{Duration, sleep};
 
 #[derive(Clone)]
 pub struct Host {
@@ -22,8 +23,14 @@ pub struct Host {
 
 impl Host {
     pub async fn run(self, listener: UnixListener) {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(self.clone().serve(stream));
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    tokio::spawn(self.clone().serve(stream));
+                }
+                // Nobody else would listen again, and the main process comes back after updates.
+                Err(_) => sleep(Duration::from_millis(100)).await,
+            }
         }
     }
 

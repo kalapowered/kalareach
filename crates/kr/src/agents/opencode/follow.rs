@@ -39,6 +39,7 @@ enum News {
     /// About the conversation that came to the screen.
     Session(Value),
     History {
+        load: u32,
         session: String,
         messages: Vec<Value>,
         inbox: Vec<Value>,
@@ -51,7 +52,6 @@ enum News {
 }
 
 /// A tool call that goes on.
-#[derive(Default)]
 struct Call {
     name: String,
     input: Value,
@@ -59,6 +59,14 @@ struct Call {
     started: Option<Instant>,
     /// Reads its output while it runs.
     watch: Option<AbortHandle>,
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        if let Some(watch) = self.watch.take() {
+            watch.abort();
+        }
+    }
 }
 
 struct Follow {
@@ -83,6 +91,8 @@ struct Follow {
     queued: HashMap<String, What>,
     /// Events of the conversation that wait until its history is in.
     loading: Option<Vec<Value>>,
+    /// Counts the reads of a history, so that only the last one counts.
+    loads: u32,
     catalog: Catalog,
     /// When to read the catalog again.
     stale: Option<Instant>,
@@ -118,6 +128,7 @@ pub async fn follow(
         calls: HashMap::new(),
         queued: HashMap::new(),
         loading: None,
+        loads: 0,
         catalog: Catalog::default(),
         stale: None,
         links: Links::default(),
@@ -230,7 +241,13 @@ impl Follow {
     /// Another conversation came to the screen. It takes over once we know what it is.
     fn screen(&mut self, session: String) {
         self.wanted = Some(session.clone());
-        if self.shared.state().session.as_deref() == Some(session.as_str()) {
+        let shown = {
+            let mut state = self.shared.state();
+            let shown = state.session.as_deref() == Some(session.as_str());
+            state.next = (!shown).then(|| session.clone());
+            shown
+        };
+        if shown {
             return;
         }
         let Some(api) = self.api.clone() else { return };
@@ -247,7 +264,11 @@ impl Follow {
             News::Open => self.open(),
             News::Event(event) => self.event(event),
             News::Session(info) => self.session(&info),
-            News::History { session, messages, inbox } => self.history(&session, messages, inbox),
+            News::History { load, session, messages, inbox } => {
+                if load == self.loads {
+                    self.history(&session, messages, inbox);
+                }
+            }
             News::Output { call, output } => self.output(&call, &output),
             News::Catalog(catalog) => {
                 {
@@ -266,6 +287,10 @@ impl Follow {
         if let Some(api) = self.api.clone() {
             self.turns.reload(api);
         }
+        // A look at another conversation that failed is tried again.
+        if let Some(wanted) = self.wanted.clone() {
+            self.screen(wanted);
+        }
         self.load();
         self.load_catalog();
     }
@@ -273,11 +298,17 @@ impl Follow {
     /// The conversation that was asked about, unless it is a helper's, which stays in its parent's.
     fn session(&mut self, info: &Value) {
         let Some(id) = info["id"].as_str() else { return };
-        if self.wanted.as_deref() != Some(id) || info["parentID"].is_string() {
+        if self.wanted.as_deref() != Some(id) {
             return;
         }
         let before = {
             let mut state = self.shared.state();
+            if state.next.as_deref() == Some(id) {
+                state.next = None;
+            }
+            if info["parentID"].is_string() {
+                return;
+            }
             state.agent = info["agent"].as_str().unwrap_or("build").to_owned();
             state.model = model_of(&info["model"]);
             state.session.replace(id.to_owned())
@@ -306,6 +337,8 @@ impl Follow {
         let session = self.shared.state().session.clone();
         let (Some(api), Some(session)) = (self.api.clone(), session) else { return };
         self.loading = Some(Vec::new());
+        self.loads += 1;
+        let load = self.loads;
         let news = self.news.clone();
         self.tasks.spawn(async move {
             let path = format!("/api/session/{session}");
@@ -314,7 +347,7 @@ impl Follow {
             let (messages, inbox) =
                 tokio::join!(api.search(&of_messages, &newest), api.search(&of_inbox, &[]));
             let (messages, inbox) = (messages.unwrap_or_default(), inbox.unwrap_or_default());
-            let _ = news.send(News::History { session, messages, inbox });
+            let _ = news.send(News::History { load, session, messages, inbox });
         });
     }
 
@@ -331,12 +364,16 @@ impl Follow {
             let what = What::Note { text, bad: false };
             self.cx.put(format!("switch-{}-{session}", self.switched), what);
         }
+        // What is still being written is in what was read. Anything else has ended.
+        self.texts.clear();
+        self.dirty.clear();
+        let mut running_calls = HashSet::new();
         // The server gives the newest first.
         for message in messages.iter().rev() {
             let at = message["time"]["created"].as_u64().unwrap_or_else(now);
             let running = message["type"] == "assistant" && message["time"]["completed"].is_null();
             if running {
-                self.going_on(message);
+                self.going_on(message, &mut running_calls);
             }
             for shown in items::message(message, &folder) {
                 if let What::Wrote { text, .. } = &shown.what {
@@ -345,6 +382,7 @@ impl Follow {
                 self.put_at(shown, at);
             }
         }
+        self.calls.retain(|call, _| running_calls.contains(call));
         for waiting in inbox.iter().filter(|waiting| waiting["type"] == "user") {
             if let Some(id) = waiting["id"].as_str() {
                 self.said(id, &waiting["payload"], waiting["delivery"] == "queue");
@@ -357,7 +395,7 @@ impl Follow {
     }
 
     /// Keeps what the live events of an unfinished message will add to.
-    fn going_on(&mut self, message: &Value) {
+    fn going_on(&mut self, message: &Value, running: &mut HashSet<String>) {
         let Some(id) = message["id"].as_str() else { return };
         let mut texts = 0;
         for content in message["content"].as_array().into_iter().flatten() {
@@ -367,16 +405,23 @@ impl Follow {
                     self.texts.insert(items::part(id, 't', texts), text);
                     texts += 1;
                 }
-                Some("tool") if content["state"]["status"] == "running" => {
-                    let call = Call {
+                // "streaming" while the model still writes what the call gets.
+                Some("tool")
+                    if matches!(
+                        content["state"]["status"].as_str(),
+                        Some("running" | "streaming")
+                    ) =>
+                {
+                    let Some(id) = content["id"].as_str() else { continue };
+                    running.insert(id.to_owned());
+                    // One that we know keeps its start and what reads its output.
+                    self.calls.entry(id.to_owned()).or_insert_with(|| Call {
                         name: content["name"].as_str().unwrap_or_default().to_owned(),
                         input: content["state"]["input"].clone(),
                         metadata: content["state"]["metadata"].clone(),
-                        ..Call::default()
-                    };
-                    if let Some(id) = content["id"].as_str() {
-                        self.calls.insert(id.to_owned(), call);
-                    }
+                        started: None,
+                        watch: None,
+                    });
                 }
                 _ => {}
             }
@@ -498,7 +543,13 @@ impl Follow {
             "session.tool.input.started" => {
                 let id = data["id"].as_str().unwrap_or_default();
                 let name = data["name"].as_str().unwrap_or_default().to_owned();
-                let call = Call { name, started: Some(Instant::now()), ..Call::default() };
+                let call = Call {
+                    name,
+                    input: Value::Null,
+                    metadata: Value::Null,
+                    started: Some(Instant::now()),
+                    watch: None,
+                };
                 self.calls.insert(id.to_owned(), call);
             }
             "session.tool.called" | "session.tool.progress" => self.running(kind, data),
@@ -594,9 +645,6 @@ impl Follow {
     fn ended(&mut self, data: &Value, status: &str) {
         let id = data["id"].as_str().unwrap_or_default();
         let Some(call) = self.calls.get_mut(id) else { return };
-        if let Some(watch) = call.watch.take() {
-            watch.abort();
-        }
         if !data["metadata"].is_null() {
             call.metadata = data["metadata"].clone();
         }
@@ -637,12 +685,13 @@ impl Follow {
 
     /// Sends the palette and whether words can wait in a queue.
     fn publish(&mut self) {
-        let working = self.turns.working();
-        let (session, agent, model) = {
+        // Stop and the queue are about the conversation on the screen, not one in another tab.
+        let (session, agent, model, working) = {
             let state = self.shared.state();
-            (state.session.clone(), state.agent.clone(), state.model.clone())
+            let working = state.session.as_ref().is_some_and(|shown| state.busy.contains(shown));
+            (state.session.clone(), state.agent.clone(), state.model.clone(), working)
         };
-        self.cx.can_queue(working && session.is_some());
+        self.cx.can_queue(working);
         let now = Now {
             session: session.as_deref(),
             agent: &agent,

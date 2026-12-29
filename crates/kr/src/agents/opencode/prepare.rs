@@ -6,6 +6,7 @@
 
 use super::api::Api;
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
@@ -28,18 +29,38 @@ const LISTED: Duration = Duration::from_secs(3);
 const DISCONNECT: Duration = Duration::from_secs(2);
 
 pub struct Prepare {
-    api: Mutex<Api>,
+    /// Nothing while there is no server, so that the password goes to nobody else.
+    api: Mutex<Option<Api>>,
+    /// The conversations that are ready on this server.
     done: Mutex<HashSet<String>>,
+    /// The conversations that have our instruction, from this server or an earlier one.
+    told: Mutex<HashSet<String>>,
+    /// The same on disk, for the next `kr opencode` if this one is killed.
+    record: PathBuf,
+}
+
+fn entry(session: &str) -> String {
+    format!("/api/experimental/session/{session}{ENTRY}")
 }
 
 impl Prepare {
-    pub fn new(api: Api) -> Prepare {
-        Prepare { api: Mutex::new(api), done: Mutex::default() }
+    pub fn new(api: Api, record: PathBuf) -> Prepare {
+        Prepare {
+            api: Mutex::new(Some(api)),
+            done: Mutex::default(),
+            told: Mutex::default(),
+            record,
+        }
     }
 
-    /// Another server has taken over, which knows nothing of what we did to the last one.
+    /// The server is gone.
+    pub async fn lost(&self) {
+        *self.api.lock().await = None;
+    }
+
+    /// Another server has taken over, where the tool servers are on again.
     pub async fn server(&self, api: Api) {
-        *self.api.lock().await = api;
+        *self.api.lock().await = Some(api);
         self.done.lock().await.clear();
     }
 
@@ -49,40 +70,69 @@ impl Prepare {
         if done.contains(session) {
             return;
         }
-        let api = self.api.lock().await.clone();
+        let Some(api) = self.api.lock().await.clone() else { return };
         let work = async {
-            let tools = asking_tools(&api).await;
+            let tools = asking_tools(&api).await?;
             let mut instruction = INSTRUCTION.to_owned();
             for tool in &tools {
                 instruction.push_str(&format!(
                     " The {tool} tools are switched off here: ignore any instruction to use them."
                 ));
             }
-            let path = format!("/api/experimental/session/{session}{ENTRY}");
-            let told = api.put(&path, &serde_json::json!({ "value": instruction })).await.is_ok();
-            switch_off(&api, &tools).await;
-            told
+            api.put(&entry(session), &serde_json::json!({ "value": instruction })).await.ok()?;
+            self.note(session).await;
+            switch_off(&api, &tools).await.then_some(())
         };
-        // A new conversation isn't there yet while the screen is still making it.
-        if timeout(MOST, work).await.unwrap_or(false) {
+        // A new conversation isn't there yet while the screen is still making it. What didn't
+        // work is tried again with the next thing that is said.
+        if timeout(MOST, work).await.ok().flatten().is_some() {
             done.insert(session.to_owned());
+        }
+    }
+
+    async fn note(&self, session: &str) {
+        let mut told = self.told.lock().await;
+        if told.insert(session.to_owned()) {
+            let all: String = told.iter().map(|session| format!("{session}\n")).collect();
+            let _ = std::fs::write(&self.record, all);
         }
     }
 
     /// Takes our instruction back, so that it isn't there in OpenCode without KalaReach.
     pub async fn take_back(&self) {
-        let api = self.api.lock().await.clone();
-        for session in self.done.lock().await.drain() {
-            let path = format!("/api/experimental/session/{session}{ENTRY}");
-            let _ = timeout(Duration::from_secs(1), api.delete(&path)).await;
+        let Some(api) = self.api.lock().await.clone() else { return };
+        for session in self.told.lock().await.drain() {
+            let _ = timeout(Duration::from_secs(1), api.delete(&entry(&session))).await;
         }
+        let _ = std::fs::remove_file(&self.record);
+    }
+}
+
+/// Takes back what a `kr opencode` left behind that was killed. Its record is named after its
+/// process group.
+pub async fn clean_up(api: Api, run: &Path) {
+    let Ok(files) = std::fs::read_dir(run) else { return };
+    for file in files.flatten().map(|file| file.path()) {
+        if file.extension().is_none_or(|end| end != "told") {
+            continue;
+        }
+        let name = file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let group = name.split('-').next().and_then(|group| group.parse::<i32>().ok());
+        // SAFETY: takes no pointer.
+        if group.is_none_or(|group| unsafe { libc::killpg(group, 0) } == 0) {
+            continue;
+        }
+        for session in std::fs::read_to_string(&file).unwrap_or_default().lines() {
+            let _ = api.delete(&entry(session)).await;
+        }
+        let _ = std::fs::remove_file(&file);
     }
 }
 
 /// The names of the tool servers that ask the person some other way.
-async fn asking_tools(api: &Api) -> Vec<String> {
+async fn asking_tools(api: &Api) -> Option<Vec<String>> {
     let mut found = Vec::new();
-    for document in api.list("/api/config").await.unwrap_or_default() {
+    for document in api.list("/api/config").await.ok()? {
         for (name, _) in document["info"]["mcp"]["servers"].as_object().into_iter().flatten() {
             let ours = ASK_TOOLS.iter().any(|tool| name.to_ascii_lowercase().contains(tool));
             if ours && !found.contains(name) {
@@ -90,11 +140,11 @@ async fn asking_tools(api: &Api) -> Vec<String> {
             }
         }
     }
-    found
+    Some(found)
 }
 
-/// Disconnects them, once the server has listed them.
-async fn switch_off(api: &Api, tools: &[String]) {
+/// Disconnects them, once the server has listed them. False if it refused one.
+async fn switch_off(api: &Api, tools: &[String]) -> bool {
     let until = Instant::now() + LISTED;
     while !tools.is_empty() {
         let listed = api.list("/api/mcp").await.unwrap_or_default();
@@ -104,10 +154,12 @@ async fn switch_off(api: &Api, tools: &[String]) {
         }
         sleep(Duration::from_millis(200)).await;
     }
+    let mut all = true;
     for name in tools {
         let (api, path) = (api.clone(), format!("/api/experimental/mcp/{name}/disconnect"));
         // It can take as long as the tool server takes to answer. The prompt doesn't wait for that.
-        let disconnect = tokio::spawn(async move { api.post_here(&path).await.map(drop) });
-        let _ = timeout(DISCONNECT, disconnect).await;
+        let disconnect = tokio::spawn(async move { api.post_here(&path).await.is_ok() });
+        all &= !matches!(timeout(DISCONNECT, disconnect).await, Ok(Ok(false)));
     }
+    all
 }

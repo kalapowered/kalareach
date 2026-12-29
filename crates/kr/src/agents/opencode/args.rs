@@ -10,6 +10,7 @@ use std::path::PathBuf;
 const OTHER: &[&str] = &[
     "upgrade",
     "update",
+    "machine",
     "uninstall",
     "acp",
     "api",
@@ -58,7 +59,7 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
         let (value, again) = match flag {
             // It asks for a server of its own, which ours is.
             "--standalone" => continue,
-            "--session" | "-s" | "--prompt" => (true, false),
+            "--session" | "-s" | "--prompt" | "-p" => (true, false),
             "--continue" | "-c" | "--fork" => (false, false),
             "--auto" | "--print-logs" | "--replay" | "--no-replay" => (false, true),
             "--log-level" | "--model" | "-m" | "--agent" | "--replay-limit" => (true, true),

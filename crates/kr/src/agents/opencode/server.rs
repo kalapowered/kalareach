@@ -13,7 +13,7 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::time::timeout;
 
 /// The first start of a new version can take a while. After this, plain OpenCode runs instead.
-const READY: Duration = Duration::from_secs(15);
+const READY: Duration = Duration::from_secs(30);
 /// How long it may take to end once its input is closed.
 const LEAVE: Duration = Duration::from_secs(2);
 
@@ -52,7 +52,12 @@ impl Server {
                 }
             }
         };
-        let url = timeout(READY, said).await.ok()??;
+        let Ok(Some(url)) = timeout(READY, said).await else {
+            // Asked to end before it is made to: it may be in the middle of moving its data.
+            drop(input);
+            let _ = timeout(LEAVE, child.wait()).await;
+            return None;
+        };
         let address = url.strip_prefix("http://")?.trim_end_matches('/').to_socket_addrs();
         let address = address.ok()?.find(|address| address.ip().is_loopback())?;
         // So that it never waits for somebody to read what else it says.

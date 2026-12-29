@@ -33,6 +33,9 @@ fn api(shared: &Shared) -> Result<Api, Got> {
 pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: When) -> Got {
     let text = text.trim_end();
     if let Some((name, rest)) = slash(text) {
+        if !files.is_empty() {
+            return no(Why::Unsupported, "A command can't take files. Send them without it.");
+        }
         let known = shared.state().commands.iter().any(|command| command["name"] == name);
         return match name {
             "new" | "compact" => run(cx, shared, &format!("opencode/{name}"), None).await,
@@ -63,7 +66,10 @@ fn slash(text: &str) -> Option<(&str, &str)> {
 
 /// The conversation on the screen, or a new one.
 async fn session(cx: &Cx, shared: &Shared, api: &Api) -> Result<String, Got> {
-    let session = shared.state().session.clone();
+    let session = {
+        let state = shared.state();
+        state.next.clone().or_else(|| state.session.clone())
+    };
     match session {
         Some(session) => Ok(session),
         None => new(cx, shared, api).await,
@@ -99,6 +105,8 @@ async fn show(cx: &Cx, shared: &Shared, session: &str) {
         (state.show.clone(), state.out.clone(), state.came)
     };
     if let Some(follow) = follow {
+        // What is said next goes there, also before the follower has looked.
+        shared.state().next = Some(session.to_owned());
         let _ = follow.send(session.to_owned());
     }
     let desk = cx.desk();
@@ -118,12 +126,15 @@ async fn send(cx: &Cx, shared: &Shared, mut body: Value, when: When) -> Got {
         Ok(session) => session,
         Err(why) => return why,
     };
-    let busy = shared.state().busy.contains(&session);
-    if busy && when == When::Now {
-        let _ = api.post(&format!("/api/session/{session}/interrupt"), &json!({})).await;
+    // Whether it works right now is for OpenCode to say: what we heard may be a moment behind. A
+    // queued prompt runs at once when it is idle, and there is nothing to interrupt then.
+    if when == When::Now
+        && let Err(refused) =
+            api.post(&format!("/api/session/{session}/interrupt"), &json!({})).await
+    {
+        return no(Why::Other, &refused.words);
     }
-    let queued = busy && when == When::Queue;
-    body["delivery"] = if queued { "queue" } else { "steer" }.into();
+    body["delivery"] = if when == When::Queue { "queue" } else { "steer" }.into();
     got(api.post(&format!("/api/session/{session}/prompt"), &body).await)
 }
 
@@ -139,8 +150,9 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
     let value = value.filter(|value| !value.is_empty());
     let (session, busy) = {
         let state = shared.state();
-        let busy = state.session.as_ref().is_some_and(|session| state.busy.contains(session));
-        (state.session.clone(), busy)
+        let session = state.next.clone().or_else(|| state.session.clone());
+        let busy = session.as_ref().is_some_and(|session| state.busy.contains(session));
+        (session, busy)
     };
     let pick = || no(Why::Other, "Pick one.");
     let working = || no(Why::NotNow, "OpenCode is working. Stop it first.");

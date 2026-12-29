@@ -23,7 +23,7 @@ mod run;
 mod shared;
 mod waiting;
 #[cfg(unix)]
-mod watch;
+pub(super) mod watch;
 
 use crate::hub::{Cx, Done};
 use crate::system::Program;
@@ -50,7 +50,11 @@ pub fn asked() -> Option<Vec<OsString>> {
     if Path::new(&first).file_stem().is_some_and(|name| name == "codex") {
         return Some(args.collect());
     }
-    (args.next()? == "codex").then(|| args.collect())
+    // `kr codex`, but not `opencode codex`, where it is a folder.
+    let shim = Path::new(&first)
+        .file_stem()
+        .is_some_and(|name| crate::shell::SHIMS.iter().any(|shim| name == *shim));
+    (!shim && args.next()? == "codex").then(|| args.collect())
 }
 
 /// Runs Codex in this terminal, with us in between where that works.

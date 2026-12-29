@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! A small copy of `kr codex` that ends the screen if `kr codex` is killed. Without its server the
-//! screen would go on trying to reach it, in a terminal that the shell has taken back.
+//! A small copy of `kr codex` or `kr opencode` that ends the screen if that process is killed.
+//! Without its server the screen would go on trying to reach it, in a terminal that the shell has
+//! taken back.
 
 use std::ffi::CString;
 use std::fs::File;
@@ -49,7 +50,7 @@ impl Watch {
 fn wait(pipe: libc::c_int, undo: &[u8], sockets: &[CString]) -> ! {
     // SAFETY: plain system calls on our own buffers, all of them safe after a fork.
     unsafe {
-        // Keys and a closing terminal are `kr codex`'s to handle. This waits for it.
+        // Keys and a closing terminal are the other process's to handle. This waits for it.
         for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTSTP] {
             libc::signal(signal, libc::SIG_IGN);
         }
@@ -59,7 +60,7 @@ fn wait(pipe: libc::c_int, undo: &[u8], sockets: &[CString]) -> ! {
             screen = i32::from_ne_bytes(told);
         }
         if screen > 0 {
-            // At once, before another `kr codex` of this group can have made its own.
+            // At once, before another one of this group can have made its own.
             for socket in sockets {
                 libc::unlink(socket.as_ptr());
             }

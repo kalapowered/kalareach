@@ -15,13 +15,16 @@ use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
-/// What the server says it waits for, read after we were away.
+/// What the server says it waits for, read after we were away. A part that couldn't be read says
+/// nothing, rather than that there is nothing.
 struct Reload {
     /// The asks that were open when it was read.
     known: Vec<String>,
-    permissions: Vec<Value>,
-    forms: Vec<Value>,
-    active: Vec<String>,
+    /// How many events we had taken then.
+    at: u64,
+    permissions: Option<Vec<Value>>,
+    forms: Option<Vec<Value>>,
+    active: Option<Vec<String>>,
 }
 
 pub struct Turns {
@@ -32,8 +35,10 @@ pub struct Turns {
     since: Option<u64>,
     ended: SessionState,
     state: Option<SessionState>,
-    /// The open asks by OpenCode's id: where the desk's answer goes.
-    asks: HashMap<String, oneshot::Sender<String>>,
+    /// The open asks by OpenCode's id: the conversation, and where the desk's answer goes.
+    asks: HashMap<String, (String, oneshot::Sender<String>)>,
+    /// Counts the events taken here.
+    events: u64,
     waiting: JoinSet<()>,
     reloads: JoinSet<Reload>,
 }
@@ -48,13 +53,10 @@ impl Turns {
             ended: SessionState::Idle,
             state: None,
             asks: HashMap::new(),
+            events: 0,
             waiting: JoinSet::new(),
             reloads: JoinSet::new(),
         }
-    }
-
-    pub fn working(&self) -> bool {
-        self.since.is_some()
     }
 
     /// Another conversation is on the screen.
@@ -86,6 +88,10 @@ impl Turns {
                 if idle {
                     self.since = None;
                 }
+                // OpenCode drops what a turn waited for when the turn is stopped, without a word.
+                if !kind.ends_with("succeeded") {
+                    self.asks.retain(|_, (of, _)| of != session);
+                }
                 if shown {
                     let failed = kind.ends_with("failed");
                     self.ended = match kind.ends_with("interrupted") {
@@ -107,6 +113,7 @@ impl Turns {
             "form.cancelled" => self.answered(&data["id"], "Dismissed".into()),
             _ => return false,
         }
+        self.events += 1;
         self.publish();
         true
     }
@@ -147,13 +154,13 @@ impl Turns {
             ask: format!("opencode-{}-{request}", self.instance),
             wanted,
         };
-        self.asks.insert(request.to_owned(), desk);
+        self.asks.insert(request.to_owned(), (session.to_owned(), desk));
         self.waiting.spawn(waiting.run(what, elsewhere));
     }
 
     /// OpenCode has an answer, ours or the desk's.
     fn answered(&mut self, request: &Value, words: String) {
-        if let Some(desk) = request.as_str().and_then(|request| self.asks.remove(request)) {
+        if let Some((_, desk)) = request.as_str().and_then(|request| self.asks.remove(request)) {
             let _ = desk.send(words);
         }
     }
@@ -161,6 +168,7 @@ impl Turns {
     /// Reads what waits now, for what the events didn't tell us.
     pub fn reload(&mut self, api: Api) {
         let known = self.asks.keys().cloned().collect();
+        let at = self.events;
         self.reloads.spawn(async move {
             let (permissions, forms, active) = tokio::join!(
                 api.list("/api/permission/request"),
@@ -169,12 +177,7 @@ impl Turns {
             );
             let active =
                 active.ok().and_then(|active| Some(active.as_object()?.keys().cloned().collect()));
-            Reload {
-                permissions: permissions.unwrap_or_default(),
-                forms: forms.unwrap_or_default(),
-                active: active.unwrap_or_default(),
-                known,
-            }
+            Reload { permissions: permissions.ok(), forms: forms.ok(), active, known, at }
         });
     }
 
@@ -187,32 +190,43 @@ impl Turns {
                 }
             }
             Some(_) = self.waiting.join_next() => {
-                self.asks.retain(|_, desk| !desk.is_closed());
+                self.asks.retain(|_, (_, desk)| !desk.is_closed());
             }
             else => std::future::pending().await,
         }
     }
 
     fn reloaded(&mut self, reload: Reload) {
-        let waits: HashSet<&str> = reload
-            .permissions
-            .iter()
-            .chain(&reload.forms)
-            .filter_map(|request| request["id"].as_str())
-            .collect();
-        // Gone while we weren't looking. Dropping the sender says so.
-        for old in &reload.known {
-            if !waits.contains(old.as_str()) {
-                self.asks.remove(old);
+        // Something happened while it was read, which it may or may not have seen. Read again.
+        if reload.at != self.events {
+            let api = self.shared.state().api.clone();
+            if let Some(api) = api {
+                self.reload(api);
+            }
+            return;
+        }
+        if let (Some(permissions), Some(forms)) = (&reload.permissions, &reload.forms) {
+            let waits: HashSet<&str> = permissions
+                .iter()
+                .chain(forms)
+                .filter_map(|request| request["id"].as_str())
+                .collect();
+            // Gone while we weren't looking. Dropping the sender says so.
+            for old in &reload.known {
+                if !waits.contains(old.as_str()) {
+                    self.asks.remove(old);
+                }
             }
         }
-        self.shared.state().busy = reload.active.iter().cloned().collect();
-        self.since = (!reload.active.is_empty()).then(|| self.since.unwrap_or_else(now));
-        for permission in &reload.permissions {
+        if let Some(active) = reload.active {
+            self.since = (!active.is_empty()).then(|| self.since.unwrap_or_else(now));
+            self.shared.state().busy = active.into_iter().collect();
+        }
+        for permission in reload.permissions.iter().flatten() {
             let session = permission["sessionID"].as_str().unwrap_or_default();
             self.ask(&permission["id"], session, asks::permission(permission));
         }
-        for form in &reload.forms {
+        for form in reload.forms.iter().flatten() {
             let session = form["sessionID"].as_str().unwrap_or_default();
             self.ask(&form["id"], session, asks::form(form));
         }

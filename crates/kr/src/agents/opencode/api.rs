@@ -9,6 +9,8 @@ use std::time::Duration;
 /// Marks the main process's requests, so the proxy doesn't take them for the screen's.
 pub const OURS: &str = "x-kalareach";
 const ANSWER: Duration = Duration::from_secs(15);
+/// No event is anywhere near this long.
+const EVENT: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Api {
@@ -122,7 +124,7 @@ impl Api {
     /// Everything the server publishes, from now on.
     pub async fn events(&self) -> Option<Events> {
         let request = self.request(Method::GET, self.url("/api/event", false));
-        let response = request.send().await.ok()?;
+        let response = tokio::time::timeout(ANSWER, request.send()).await.ok()?.ok()?;
         response.status().is_success().then(|| Events { response, held: Vec::new() })
     }
 }
@@ -149,6 +151,9 @@ impl Events {
             let more = tokio::time::timeout(Duration::from_secs(60), self.response.chunk());
             let chunk = more.await.ok()?.ok()??;
             self.held.extend_from_slice(&chunk);
+            if self.held.len() > EVENT {
+                return None;
+            }
         }
     }
 }

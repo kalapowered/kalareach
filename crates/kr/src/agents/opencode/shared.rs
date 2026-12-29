@@ -29,6 +29,8 @@ pub struct State {
     pub show: Option<mpsc::UnboundedSender<String>>,
     /// The conversation on the screen, once there is one.
     pub session: Option<String>,
+    /// The one that is about to take its place. What a person says goes there already.
+    pub next: Option<String>,
     pub agent: String,
     /// Provider and model.
     pub model: Option<(String, String)>,

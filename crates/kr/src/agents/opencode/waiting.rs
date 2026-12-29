@@ -11,10 +11,14 @@ use kr_wire::{AskWhat, What};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 /// OpenCode's own "approve everything" answers within a moment. Nobody needs to hear of that.
 const MOMENT: Duration = Duration::from_millis(300);
+/// OpenCode has this long to take a phone's answer. The hub waits a little longer.
+const REPLY: Duration = Duration::from_secs(6);
+/// How often the phones are asked when OpenCode doesn't take what they said.
+const TIMES: u32 = 3;
 
 pub struct Waiting {
     pub cx: Cx,
@@ -46,67 +50,83 @@ impl Waiting {
             AskWhat::InTerminal { text, .. } => (text.clone(), String::new()),
             AskWhat::Unknown => return,
         };
-        let show = |reply: Option<String>| {
-            let (ask, title, detail) = (self.ask.clone(), title.clone(), detail.clone());
-            self.cx.put(self.ask.clone(), What::Asked { ask, title, detail, reply });
-        };
-        show(None);
-        let mut ticket: AskTicket = self.cx.ask(self.ask.clone(), "OpenCode", what);
-        let reply = tokio::select! {
-            reply = ticket.reply() => reply,
-            said = &mut elsewhere => {
-                match said {
-                    Ok(words) => {
-                        show(Some(words.clone()));
-                        ticket.answered_here(words);
+        for time in 1..=TIMES {
+            // An ask that was answered is over, so each time has its own id on the same card.
+            let ask = match time {
+                1 => self.ask.clone(),
+                _ => format!("{}-{time}", self.ask),
+            };
+            let show = |reply: Option<String>| {
+                let (ask, title, detail) = (ask.clone(), title.clone(), detail.clone());
+                self.cx.put(self.ask.clone(), What::Asked { ask, title, detail, reply });
+            };
+            show(None);
+            let mut ticket: AskTicket = self.cx.ask(ask.clone(), "OpenCode", what.clone());
+            let reply = tokio::select! {
+                reply = ticket.reply() => reply,
+                said = &mut elsewhere => {
+                    match said {
+                        Ok(words) => {
+                            show(Some(words.clone()));
+                            ticket.answered_here(words);
+                        }
+                        Err(_) => show(Some("No answer needed".into())),
                     }
-                    Err(_) => show(Some("No answer needed".into())),
+                    return;
                 }
+            };
+            let Some(reply) = reply else { break };
+            if let Ok(Some((words, say))) = timeout(REPLY, self.send(&reply.answer)).await {
+                show(Some(words));
+                reply.taken();
+                self.say(say).await;
                 return;
             }
-        };
-        if let Some(reply) = reply
-            && let Some(words) = self.send(&reply.answer).await
-        {
-            show(Some(words));
-            reply.taken();
-            return;
+            // The phone hears that it didn't work. Maybe because the desk was first.
+            drop(reply);
+            if let Ok(said) = timeout(MOMENT, &mut elsewhere).await {
+                show(Some(said.unwrap_or_else(|_| "No answer needed".into())));
+                return;
+            }
         }
-        // The phone has heard that it didn't work. The desk's answer is still to come.
+        // The desk's answer is still to come.
         if let Ok(words) = elsewhere.await {
-            show(Some(words));
+            let (ask, reply) = (self.ask.clone(), Some(words));
+            self.cx.put(self.ask.clone(), What::Asked { ask, title, detail, reply });
         }
     }
 
-    /// Gives OpenCode a phone's answer. The words for it, once OpenCode has taken it.
-    async fn send(&self, answer: &kr_wire::Answer) -> Option<String> {
+    /// Gives OpenCode a phone's answer. Once it has taken it, the words for it and what the person
+    /// said with it.
+    async fn send(&self, answer: &kr_wire::Answer) -> Option<(String, Option<String>)> {
         let (session, request) = (&self.session, &self.request);
         match asks::reply(&self.wanted, answer)? {
             asks::Send::Permission(body, say) => {
                 let path = format!("/api/session/{session}/permission/{request}/reply");
                 self.api.post(&path, &body).await.ok()?;
-                self.say(say).await?;
-                Some(asks::words(&body["decision"]))
+                Some((asks::words(&body["decision"]), say))
             }
             asks::Send::Form(body) => {
                 let path = format!("/api/session/{session}/form/{request}/reply");
                 self.api.post(&path, &body).await.ok()?;
-                Some(asks::words(&body["answer"]))
+                Some((asks::words(&body["answer"]), None))
             }
             asks::Send::Dismiss(say) => {
                 let path = format!("/api/session/{session}/form/{request}");
                 self.api.delete(&path).await.ok()?;
-                self.say(say).await?;
-                Some("Dismissed".into())
+                Some(("Dismissed".into(), say))
             }
         }
     }
 
     /// Passes on what the person said with their answer.
-    async fn say(&self, words: Option<String>) -> Option<()> {
-        let Some(words) = words else { return Some(()) };
+    async fn say(&self, words: Option<String>) {
+        let Some(words) = words else { return };
         let body: Value = json!({ "text": words, "delivery": "steer" });
-        self.api.post(&format!("/api/session/{}/prompt", self.session), &body).await.ok()?;
-        Some(())
+        let path = format!("/api/session/{}/prompt", self.session);
+        if self.api.post(&path, &body).await.is_err() {
+            let text = format!("This didn't reach OpenCode: {words}");
+            self.cx.put(format!("{}-words", self.ask), What::Note { text, bad: true });
+        }
     }
 }

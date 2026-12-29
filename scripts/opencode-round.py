@@ -396,6 +396,12 @@ def stop(r):
     r.press("opencode/stop")
     r.idle(20)
     assert r.find("ran", lambda i: "sleep 40" in i["title"] and i["state"] == "stopped")
+    # A turn that is stopped while it asks takes its question off the phones.
+    r.touch("stopped.txt")
+    r.press("opencode/stop")
+    r.no_asks(20)
+    r.idle(20)
+    assert not r.there("stopped.txt")
 
 
 def model(r):
@@ -487,14 +493,26 @@ def started_from_phone(r):
 
 
 def killed(r):
-    """Nothing of OpenCode's stays behind a `kr opencode` that is killed."""
+    """Nothing of OpenCode's stays behind a `kr opencode` that is killed, and the next one takes back
+    what it had told the model."""
     keys("clear && opencode", "Enter")
     wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
+    r.say("Reply with exactly one word: KIWI")
+    r.wrote("KIWI")
+    r.idle()
+    records = os.path.join(kr_home, "run", "opencode")
+    told = lambda: {name for name in os.listdir(records) if name.endswith(".told")}
+    left = wait("the note of what it told", told, 10)
     pids = ours()
     parents = {pid: parent for pid, parent, _ in processes()}
     os.kill(next(pid for pid in pids if parents.get(pid) not in pids), signal.SIGKILL)
-    wait("the server to end", lambda: not set(servers()) & pids, 15)
+    gone(pids)
+    wait("the shell", lambda: r.session()["app"] == "shell", 20)
     keys("reset", "Enter")
+    keys("clear && opencode", "Enter")
+    wait("it to be taken back", lambda: not left & told(), 60)
+    wait("OpenCode's buttons", lambda: r.button("opencode/command/review"), 60)
+    quit(r)
 
 
 STEPS = [

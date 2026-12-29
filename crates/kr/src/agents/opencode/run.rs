@@ -7,12 +7,14 @@ use super::api::Api;
 use super::args::{self, Plan};
 use super::host::Host;
 use super::link;
-use super::prepare::Prepare;
+use super::prepare::{self, Prepare};
 use super::proxy::Proxy;
 use super::server::Server;
+use crate::agents::codex::watch::Watch;
 use crate::agents::which::real_program;
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -43,13 +45,20 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
     if let Some(plan) = args::plan(&args)
         && on_a_terminal()
         && crate::window::inside()
-        && let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build()
     {
-        match runtime.block_on(stand_in(&opencode, &plan)) {
-            Ok(code) => return code,
-            Err(why) => {
-                crate::hub::log::start();
-                tracing::warn!("opencode runs without KalaReach: {why}");
+        // SAFETY: takes nothing and can't fail.
+        let group = unsafe { libc::getpgrp() } as u32;
+        let socket = link::socket(group);
+        // Before the runtime, which may start threads.
+        let name = CString::new(socket.as_os_str().as_bytes()).ok();
+        let watch = Watch::start(UNDO.as_bytes(), name.into_iter().collect());
+        if let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            match runtime.block_on(stand_in(&opencode, &plan, socket, watch.as_ref())) {
+                Ok(code) => return code,
+                Err(why) => {
+                    crate::hub::log::start();
+                    tracing::warn!("opencode runs without KalaReach: {why}");
+                }
             }
         }
     }
@@ -90,17 +99,23 @@ fn secret() -> Option<String> {
 }
 
 /// The reason, when plain OpenCode has to run after all.
-async fn stand_in(opencode: &Path, plan: &Plan) -> Result<ExitCode, &'static str> {
+async fn stand_in(
+    opencode: &Path,
+    plan: &Plan,
+    socket: PathBuf,
+    watch: Option<&Watch>,
+) -> Result<ExitCode, &'static str> {
     let here = std::env::current_dir().map_err(|_| "its folder is gone")?;
     let folder = plan.folder.as_deref().unwrap_or(&here).canonicalize();
     let folder = folder.map_err(|_| "its folder is gone")?.to_string_lossy().into_owned();
     let password = secret().ok_or("there is no randomness")?;
     let instance = secret().ok_or("there is no randomness")?.chars().take(8).collect();
-    // SAFETY: takes nothing and can't fail.
-    let group = unsafe { libc::getpgrp() } as u32;
-    let path = link::socket(group);
-    let main = bind(&path).ok_or("a socket can't be made")?;
-    let _socket = Socket(path);
+    let main = bind(&socket).ok_or("a socket can't be made")?;
+    // Beside the socket, and named after the same process group.
+    let mut record = socket.clone().into_os_string();
+    record.push(format!("-{instance}.told"));
+    let run = socket.parent().map(Path::to_path_buf).unwrap_or_default();
+    let _socket = Socket(socket);
 
     let server =
         Server::start(opencode, &password, &here).await.ok_or("its server didn't start")?;
@@ -113,16 +128,20 @@ async fn stand_in(opencode: &Path, plan: &Plan) -> Result<ExitCode, &'static str
 
     let front = TcpListener::bind("127.0.0.1:0").await.map_err(|_| "it can't listen")?;
     let address = front.local_addr().map_err(|_| "it can't listen")?;
-    let (at, server_at) = watch::channel(server.address);
+    let (at, server_at) = watch::channel(Some(server.address));
     let (screen, shown) = watch::channel(None);
     let (show, show_asked) = mpsc::unbounded_channel();
-    let prepare = Arc::new(Prepare::new(first));
+    let prepare = Arc::new(Prepare::new(first.clone(), record.into()));
+    tokio::spawn(async move { prepare::clean_up(first, &run).await });
     let seen = Arc::new(AtomicBool::new(false));
+    let basic = data_encoding::BASE64.encode(format!("opencode:{password}").as_bytes());
     let proxy = Proxy {
         server: server_at,
         prepare: prepare.clone(),
         screen: Arc::new(screen),
         seen: seen.clone(),
+        authorization: format!("Basic {basic}").into(),
+        events: Default::default(),
     };
     tokio::spawn(proxy.run(front));
     let url = format!("http://{address}");
@@ -152,6 +171,8 @@ async fn stand_in(opencode: &Path, plan: &Plan) -> Result<ExitCode, &'static str
         at,
         prepare: prepare.clone(),
         restarted: Vec::new(),
+        watch,
+        signalled: false,
     };
     let code = run.screen(show_asked).await;
     prepare.take_back().await;
@@ -160,7 +181,7 @@ async fn stand_in(opencode: &Path, plan: &Plan) -> Result<ExitCode, &'static str
     }
     let code = code.ok_or("its screen didn't start")?;
     // A screen that gave up before it reached us: words that only the plain one takes.
-    if code != 0 && !seen.load(Ordering::Relaxed) {
+    if code != 0 && !run.signalled && !seen.load(Ordering::Relaxed) {
         return Err("its screen stopped before it reached the server");
     }
     Ok(ExitCode::from(code))
@@ -177,10 +198,14 @@ struct Run<'a> {
     address: std::net::SocketAddr,
     server: Option<Server>,
     /// Tells the proxy where the server is.
-    at: watch::Sender<std::net::SocketAddr>,
+    at: watch::Sender<Option<std::net::SocketAddr>>,
     prepare: Arc<Prepare>,
     /// When the server was started again.
     restarted: Vec<Instant>,
+    /// Ends the screen if we are killed.
+    watch: Option<&'a Watch>,
+    /// We were told to end, which is no reason to start plain OpenCode.
+    signalled: bool,
 }
 
 async fn ended(server: &mut Option<Server>) {
@@ -201,6 +226,13 @@ impl Run<'_> {
         let mut interrupt = signal(SignalKind::interrupt()).ok()?;
         let mut quit = signal(SignalKind::quit()).ok()?;
         let mut words = self.plan.first.clone();
+        let watch = self.watch;
+        let running = |process| {
+            SCREEN.store(process, Ordering::Relaxed);
+            if let Some(watch) = watch {
+                watch.screen(process);
+            }
+        };
         loop {
             let mut screen = Command::new(self.opencode)
                 .args(&words)
@@ -210,24 +242,37 @@ impl Run<'_> {
                 .env_remove("OPENCODE_SERVER_PASSWORD")
                 .spawn()
                 .ok()?;
-            SCREEN.store(screen.id().unwrap_or_default(), Ordering::Relaxed);
+            running(screen.id().unwrap_or_default());
             let session = loop {
                 tokio::select! {
                     status = screen.wait() => {
-                        SCREEN.store(0, Ordering::Relaxed);
+                        running(0);
                         let status = status.ok()?;
                         let code = status.code().or_else(|| Some(128 + status.signal()?))?;
                         return Some(code as u8);
                     }
                     // The screen waits for a server at the same place and goes on.
-                    () = ended(&mut self.server) => self.again().await,
+                    () = ended(&mut self.server) => {
+                        if !self.again().await {
+                            stop(&mut screen).await;
+                            running(0);
+                            undo(saved.as_ref());
+                            eprintln!("OpenCode's server stopped and didn't start again. Type \
+                                opencode to go on.");
+                            return Some(1);
+                        }
+                    }
                     Some(session) = show.recv() => break session,
                     _ = hangup.recv() => {
+                        self.signalled = true;
                         stop(&mut screen).await;
+                        running(0);
                         return Some(128 + libc::SIGHUP as u8);
                     }
                     _ = terminate.recv() => {
+                        self.signalled = true;
                         stop(&mut screen).await;
+                        running(0);
                         undo(saved.as_ref());
                         return Some(128 + libc::SIGTERM as u8);
                     }
@@ -236,6 +281,7 @@ impl Run<'_> {
                 }
             };
             stop(&mut screen).await;
+            running(0);
             undo(saved.as_ref());
             words = self.plan.again.clone();
             words.push("--session".into());
@@ -243,22 +289,27 @@ impl Run<'_> {
         }
     }
 
-    /// Starts the server again after it ended by itself, a few times a minute at most.
-    async fn again(&mut self) {
+    /// Starts the server again after it ended by itself, a few times a minute at most. False when
+    /// there is none to go on with.
+    async fn again(&mut self) -> bool {
+        // Nothing with the password goes to the old port, which is free for anybody now.
+        let _ = self.at.send(None);
+        self.prepare.lost().await;
         self.server = None;
         self.restarted.retain(|at| at.elapsed() < Duration::from_secs(60));
         if self.restarted.len() >= 3 {
-            return;
+            return false;
         }
         self.restarted.push(Instant::now());
         let Some(server) = Server::start(self.opencode, self.password, self.here).await else {
-            return;
+            return false;
         };
         if let Some(api) = Api::new(&server.url, self.password.to_owned(), self.folder.to_owned()) {
             self.prepare.server(api).await;
         }
-        let _ = self.at.send(server.address);
+        let _ = self.at.send(Some(server.address));
         self.server = Some(server);
+        true
     }
 }
 
