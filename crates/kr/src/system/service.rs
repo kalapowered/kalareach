@@ -7,7 +7,8 @@
 use super::task;
 use crate::paths;
 use anyhow::{Context, bail};
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -195,16 +196,37 @@ fn install_launchd() -> anyhow::Result<()> {
 "#
     );
     let file = plist();
-    std::fs::create_dir_all(file.parent().context("no home folder")?)?;
-    std::fs::write(&file, content)?;
-    let _ = quiet(Command::new("/bin/launchctl").args(["bootout", &launchd_target()]));
-    let _ = quiet(Command::new("/bin/launchctl").args(["enable", &launchd_target()]));
-    let domain = format!("gui/{}", user());
-    // Without a login at the screen there is no such domain, over SSH for example. It starts at the
-    // next login then.
-    if !quiet(Command::new("/bin/launchctl").args(["bootstrap", &domain]).arg(&file)) {
-        ensure_main()?;
+    write(&file, &content)?;
+    let target = launchd_target();
+    let _ = quiet(Command::new("/bin/launchctl").args(["bootout", &target]));
+    // The one that was there takes a moment to stop, and launchd refuses a new one until then.
+    for _ in 0..100 {
+        if !quiet(Command::new("/bin/launchctl").args(["print", &target])) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+    let domain = format!("gui/{}", user());
+    let start = || quiet(Command::new("/bin/launchctl").args(["bootstrap", &domain]).arg(&file));
+    if !start() {
+        // Somebody may have switched it off. Without a login at the screen there is no such
+        // domain, over SSH for example, and it starts at the next login then.
+        let _ = quiet(Command::new("/bin/launchctl").args(["enable", &target]));
+        if !start() {
+            ensure_main()?;
+        }
+    }
+    Ok(())
+}
+
+/// In the place of the old one in one step, so that a full disk doesn't leave half a file.
+fn write(file: &Path, content: &str) -> anyhow::Result<()> {
+    std::fs::create_dir_all(file.parent().context("no home folder")?)?;
+    let new = file.with_extension("new");
+    let mut out = std::fs::File::create(&new)?;
+    out.write_all(content.as_bytes())?;
+    out.sync_all()?;
+    super::replace(&new, file)?;
     Ok(())
 }
 
@@ -213,6 +235,7 @@ const UNIT: &str = "kalareach.service";
 fn unit() -> PathBuf {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .unwrap_or_else(|| paths::home().join(".config"));
     config.join("systemd/user").join(UNIT)
 }
@@ -229,9 +252,7 @@ fn install_systemd() -> anyhow::Result<()> {
          RestartSec=2\nKillMode=process\n\n[Install]\nWantedBy=default.target\n",
         bin.display()
     );
-    let file = unit();
-    std::fs::create_dir_all(file.parent().context("no home folder")?)?;
-    std::fs::write(&file, content)?;
+    write(&unit(), &content)?;
     let _ = quiet(Command::new("systemctl").args(["--user", "daemon-reload"]));
     // So that it runs without a login. Allowed for oneself on an ordinary system.
     let _ = quiet(Command::new("loginctl").arg("enable-linger"));
