@@ -149,6 +149,9 @@ fn waiting(shared: &Shared, written: &Written) -> Vec<Waiting> {
                 (true, true) => HowCut::Off,
                 (true, false) => HowCut::Coming,
             };
+            if sent.quiet && how == HowCut::ByHand {
+                continue;
+            }
             let name = match (record, sent.computers.get(computer)) {
                 (Some(_), _) | (None, None) => model.name_of(computer),
                 (None, Some(name)) => name.clone(),

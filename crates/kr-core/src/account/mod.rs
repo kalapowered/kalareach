@@ -84,6 +84,11 @@ struct Sent {
     /// that it isn't in are asked to look at the account.
     #[serde(default)]
     computers: BTreeMap<String, String>,
+    /// What was removed was listed as a computer, and no computer says that it can get into it.
+    /// The computers are told all the same, since our server may call a phone a computer, but
+    /// nobody is asked to type anything for it.
+    #[serde(default)]
+    quiet: bool,
     /// Our server hasn't heard of it yet. It is told at every look until it has.
     #[serde(default)]
     unsaid: bool,

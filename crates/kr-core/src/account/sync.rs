@@ -171,7 +171,7 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
     {
         return false;
     }
-    let (computer, name) = {
+    let (computer, name, quiet) = {
         let written = lock(&shared.account.written);
         // Its own, too: the answer to a Remove can get lost.
         let trusted =
@@ -213,7 +213,11 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
         let computer = shared.model().machine(&removal.removed).is_some();
         let known = written.mine.iter().find(|phone| phone.key == removal.removed);
         let name = listed.map(|d| &d.name).or(known.map(|phone| &phone.name));
-        (computer, name.map_or_else(|| "Phone".to_owned(), |name| plain_name(name, "Phone")))
+        let mut phones = written.devices.iter().flat_map(|d| d.phones.iter().flatten());
+        let quiet = listed.is_some_and(|d| d.kind == "machine")
+            && !phones.any(|phone| phone.phone == removal.removed);
+        let name = name.map_or_else(|| "Phone".to_owned(), |name| plain_name(name, "Phone"));
+        (computer, name, quiet)
     };
     let waiting = if computer { Vec::new() } else { paired(shared, &removal.removed) };
     // This phone passes it on now, under its own pairings.
@@ -223,7 +227,8 @@ pub(crate) async fn heed(shared: &Arc<Shared>, removal: &Removal) -> bool {
         put_removed(written, &removal.removed);
         let phone = (!computer).then_some(name);
         let computers = BTreeMap::new();
-        written.removals.push(Sent { removal: passed, waiting, phone, computers, unsaid: false });
+        let unsaid = false;
+        written.removals.push(Sent { removal: passed, waiting, phone, computers, quiet, unsaid });
     });
     if shared.remote(&removal.removed).is_ok() {
         let _ = shared.remove_machine(&removal.removed);
@@ -267,7 +272,7 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
         Err(error @ AccountError::SignedOut) => return Err(trouble(error)),
         _ => {}
     }
-    let (computer, name, computers, doors) = {
+    let (computer, name, computers, doors, quiet) = {
         let written = lock(&shared.account.written);
         let listed = written.devices.iter().find(|listed| listed.key == device);
         // What this phone is in: see `heed`.
@@ -284,7 +289,8 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
                 doors.push(Door { computer: other.key.clone(), pairing });
             }
         }
-        (computer, plain_name(&name.unwrap_or_default(), "Phone"), computers, doors)
+        let quiet = listed.is_some_and(|d| d.kind == "machine") && doors.is_empty();
+        (computer, plain_name(&name.unwrap_or_default(), "Phone"), computers, doors, quiet)
     };
     let removal = Removal {
         account: signed.at.account.clone(),
@@ -315,7 +321,8 @@ pub(super) async fn remove(shared: &Arc<Shared>, device: &str) -> Result<(), Tro
             sent.waiting.retain(|waits| waits != device);
         }
         let phone = (!computer).then_some(name);
-        written.removals.push(Sent { removal, waiting, phone, computers, unsaid: true });
+        let unsaid = true;
+        written.removals.push(Sent { removal, waiting, phone, computers, quiet, unsaid });
     });
     if computer && shared.remote(device).is_ok() {
         let _ = shared.remove_machine(device);

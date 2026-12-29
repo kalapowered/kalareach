@@ -13,10 +13,8 @@ mod machine;
 
 use kr_core::*;
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
-use kr_net::{
-    CanGetIn, Code, Frames, JoinError, Me, address, answer, dial, send, show_grant, sign_grant,
-};
-use kr_net::{sign_removal, testing};
+use kr_net::{CanGetIn, Code, Frames, JoinError, Listed, Me, address, answer, dial, send};
+use kr_net::{show_grant, sign_grant, sign_removal, testing};
 use kr_wire::{Door, Event, Grant, Hello, JOIN_ALPN, Join, MAX_JOIN_FRAME, Open, Removal};
 use machine::{Machine, SOON, Socket, read, write};
 use serde_json::{Value, json};
@@ -811,6 +809,31 @@ async fn a_computer_that_had_not_said_who_is_in_it_cuts_the_lost_phone_off() {
 #[tokio::test(flavor = "multi_thread")]
 async fn it_does_also_when_the_phone_that_removes_is_not_in_it() {
     removed_before_the_computer_said_who_is_in_it("noor@example.com", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_computer_that_was_never_added_asks_nothing_of_the_person() {
+    const OWNER: &str = "ash@example.com";
+    let machine = Machine::start();
+    let phone = Phone::new(&machine, "phone", "Ash's iPhone", Arc::default());
+    phone.sign_in_as(OWNER).await;
+    // Two computers on the account that don't say who can get into them.
+    let old = SecretKey::from_bytes(&[41; 32]).public().to_string();
+    for (key, name) in
+        [(old.clone(), "Old Mac"), (SecretKey::generate().public().to_string(), "PC")]
+    {
+        let (kind, name, added) = ("machine".to_owned(), name.to_owned(), now());
+        let listed = Listed { key, kind, name, added, phones: None };
+        testing::book().account(OWNER).devices.push(listed);
+    }
+    looked("both computers", &phone, |card| {
+        card.devices.iter().filter(|d| d.computer).count() == 2
+    })
+    .await;
+    phone.core.remove_device(old.clone()).await.expect("removed");
+    looked("it to be gone", &phone, |card| card.devices.iter().all(|d| d.id != old)).await;
+    let waiting = phone.account().waiting;
+    assert!(waiting.is_empty(), "{waiting:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
