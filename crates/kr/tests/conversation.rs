@@ -212,10 +212,15 @@ impl Shell {
     }
 
     async fn run(&self, line: &str) -> Done {
-        self.say(line, Vec::new());
-        let done = self.done(line).await;
+        let done = self.run_inside(line).await;
         self.back().await;
         done
+    }
+
+    /// Like `run`, also in a shell that runs inside the session's.
+    async fn run_inside(&self, line: &str) -> Done {
+        self.say(line, Vec::new());
+        self.done(line).await
     }
 
     /// Until nothing is in front of the shell any more, which the phone hears a moment after the
@@ -340,16 +345,24 @@ fn start_files(home: &Path) {
         ".zshrc",
         format!(
             "PROMPT='$ '\nHISTFILE=~/.zsh_history\n{alias}\nalias only_zsh=true\n\
+             [[ -z $NESTED ]] || {{ alias only_nested=true; path+=(/nested); }}\n\
              source '{at}/marks.zsh'\n"
         ),
     );
     write(
         ".bashrc",
-        format!("PS1='$ '\n{alias}\nalias only_bash=true\nsource '{at}/marks.bash'\n"),
+        format!(
+            "PS1='$ '\n{alias}\nalias only_bash=true\n\
+             [ -z \"$NESTED\" ] || {{ alias only_nested=true; PATH=$PATH:/nested; }}\n\
+             source '{at}/marks.bash'\n"
+        ),
     );
     write(".bash_profile", "source ~/.bashrc\n".to_owned());
-    let fish =
-        format!("set fish_greeting\n{alias}\nalias only_fish=true\nsource '{at}/marks.fish'\n");
+    let fish = format!(
+        "set fish_greeting\n{alias}\nalias only_fish=true\n\
+         if set -q NESTED; alias only_nested=true; set -a PATH /nested; end\n\
+         source '{at}/marks.fish'\n"
+    );
     write(".config/fish/config.fish", fish);
     // The history says how much it is used.
     write(".zsh_history", ": 1:0;greet\n".repeat(3));
@@ -522,6 +535,20 @@ async fn a_phone_follows_a_real_shell() {
         assert!(!knows(other), "{:?}", shell.now().commands);
     }
     shell.back().await;
+    // A shell of its own kind started inside, with other places for programs and another alias:
+    // neither replaces what the session's own shell handed over.
+    let places = || std::fs::read_to_string(machine.home.join(".kalareach/path")).unwrap();
+    let before = places();
+    shell.start_program(&format!("env NESTED=1 {}", shell.name)).await;
+    let done = shell.run_inside("echo inside").await;
+    assert_eq!(done.output.trim(), "inside");
+    shell.say("exit", Vec::new());
+    shell.done(&format!("env NESTED=1 {}", shell.name)).await;
+    shell.back().await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(places(), before);
+    let offered = shell.phone.cards.lock().unwrap()[0].apps.clone();
+    assert!(!offered.iter().any(|app| app.id == "alias/only_nested"), "{offered:?}");
     // A tap on a folder goes to it, also one whose name would run commands if it were read wrongly.
     let named = work.join("a'b \"c\" \\';touch p1;' $(touch p2) ; touch p3 `touch p4`\nd");
     std::fs::create_dir(&named).unwrap();

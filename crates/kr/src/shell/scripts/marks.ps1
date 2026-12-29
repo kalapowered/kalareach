@@ -6,6 +6,9 @@ if ($global:__kr) { return }
 if (-not $function:PSConsoleHostReadLine) { Import-Module PSReadLine -ErrorAction Ignore }
 if (-not $function:PSConsoleHostReadLine) { return }
 
+# A shell started inside this one finds it set, and hands nothing over as the session's own.
+if ("$env:KR_SHELL" -notlike "$($env:KR_SESSION):*") { $env:KR_SHELL = "$($env:KR_SESSION):$PID" }
+
 $global:__kr = @{
     Read = $function:PSConsoleHostReadLine; Prompt = $null; Ran = $false; Folder = ''
     Aside = $null; Cursor = 0; Back = $false; Kept = $null
@@ -25,7 +28,8 @@ function global:__kr_aliases {
     )
     try {
         $history = (Get-PSReadLineOption).HistorySavePath
-        $start = New-Object Diagnostics.ProcessStartInfo '@BIN@\kr.exe', "aliases powershell `"$history`""
+        $inner = if ($env:KR_SHELL -ne "$($env:KR_SESSION):$PID") { ' inner' }
+        $start = New-Object Diagnostics.ProcessStartInfo '@BIN@\kr.exe', "aliases powershell `"$history`"$inner"
         $start.UseShellExecute = $false
         $start.RedirectStandardInput = $true
         $start.RedirectStandardOutput = $true
@@ -125,7 +129,8 @@ function global:__kr_hook {
     # Where installed programs are found from.
     $file = '@ROOT@\path'
     try {
-        if (-not [IO.File]::Exists($file) -or [IO.File]::ReadAllText($file) -cne $env:Path) {
+        if ($env:KR_SHELL -ne "$($env:KR_SESSION):$PID") {
+        } elseif (-not [IO.File]::Exists($file) -or [IO.File]::ReadAllText($file) -cne $env:Path) {
             [IO.File]::WriteAllText($file, $env:Path)
         }
     } catch {}

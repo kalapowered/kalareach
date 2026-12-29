@@ -4,6 +4,8 @@
 
 (( ${+__kr_marks} )) && return 0
 typeset -g __kr_marks=1 __kr_ran=0 __kr_pwd=
+# A shell started inside this one finds it set, and hands nothing over as the session's own.
+[[ ${KR_SHELL-} == $KR_SESSION:* ]] || export KR_SHELL=$KR_SESSION:$$
 typeset -ga __kr_kept=()
 
 # The bytes of $1 as they go into a URL, in REPLY.
@@ -97,13 +99,14 @@ __kr_first_prompt() {
     bindkey -M $map '\e[57999u' push-input
   done
   # Where installed programs are found from: this shell's PATH, without our own folder.
-  local file=@ROOT@/path found= old=
+  local file=@ROOT@/path found= old= inner=
+  [[ $KR_SHELL == $KR_SESSION:$$ ]] || inner=inner
   found=${(j.:.)path[@]:#@ROOT@/shims}
   [[ -r $file ]] && old=$(<$file)
-  [[ $old == $found ]] || print -r -- $found >|$file 2>/dev/null
+  [[ -n $inner || $old == $found ]] || print -r -- $found >|$file 2>/dev/null
   # The aliases, and how often the history uses each, for buttons on the phone.
   ( print -rN -- "${(@kv)aliases}" |
-        @ROOT@/bin/kr aliases zsh "${SHELL_SESSION_HISTFILE_SHARED-${HISTFILE-}}" ) &>/dev/null &!
+        @ROOT@/bin/kr aliases zsh "${SHELL_SESSION_HISTFILE_SHARED-${HISTFILE-}}" $inner ) &>/dev/null &!
   # The status back for the mark. Not `(exit $code)`: zsh runs exit hooks in a subshell, and
   # Terminal's one saves the shell's state.
   __kr_return $code

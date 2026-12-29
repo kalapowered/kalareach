@@ -77,7 +77,11 @@ pub enum Mail {
     },
     /// What the session's shell calls its aliases, when it has just started.
     /// From the shell named first.
-    Aliases(String, Vec<Alias>),
+    Aliases {
+        shell: String,
+        inner: bool,
+        aliases: Vec<Alias>,
+    },
     Close {
         done: Done,
     },
@@ -1224,8 +1228,8 @@ impl Task {
                 self.look_in_front().await;
                 self.front().hook(&cx, hook).await;
             }
-            Mail::Aliases(shell, aliases) => {
-                self.shell.aliases(&self.cx, &shell, aliases);
+            Mail::Aliases { shell, inner, aliases } => {
+                self.shell.aliases(&self.cx, &shell, inner, aliases);
                 if self.over.is_none() {
                     self.shell.shown(&cx, &self.view);
                 }

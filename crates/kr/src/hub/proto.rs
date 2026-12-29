@@ -49,6 +49,9 @@ pub enum ToMain {
         /// Which shell it is: one started inside the session's shell has its own.
         #[serde(default)]
         shell: String,
+        /// Of a shell started inside the session's own.
+        #[serde(default)]
+        inner: bool,
         aliases: Vec<Alias>,
     },
     /// A code for a new phone, and what happens with it.

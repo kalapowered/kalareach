@@ -70,9 +70,9 @@ impl Front {
     }
 
     /// The aliases that the shell knows.
-    pub fn aliases(&mut self, cx: &Cx, from: &str, aliases: Vec<aliases::Alias>) {
+    pub fn aliases(&mut self, cx: &Cx, from: &str, inner: bool, aliases: Vec<aliases::Alias>) {
         if let Front::Shell(shell) = self {
-            shell.aliases(cx, from, aliases);
+            shell.aliases(cx, from, inner, aliases);
         }
     }
 

@@ -149,10 +149,10 @@ async fn answer(
                 () = gone(read) => Err(io::ErrorKind::UnexpectedEof.into()),
             }
         }
-        ToMain::Aliases { session, shell, aliases } => {
+        ToMain::Aliases { session, shell, inner, aliases } => {
             attach::attach(hub, &session).await;
             if let Some(mail) = hub.mail_of(&session) {
-                let _ = mail.send(Mail::Aliases(shell, aliases)).await;
+                let _ = mail.send(Mail::Aliases { shell, inner, aliases }).await;
             }
             say(write, &FromMain::Done).await
         }

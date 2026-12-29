@@ -4,6 +4,8 @@
 
 if not set -q __kr_marks
     set -g __kr_marks 1
+    # A shell started inside this one finds it set, and hands nothing over as the session's own.
+    string match -q -- "$KR_SESSION:*" "$KR_SHELL"; or set -gx KR_SHELL $KR_SESSION:$fish_pid
 
     # A coding agent gets no Pushary, which would ask on the phone what KalaReach asks already.
     # Our own `claude`, `codex` and `opencode` see to that themselves; this is for one that is
@@ -89,14 +91,16 @@ if not set -q __kr_marks
             set -l file @ROOT@/path
             set -l found (string join : (string match -v -- @ROOT@/shims $PATH))
             set -l old
+            set -l inner
+            test "$KR_SHELL" = "$KR_SESSION:$fish_pid"; or set inner inner
             test -r $file; and read old <$file
-            test "$old" = "$found"; or printf '%s\n' $found >$file 2>/dev/null
+            test -n "$inner" -o "$old" = "$found"; or printf '%s\n' $found >$file 2>/dev/null
             # For buttons on the phone, with how often the history uses each.
             set -l data $XDG_DATA_HOME
             test -n "$data"; or set data ~/.local/share
             set -l name fish
             set -q fish_history; and set name $fish_history
-            __kr_aliases 2>/dev/null | @ROOT@/bin/kr aliases fish $data/fish/$name"_history" >/dev/null 2>&1 &
+            __kr_aliases 2>/dev/null | @ROOT@/bin/kr aliases fish $data/fish/$name"_history" $inner >/dev/null 2>&1 &
             disown 2>/dev/null
         end
         # Between commands only, so that what runs can't move the folder that the phone sees.

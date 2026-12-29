@@ -4,6 +4,8 @@
 # with the bash 3.2 of macOS too.
 
 [[ -n ${__kr_marks-} ]] && return 0
+# A shell started inside this one finds it set, and hands nothing over as the session's own.
+[[ ${KR_SHELL-} == "$KR_SESSION":* ]] || export KR_SHELL=$KR_SESSION:$$
 __kr_marks=1 __kr_installed= __kr_ran=0 __kr_waiting= __kr_saved= __kr_point=0 __kr_pwd=
 __kr_number= __kr_line= __kr_history=
 __kr_c=('' '')
@@ -193,13 +195,14 @@ __kr_install() {
   __kr_bind
   __kr_path
   # Where installed programs are found from: this shell's PATH, without our own folder.
-  local file=@ROOT@/path found=${PATH#@ROOT@/shims:} old=
+  local file=@ROOT@/path found=${PATH#@ROOT@/shims:} old= inner=
+  [[ ${KR_SHELL-} == "$KR_SESSION:$$" ]] || inner=inner
   [[ -r $file ]] && IFS= read -r old <"$file"
-  [[ $old == "$found" ]] || { printf '%s\n' "$found" >|"$file"; } 2>/dev/null
+  [[ -n $inner || $old == "$found" ]] || { printf '%s\n' "$found" >|"$file"; } 2>/dev/null
   # The aliases, and how often the history uses each, for buttons on the phone. A job of its own,
   # which is never in front of the terminal, and disowned, so that bash says nothing about it.
   {
-    builtin alias -p | @ROOT@/bin/kr aliases bash "${HISTFILE-}" >/dev/null 2>&1 &
+    builtin alias -p | @ROOT@/bin/kr aliases bash "${HISTFILE-}" $inner >/dev/null 2>&1 &
     disown
   } 2>/dev/null
 }

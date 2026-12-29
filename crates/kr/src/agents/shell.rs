@@ -62,9 +62,10 @@ pub struct Shell {
     agent: bool,
     links: links::Links,
     files: files::Files,
-    aliases: Vec<Alias>,
-    /// Those of other kinds of shell, started inside the session's.
-    inner_aliases: BTreeMap<String, Vec<Alias>>,
+    /// By the kind of shell that knows them: the session's own, and others started inside it.
+    /// What was saved before the last start of the main process is under the empty name, until a
+    /// shell says its own again.
+    aliases: BTreeMap<String, Vec<Alias>>,
     /// The kind of the one that is in front, if it is not the session's own.
     inner: Option<String>,
 }
@@ -112,10 +113,11 @@ impl Shell {
 
     /// `process` is the shell that runs in this session.
     pub fn runs_in(&mut self, process: u32) {
-        if self.cmd.is_none()
-            && let Some(shell) = system::program(process)
+        // Also what that shell has turned into since, as after `exec fish`.
+        if let Some(program) = system::program(process)
+            && (self.cmd.is_none() || system::is_shell(&program.name))
         {
-            self.name = shell.name.to_ascii_lowercase();
+            self.name = program.name.to_ascii_lowercase();
             self.cmd = Some(self.name == "cmd");
         }
     }
@@ -219,14 +221,20 @@ impl Shell {
     }
 
     /// The aliases of the session's own shell are also what a new session can start with.
-    pub fn aliases(&mut self, cx: &Cx, from: &str, aliases: Vec<Alias>) {
+    pub fn aliases(&mut self, cx: &Cx, from: &str, inner: bool, aliases: Vec<Alias>) {
         let from = kind(from);
-        if self.name.is_empty() || from == kind(&self.name) {
+        if !inner {
             cx.offer_aliases(aliases.clone());
-            self.aliases = aliases;
-        } else {
-            self.inner_aliases.insert(from, aliases);
+        } else if from == kind(&self.name) {
+            // It has read the same start files, so those of the outer one stand.
+            return;
         }
+        self.aliases.insert(from, aliases);
+    }
+
+    /// Those of the session's own shell.
+    fn own_aliases(&self) -> Option<&Vec<Alias>> {
+        self.aliases.get(&kind(&self.name)).or_else(|| self.aliases.get(""))
     }
 
     pub fn at_shell(&mut self, inner: Option<&str>) -> bool {
@@ -238,10 +246,11 @@ impl Shell {
 
     /// Those of the shell that a line would be typed into now.
     fn aliases_now(&self) -> &[Alias] {
-        match &self.inner {
-            Some(inner) => self.inner_aliases.get(inner).map_or(&[], Vec::as_slice),
-            None => &self.aliases,
-        }
+        let list = match &self.inner {
+            Some(inner) => self.aliases.get(inner),
+            None => self.own_aliases(),
+        };
+        list.map_or(&[], Vec::as_slice)
     }
 
     /// The program that runs took the keyboard, so its command waits for the person.
@@ -483,7 +492,7 @@ impl Shell {
             links: self.links.addresses(),
             history: self.history.clone(),
             folders: self.folders.clone(),
-            aliases: self.aliases.clone(),
+            aliases: self.own_aliases().cloned().unwrap_or_default(),
             run,
         })
         .ok()
@@ -498,12 +507,8 @@ impl Shell {
         self.links.restore(cx, &stash.links);
         self.history = stash.history;
         self.folders = stash.folders;
-        // A main process that just started doesn't know them. A shell that never handed any over
-        // must not clear what another one did.
-        if !stash.aliases.is_empty() {
-            cx.offer_aliases(stash.aliases.clone());
-        }
-        self.aliases = stash.aliases;
+        // Not offered for new sessions: another session may have handed over newer ones since.
+        self.aliases.insert(String::new(), stash.aliases);
         let Some(saved) = stash.run else { return };
         let mut output = run::Output::new(saved.cols);
         output.raw = BASE64.decode(saved.raw.as_bytes()).unwrap_or_default();

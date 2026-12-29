@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! `kr aliases <shell> <history file>`: what the shell's start script hands over, in the
+//! `kr aliases <shell> <history file> [inner]`: what the shell's start script hands over, in the
 //! background. The history is read here and only the counts go on. Nothing is printed or logged,
 //! because an alias can hold a secret.
 
@@ -29,7 +29,9 @@ fn hand_over(args: &[String]) -> Option<()> {
     let history = args.get(1).and_then(|file| end_of(file)).unwrap_or_default();
     let aliases = aliases::read(&shell, &String::from_utf8_lossy(&printed), &history);
     let mut main = Main::connect().ok()?;
-    main.send(&ToMain::Aliases { session, shell, aliases }).ok()?;
+    // A shell that was started inside the session's own says so.
+    let inner = args.get(2).is_some_and(|word| word == "inner");
+    main.send(&ToMain::Aliases { session, shell, inner, aliases }).ok()?;
     main.recv().ok()?;
     Some(())
 }
