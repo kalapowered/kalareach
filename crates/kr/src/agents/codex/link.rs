@@ -72,6 +72,8 @@ pub enum Down {
         #[serde(default)]
         resume: Option<String>,
     },
+    /// End the screen, and with it Codex, as `/quit` does at the desk.
+    Quit,
     #[serde(other)]
     Unknown,
 }

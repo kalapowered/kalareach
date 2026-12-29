@@ -31,12 +31,22 @@ fn got(result: Result<Value, String>) -> Got {
 pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: When) -> Got {
     let text = text.trim_end();
     if let Some(command) = slash(text) {
-        return match command {
-            "new" | "compact" | "review" => {
-                run(cx, shared, &format!("codex/{command}"), None).await
+        // What is picked from a list is picked with its button.
+        let button = match command {
+            "new" | "compact" | "review" | "init" | "quit" => {
+                return run(cx, shared, &format!("codex/{command}"), None).await;
             }
-            _ => no(Why::Unsupported, "Use the buttons for that, or type it in the terminal."),
+            "exit" => return run(cx, shared, "codex/quit", None).await,
+            "model" => "Model",
+            "permissions" => "Permissions",
+            "resume" => "Resume",
+            "plan" => "Plan mode",
+            _ => {
+                let text = "Use the buttons for that, or type it in the terminal.";
+                return no(Why::Unsupported, text);
+            }
         };
+        return no(Why::Unsupported, &format!("Use the {button} button for that."));
     }
     let thread = match conversation(shared) {
         Ok(thread) => thread,
@@ -109,8 +119,17 @@ fn slash(text: &str) -> Option<&str> {
     word.chars().all(|c| c.is_ascii_lowercase() || c == '-').then_some(word)
 }
 
+/// What the Init button asks, in place of Codex's own long words for `/init`.
+const INIT: &str = "Write AGENTS.md for this project, a short guide for contributors: how it is \
+laid out, how to build, run and test it, its code style, and how commits are made. If AGENTS.md is \
+there already, leave it as it is and say so.";
+
 /// A button of the palette.
 pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -> Got {
+    // Also before there is a conversation, as at the trust question.
+    if command == "codex/quit" {
+        return tell_the_terminal(shared, Down::Quit).await;
+    }
     let thread = match conversation(shared) {
         Ok(thread) => thread,
         Err(not_yet) => return not_yet,
@@ -128,7 +147,12 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
             }
             None => Got::Done,
         },
-        "new" | "resume" | "compact" | "review" if thread.turn.is_some() => busy(),
+        "new" | "resume" | "compact" | "review" | "init" if thread.turn.is_some() => busy(),
+        "init" => {
+            let input = vec![json!({ "type": "text", "text": INIT })];
+            let waiting = What::Said { text: INIT.to_owned(), files: Vec::new(), queued: true };
+            send(cx, shared, thread, input, waiting, When::Queue).await
+        }
         "new" => restart(shared, None).await,
         "resume" => match value {
             Some(other) => restart(shared, Some(other.to_owned())).await,
@@ -156,15 +180,20 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
 
 /// Codex's screen can only change conversation by starting again.
 async fn restart(shared: &Shared, resume: Option<String>) -> Got {
-    let out = {
+    {
         let mut state = shared.state();
         // What is said from now on is for the conversation that comes.
         let left = state.thread.as_ref().map(|thread| thread.id.clone());
         state.switching = left.map(|left| (Instant::now(), left));
-        state.out.clone()
-    };
+    }
+    tell_the_terminal(shared, Down::Restart { resume }).await
+}
+
+/// Hands `kr codex` something to do with the screen.
+async fn tell_the_terminal(shared: &Shared, down: Down) -> Got {
+    let out = shared.state().out.clone();
     match out {
-        Some(out) if out.send(Down::Restart { resume }).await.is_ok() => Got::Done,
+        Some(out) if out.send(down).await.is_ok() => Got::Done,
         _ => no(Why::Gone, "Codex isn't reachable right now."),
     }
 }

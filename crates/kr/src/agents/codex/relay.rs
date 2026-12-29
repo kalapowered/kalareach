@@ -50,6 +50,8 @@ pub struct Setup {
 pub enum Told {
     /// Start the screen again, on a new conversation or on this one.
     Restart(Option<String>),
+    /// End the screen: the person quit from a phone.
+    Quit,
     /// The process that draws the screen, which `codex` may have started as a child.
     Screen(u32),
     /// The conversation on the screen, once there is something in it to go on with.
@@ -573,6 +575,9 @@ impl Relay {
             }
             Ok(Down::Restart { resume }) => {
                 let _ = self.tell.send(Told::Restart(resume));
+            }
+            Ok(Down::Quit) => {
+                let _ = self.tell.send(Told::Quit);
             }
             Ok(Down::Unknown) | Err(_) => {}
         }

@@ -89,6 +89,7 @@ pub fn commands(
     if !working {
         commands.push(button("codex/compact", "Compact", "/compact", "compact"));
         commands.push(button("codex/review", "Review changes", "/review", "review"));
+        commands.push(button("codex/init", "Init", "/init", "file"));
         for skill in &catalog.skills {
             if let Some(name) = skill["name"].as_str() {
                 let id = format!("codex/skill/{name}");
@@ -97,6 +98,8 @@ pub fn commands(
             }
         }
     }
+    // Last in the row, also while Codex works, as `/quit` is at the desk.
+    commands.push(button("codex/quit", "Quit", "/quit", "exit"));
     numbered(commands)
 }
 
@@ -202,10 +205,12 @@ mod tests {
             "plan",
             "compact",
             "review",
+            "init",
             "skill/release",
+            "quit",
         ];
         assert_eq!(ids(false), waiting.map(|name| format!("codex/{name}")));
-        let working = ["stop", "model", "effort", "permissions", "plan"];
+        let working = ["stop", "model", "effort", "permissions", "plan", "quit"];
         assert_eq!(ids(true), working.map(|name| format!("codex/{name}")));
         assert_eq!(permission(&settings), Some("full"));
         let held = |sandbox: &str, by: &str| {

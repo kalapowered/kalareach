@@ -184,6 +184,13 @@ enum Ended {
     Failed,
 }
 
+/// The screen's own last words name our socket, which is gone by now.
+fn go_on_later(conversation: Option<&str>) {
+    if let Some(id) = conversation {
+        eprintln!("To go on with this conversation later, run: codex resume {id}");
+    }
+}
+
 /// Runs the Codex screen until the person leaves it. Gives nothing if it couldn't be started at
 /// all.
 async fn show(
@@ -258,14 +265,18 @@ async fn show(
                         }
                         return Some(if begun { Ended::Left(code) } else { Ended::Failed });
                     }
-                    if let Some(id) = &conversation {
-                        // The screen's own last words name our socket, which is gone now.
-                        eprintln!("To go on with this conversation later, run: codex resume {id}");
-                    }
+                    go_on_later(conversation.as_deref());
                     return Some(Ended::Left(0));
                 }
                 Some(said) = told.recv() => match said {
                     Told::Restart(other) => break Some(other),
+                    Told::Quit => {
+                        sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
+                        running(0);
+                        saved.undo(UNDO);
+                        go_on_later(conversation.as_deref());
+                        return Some(Ended::Left(0));
+                    }
                     Told::Screen(process) => {
                         drawing = process;
                         running(process);
