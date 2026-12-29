@@ -25,10 +25,11 @@ pub fn on_start() {
     let installed = versions::installed();
     let worn_out = state::change(|state| {
         // A trial of another version than the installed one, which runs: the power went before the
-        // switch. What was to be gone back to still is.
+        // switch. What was to be gone back to still is. Where this one is what was to be gone back
+        // to, the note stays: whoever wrote it may be about to switch.
         if installed.as_deref() == Some(VERSION)
-            && let Some(mut trial) = state.trial.take_if(|trial| trial.version != VERSION)
-            && trial.previous != VERSION
+            && let Some(mut trial) =
+                state.trial.take_if(|trial| trial.version != VERSION && trial.previous != VERSION)
         {
             trial.version = VERSION.to_owned();
             trial.starts = 0;
@@ -76,11 +77,11 @@ pub fn healthy() {
         let Ok(Some(lock)) = versions::wait_for_updates(Duration::from_secs(20 * 60)) else {
             return;
         };
-        let _ = state::change(|state| {
-            if state.trial.as_ref().is_some_and(|trial| trial.version == VERSION) {
-                state.trial = None;
-            }
-        });
+        // With the lock nobody is switching, so a trial of another version is one that never took
+        // over.
+        if versions::installed().as_deref() == Some(VERSION) {
+            let _ = state::change(|state| state.trial = None);
+        }
         versions::remove_unused(&lock);
     });
 }
@@ -99,7 +100,10 @@ fn on_trial() -> Option<String> {
     // A damaged file is put right here too, so that the way back doesn't wait for another writer.
     let state = state::read().or_else(|_| state::change(|state| state.clone())).ok()?;
     let trial = state.trial?;
-    (trial.version == VERSION).then_some(trial.previous)
+    // Also where a newer one was noted and never took over: this one is as unproven as it was.
+    let ours = trial.version == VERSION
+        || (trial.previous != VERSION && versions::installed().as_deref() == Some(VERSION));
+    ours.then_some(trial.previous)
 }
 
 fn go_back(previous: &str) {

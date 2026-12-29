@@ -134,9 +134,10 @@ async fn take(
 /// Marks a version that is about to take over from `current`.
 pub fn put_on_trial(version: &str, current: &str) -> std::io::Result<()> {
     state::change(|state| {
-        // While one is on trial, the one to go back to is still the one that was proven.
+        // While one is on trial, the one to go back to is still the one that was proven, also when
+        // the one on trial never got to take over.
         let previous = match state.trial.take() {
-            Some(trial) if trial.version == current => trial.previous,
+            Some(trial) if trial.previous != version => trial.previous,
             _ => current.to_owned(),
         };
         state.trial = Some(state::Trial { version: version.to_owned(), previous, starts: 0 });

@@ -88,7 +88,9 @@ pub fn change<T>(change: impl FnOnce(&mut State) -> T) -> io::Result<T> {
         // Nothing can be made of it. It is kept for whoever wants to look, and what is on disk
         // says which version there is to go back to.
         Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            std::fs::rename(root.join("update.json"), root.join("update.json.damaged"))?;
+            // Copied, not moved: cut off here, the next one still finds the damage and repairs it.
+            // A full disk is no reason to leave it damaged.
+            let _ = std::fs::copy(root.join("update.json"), root.join("update.json.damaged"));
             State { trial: super::versions::trial_from_disk(), ..State::default() }
         }
         state => state?,
