@@ -5,7 +5,6 @@
 
 package to.kala.reach.ui.terminal
 
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.graphics.Paint
 import android.graphics.Typeface
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -59,6 +57,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.core.content.res.ResourcesCompat
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalEmulator
@@ -157,9 +156,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 defaultForeground = p.ttyText,
                 defaultBackground = p.tty,
                 onKeyboardInput = { remote.type(mods.apply(it)) },
-                onClipboardCopy = { text ->
-                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", text))
-                },
+                // What a program prints never writes the clipboard, so there is no onClipboardCopy.
                 autoDetectUrls = true,
                 maxScrollbackLines = 5000,
             )
@@ -180,15 +177,19 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
         val rows = floor((constraints.maxHeight - keys) / cellHeight).toInt().coerceIn(5, 300)
         val fits = TermSize(cols.toUShort(), rows.toUShort())
 
-        DisposableEffect(ref) {
+        // Only while the screen is in front: a shown session gets no push, and an answer from a
+        // notification brings the connection up while the app is away.
+        LifecycleStartEffect(ref) {
             remote.link = model.core.terminal(ref.machine, ref.session, fits, remote)
-            onDispose {
+            onStopOrDispose {
                 remote.link?.stop()
                 remote.link = null
-                model.prefs.terminalTextSize = textSize.roundToInt()
             }
         }
         LaunchedEffect(fits) { remote.link?.fits(fits) }
+        // The size may be changed in Settings, which stands beside this on a wide screen.
+        val chosen = model.prefs.terminalTextSize
+        LaunchedEffect(chosen) { if (textSize.roundToInt() != chosen) textSize = chosen.toFloat() }
 
         Column(Modifier.fillMaxSize()) {
             val size = remote.size
@@ -215,7 +216,10 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                                 lift = if (tall) down else null,
                                 program = if (theirs) { lines -> model.core.scroll(ref.machine, ref.session, session.front, lines) } else null,
                                 line = cellHeight,
-                                zoom = { textSize = (textSize * it).coerceIn(SMALLEST, LARGEST) },
+                                zoom = {
+                                    textSize = (textSize * it).coerceIn(SMALLEST, LARGEST)
+                                    model.prefs.terminalTextSize = textSize.roundToInt()
+                                },
                             )
                         }
                         .padding(horizontal = 4.dp)
@@ -287,7 +291,10 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
 
 private fun paste(context: android.content.Context, emulator: TerminalEmulator) {
     val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
-    clip?.getItemAt(0)?.coerceToText(context)?.let { emulator.pasteText(it.toString()) }
+    // Without its escapes, pasted text can't end the paste early and type commands of its own.
+    clip?.getItemAt(0)?.coerceToText(context)?.let {
+        emulator.pasteText(it.toString().filterNot { c -> c == '\u001b' || c == '\u009b' })
+    }
 }
 
 /**
@@ -346,7 +353,7 @@ private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.dragAndP
             if (axis == 1 && pan != null) {
                 pan.dispatchRawDelta(-delta.x)
                 change.consume()
-            } else if (axis == 2 && program != null) {
+            } else if (axis == 2 && program != null && lift == null) {
                 rest += delta.y
                 while (abs(rest) >= line) {
                     // A finger going down shows what is above.

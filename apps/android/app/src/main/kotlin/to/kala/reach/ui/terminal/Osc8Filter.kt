@@ -18,38 +18,64 @@ private const val SUB: Byte = 0x1a
 private const val LIMIT = 8192
 
 class Osc8Filter {
-    private enum class At { Text, Escape, Osc, Eight, Body, BodyEscape }
+    private enum class At { Text, Escape, Number, Body, BodyEscape }
 
     private var at = At.Text
     private var dropped = 0
 
+    /** The start of a sequence that may still turn out to be another one, and the number it has. */
+    private val held = ByteArrayOutputStream()
+    private var number = 0
+
     fun reset() {
         at = At.Text
+        held.reset()
     }
 
     fun filter(input: ByteArray): ByteArray {
         if (at == At.Text && input.indexOf(ESC) < 0) return input
         val out = ByteArrayOutputStream(input.size + 4)
         fun release() {
-            when (at) {
-                At.Escape -> out.write(ESC.toInt())
-                At.Osc -> { out.write(ESC.toInt()); out.write(']'.code) }
-                At.Eight -> { out.write(ESC.toInt()); out.write(']'.code); out.write('8'.code) }
-                else -> {}
-            }
-            at = At.Text
+            held.writeTo(out)
+            reset()
         }
+        /** A control that the terminal acts on in the middle of a sequence and then goes on. */
+        fun within(b: Byte) = b in 0..0x1f && b != ESC && b != BEL && b != CAN && b != SUB
         fun take(b: Byte) {
             when (at) {
-                At.Text -> if (b == ESC) at = At.Escape else out.write(b.toInt())
-                At.Escape -> if (b == ']'.code.toByte()) at = At.Osc else { release(); take(b) }
-                At.Osc -> if (b == '8'.code.toByte()) at = At.Eight else { release(); take(b) }
-                At.Eight -> if (b == ';'.code.toByte()) {
-                    at = At.Body
-                    dropped = 0
+                At.Text -> if (b == ESC) {
+                    at = At.Escape
+                    held.write(b.toInt())
                 } else {
-                    release()
-                    take(b)
+                    out.write(b.toInt())
+                }
+                At.Escape -> when {
+                    b == ']'.code.toByte() -> {
+                        at = At.Number
+                        number = 0
+                        held.write(b.toInt())
+                    }
+                    within(b) && held.size() < LIMIT -> held.write(b.toInt())
+                    else -> {
+                        release()
+                        take(b)
+                    }
+                }
+                // The terminal reads the number as a number: "08" is 8 too.
+                At.Number -> when {
+                    (b in '0'.code..'9'.code || within(b)) && held.size() < LIMIT -> {
+                        if (!within(b)) number = minOf(number * 10 + (b - '0'.code), 1000)
+                        held.write(b.toInt())
+                    }
+                    b == ';'.code.toByte() && number == 8 -> {
+                        held.reset()
+                        at = At.Body
+                        dropped = 0
+                    }
+                    else -> {
+                        release()
+                        take(b)
+                    }
                 }
                 At.Body -> when {
                     b == BEL || b == CAN || b == SUB -> at = At.Text
@@ -59,7 +85,8 @@ class Osc8Filter {
                 At.BodyEscape -> if (b == '\\'.code.toByte()) {
                     at = At.Text
                 } else {
-                    at = At.Escape
+                    at = At.Text
+                    take(ESC)
                     take(b)
                 }
             }
