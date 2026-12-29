@@ -162,12 +162,19 @@ fn bind(socket: &Path) -> Option<UnixListener> {
     Some(listener)
 }
 
+/// Pushary's hooks would ask the person next to us. Without a key they do nothing.
+fn quiet(mut command: Command) -> Command {
+    command.env_remove("PUSHARY_API_KEY");
+    command.env("PUSHARY_CONFIG_FILE", crate::paths::root().join("no-pushary"));
+    command
+}
+
 type Server = (Child, ChildStdin, Lines<BufReader<ChildStdout>>);
 
 /// A server that is too slow is not killed: in the middle of its first start it may hold a lock
 /// that the plain Codex after it would wait for. Its input closes, and it ends by itself.
 async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Option<Server> {
-    let mut server = Command::new(codex)
+    let mut server = quiet(Command::new(codex))
         .arg("app-server")
         .args(settings)
         .current_dir(folder)
@@ -252,7 +259,7 @@ async fn show(
     // Where to go back to if a screen that we started again doesn't get anywhere.
     let mut back: Option<String> = None;
     loop {
-        let mut command = Command::new(codex);
+        let mut command = quiet(Command::new(codex));
         command.arg("--remote").arg(&remote);
         if here {
             command.arg("-C").arg(folder);

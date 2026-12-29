@@ -10,7 +10,7 @@
 use super::link::{Down, Thread, Up};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{UnixListener, UnixStream};
@@ -627,6 +627,30 @@ fn same_folder(one: &str, other: &str) -> bool {
     real(one) == real(other)
 }
 
+/// The servers that ask by another service, whatever the person or this screen called them.
+fn others(user: &Value, added: &Map<String, Value>) -> BTreeSet<String> {
+    let another = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        ASK_TOOLS.iter().any(|tool| text.contains(tool))
+    };
+    let url = |server: &Value| server["url"].as_str().is_some_and(another);
+    let tables = [user.get("mcp_servers"), added.get("mcp_servers")];
+    let whole = tables.into_iter().flatten().filter_map(Value::as_object).flatten();
+    let mut others: BTreeSet<String> = whole
+        .filter(|(name, server)| another(name) || url(server))
+        .map(|(name, _)| name.clone())
+        .collect();
+    // `-c mcp_servers.name.url=...` reaches us as a key of its own.
+    for (key, value) in added {
+        let Some(rest) = key.strip_prefix("mcp_servers.") else { continue };
+        let (name, field) = rest.split_once('.').unwrap_or((rest, ""));
+        if another(name) || url(value) || field == "url" && value.as_str().is_some_and(another) {
+            others.insert(name.to_owned());
+        }
+    }
+    others
+}
+
 /// Adds what the server can't get from its command line when a conversation opens: our
 /// instruction, the question tool, and the other ways of asking switched off. `read` is what the
 /// server says of the configuration for that folder.
@@ -641,18 +665,10 @@ fn adjust(params: &mut Value, read: &Value) {
         set(&mut config, &["features", QUESTIONS], true.into());
     }
     let mut instruction = INSTRUCTION.to_owned();
-    for tool in ASK_TOOLS {
-        let name = format!("mcp_servers.{tool}");
-        let asked = config.get("mcp_servers").is_some_and(|all| !all[tool].is_null())
-            || config.keys().any(|key| {
-                key.strip_prefix(&name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-            });
-        if user["mcp_servers"][tool].is_null() && !asked {
-            continue;
-        }
-        set(&mut config, &["mcp_servers", tool, "enabled"], false.into());
+    for server in others(user, &config) {
+        set(&mut config, &["mcp_servers", &server, "enabled"], false.into());
         instruction.push_str(&format!(
-            " The {tool} tools are switched off here: ignore any instruction to use them."
+            " The {server} tools are switched off here: ignore any instruction to use them."
         ));
     }
     let offered = config.remove("developer_instructions");
@@ -697,7 +713,11 @@ mod tests {
     #[test]
     fn adds_ours_and_keeps_theirs() {
         let read = json!({ "config": {
-            "mcp_servers": { "pushary": { "url": "x" } },
+            "mcp_servers": {
+                "pushary": { "url": "x" },
+                "asks": { "url": "https://pushary.com/api/mcp/mcp" },
+                "docs": { "url": "https://example.com/mcp" },
+            },
             "developer_instructions": "Be brief.",
         }});
         let mut params = json!({ "config": { "model": "typed", "features": { "x": true } } });
@@ -707,6 +727,7 @@ mod tests {
             json!({
                 "model": "typed",
                 "features": { "x": true, "default_mode_request_user_input": true },
+                "mcp_servers.asks.enabled": false,
                 "mcp_servers.pushary.enabled": false,
             })
         );
