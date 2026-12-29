@@ -960,6 +960,15 @@ def printed(r):
                      and i["what"]["title"] == "/context"]
     got = r.wait("the context", shown, 20)[0]
     check("tokens" in got["output"] and "\x1b" not in got["output"], got)
+    # The buttons: what /context prints is in the conversation, and /usage opens as a card.
+    r.run("claude/context")
+    r.wait("the context again", lambda: len(shown()) > 1, 20)
+    r.run("claude/usage")
+    cards = lambda: [a for a in r.asks() if a["what"]["is"] == "in_terminal"]
+    card = r.wait("the usage", cards, 20)[0]
+    check("esc" in card["what"]["keys"], card["what"])
+    r.answer(card, **{"is": "key", "key": "esc", "seen": card["what"]["seen"]})
+    r.wait("the card to go", lambda: not r.asks(), 15)
 
 
 def panel(r):

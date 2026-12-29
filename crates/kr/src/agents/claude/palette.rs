@@ -55,6 +55,9 @@ impl Follow {
         commands.push(button("claude/compact", "Summarise", "/compact", Does::Run, 5));
         commands.push(button("claude/review", "Review changes", "/review", Does::Run, 6));
         commands.push(button("claude/init", "Init", "/init", Does::Run, 7));
+        // What they show is read on the phone: one prints it, the other opens it as a card.
+        commands.push(button("claude/context", "Context", "/context", Does::Run, 8));
+        commands.push(button("claude/usage", "Usage", "/usage", Does::Run, 9));
         for (number, own) in self.catalog.commands.iter().enumerate() {
             let does = if own.takes.is_empty() {
                 Does::Run
@@ -139,6 +142,8 @@ impl Follow {
             "claude/compact" => "/compact".to_owned(),
             "claude/review" => "/review".to_owned(),
             "claude/init" => "/init".to_owned(),
+            "claude/context" => "/context".to_owned(),
+            "claude/usage" => "/usage".to_owned(),
             "claude/resume" if self.past.iter().any(|one| one.id == value) => {
                 format!("/resume {value}")
             }
