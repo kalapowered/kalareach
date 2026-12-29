@@ -91,7 +91,7 @@ object FakeData {
     val apps = listOf(
         InstalledApp("claude", "Claude Code", false, true),
         InstalledApp("codex", "Codex", false, true),
-        InstalledApp("opencode", "OpenCode", true, true),
+        InstalledApp("opencode", "OpenCode", false, true),
         InstalledApp("nano", "nano", false, false),
         InstalledApp("docker", "Docker", false, false),
     )
@@ -174,6 +174,9 @@ object FakeData {
                     kind = SessionKind.AGENT,
                 )
                 card.copy(sessions = listOf(release) + card.sessions.drop(1), asks = listOf(release()))
+            }
+            "new-app" -> first { card ->
+                card.copy(apps = card.apps.map { if (it.id == "opencode") it.copy(new = true) else it })
             }
             "nano" -> first { card ->
                 val nano = session("nano", "nano", "nano", "$HOME/work/shop", SessionState.Idle, kind = SessionKind.SCREEN)

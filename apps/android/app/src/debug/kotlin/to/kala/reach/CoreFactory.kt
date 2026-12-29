@@ -31,17 +31,17 @@ object CoreFactory {
             "new" -> model.newSession = NewSession(null)
             "licences" -> model.go(Go.Licences)
             "notify" -> model.offerNotifications = true
-            "note" -> demoNote(context)
+            "note" -> demoNote(context, intent.getStringExtra("text") ?: "Run: npm run migrate -- --env staging")
         }
     }
 
     /** A permission notification as a machine's push would make it. Its buttons lead nowhere. */
-    private fun demoNote(context: Context) {
+    private fun demoNote(context: Context, text: String) {
         val title = "Claude Code on Studio Mac"
         val note = Note(
             "studio", "claude", System.currentTimeMillis().toULong(), title,
-            "Run: npm run migrate -- --env staging", NoteWhat.Permission("ask-demo"),
+            text, NoteWhat.Permission("ask-demo-${System.currentTimeMillis()}"),
         )
-        Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = "demo", push = "demo", loud = true)
+        Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = "demo ${System.currentTimeMillis()}", push = "demo", loud = true)
     }
 }
