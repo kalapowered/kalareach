@@ -467,7 +467,9 @@ def todos_and_a_web_app(r):
     assert todo and len(todo["entries"]) == 2, ("no to-do list", todo)
     r.idle()
     server = f"python3 -m http.server 8765 --bind 127.0.0.1 --directory {work}"
-    r.say(f"Run `{server}` and leave it running in the background. Then reply: STARTED")
+    # The sandbox lets nothing listen.
+    r.say(f"Ask to run `{server}` outside the sandbox and leave it running in the background. "
+          "Then reply: STARTED")
 
     def link():
         for ask in r.main.status()["asks"]:
