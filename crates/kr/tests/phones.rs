@@ -9,8 +9,11 @@ use kr_net::iroh::endpoint::{Connection, RecvStream, SendStream};
 use kr_net::iroh::{Endpoint, EndpointId, SecretKey};
 use kr_net::{About, Frames, PairError, closed_with, send, send_term};
 use kr_wire::term::Term;
-use kr_wire::{Call, Event, Got, Hello, Open, Opened, Request, TermSize, Why, closed};
+use kr_wire::{
+    Call, Door, Event, Got, Hello, Open, Opened, Removal, Request, TermSize, Why, closed,
+};
 use machine::{Machine, SOON, read};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::timeout;
 
@@ -160,6 +163,43 @@ async fn only_paired_phones_get_in_until_removed() {
     assert!(matches!(control.call(None, leave).await, Got::Done));
     assert_eq!(closed_why(&control.connection).await, Some(closed::NOT_PAIRED));
     assert_eq!(closed_why(&phone.connect().await).await, Some(closed::NOT_PAIRED));
+}
+
+/// A removal as a phone signs one, naming the pairing or not.
+fn removal(by: &Phone, of: &Phone, made: u64, named: bool) -> Call {
+    let (account, signer, sig) = (String::new(), String::new(), String::new());
+    let removed = of.endpoint.id().to_string();
+    let door = Door { computer: of.machine.to_string(), pairing: of.pairing.clone() };
+    let at = named.then(|| vec![door]);
+    let removal = Removal { account, removed, made, signer, sig, at, by: None };
+    let signed = kr_net::sign_removal(by.endpoint.secret_key(), removal).unwrap();
+    Call::Forget { removal: Box::new(signed) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_that_seems_older_than_the_pairing_is_not_called_done() {
+    let machine = Machine::start();
+    let stays = Phone::pair(Phone::endpoint().await, &machine).await;
+    let lost = Phone::pair(Phone::endpoint().await, &machine).await;
+    // Made now, but an hour before the pairing as a computer sees it whose clock is ahead.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let made = now - 3_600_000;
+    let mut control = stays.control().await;
+    let got = control.call(Some("1"), removal(&stays, &lost, made, false)).await;
+    assert!(matches!(got, Got::No { .. }), "{got:?}");
+    assert!(matches!(lost.control().await.call(None, Call::Ping).await, Got::Done));
+
+    // One that names a pairing from before doesn't undo the one that a person made since.
+    let late = removal(&stays, &lost, now, true);
+    let lost = Phone::pair(lost.endpoint, &machine).await;
+    let got = control.call(Some("2"), late).await;
+    assert!(matches!(got, Got::Done), "{got:?}");
+    assert!(matches!(lost.control().await.call(None, Call::Ping).await, Got::Done));
+
+    // Where the removal names the pairing that is in, no clock is asked.
+    let got = control.call(Some("3"), removal(&stays, &lost, made, true)).await;
+    assert!(matches!(got, Got::Done), "{got:?}");
+    assert_eq!(closed_why(&lost.connect().await).await, Some(closed::NOT_PAIRED));
 }
 
 #[tokio::test(flavor = "multi_thread")]

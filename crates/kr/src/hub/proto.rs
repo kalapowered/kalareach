@@ -148,6 +148,9 @@ pub struct Status {
     /// The phones that the account removed from here lately: name and when.
     #[serde(default)]
     pub left: Vec<(String, u64)>,
+    /// A phone was removed and the list of phones couldn't be saved.
+    #[serde(default)]
+    pub unsaved: bool,
 }
 
 #[derive(Serialize, Deserialize)]

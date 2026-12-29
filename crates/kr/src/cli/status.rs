@@ -100,6 +100,10 @@ fn draw(
         );
         let _ = writeln!(text, "{}", paint(&line, Tone::Look, colours));
     }
+    if status.unsaved {
+        let line = "kr couldn't save the list of phones. Check that the disk isn't full.";
+        let _ = writeln!(text, "{}", paint(line, Tone::Look, colours));
+    }
     if let Some(at) = status.tried {
         let line =
             format!("Somebody tried a pairing code that was used already, {}.", ago(at, now));
@@ -368,6 +372,7 @@ mod tests {
             tried: Some(NOW - 300_000),
             account: Some("riley@example.org".to_owned()),
             left: Vec::new(),
+            unsaved: false,
         };
         let expected = "\
 KalaReach is on.

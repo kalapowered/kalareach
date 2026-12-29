@@ -335,7 +335,10 @@ impl Link {
             return true;
         }
         match self.inner.phones.apply(removal, &me) {
-            Some(cut) => self.close(removal, cut),
+            Some(cut) => {
+                let kept = cut.kept;
+                self.close(removal, cut) && !kept
+            }
             // It isn't acted on. Not so for one from an app that names no pairing while the phone
             // is still in: yes would tell the person that it is gone.
             None => {

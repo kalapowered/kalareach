@@ -118,6 +118,11 @@ impl Link {
         self.inner.phones.list("")
     }
 
+    /// Whether a phone was removed and the list on the disk doesn't say so yet.
+    pub fn unsaved(&self) -> bool {
+        self.inner.phones.unsaved()
+    }
+
     /// The phones that the account removed from here in the last week: name and when.
     pub fn left_lately(&self) -> Vec<(String, u64)> {
         let left = self.inner.phones.left_lately();

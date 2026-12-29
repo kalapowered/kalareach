@@ -23,6 +23,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use tokio::sync::{broadcast, watch};
 
+/// The list's file is filled up with blanks by at least this much, so that a removal can be
+/// written over it where it lies when the disk is full.
+const SPARE: usize = 4096;
 /// Signed removals that are kept, to tell phones.
 const MOST_REMOVALS: usize = 100;
 /// The most keys that are barred before the account can add none that this computer never let in:
@@ -116,6 +119,9 @@ pub struct Cut {
     pub names: Vec<String>,
     /// Why the phone would be back after a restart.
     pub failed: Option<io::Error>,
+    /// The phone stays: a person paired it here after the removal was made, as far as this
+    /// computer's clock can tell.
+    pub kept: bool,
 }
 
 /// A connection of a phone on the list.
@@ -165,7 +171,9 @@ impl Phones {
         let written = (|| {
             let mut file = File::create(&new)?;
             system::make_private(&new)?;
-            file.write_all(&serde_json::to_vec_pretty(saved)?)?;
+            let mut json = serde_json::to_vec_pretty(saved)?;
+            json.resize((json.len() + SPARE).next_multiple_of(SPARE), b' ');
+            file.write_all(&json)?;
             file.sync_all()?;
             system::replace(&new, &self.file)
         })();
@@ -189,13 +197,32 @@ impl Phones {
         });
     }
 
+    /// Writes over the list where it lies. A full disk takes no new file, but it does take other
+    /// words in the room that a file has.
+    fn write_over(&self, saved: &Saved) -> io::Result<()> {
+        let mut file = File::options().write(true).open(&self.file)?;
+        let mut json = serde_json::to_vec_pretty(saved)?;
+        let room = usize::try_from(file.metadata()?.len()).unwrap_or(0);
+        if json.len() > room {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        json.resize(room, b' ');
+        file.write_all(&json)?;
+        file.sync_all()?;
+        self.unsaved.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Writes a list that a phone was taken off, which holds from now on either way. A phone that
-    /// is back after a restart is worse than a list to make again, so the old file goes if the new
-    /// one can't be written, which also makes room for it.
+    /// is back after a restart is worse than a list to make again, so the old file goes if neither
+    /// a new one nor the old one takes the list.
     fn write_without(&self, saved: &Saved) -> io::Result<()> {
         self.list_is(saved);
         self.write(saved).or_else(|error| {
             tracing::error!("couldn't write {}: {error}", self.file.display());
+            if self.write_over(saved).is_ok() {
+                return Ok(());
+            }
             match std::fs::remove_file(&self.file) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => {
                     self.unsaved.store(true, Ordering::Relaxed);
@@ -209,6 +236,11 @@ impl Phones {
             }
             Ok(())
         })
+    }
+
+    /// Whether a phone was taken off and the list on the disk doesn't say so yet.
+    pub fn unsaved(&self) -> bool {
+        self.unsaved.load(Ordering::Relaxed)
     }
 
     /// Tries again to save a list that the disk didn't take, once there may be room.
@@ -290,21 +322,36 @@ impl Phones {
     }
 
     /// Acts on a signed removal that a phone brought, which the caller has checked. Nothing if
-    /// its signer no longer counts here. One that was acted on before, or that is older than a
-    /// pairing that a person made here with its key, does nothing. A grant doesn't outrank a
-    /// removal: it may have come late.
+    /// its signer no longer counts here. One that names pairings here is as one that the account
+    /// lists. One that names none does nothing if it was acted on before, or if it is older than
+    /// a pairing that a person made here with its key. A grant doesn't outrank a removal: it may
+    /// have come late.
     pub fn apply(&self, removal: &Removal, me: &str) -> Option<Cut> {
         let mut state = self.state();
         if !signer_counts(&state.saved, removal, me) {
             return None;
         }
+        let doors = removal.at.iter().flatten().filter(|door| door.computer == me);
+        let here: Vec<&str> = doors.map(|door| door.pairing.as_str()).collect();
+        if !here.is_empty() {
+            return Some(self.cut_from(&mut state, removal, &here));
+        }
         // Each phone that passes a removal on signs it again, so the signer doesn't tell two apart.
-        let done = state.saved.removals.iter().any(|done| same(done, removal));
+        if state.saved.removals.iter().any(|done| same(done, removal)) {
+            return Some(self.again(&state));
+        }
         let mut phones = state.saved.phones.iter();
-        if done || phones.any(|entry| entry.key == removal.removed && since(entry, removal)) {
-            return Some(Cut::default());
+        if phones.any(|entry| entry.key == removal.removed && since(entry, removal)) {
+            return Some(Cut { kept: true, ..Cut::default() });
         }
         Some(self.take_for(&mut state, removal, |entry| entry.key == removal.removed))
+    }
+
+    /// Nothing more to take off, unless the disk didn't take what was done then.
+    fn again(&self, state: &State) -> Cut {
+        let unsaved = self.unsaved.load(Ordering::Relaxed);
+        let failed = unsaved.then(|| self.write_without(&state.saved).err()).flatten();
+        Cut { failed, ..Cut::default() }
     }
 
     /// Acts on a removal that the account lists and that names pairings. Of this computer's, the
@@ -316,6 +363,10 @@ impl Phones {
         if !signer_counts(&state.saved, removal, me) {
             return Cut::default();
         }
+        self.cut_from(&mut state, removal, here)
+    }
+
+    fn cut_from(&self, state: &mut State, removal: &Removal, here: &[&str]) -> Cut {
         let goes = |entry: &Entry| {
             entry.key == removal.removed
                 && (entry.granted || here.contains(&entry.pairing.as_str()))
@@ -328,9 +379,9 @@ impl Phones {
                 || state.saved.removed.len() >= MOST_BARRED
         };
         if nothing {
-            return Cut::default();
+            return self.again(state);
         }
-        self.take_for(&mut state, removal, goes)
+        self.take_for(state, removal, goes)
     }
 
     /// Takes off the entries that go, bars the key that the removal names, and saves.
@@ -361,6 +412,7 @@ impl Phones {
             connections: open.map(|open| open.connection.clone()).collect(),
             names: gone.into_iter().map(|entry| entry.name).collect(),
             failed,
+            kept: false,
         }
     }
 
@@ -658,13 +710,22 @@ mod tests {
         let file = folder.join("phones.json");
         let phones = Phones::load(file.clone()).unwrap();
         phones.add(&new_phone("removed")).unwrap();
+        let other = new_phone("other");
+        phones.add(&other).unwrap();
+        let removed = other.key.to_string();
+        let (account, signer, sig) = (String::new(), String::new(), String::new());
+        let removal = Removal { account, removed, made: now(), signer, sig, at: None, by: None };
         let mode = |bits| {
             let permissions = std::fs::Permissions::from_mode(bits);
             std::fs::set_permissions(&folder, permissions).unwrap();
         };
         // No file there can be written or deleted.
+        let only_read = std::fs::Permissions::from_mode(0o400);
+        std::fs::set_permissions(&file, only_read).unwrap();
         mode(0o500);
         assert!(phones.remove("removed").is_none());
+        assert!(phones.apply(&removal, "me").unwrap().failed.is_some());
+        assert!(phones.apply(&removal, "me").unwrap().failed.is_some(), "asked again");
         mode(0o700);
         phones.save_again();
         assert!(Phones::load(file).unwrap().list("").is_empty(), "it is back");
@@ -686,7 +747,8 @@ mod tests {
         assert!(phones.remove("removed").is_some());
 
         let after = Phones::load(file.clone()).unwrap().list("");
-        assert!(after.iter().all(|phone| phone.id != "removed"), "it is back");
+        let ids: Vec<String> = after.into_iter().map(|phone| phone.id).collect();
+        assert_eq!(ids, ["kept"], "after a restart");
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
