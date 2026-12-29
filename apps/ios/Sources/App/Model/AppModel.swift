@@ -190,8 +190,9 @@ final class AppModel {
     /// What ending a session would stop, or nothing if nothing runs in it.
     func wouldStop(_ session: Session) -> String? {
         if session.isAgent { return session.displayName }
-        guard case .working = session.state else { return nil }
-        return session.line.isEmpty ? session.displayName : session.title
+        if case .working = session.state { return session.line.isEmpty ? session.displayName : session.title }
+        // An editor or other program that waits for the person may hold work that isn't saved.
+        return session.app == "shell" ? nil : session.displayName
     }
 
     func end(_ ref: SessionRef) {
@@ -213,7 +214,6 @@ final class AppModel {
         }
     }
 
-    /// Opened from a `kalareach:` link. The person confirms before anything happens.
     /// Once, and only after a computer is paired.
     func offerNotificationsIfNeverAsked() async {
         guard justPaired else { return }
@@ -221,6 +221,7 @@ final class AppModel {
         justPaired = false
     }
 
+    /// Opened from a `kalareach:` link. The person confirms before anything happens.
     func open(url: URL) {
         guard url.scheme == Brand.pairScheme else { return }
         pairing = PairingRequest(start: .link(url.absoluteString))
