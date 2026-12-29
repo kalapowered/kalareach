@@ -454,7 +454,7 @@ impl Holder {
                 }
             }
             // Without the main process nobody else ends sessions that were left behind.
-            if !(nobody && self.facts.from_window) {
+            if !(nobody && (self.facts.from_window || self.facts.own_window)) {
                 empty = None;
                 state = self.life.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
                 continue;
