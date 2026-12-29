@@ -70,7 +70,8 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
 /// What the main process finds the `kr codex` of the program in front by, if it is one: its process
 /// group, or on Windows the number of `kr codex` itself.
 pub fn ours(program: &Program) -> Option<u32> {
-    if program.name != "codex" {
+    // Windows and macOS find the shim however the word is capitalised.
+    if !program.name.eq_ignore_ascii_case("codex") {
         return None;
     }
     #[cfg(unix)]

@@ -28,10 +28,10 @@ pub fn real_program(name: &str) -> Option<PathBuf> {
 /// This program, or the `kr` of another installation: its shim would hand the call straight back.
 fn ours(path: &Path, us: Option<&Path>) -> bool {
     // On Windows a shim is a second name of `kr.exe`, so no name gives another installation's away.
-    // Where it lies does.
+    // Where it lies does: beside the scripts that are written with it, wherever its program is.
     let shim = cfg!(windows)
         && path.parent().is_some_and(|shims| {
-            shims.ends_with("shims") && shims.with_file_name("bin").join("kr.exe").is_file()
+            shims.ends_with("shims") && shims.with_file_name("shell").join("marks.ps1").is_file()
         });
     shim || path.canonicalize().is_ok_and(|real| {
         us == Some(real.as_path()) || real.file_stem().is_some_and(|name| name == "kr")
