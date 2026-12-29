@@ -83,7 +83,8 @@ fun ConversationPane(
     var following by remember { mutableStateOf(true) }
     val cards = model.cards(store.ref)
     val inCard = cards.firstOrNull()?.id
-    val (rows, asks) = remember(store.items, inCard, session.isAgent) { oneRowEach(store.items, inCard, session.isAgent) }
+    val carded = cards.mapTo(HashSet()) { it.ask.id }
+    val (rows, asks) = remember(store.items, carded, session.isAgent) { oneRowEach(store.items, carded, session.isAgent) }
     // Newest first, so that the end stays put when the keyboard or a card takes room.
     val items = rows.asReversed()
     val folders = remember(store.items) {
@@ -114,7 +115,7 @@ fun ConversationPane(
     LaunchedEffect(store.changes) { store.seen() }
 
     // Nothing yet: the Start buttons take the conversation's place.
-    val empty = store.loaded && rows.isEmpty() && store.sending.isEmpty()
+    val empty = store.loaded && rows.isEmpty() && cards.isEmpty() && store.sending.isEmpty()
 
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
