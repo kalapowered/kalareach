@@ -509,10 +509,54 @@ def plan(r):
     check(any(i["what"]["is"] == "plan" for i in r.items()), "the plan in the conversation")
 
 
+def edits(r):
+    """A new file and a change of it, each with its lines."""
+    mark = r.place()
+    r.say("Use the Write tool to make notes.txt with the two lines 'alpha' and 'beta'. Then use the "
+          "Edit tool to change 'beta' to 'gamma'. Then reply with the word EDITED.")
+    end = time.time() + 90
+    while time.time() < end and "EDITED" not in r.said_by_claude(mark):
+        if r.asks():
+            r.answer(r.asks()[0], **{"is": "allow"})
+        time.sleep(0.5)
+    r.finished()
+    done = [i["what"] for i in r.items() if i["place"] > mark and i["what"]["is"] == "edited"]
+    check(len(done) == 2 and done[0]["created"] and not done[1]["created"], done)
+    check("-beta" in done[1]["diff"] and "+gamma" in done[1]["diff"], done[1])
+    check((done[0]["added"], done[1]["added"], done[1]["removed"]) == (2, 1, 1), done)
+
+
+def compact(r):
+    """Summarised from the phone, with a note in the conversation and nothing lost."""
+    before = [item["id"] for item in r.items()]
+    mark = r.place()
+    r.run("claude/compact")
+    note = lambda: [i for i in r.items() if i["place"] > mark and i["what"]["is"] == "note"]
+    r.wait("the note", note, 120)
+    r.finished()
+    check([item["id"] for item in r.items()][: len(before)] == before, "the conversation stays")
+    check(not [i for i in r.items() if i["place"] > mark and i["what"]["is"] == "said"],
+          "Claude Code's summary is not something the person said")
+
+
+def no_main(r):
+    """With the main process gone, Claude Code goes on as if we weren't there."""
+    mark = r.place()
+    r.say("Count from 1 to 40, one number a line, then write the word ALONE.")
+    r.stop_main()
+    time.sleep(15)
+    back = time.time() * 1000
+    r.start_main()
+    reply = r.wait("the reply", lambda: [i for i in r.items() if i["place"] > mark
+                                        and i["what"]["is"] == "wrote" and "ALONE" in i["what"]["text"]], 30)
+    check(reply[-1]["at"] < back, "it was written while the main process was gone")
+    r.finished()
+
+
 def interrupt(r):
     r.say("Run exactly this with Bash, in the foreground: sleep 45")
     sleeping = lambda: any(i["what"]["is"] == "ran" and i["what"]["state"] == "running"
-                           for i in r.items())
+                           and i["what"]["title"].startswith("sleep 45") for i in r.items())
     r.wait("the run", sleeping, 30)
     check(r.state() == "working", f"working, not {r.state()}")
     check(r.info().get("can_queue"), "can queue while it works")
@@ -624,6 +668,9 @@ def stream(r):
 
 
 def pickers(r):
+    # With a conversation to read again, Claude Code asks before it switches.
+    r.say("Reply with the word HELLO.")
+    r.finished()
     have = r.wait("the model list", lambda: "claude/model" in r.commands() and r.commands(), 30)
     for wanted in ("claude/new", "claude/mode", "claude/effort", "claude/compact",
                    "claude/cmd/magic"):
@@ -671,6 +718,9 @@ def web_app(r):
     link = lambda port: [i["what"] for i in r.items()
                          if i["what"]["is"] == "link" and i["what"]["port"] == port]
     up = lambda port: lambda: link(port) and link(port)[-1]["up"]
+    named = lambda port: lambda: link(port) and link(port)[-1]["title"] == "Round & page"
+    with open(os.path.join(r.folder, "index.html"), "w") as page:
+        page.write("<title>Round &amp; page</title>")
     down = lambda port: lambda: link(port) and not link(port)[-1]["up"]
     # One that leaves its parents, as `nohup ... &` does.
     port = free_port()
@@ -678,10 +728,12 @@ def web_app(r):
                     "> /dev/null 2>&1 & sleep 1")
     r.answer(ask, **{"is": "allow"})
     r.wait("the link", up(port), 30)
+    r.wait("the page's title on the card", named(port), 15)
     r.finished()
     ask = r.ask_for(f"Run exactly this with Bash: pkill -f 'http.server {port}'")
     r.answer(ask, **{"is": "allow"})
     r.wait("the link to go", down(port), 30)
+    check(link(port)[-1]["title"] == "Round & page", link(port)[-1])
     r.finished()
     # One that Claude Code keeps as its own background work, and stops as it leaves.
     port = free_port()
@@ -749,7 +801,7 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
-         question, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers,
+         question, edits, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
          own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, quit]
 
 
