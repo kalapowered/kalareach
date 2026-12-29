@@ -29,8 +29,10 @@ pub fn keep_awake(on_battery: bool) -> Option<Awake> {
         if !on_battery && on_battery_now() {
             return None;
         }
+        // Only idle sleep, as on the Mac: whoever chooses to suspend still can. A user service
+        // belongs to no login session, and such a process may not block more than that anyway.
         let mut tool = Command::new("systemd-inhibit");
-        tool.args(["--what=idle:sleep", "--who=KalaReach", "--mode=block"])
+        tool.args(["--what=idle", "--who=KalaReach", "--mode=block"])
             .arg("--why=A command is running")
             .args(["tail", "-f", "/dev/null", "--pid", &mine]);
         tool
