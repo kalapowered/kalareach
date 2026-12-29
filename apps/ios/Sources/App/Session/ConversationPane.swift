@@ -153,14 +153,10 @@ private struct ItemList: View {
     /// Something arrived while the person was reading further up.
     @State private var unread = false
     @State private var loadingOlder = false
+    /// What the hand does with the conversation.
+    @State private var phase = ScrollPhase.idle
     /// A finger is on the conversation, or it still glides from one.
-    @State private var scrolling = false
-
-    /// How far the conversation is scrolled, and how much of it is under the screen.
-    private struct Reading: Equatable {
-        let down: CGFloat
-        let below: CGFloat
-    }
+    private var scrolling: Bool { phase == .tracking || phase == .interacting || phase == .decelerating }
 
     var body: some View {
         ScrollView {
@@ -200,27 +196,19 @@ private struct ItemList: View {
         // The end stays in view as things grow, but only for somebody who follows it.
         .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in
-            scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+        .onScrollPhaseChange { _, new, context in
+            phase = new
+            // A drag ends the following, however small it is and however fast words arrive: from
+            // here nothing moves under the finger. It starts again where the end is reached.
+            if new == .interacting { following = false }
+            if new == .idle { reached(context.geometry.below) }
         }
-        .onScrollGeometryChange(for: Reading.self) { geometry in
-            // The visible rectangle reaches under the bottom stack, whose height is the inset.
-            Reading(
-                down: geometry.contentOffset.y,
-                below: geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY)
-        } action: { old, new in
-            if new.below < 8 {
-                if !following || !atEnd {
-                    follow()
-                    store.seen()
-                }
-                return
-            }
-            // The hand moved up: words that arrive lengthen what is below and leave the scroll alone.
-            if scrolling, new.down < old.down, new.below > 10 { following = false }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.below } action: { _, below in
+            // Not while a finger holds it: the first points of a scroll up would count as the end.
+            if phase != .interacting, below < 8 { return reached(below) }
             // The commands fold away only well above the end, because folding changes this distance,
             // and only under the hand: folding them also closes the list that they open.
-            if scrolling, !following, new.below > 120 { atEnd = false }
+            if scrolling, !following, below > 120 { atEnd = false }
         }
         .onChange(of: store.changes) { _, _ in
             if !following {
@@ -268,6 +256,13 @@ private struct ItemList: View {
         .transition(.opacity)
         .accessibilityLabel(unread ? "Go to the new messages" : "Go to the end")
         .accessibilityIdentifier("to-end")
+    }
+
+    /// At the end again, by the hand or by the button: what arrives brings the view along once more.
+    private func reached(_ below: CGFloat) {
+        guard below < 8, !following || !atEnd else { return }
+        follow()
+        store.seen()
     }
 
     private func follow() {
@@ -329,6 +324,12 @@ private struct ItemList: View {
             position.scrollTo(edge: .bottom)
         }
     }
+}
+
+private extension ScrollGeometry {
+    /// How much is under the screen. The visible rectangle reaches under the bottom stack, whose
+    /// height is the inset.
+    var below: CGFloat { contentSize.height + contentInsets.bottom - visibleRect.maxY }
 }
 
 /// A program that was started and isn't ready. Some ask something first, and only the terminal
