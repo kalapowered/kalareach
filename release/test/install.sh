@@ -1,0 +1,161 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+#
+# Runs the one-line install as a new user in clean containers, timed up to the code for the phone.
+# Then checks that new shells have `kr`, that a second install changes nothing, that a deleted or
+# broken `kr` still leaves a prompt, and that `kr uninstall` leaves the home folder byte for byte as
+# it was.
+#
+#   release/test/install.sh [<case>...]        cases: ubuntu debian fedora arch alpine zsh fish arm64
+#
+# $KR_INSTALL is the address of the install script and $KR_DOWNLOADS of the downloads, by default
+# the published ones. It runs on $BUILD_HOST over ssh, or here if that is empty, with podman or
+# docker. arm64 needs qemu there.
+#
+# The code needs our server. With $KR_OFFLINE set it stops waiting when setup has said how to
+# remove KalaReach again, so a build served from here can be tested without it: a folder with
+# install.sh, test.txt and <version>/kr-linux-x86_64.gz, served over http.
+
+set -euo pipefail
+
+install=${KR_INSTALL:-https://reach.kala.to/install}
+downloads=${KR_DOWNLOADS:-}
+if [ -z "${BUILD_HOST+set}" ] && [ -r "${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}" ]; then
+    # shellcheck source=/dev/null
+    . "${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}"
+fi
+host=${BUILD_HOST:-}
+[ $# -gt 0 ] || set -- ubuntu debian fedora arch alpine zsh fish arm64
+
+# What each case starts from: image, what a person there has, their shell.
+case_of() {
+    platform=linux/amd64 pipe_to=sh
+    case $1 in debian) pipe_to=bash ;; zsh) pipe_to=zsh ;; esac
+    case $1 in
+        ubuntu) image=docker.io/library/ubuntu:26.04 need='apt-get update -qq && apt-get install -qq -y curl ca-certificates >/dev/null' login=/bin/bash ;;
+        debian) image=docker.io/library/debian:trixie need='apt-get update -qq && apt-get install -qq -y wget ca-certificates >/dev/null' login=/bin/bash ;;
+        fedora) image=registry.fedoraproject.org/fedora:43 need='dnf install -q -y util-linux-script >/dev/null' login=/bin/bash ;;
+        arch) image=docker.io/library/archlinux:latest need='command -v curl >/dev/null' login=/bin/bash ;;
+        alpine) image=docker.io/library/alpine:3.22 need='true' login=/bin/ash ;;
+        zsh) image=docker.io/library/debian:trixie need='apt-get update -qq && apt-get install -qq -y curl ca-certificates zsh >/dev/null' login=/usr/bin/zsh ;;
+        fish) image=docker.io/library/ubuntu:26.04 need='apt-get update -qq && apt-get install -qq -y curl ca-certificates fish >/dev/null' login=/usr/bin/fish ;;
+        arm64) image=docker.io/library/alpine:3.22 need='true' login=/bin/ash platform=linux/arm64 ;;
+        *) echo "unknown case: $1" >&2; exit 2 ;;
+    esac
+}
+
+# Runs inside the container as the new user.
+read -r -d '' inside <<'SH' || true
+set -eu
+cd "$HOME"
+# A start file of the person's own, to find unchanged afterwards.
+case $SHELL in
+    */zsh) printf 'export MINE=1\n# no newline at the end' >.zshrc ;;
+    */bash) printf 'export MINE=1\nalias ll="ls -l"\n' >>.bashrc ;;
+    */fish) mkdir -p .config/fish && echo 'set -g mine 1' >.config/fish/config.fish ;;
+esac
+snapshot() {
+    find . -print | grep -v -e '_history$' -e '^\./\.local/share/fish' -e '^\./\.cache' \
+        -e '/fish_variables$' | sort |
+        while IFS= read -r file; do
+            if [ -L "$file" ]; then echo "$file -> $(readlink "$file")"
+            elif [ -f "$file" ]; then echo "$(stat -c %a "$file") $(sha256sum "$file")"
+            else echo "$(stat -c %a "$file") $file/"; fi
+        done
+}
+snapshot >/tmp/before
+if command -v curl >/dev/null; then get='curl -fsSL'; else get='wget -qO-'; fi
+started=$(date +%s)
+# The line as a person types it, in a real terminal.
+sleep 90 | script -qefc "$get $KR_INSTALL | $PIPE_TO" /tmp/install.log >/dev/null 2>&1 &
+terminal=$!
+shown='Code: '
+[ -z "$KR_OFFLINE" ] || shown='To remove it again'
+while ! grep -q "$shown" /tmp/install.log 2>/dev/null; do
+    [ $(($(date +%s) - started)) -lt 60 ] && kill -0 $terminal 2>/dev/null ||
+        { echo "no \"$shown\" on the screen:"; cat /tmp/install.log; exit 1; }
+    sleep 0.2
+done
+echo "\"$shown\" shows after $(($(date +%s) - started))s"
+sed -n 's/\r$//; /^Downloading/,/kr uninstall/p' /tmp/install.log | sed 's/^/  | /'
+# The person closes the window.
+kill $terminal
+sleep 1
+[ -z "$(find . -maxdepth 1 -name '.kalareach-install.*')" ] || { echo "the download stayed behind"; exit 1; }
+$get "$KR_INSTALL" >/tmp/install.sh
+
+interactive() { "$SHELL" -i -c "$1" 2>/dev/null </dev/null; }
+case $SHELL in
+    */zsh | */bash | */fish)
+        found=$(interactive 'command -v kr')
+        [ "$found" = "$HOME/.kalareach/bin/kr" ] || { echo "a new shell has no kr, but: $found"; exit 1; }
+        echo "a new shell has kr $("$found" --version | cut -d' ' -f2)"
+        ;;
+    *)
+        # sh and ash read their start file at login, and only get `kr` on their path.
+        found=$("$SHELL" -l -c 'command -v kr' </dev/null)
+        [ "$found" = "$HOME/.kalareach/bin/kr" ] || { echo "a new login has no kr, but: $found"; exit 1; }
+        echo "a new login has kr"
+        ;;
+esac
+
+snapshot >/tmp/after
+sh /tmp/install.sh >/dev/null
+snapshot >/tmp/again
+grep -v '\.kalareach' /tmp/after >/tmp/a; grep -v '\.kalareach' /tmp/again >/tmp/b
+cmp /tmp/a /tmp/b || { echo "a second install changed something"; diff /tmp/a /tmp/b; exit 1; }
+echo "a second install changes nothing"
+
+# With kr deleted or broken, a new terminal must still give a prompt.
+target=$(readlink -f .kalareach/bin/kr)
+cp "$target" /tmp/kept
+prompt() {
+    # Typed with a gap, so that only what the shell ran spells it out.
+    out=$( (sleep 2; printf 'echo al""ive\r'; sleep 2; printf 'exit\r') |
+        timeout 20 script -qec "$SHELL -i" /dev/null 2>&1 || true)
+    case $out in *alive*) echo "with kr $1, a new terminal still has a prompt" ;;
+        *) echo "with kr $1, no prompt: $out"; cp /tmp/kept "$target"; exit 1 ;;
+    esac
+}
+printf 'broken' >"$target"
+prompt broken
+rm "$target"
+prompt deleted
+cp /tmp/kept "$target"
+chmod 755 "$target"
+
+"$HOME/.kalareach/bin/kr" uninstall --yes
+snapshot >/tmp/removed
+cmp /tmp/before /tmp/removed || { echo "uninstall left a difference:"; diff /tmp/before /tmp/removed; exit 1; }
+echo "after uninstall the home folder is as before"
+SH
+
+run() {
+    local name=$1 image need login platform pipe_to
+    case_of "$name"
+    local tag=kr-install-$name
+    local build="FROM $image
+RUN $need
+RUN if command -v useradd >/dev/null; then useradd -m -s $login tester; else adduser -D -s $login tester && apk add -q util-linux-misc; fi
+USER tester
+ENV HOME=/home/tester SHELL=$login
+WORKDIR /home/tester"
+    # Looked up where the containers run.
+    # shellcheck disable=SC2016
+    local engine='engine=$(command -v podman || command -v docker)'
+    local options="--platform $platform"
+    printf '%s\n' "$build" | on_host "$engine; \$engine build -q $options -t $tag - >/dev/null"
+    # shellcheck disable=SC2016
+    printf '%s' "$inside" | on_host "$engine; \$engine run --rm -i $options --network host -e KR_INSTALL='$install' -e PIPE_TO=$pipe_to -e KR_OFFLINE='${KR_OFFLINE:-}' ${downloads:+-e KR_DOWNLOADS='$downloads'} $tag sh"
+}
+
+# shellcheck disable=SC2029
+on_host() { if [ -n "$host" ]; then ssh "$host" "$1"; else bash -c "$1"; fi; }
+
+failed=''
+for name in "$@"; do
+    echo "== $name"
+    run "$name" || failed="$failed $name"
+done
+[ -z "$failed" ] || { echo "FAILED:$failed"; exit 1; }
+echo "all passed"
