@@ -131,7 +131,8 @@ def prepare():
     # Codex's own sandbox on Windows can't start under a session that no desktop logged on to, and
     # without one it may write nowhere. So there it has none, and the rule above asks.
     sandbox = "danger-full-access" if WINDOWS else "workspace-write"
-    asking = ["cmd", "/c", f"type nul > {asking_tool_ran}"] if WINDOWS else \
+    # The path goes as a word of its own, so that a space in it stays in it.
+    asking = ["cmd", "/c", "type", "nul", ">", asking_tool_ran] if WINDOWS else \
         ["sh", "-c", f"touch {asking_tool_ran}; cat >/dev/null"]
     config = f"""{provider}
 model = "{args.model}"
