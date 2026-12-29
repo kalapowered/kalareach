@@ -91,6 +91,11 @@ pub struct Session {
     #[serde(default)]
     #[cfg_attr(feature = "uniffi", uniffi(default = ""))]
     pub detail: String,
+    /// The program in front asks for a password: what is typed doesn't show. It is the number of
+    /// this question, which [`Call::Password`](crate::Call) names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
+    pub password: Option<Millis>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

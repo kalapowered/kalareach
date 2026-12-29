@@ -17,6 +17,7 @@ mod list;
 #[cfg_attr(windows, path = "listen_windows.rs")]
 mod listen;
 pub mod log;
+mod password;
 mod proto;
 mod ran;
 mod run;
@@ -123,6 +124,8 @@ struct Live {
     line: String,
     /// What its shell ran last, as it may be shown.
     ran: String,
+    /// The password question that is open, by its number: when it was asked.
+    password: Option<u64>,
     talk: talk::Talk,
     /// The text of a full-screen program.
     screen: Option<ScreenText>,
@@ -157,11 +160,18 @@ impl Live {
                 self.info.state = SessionState::NeedsYou { since: ask.since };
                 self.info.line = waits_for(ask);
             }
-            None => {
-                self.info.state = self.state;
-                self.info.line.clone_from(&self.line);
-            }
+            None => match self.password {
+                Some(since) => {
+                    self.info.state = SessionState::NeedsYou { since };
+                    self.info.line = "Waits for a password".to_owned();
+                }
+                None => {
+                    self.info.state = self.state;
+                    self.info.line.clone_from(&self.line);
+                }
+            },
         }
+        self.info.password = self.password;
         let at_the_prompt = self.info.state == SessionState::Idle
             && self.info.app.as_deref() == Some("shell")
             && self.info.kind == SessionKind::Shell;
@@ -847,6 +857,7 @@ impl Hub {
             state: info.state,
             line: info.line.clone(),
             ran: String::new(),
+            password: None,
             talk: talk::Talk::new(String::new()),
             screen: None,
             mail: mpsc::channel(1).0,

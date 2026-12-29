@@ -51,8 +51,8 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    alive, folder_of, forget_typed, login_shell, make_private, on_its_own, program, random,
-    replace, room_for_files,
+    Unshown, alive, folder_of, forget_typed, login_shell, make_private, member, on_its_own, program,
+    random, replace, room_for_files, runs_sudo, unshown,
 };
 #[cfg(windows)]
 pub use windows::{
@@ -64,6 +64,28 @@ pub use wsl::distro as wsl_distro;
 
 use kr_wire::Os;
 use std::path::PathBuf;
+
+/// Windows doesn't say whether what is typed shows.
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unshown {
+    Lines,
+}
+
+#[cfg(windows)]
+pub fn unshown(_tty: &str) -> Option<Unshown> {
+    None
+}
+
+#[cfg(windows)]
+pub fn runs_sudo(_front: u32) -> bool {
+    false
+}
+
+#[cfg(windows)]
+pub fn member(_front: u32) -> Option<u32> {
+    None
+}
 
 /// A program that runs in front of a terminal.
 #[derive(Clone, Debug, PartialEq, Eq)]

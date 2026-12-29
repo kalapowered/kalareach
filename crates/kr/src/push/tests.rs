@@ -157,6 +157,7 @@ fn session(kind: SessionKind, state: SessionState) -> Session {
         commands: Vec::new(),
         can_queue: false,
         detail: String::new(),
+        password: None,
     }
 }
 

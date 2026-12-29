@@ -187,6 +187,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         commands: Vec::new(),
         can_queue: false,
         detail: String::new(),
+        password: None,
     };
     let (mail, letters) = mpsc::channel(64);
     let wake = Arc::new(Notify::new());
@@ -195,6 +196,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         state,
         line,
         ran,
+        password: None,
         talk: conversation,
         screen: None,
         mail,

@@ -90,6 +90,13 @@ impl Front {
         }
     }
 
+    /// The running command asks for a password, or no longer does.
+    pub fn asks(&mut self, cx: &Cx, asks: bool) {
+        if let Front::Shell(shell) = self {
+            shell.asks(cx, asks);
+        }
+    }
+
     pub fn overdue(&mut self) {
         if let Front::Shell(shell) = self {
             shell.overdue();
@@ -222,11 +229,82 @@ pub fn from_screen(program: &Program, full_screen: bool) -> Option<Front> {
     shows.then(|| Front::Screen(Screen::new(&program.name)))
 }
 
-/// A shell or a file transfer on another computer. Whatever goes on there, it is the person it
-/// listens to: at its password prompt, and in a shell that turns nothing on that would say so.
-pub fn somewhere_else(program: &Program) -> bool {
-    let there = ["ssh", "mosh", "mosh-client", "telnet", "ftp", "sftp"];
-    there.contains(&program.name.as_str()) && reads_itself(program)
+/// A shell or a file transfer on another computer, or a plain shell as somebody else or in a
+/// container. Whatever goes on there, it is the person that it listens to, also in a shell that
+/// turns nothing on that would say so.
+///
+/// macOS keeps the arguments of another person's program, such as `sudo`, to itself. Then the
+/// `line` that started it says them.
+pub fn waits_on_the_person(program: &Program, line: Option<&str>) -> bool {
+    let mut args: Vec<&str> = program.args.iter().skip(1).map(String::as_str).collect();
+    if program.args.is_empty() {
+        let mut words = line.unwrap_or_default().split_whitespace();
+        if words.next() != Some(program.name.as_str()) {
+            return false;
+        }
+        args = words.collect();
+    }
+    match program.name.as_str() {
+        "ssh" | "mosh" | "mosh-client" | "telnet" | "ftp" | "sftp" => reads_itself(program),
+        "su" => shell_as(&args),
+        "sudo" | "doas" => sudo_shell(&args),
+        "docker" | "podman" | "kubectl" => {
+            args.iter().any(|arg| matches!(*arg, "exec" | "run")) && ends_in_a_shell(&args)
+        }
+        _ => false,
+    }
+}
+
+/// `su` without a command to run.
+fn shell_as(args: &[&str]) -> bool {
+    !args.iter().any(|arg| matches!(*arg, "-c" | "--command" | "--session-command"))
+}
+
+/// `sudo -s`, `sudo -i`, `sudo su` or `sudo bash`, and not `sudo make`.
+fn sudo_shell(args: &[&str]) -> bool {
+    let takes_a_value = [
+        "-u",
+        "-g",
+        "-U",
+        "-p",
+        "-C",
+        "-h",
+        "-r",
+        "-t",
+        "-T",
+        "-D",
+        "-R",
+        "--user",
+        "--group",
+        "--prompt",
+        "--host",
+        "--other-user",
+        "--close-from",
+        "--chdir",
+        "--role",
+        "--type",
+    ];
+    let (mut at, mut asks_for_one) = (0, false);
+    while let Some(arg) = args.get(at).filter(|arg| arg.starts_with('-')) {
+        asks_for_one |= matches!(*arg, "-s" | "-i" | "--shell" | "--login");
+        at += 1 + usize::from(takes_a_value.contains(arg));
+    }
+    match args.get(at..).unwrap_or_default() {
+        [] => asks_for_one,
+        ["su", rest @ ..] => shell_as(rest),
+        command => ends_in_a_shell(command) && is_a_shell(command[0]),
+    }
+}
+
+/// The last words are a shell and its options, with no script: `exec -it web sh`.
+fn ends_in_a_shell(args: &[&str]) -> bool {
+    let shell = args.iter().rposition(|arg| is_a_shell(arg));
+    shell.is_some_and(|at| args[at + 1..].iter().all(|arg| arg.starts_with('-')))
+}
+
+fn is_a_shell(word: &str) -> bool {
+    let name = word.rsplit('/').next().unwrap_or(word);
+    matches!(name, "sh" | "bash" | "zsh" | "ash" | "dash" | "fish")
 }
 
 /// A program that reads what the person types in its own way, without taking the whole screen:

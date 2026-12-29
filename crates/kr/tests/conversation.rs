@@ -16,7 +16,7 @@ use kr_wire::{
 };
 use machine::{Machine, SOON};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -117,6 +117,22 @@ while not answer.endswith(b"\x07"):
     answer += os.read(0, 1)
 termios.tcsetattr(0, termios.TCSADRAIN, before)
 print(answer[5:-1].decode())
+"#;
+
+/// As `sudo` asks where it shows a star for each letter: it reads key by key.
+const STARS: &str = r#"
+import os, termios
+before = termios.tcgetattr(0)
+now = termios.tcgetattr(0)
+now[3] &= ~(termios.ECHO | termios.ICANON | termios.IEXTEN)
+termios.tcsetattr(0, termios.TCSADRAIN, now)
+os.write(1, b"[sudo] password: ")
+typed = b""
+while (key := os.read(0, 1)) not in (b"\r", b"\n"):
+    typed = b"" if key == b"\x15" else typed + key
+    os.write(1, b"" if key == b"\x15" else b"*")
+termios.tcsetattr(0, termios.TCSADRAIN, before)
+print("\ngot", len(typed))
 "#;
 
 const WEB: &str = r#"
@@ -224,6 +240,26 @@ impl Shell {
         .await
     }
 
+    /// Until the command of this line asks for a password. The number of the question.
+    async fn asks(&self, line: &str) -> u64 {
+        wait(&format!("{line} asking"), || {
+            let now = self.now();
+            let open = self.items().into_iter().rev().find_map(|item| match item.what {
+                What::Ran { title, state, .. } if title == line => Some(state == RunState::Open),
+                _ => None,
+            });
+            let waits = matches!(now.state, SessionState::NeedsYou { .. })
+                && now.line == "Waits for a password";
+            now.password.filter(|_| waits && open == Some(true))
+        })
+        .await
+    }
+
+    async fn password(&self, question: u64, text: &str) -> Result<(), Trouble> {
+        let (machine, session) = (self.machine.clone(), self.session.clone());
+        self.core.password(machine, session, question, text.to_owned()).await
+    }
+
     async fn kind(&self, kind: SessionKind) {
         wait(&format!("{kind:?}"), || (self.now().kind == kind).then_some(())).await;
     }
@@ -247,6 +283,23 @@ impl Shell {
         self.kind(SessionKind::Shell).await;
         self.offers("shell/clear").await;
     }
+}
+
+/// The files under `folder` that hold these bytes.
+fn holding(folder: &Path, bytes: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            found.extend(holding(&entry.path(), bytes));
+        } else if kind.is_file()
+            && std::fs::read(entry.path())
+                .is_ok_and(|all| all.windows(bytes.len()).any(|part| part == bytes))
+        {
+            found.push(entry.path());
+        }
+    }
+    found
 }
 
 /// The text without colours.
@@ -485,15 +538,63 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.done(line).await;
     shell.back().await;
     assert!(done.output.contains("Name? Bob") && done.output.contains("got Bob"), "{done:?}");
-    let line = "sh -c 'stty -echo; printf \"Password: \"; read p; stty echo; echo; echo in'";
+    // A password question: the session waits for the person, and what a phone types for it goes to
+    // the program. The next question has a number of its own.
+    let line = "sh -c 'stty -echo; printf \"Password: \"; read a; echo; printf \"Again: \"; \
+                read b; stty echo; echo; echo ${#a}-${#b}'";
     shell.start_program(line).await;
-    shell.offers("shell/enter").await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    shell.say("sekret-9", Vec::new());
+    let first = shell.asks(line).await;
+    shell.password(first, "sekret-9").await.expect("typed");
+    let second =
+        wait("the next question", || shell.now().password.filter(|asked| *asked != first)).await;
+    let late = shell.password(first, "sekret-late").await.unwrap_err();
+    assert!(late.to_string().starts_with("Nothing was sent"), "{late}");
+    shell.password(second, "sekret").await.expect("typed");
     let done = shell.done(line).await;
     shell.back().await;
-    assert!(done.output.contains("Password:") && done.output.contains("in"), "{done:?}");
+    assert!(done.output.contains("Password:") && done.output.contains("8-6"), "{done:?}");
+    let sent =
+        |item: &Item| matches!(&item.what, What::Note { text, .. } if text == "Password sent");
+    wait("the notes", || {
+        (shell.items().iter().filter(|item| sent(item)).count() == 2).then_some(())
+    })
+    .await;
+    wait("no question", || shell.now().password.is_none().then_some(())).await;
+
+    // Answered at the desk, the question is gone, and what was meant for it is thrown away: `cat`
+    // would show it.
+    let line =
+        "sh -c 'stty -echo; printf \"Code: \"; read a; stty echo; echo; echo got ${#a}; cat'";
+    shell.start_program(line).await;
+    let asked = shell.asks(line).await;
+    shell.press("x");
+    shell.press("enter");
+    wait("the question to go", || {
+        let now = shell.now();
+        let working = matches!(now.state, SessionState::Working { .. });
+        (now.password.is_none() && working).then_some(())
+    })
+    .await;
+    let late = shell.password(asked, "sekret-late").await.unwrap_err();
+    assert!(late.to_string().starts_with("Nothing was sent"), "{late}");
+    shell.press("ctrl+d");
+    let done = shell.done(line).await;
+    shell.back().await;
+    assert!(done.output.contains("got 1") && !done.output.contains("sekret"), "{done:?}");
+
+    // With a star for each letter, as `sudo` does on some systems.
+    std::fs::write(work.join("sudo"), STARS).unwrap();
+    let line = "python3 ./sudo";
+    shell.start_program(line).await;
+    let asked = shell.asks(line).await;
+    shell.password(asked, "sekret").await.expect("typed");
+    let done = shell.done(line).await;
+    shell.back().await;
+    assert!(done.output.contains("got 6"), "{done:?}");
+
+    // What was typed for a password is in no item and in no file, neither here nor on the phone.
     assert!(!format!("{:?}", shell.items()).contains("sekret"));
+    assert_eq!(holding(&machine.home, b"sekret"), Vec::<PathBuf>::new());
 
     // A half typed line at the desk is put aside for what comes from the phone.
     let size = TermSize { cols: 80, rows: 24 };
@@ -568,6 +669,16 @@ async fn a_phone_follows_a_real_shell() {
         (open && shell.now().state == SessionState::Idle).then_some(())
     })
     .await;
+    shell.say("x", Vec::new());
+    shell.done(line).await;
+    shell.back().await;
+    shell.prompt().await;
+
+    // So does a plain shell in a container.
+    std::fs::write(work.join("docker"), prompt).unwrap();
+    let line = "python3 ./docker exec -it web sh";
+    shell.start_program(line).await;
+    shell.open(line).await;
     shell.say("x", Vec::new());
     shell.done(line).await;
     shell.back().await;

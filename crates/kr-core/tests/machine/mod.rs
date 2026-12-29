@@ -214,6 +214,7 @@ impl Fake {
             commands: Vec::new(),
             can_queue: false,
             detail: String::new(),
+            password: None,
         }
     }
 

@@ -78,6 +78,8 @@ pub struct Command {
     pub agent: bool,
     /// The program took the terminal to talk with the person itself.
     pub interactive: bool,
+    /// A password is asked for now.
+    asks: bool,
     pub output: Output,
     /// What still comes is the shell's own.
     over: bool,
@@ -95,6 +97,7 @@ impl Command {
             since: Instant::now(),
             agent: false,
             interactive: false,
+            asks: false,
             output,
             over: false,
             state: RunState::Running,
@@ -126,7 +129,7 @@ impl Command {
         };
         // A program that took the keyboard runs, but nobody waits for it: it waits.
         let state = match self.state {
-            RunState::Running if self.interactive => RunState::Open,
+            RunState::Running if self.interactive || self.asks => RunState::Open,
             state => state,
         };
         cx.put(
@@ -188,6 +191,13 @@ impl Run {
 
     pub fn command(&self) -> MutexGuard<'_, Command> {
         lock(&self.shared)
+    }
+
+    pub fn asks(&self, cx: &Cx, links: &Links, asks: bool) {
+        let mut command = self.command();
+        if std::mem::replace(&mut command.asks, asks) != asks {
+            command.put(cx, links);
+        }
     }
 
     pub fn add(&self, bytes: &[u8], cols: u16) {

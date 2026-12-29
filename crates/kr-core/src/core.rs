@@ -20,7 +20,7 @@ use crate::talk::TalkNews;
 use crate::terminal::{self, RemoteTerminal, TerminalScreen};
 use crate::trouble::{Trouble, done, surprise};
 use crate::web::{self, WebApp};
-use kr_wire::{Answer, Call, Failure, Got, MachineSettings, Phone, TermSize, When, Why};
+use kr_wire::{Answer, Call, Failure, Got, MachineSettings, Phone, Secret, TermSize, When, Why};
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -435,6 +435,20 @@ impl Core {
         }
         let call = Call::Run { session, front, command, value };
         done(self.shared.call(&machine, call, TAPPED).await?)
+    }
+
+    /// Types a password at the question that `Session.password` numbers. The words are kept
+    /// nowhere: not in the outbox, not on this phone's disk and not in the conversation. When the
+    /// question is gone, nothing is typed and the error says so.
+    pub async fn password(
+        &self,
+        machine: String,
+        session: String,
+        prompt: u64,
+        text: String,
+    ) -> Result<(), Trouble> {
+        let call = Call::Password { session, prompt, text: Secret(text) };
+        done(self.shared.call(&machine, call, NOW).await?)
     }
 
     /// Keys for a full-screen program: "up", "ctrl+o", "enter", "x".

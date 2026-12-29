@@ -9,7 +9,8 @@ use super::mac as os;
 use super::{Program, names};
 use crate::agents::apps;
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// A service may start with room for 256 open files, which is not enough for every session and
@@ -35,8 +36,17 @@ pub fn program(front: u32) -> Option<Program> {
     members.sort_unstable_by_key(|pid| (*pid != front, *pid));
     let mut first = None;
     for pid in members {
-        let Some(path) = os::exe(pid) else { continue };
         let args = os::args(pid);
+        let path = match os::exe(pid) {
+            Some(path) => path,
+            // Linux keeps the file of another person's program to itself. Of those, only one that
+            // changes who types is looked for, by the name that it gives itself. It gets no path:
+            // nothing may run what another person says is theirs.
+            None if args.first().is_some_and(|first| changes_person(Path::new(first))) => {
+                PathBuf::new()
+            }
+            None => continue,
+        };
         let program = Program { pid, name: names::name(&path, &args), path, args };
         if apps::known(&program).is_some_and(|app| app.agent) || names::pager(&program.name) {
             return Some(program);
@@ -48,7 +58,12 @@ pub fn program(front: u32) -> Option<Program> {
 
 /// True while the process runs or is suspended.
 pub fn alive(pid: u32) -> bool {
-    os::exe(pid).is_some()
+    // Another person's program hides its file, but not its command line.
+    os::exe(pid).is_some() || !os::args(pid).is_empty()
+}
+
+fn changes_person(program: &Path) -> bool {
+    matches!(program.file_name().and_then(|name| name.to_str()), Some("sudo" | "su" | "doas"))
 }
 
 /// The folder that a process is in.
@@ -114,4 +129,50 @@ pub fn random<const N: usize>() -> [u8; N] {
         .and_then(|mut source| source.read_exact(&mut bytes))
         .expect("/dev/urandom can be read");
     bytes
+}
+
+/// How a terminal that doesn't show what is typed into it takes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Unshown {
+    /// In whole lines, as programs read a password.
+    Lines,
+    /// Key by key, with Enter still arriving as a new line. `sudo` asks like this where it shows a
+    /// star for each letter. A shell at its prompt, which draws the keys itself, doesn't.
+    Keys,
+}
+
+/// None while what is typed shows, and for a program that takes the keys raw.
+pub fn unshown(tty: &str) -> Option<Unshown> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK);
+    let line = options.open(tty).ok()?;
+    // SAFETY: termios is plain data, and the call gets a pointer to one.
+    let mut now: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(line.as_raw_fd(), &mut now) } != 0 || now.c_lflag & libc::ECHO != 0
+    {
+        return None;
+    }
+    if now.c_lflag & libc::ICANON != 0 {
+        return Some(Unshown::Lines);
+    }
+    let lines_end = now.c_lflag & libc::ISIG != 0
+        && now.c_iflag & libc::ICRNL != 0
+        && now.c_oflag & libc::OPOST != 0;
+    lines_end.then_some(Unshown::Keys)
+}
+
+/// A process of the group in front, also one whose file is hidden from us. In a pipeline it need
+/// not be the first, which may be over.
+pub fn member(front: u32) -> Option<u32> {
+    let mut members = os::members(front);
+    members.sort_unstable_by_key(|pid| (*pid != front, *pid));
+    members.into_iter().find(|pid| alive(*pid))
+}
+
+/// `sudo` or `doas` is among what runs in front.
+pub fn runs_sudo(front: u32) -> bool {
+    os::members(front).into_iter().any(|pid| {
+        let file = os::exe(pid).or_else(|| os::args(pid).into_iter().next().map(PathBuf::from));
+        file.is_some_and(|file| changes_person(&file) && !file.ends_with("su"))
+    })
 }

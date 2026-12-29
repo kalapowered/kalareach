@@ -110,6 +110,7 @@ pub async fn run(
                     Call::Say { .. }
                         | Call::Run { .. }
                         | Call::Press { .. }
+                        | Call::Password { .. }
                         | Call::MoveCursor { .. }
                         | Call::Scroll { .. }
                 ) {

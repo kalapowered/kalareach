@@ -23,6 +23,10 @@ pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str
             hub.act(&session, front, Act::Run { command, value }).await
         }
         Call::Press { session, front, keys } => hub.act(&session, front, Act::Press { keys }).await,
+        // The question has a number of its own, so it doesn't matter who was in front.
+        Call::Password { session, prompt, text } => {
+            hub.act(&session, 0, Act::Password { prompt, text }).await
+        }
         Call::MoveCursor { session, front, to } => {
             hub.act(&session, front, Act::MoveCursor { to }).await
         }

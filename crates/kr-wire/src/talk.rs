@@ -79,6 +79,17 @@ pub enum Opened {
     Unknown,
 }
 
+/// Words that go to one program and are kept nowhere. They don't even print in a log.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret")
+    }
+}
+
 /// From the app on the control stream. The machine answers each with one [`Event::Reply`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -217,6 +228,14 @@ pub enum Call {
     /// the person looks at.
     Appearance {
         dark: bool,
+    },
+    /// Type this at the password question that [`Session::password`](crate::Session) names, into
+    /// the program that asked and no other. If that question is gone, nothing is typed and the
+    /// machine refuses with [`Why::NotNow`].
+    Password {
+        session: String,
+        prompt: u64,
+        text: Secret,
     },
     #[serde(other)]
     Unknown,

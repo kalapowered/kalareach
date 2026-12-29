@@ -238,6 +238,13 @@ impl Shell {
         }
     }
 
+    /// A password is asked for, so the running command waits.
+    pub fn asks(&mut self, cx: &Cx, asks: bool) {
+        if let Some(run) = &self.run {
+            run.asks(cx, &self.links, asks);
+        }
+    }
+
     /// From here on a shell without a mark says so on its screen.
     pub fn overdue(&mut self) {
         self.overdue = true;

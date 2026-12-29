@@ -3,6 +3,7 @@
 //! One task per session. It follows the holder's output, knows which program is in front, and owns
 //! the modules that turn that program into a conversation and a palette.
 
+use super::password::Question;
 use super::{AskTicket, Hub, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::{self, Front, Shell};
@@ -14,8 +15,8 @@ use crate::term::{Mark, Marked, View, key_bytes};
 use crate::web;
 use kr_hold::holder::WINDOW_DUE;
 use kr_wire::{
-    Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Session, SessionKind,
-    SessionState, Spot, TermSize, What, When, Why,
+    Ask, AskWhat, Got, InstalledApp, Item, PaletteCommand, ScreenText, Secret, Session,
+    SessionKind, SessionState, Spot, TermSize, What, When, Why,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +49,8 @@ const PROMPT: Duration = Duration::from_millis(1500);
 const OVERDUE: Duration = Duration::from_secs(6);
 /// How long a window that was asked for may still take, after the session has started without it.
 const LATE: Duration = Duration::from_secs(8);
+/// macOS takes no longer line.
+const LONGEST_PASSWORD: usize = 1000;
 
 /// What reaches a session's task.
 pub enum Mail {
@@ -90,6 +93,7 @@ pub enum Act {
     Press { keys: Vec<String> },
     MoveCursor { to: Spot },
     Scroll { rows: i32 },
+    Password { prompt: u64, text: Secret },
 }
 
 /// An agent's hook command (`kr hook <agent>`) passed this on and waits.
@@ -366,6 +370,9 @@ pub(super) struct Task {
     old: u64,
     by_kr: bool,
     ends_when_left: bool,
+    /// The name of the terminal, which says whether what is typed shows.
+    tty: String,
+    question: Question,
     /// What the module for this program said that it needs to go on.
     resume: Option<(String, Vec<u8>)>,
     startup: Option<String>,
@@ -455,6 +462,8 @@ impl Task {
             old: start.old,
             by_kr: start.by_kr,
             ends_when_left: start.ends_when_left,
+            tty: String::new(),
+            question: Question::default(),
             resume,
             startup,
             startup_at,
@@ -482,6 +491,9 @@ impl Task {
                 self.recheck = Some(Instant::now() + WINDOW_DUE + Duration::from_millis(500));
             }
             self.at_the_desk(info.desk);
+            self.tty = info.tty;
+            // A question may have been open before this task came.
+            self.question.soon();
         }
         self.describe();
         loop {
@@ -528,6 +540,7 @@ impl Task {
                         self.shell.unmarked(&self.cx, &self.view);
                     }
                 }
+                () = at(self.question.look) => self.look_for_question().await,
                 () = at(self.recheck) => self.recheck().await,
                 () = at(self.save) => self.save().await,
                 () = at(self.leave) => self.leave().await,
@@ -551,6 +564,7 @@ impl Task {
         self.view.skip_to(offset);
         self.view.dark(self.cx.hub.dark());
         let marks = self.view.output(bytes);
+        self.question.printed(bytes);
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.
         self.shell.under(self.is_agent());
@@ -636,12 +650,14 @@ impl Task {
                     self.command =
                         Some(Running { line, since: Instant::now(), interactive: false });
                     self.tries = 3;
+                    self.asked_no_more();
                     self.explain_folders(command_line, false);
                     // A retry that waits for the command before this one is too late for this one.
                     self.look = None;
                     self.describe();
                 }
                 Mark::Ended { exit } => {
+                    self.asked_no_more();
                     if let Some(command) = self.command.take() {
                         // A person may have been answering what it asked. An answer that comes
                         // late mustn't reach the shell, which would run it.
@@ -785,8 +801,75 @@ impl Task {
         self.cx.put("no-window", What::Note { text, bad: false });
     }
 
+    async fn look_for_question(&mut self) {
+        self.question.look = None;
+        let front = self.asker().await;
+        if self.question.see(front, now(), self.cx.looked_at()) {
+            self.tell_question();
+        }
+    }
+
+    /// The processes in front, if they ask for a password now.
+    async fn asker(&self) -> Option<u32> {
+        if self.view.full_screen() {
+            return None;
+        }
+        let takes = system::unshown(&self.tty)?;
+        let info = self.cx.hold.info().await.ok()?;
+        let front = if info.front == 0 { info.shell } else { info.front };
+        (takes == system::Unshown::Lines || system::runs_sudo(front)).then_some(front)
+    }
+
+    fn asked_no_more(&mut self) {
+        if self.question.open().is_some() {
+            self.question.over();
+            self.tell_question();
+        }
+    }
+
+    /// A password question began or ended: the session waits for the person, or goes on.
+    fn tell_question(&mut self) {
+        let open = self.question.open();
+        self.shell.asks(&self.cx, open.is_some());
+        self.cx.hub.update(&self.cx.session, |live| live.password = open);
+        self.changed();
+    }
+
+    /// Types what a phone sent for a password question, into the program that asked and no other.
+    async fn password(&mut self, prompt: u64, text: &str) -> Got {
+        self.look_for_question().await;
+        let Some(front) = self.question.asked_by(prompt) else {
+            return agents::no(Why::NotNow, "Nothing was sent: that password isn't asked for now.");
+        };
+        // It is one line. A key such as Ctrl+C in it would act on the program.
+        if text.len() > LONGEST_PASSWORD || text.chars().any(|c| c.is_control() && c != '\t') {
+            return agents::no(Why::Unsupported, "That can't be typed as a password.");
+        }
+        let gone =
+            || agents::no(Why::NotNow, "Nothing was sent: the program that asked has ended.");
+        let Some(asked) = system::member(front) else { return gone() };
+        // Ctrl+U first: what was half typed at the desk is not part of it.
+        let mut bytes = vec![0x15];
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.push(b'\r');
+        match self.cx.type_to(asked, &bytes).await {
+            Ok(true) => {}
+            Ok(false) => return gone(),
+            Err(hold::Closed) => return agents::no(Why::Gone, "This session has ended."),
+        }
+        self.question.answered();
+        self.tell_question();
+        let note = What::Note { text: "Password sent".to_owned(), bad: false };
+        self.cx.put(format!("password-{prompt}"), note);
+        Got::Done
+    }
+
     /// Something changed that was not in the output: an item, a state, who looks.
     fn woken(&mut self) {
+        // Somebody may have come to look, and the question may be over.
+        if self.question.open().is_some() {
+            self.question.soon();
+        }
         let dirty = self
             .cx
             .hub
@@ -894,6 +977,7 @@ impl Task {
             return;
         }
         self.full_screen = full_screen;
+        self.question.soon();
         let had = self.over.is_some();
         self.over = program.as_ref().and_then(|program| match program.pid == self.unconnected {
             true => agents::from_screen(program, full_screen),
@@ -956,7 +1040,10 @@ impl Task {
         let waits_for_person = self.is_agent()
             || known.is_some()
             || pager
-            || self.program.as_ref().is_some_and(agents::somewhere_else)
+            || self.program.as_ref().is_some_and(|program| {
+                let line = self.command.as_ref().map(|command| command.line.as_str());
+                agents::waits_on_the_person(program, line)
+            })
             || (self.program.is_some() && self.full_screen);
         if waits_for_person {
             self.opened();
@@ -1109,6 +1196,11 @@ impl Task {
     }
 
     async fn act(&mut self, front: u64, act: Act, done: Done) {
+        // The question's own number says whom it is for, more exactly than the program's does.
+        if let Act::Password { prompt, text } = &act {
+            let _ = done.send(self.password(*prompt, &text.0).await);
+            return;
+        }
         // Our look at the program in front may be a moment behind what the phone saw. What it means
         // for a program that has ended must not reach the shell behind it, and what it means for
         // the shell must not reach a program that has its own ways. A command that the shell's
@@ -1144,6 +1236,7 @@ impl Task {
             Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
             Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
             Act::Press { keys } => self.press(&keys).await,
+            Act::Password { .. } => return,
         };
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(got);
