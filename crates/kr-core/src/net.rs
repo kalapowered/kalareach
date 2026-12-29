@@ -1,30 +1,67 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The one endpoint of the app. It is made when it is first needed, thrown away when the app goes
-//! to the back, and made anew when the network changes and nothing on it answers any more: fresh
-//! sockets and a fresh line to the relay are back in half a second, while the old ones can sit dead
-//! for many seconds.
+//! The endpoint of the app. It is made when it is first needed and thrown away when the app goes to
+//! the back. After a change of the network a connection that no longer replies is made anew on a
+//! new one: fresh sockets and a fresh line to the relay are there in a second, while the old ones
+//! can sit dead for many seconds. The relay knows only the newest endpoint of a key, so then every
+//! connection goes over to it, and an old one closes once nothing is connected on it.
 
 use crate::trouble::Trouble;
 use kr_net::iroh::{Endpoint, SecretKey};
-use std::time::Duration;
+use std::ops::Deref;
+use std::sync::Arc;
+use tokio::runtime::Handle;
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard, watch};
-use tokio::time::Instant;
 
 pub(crate) struct Net {
     key: SecretKey,
-    /// And when it was made.
-    endpoint: Mutex<Option<(Endpoint, Instant)>>,
-    /// Goes up when the endpoint is thrown away, so that every connection starts again.
-    generation: watch::Sender<u64>,
-    /// Read while something needs one endpoint from its start to its end.
+    endpoint: Mutex<Option<Held>>,
+    /// Read while something needs the endpoint from its start to its end.
     held: RwLock<()>,
+    /// How many endpoints have given way to a newer one.
+    renewals: watch::Sender<u64>,
+}
+
+struct Held {
+    endpoint: Arc<Bound>,
+    /// The network has changed since it was made.
+    stale: bool,
+}
+
+/// An endpoint, which closes once nothing uses it any more.
+pub(crate) struct Bound {
+    endpoint: Endpoint,
+    runtime: Handle,
+    /// What `renewals` said when it was made.
+    number: u64,
+}
+
+impl Bound {
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+}
+
+impl Deref for Bound {
+    type Target = Endpoint;
+
+    fn deref(&self) -> &Endpoint {
+        &self.endpoint
+    }
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        let endpoint = self.endpoint.clone();
+        // Closing waits for the other side; nobody has to wait for that.
+        self.runtime.spawn(async move { endpoint.close().await });
+    }
 }
 
 impl Net {
     pub(crate) fn new(key: SecretKey) -> Net {
-        let generation = watch::Sender::new(0);
-        Net { key, endpoint: Mutex::new(None), generation, held: RwLock::new(()) }
+        let renewals = watch::Sender::new(0);
+        Net { key, endpoint: Mutex::new(None), held: RwLock::new(()), renewals }
     }
 
     /// Keeps the endpoint from being thrown away for as long as the result is held. Pairing does:
@@ -37,35 +74,52 @@ impl Net {
         &self.key
     }
 
-    pub(crate) fn generations(&self) -> watch::Receiver<u64> {
-        self.generation.subscribe()
+    pub(crate) fn renewals(&self) -> watch::Receiver<u64> {
+        self.renewals.subscribe()
     }
 
-    pub(crate) async fn endpoint(&self) -> Result<Endpoint, Trouble> {
+    pub(crate) async fn endpoint(&self) -> Result<Arc<Bound>, Trouble> {
         let mut held = self.endpoint.lock().await;
-        if let Some((endpoint, _)) = held.as_ref() {
-            return Ok(endpoint.clone());
+        if let Some(held) = held.as_ref() {
+            return Ok(held.endpoint.clone());
         }
         let endpoint = kr_net::endpoint(self.key.clone(), &[])
             .await
             .map_err(|_| Trouble::here("This phone couldn't open a connection."))?;
-        *held = Some((endpoint.clone(), Instant::now()));
+        let number = *self.renewals.borrow();
+        let endpoint = Arc::new(Bound { endpoint, runtime: Handle::current(), number });
+        *held = Some(Held { endpoint: endpoint.clone(), stale: false });
         Ok(endpoint)
     }
 
-    /// Throws the endpoint away, if `still` says so of its age once nothing holds it. The next use
-    /// makes a new one.
-    pub(crate) async fn restart_if(&self, still: impl FnOnce(Option<Duration>) -> bool) {
+    /// The network changed. On Android only the app hears of that, so the endpoint is told: it
+    /// then looks for its sockets, its relay and its paths again.
+    pub(crate) async fn changed(&self) {
+        let endpoint = self.endpoint.lock().await.as_mut().map(|held| {
+            held.stale = true;
+            held.endpoint.clone()
+        });
+        if let Some(endpoint) = endpoint {
+            endpoint.network_change().await;
+        }
+    }
+
+    /// Has the next use make a new endpoint, if the network changed since this one was made and
+    /// nothing holds it.
+    pub(crate) async fn renew(&self) {
+        if let Ok(_free) = self.held.try_write()
+            && self.endpoint.lock().await.take_if(|held| held.stale).is_some()
+        {
+            self.renewals.send_modify(|renewals| *renewals += 1);
+        }
+    }
+
+    /// Lets go of the endpoint, if `still` says so once nothing holds it.
+    pub(crate) async fn close_if(&self, still: impl FnOnce() -> bool) {
         let _free = self.held.write().await;
         let mut held = self.endpoint.lock().await;
-        if !still(held.as_ref().map(|(_, made)| made.elapsed())) {
-            return;
-        }
-        let old = held.take();
-        self.generation.send_modify(|generation| *generation += 1);
-        if let Some((old, _)) = old {
-            // Closing waits for the other side; nobody has to wait for that.
-            tokio::spawn(async move { old.close().await });
+        if still() {
+            *held = None;
         }
     }
 }

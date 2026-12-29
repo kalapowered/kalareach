@@ -13,6 +13,7 @@ pub(crate) use sync::{deliver, heed, keep_fresh};
 use crate::core::Core;
 use crate::mailbox::{Mailbox, News};
 use crate::model::now;
+use crate::net::Bound;
 use crate::shared::Shared;
 use crate::store::{Folder, Secrets};
 use crate::trouble::Trouble;
@@ -216,7 +217,7 @@ fn trouble(error: AccountError) -> Trouble {
 }
 
 /// Our server, over the endpoint of the app, which also has to be kept while it is used.
-async fn server(shared: &Shared) -> Result<(kr_net::iroh::Endpoint, Accounts), Trouble> {
+async fn server(shared: &Shared) -> Result<(Arc<Bound>, Accounts), Trouble> {
     let endpoint = shared.net.endpoint().await?;
     let server = Accounts::new(&endpoint);
     Ok((endpoint, server))

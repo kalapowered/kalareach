@@ -19,8 +19,6 @@ pub(crate) enum Done {
     Say(String),
     /// The push pass that the machine now has.
     Push,
-    /// Asks whether the connection still works. Not sent again on the next one.
-    Probe(oneshot::Sender<bool>),
     Nothing,
 }
 
@@ -122,11 +120,10 @@ impl Calls {
     /// this one is dropped: the next connection asks for what is on screen then.
     pub(crate) fn lost(&mut self) {
         self.list.retain(|_, pending| {
-            !matches!(pending.waiting.done, Done::Probe(_))
-                && !matches!(
-                    pending.waiting.call,
-                    Call::Follow { .. } | Call::Unfollow { .. } | Call::Ping
-                )
+            !matches!(
+                pending.waiting.call,
+                Call::Follow { .. } | Call::Unfollow { .. } | Call::Ping
+            )
         });
         for pending in self.list.values_mut() {
             pending.sent = None;

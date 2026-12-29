@@ -27,15 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, oneshot, watch};
-use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-/// A connection that doesn't answer for this long after the network changed, or three round trips
-/// if that is longer, is dead.
-const PROBE: Duration = Duration::from_millis(700);
-const PROBE_LONGEST: Duration = Duration::from_secs(2);
-/// An endpoint this young is as good as a new one. Phones tell of one change several times.
-const FRESH: Duration = Duration::from_millis(1500);
 /// How long something that the machine accepted waits for its item before it goes anyway.
 const ITEM: Duration = Duration::from_secs(5);
 const MACHINES: &str = "machines.json";
@@ -638,9 +631,6 @@ impl Shared {
             Done::Reply(answer) => {
                 let _ = answer.send(Ok(got));
             }
-            Done::Probe(answer) => {
-                let _ = answer.send(true);
-            }
             Done::Push => match got {
                 Got::Done => self.push.delivered(self, machine),
                 _ => self.push.refused(machine),
@@ -752,35 +742,12 @@ impl Shared {
         self.tell(&out.machine, Tell::Call(waiting));
     }
 
-    /// Looks whether the connections outlived a change of the network, or a sleep of the phone, and
-    /// starts anew where they didn't.
+    /// Wi-Fi and mobile data changed places, or the phone woke. Each machine's task finds out
+    /// whether its connection still works, and makes a new one beside it where it doesn't.
     pub(crate) async fn network_changed(&self) {
-        let mut probes = JoinSet::new();
-        let remotes: Vec<(String, Remote)> =
-            lock(&self.remotes).iter().map(|(id, r)| (id.clone(), r.clone())).collect();
-        for (machine, remote) in remotes {
-            let Some(connection) = remote.connection.borrow().clone() else { continue };
-            let round = connection.paths().iter().find(|p| p.is_selected()).map(|p| p.rtt());
-            let limit = (round.unwrap_or_default() * 3).clamp(PROBE, PROBE_LONGEST);
-            let (answer, answered) = oneshot::channel();
-            let _ = remote.tell.send(Tell::Probe(answer));
-            probes.spawn(async move {
-                (machine, matches!(timeout(limit, answered).await, Ok(Ok(true))))
-            });
-        }
-        let probed = probes.join_all().await;
-        if probed.is_empty() {
-            self.net.restart_if(|age| age.is_none_or(|age| age > FRESH)).await;
-        } else if probed.iter().all(|(_, alive)| !alive) {
-            self.net.restart_if(|_| true).await;
-        } else {
-            // The endpoint works. A machine that is silent is asleep or gone.
-            for (machine, _) in probed.iter().filter(|(_, alive)| !alive) {
-                self.tell(machine, Tell::Stale);
-            }
-        }
+        self.net.changed().await;
         for remote in self.remotes() {
-            let _ = remote.tell.send(Tell::Hurry);
+            let _ = remote.tell.send(Tell::Moved);
         }
     }
 

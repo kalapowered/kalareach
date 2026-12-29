@@ -151,7 +151,7 @@ impl Core {
             self.shared.handle.spawn(async move {
                 // The connections say goodbye first.
                 sleep(Duration::from_millis(300)).await;
-                shared.net.restart_if(|_| !*shared.active.borrow()).await;
+                shared.net.close_if(|| !*shared.active.borrow()).await;
             });
         }
     }

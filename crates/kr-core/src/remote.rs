@@ -6,15 +6,17 @@
 use crate::calls::{Calls, Done, Waiting};
 use crate::machines::MachineLink;
 use crate::model::now;
+use crate::net::Bound;
 use crate::shared::Shared;
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::{Connection, SendStream};
 use kr_net::iroh::{Endpoint, EndpointId};
 use kr_net::{FrameError, Frames, send};
 use kr_wire::{Call, Event, Failure, Hello, Open, Why, closed};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, interval, sleep_until, timeout};
 
 /// For each step of connecting.
@@ -36,20 +38,22 @@ const OLD_TRY: Duration = Duration::from_secs(2);
 /// there: one that went to sleep says no goodbye, and the connection would look fine for half a
 /// minute more.
 const SILENT: Duration = kr_net::KEEP_ALIVE.saturating_add(Duration::from_secs(2));
+/// How long after a change of the network a connection has to reply, which is twice its round trip
+/// but no less and no more than this, before a new one is dialled beside it.
+const GRACE: Duration = Duration::from_millis(300);
+const GRACE_LONGEST: Duration = Duration::from_secs(1);
 
 pub(crate) enum Tell {
     Call(Waiting),
     /// Take back something the person said.
     Cancel(String),
-    /// Does the connection still work? True when the machine replies.
-    Probe(oneshot::Sender<bool>),
     /// Follow a conversation that a screen now shows.
     Follow(String),
     Unfollow(String),
     /// Try to connect now.
     Hurry,
-    /// The connection says nothing any more: make a new one.
-    Stale,
+    /// The network changed, or the phone woke: the connection may no longer work.
+    Moved,
     /// The machine was removed from this phone, or paired again.
     Forget,
 }
@@ -69,7 +73,6 @@ pub(crate) fn start(shared: Arc<Shared>, id: String) -> Option<Remote> {
     let (link, links) = watch::channel(MachineLink::Connecting { since: 0 });
     let actor = Actor {
         active: shared.active.subscribe(),
-        generation: shared.net.generations(),
         shared: shared.clone(),
         id,
         machine,
@@ -78,6 +81,7 @@ pub(crate) fn start(shared: Arc<Shared>, id: String) -> Option<Remote> {
         link,
         calls: Calls::default(),
         hurried: false,
+        changed: Instant::now(),
     };
     shared.handle.spawn(actor.run());
     Some(Remote { tell, connection: connections, link: links })
@@ -91,10 +95,11 @@ struct Actor {
     connection: watch::Sender<Option<Connection>>,
     link: watch::Sender<MachineLink>,
     active: watch::Receiver<bool>,
-    generation: watch::Receiver<u64>,
     calls: Calls,
     /// The try before this one gave way to it.
     hurried: bool,
+    /// When the network last changed.
+    changed: Instant,
 }
 
 /// Why a connection, or a try at one, ended.
@@ -102,9 +107,11 @@ enum End {
     Forget,
     /// The app went to the back.
     Back,
-    /// The network changed.
+    /// The network changed while the machine was being dialled.
     Restart,
     Lost,
+    /// A new connection is there to take over from one that stopped replying.
+    Moved(Box<Line>),
     /// The machine closed it with a code of `kr_wire::closed`.
     Closed(u32),
 }
@@ -116,12 +123,16 @@ enum Told {
 }
 
 struct Line {
-    /// The one that the connection is on.
-    endpoint: Endpoint,
+    /// The one that the connection is on, kept open while the connection is used.
+    endpoint: Arc<Bound>,
     connection: Connection,
     to: SendStream,
     events: Frames,
     welcome: Event,
+    /// When it was dialled.
+    dialled: Instant,
+    /// The connection that this one takes over from.
+    replaces: Option<(Arc<Bound>, Connection)>,
 }
 
 impl Actor {
@@ -144,18 +155,21 @@ impl Actor {
             if !*self.active.borrow() {
                 continue;
             }
-            self.generation.mark_unchanged();
             let longer = |pause: Duration| (pause * 2).clamp(Duration::from_millis(250), PAUSE);
             let end = match self.dial().await {
-                Ok(open) => {
+                Ok(mut open) => loop {
                     let began = Instant::now();
-                    let end = self.serve(open).await;
-                    pause = match end {
-                        End::Lost if began.elapsed() < SETTLED => longer(pause),
-                        _ => Duration::ZERO,
-                    };
-                    end
-                }
+                    match self.serve(open).await {
+                        End::Moved(next) => open = *next,
+                        end => {
+                            pause = match end {
+                                End::Lost if began.elapsed() < SETTLED => longer(pause),
+                                _ => Duration::ZERO,
+                            };
+                            break end;
+                        }
+                    }
+                },
                 Err(end) => {
                     if matches!(end, End::Lost) {
                         pause = longer(pause);
@@ -170,7 +184,7 @@ impl Actor {
                     pause = Duration::ZERO;
                     self.set_link(MachineLink::Connecting { since: self.seen() });
                 }
-                End::Lost => {}
+                End::Lost | End::Moved(_) => {}
                 End::Closed(closed::NOT_PAIRED) => return self.removed().await,
                 End::Closed(closed::APP_TOO_OLD) => {
                     pause = Duration::from_secs(60);
@@ -189,7 +203,6 @@ impl Actor {
             let deadline = self.calls.next_deadline();
             tokio::select! {
                 () = sleep_until(over) => return true,
-                _ = self.generation.changed() => return true,
                 _ = self.active.changed() => return true,
                 tell = self.inbox.recv() => match self.offline(tell) {
                     Told::Gone => return false,
@@ -216,16 +229,14 @@ impl Actor {
                 self.calls.cancel(&sending);
                 Told::Kept
             }
-            Some(Tell::Probe(answer)) => {
-                let _ = answer.send(false);
-                Told::Kept
-            }
-            Some(Tell::Hurry | Tell::Follow(_)) => Told::Hurry,
-            Some(Tell::Unfollow(_) | Tell::Stale) => Told::Kept,
+            Some(Tell::Hurry | Tell::Moved | Tell::Follow(_)) => Told::Hurry,
+            Some(Tell::Unfollow(_)) => Told::Kept,
         }
     }
 
     async fn dial(&mut self) -> Result<Line, End> {
+        // After a change of the network it goes by a new endpoint.
+        self.shared.net.renew().await;
         let began = Instant::now();
         let attempt = connect(self.shared.clone(), self.machine);
         tokio::pin!(attempt);
@@ -236,16 +247,22 @@ impl Actor {
                     self.hurried = false;
                     return open;
                 }
-                _ = self.generation.changed() => return Err(End::Restart),
                 _ = self.active.changed() => if !*self.active.borrow() { return Err(End::Back) },
-                tell = self.inbox.recv() => match self.offline(tell) {
-                    Told::Gone => return Err(End::Forget),
-                    // Once: on a slow link the next try needs all the time it takes.
-                    Told::Hurry if !self.hurried && began.elapsed() > OLD_TRY => {
-                        self.hurried = true;
+                tell = self.inbox.recv() => match tell {
+                    // What is being tried may be on a network that is gone.
+                    Some(Tell::Moved) => {
+                        self.changed = Instant::now();
                         return Err(End::Restart);
                     }
-                    Told::Hurry | Told::Kept => {}
+                    tell => match self.offline(tell) {
+                        Told::Gone => return Err(End::Forget),
+                        // Once: on a slow link the next try needs all the time it takes.
+                        Told::Hurry if !self.hurried && began.elapsed() > OLD_TRY => {
+                            self.hurried = true;
+                            return Err(End::Restart);
+                        }
+                        Told::Hurry | Told::Kept => {}
+                    },
                 },
                 () = until(deadline) => self.expire(),
             }
@@ -253,11 +270,15 @@ impl Actor {
     }
 
     async fn serve(&mut self, open: Line) -> End {
-        let Line { endpoint, connection, mut to, mut events, welcome } = open;
+        let Line { endpoint, connection, mut to, mut events, welcome, dialled, replaces } = open;
         self.calls.lost();
         self.shared.welcomed(&self.id, welcome);
         self.set_link(MachineLink::Connected);
         self.connection.send_replace(Some(connection.clone()));
+        // Only now, so that what reads the old one finds the new one, with its welcome applied.
+        if let Some((_endpoint, old)) = replaces {
+            old.close(0u32.into(), b"");
+        }
         for follow in self.shared.follows(&self.id) {
             self.calls.add(Waiting::new(follow, None, Done::Nothing));
         }
@@ -271,9 +292,27 @@ impl Actor {
         let mut received = (0, Instant::now());
         let mut end = None;
         // The machine moves to another relay then, and a new connection finds it there.
-        let relay = connection.clone();
-        let gone = kr_net::lost_relay(&endpoint, &relay);
+        let (carrier, relay) = (endpoint.clone(), connection.clone());
+        let gone = kr_net::lost_relay(&carrier, &relay);
         tokio::pin!(gone);
+        // Set from a change of the network until this connection replies: the ping that asked for
+        // a reply, and when to dial another beside it.
+        let mut moving: Option<(u64, Instant)> = None;
+        let mut beside: Option<Pin<Box<_>>> = None;
+        // What this one says of the machine while another is dialled. The new welcome has it all,
+        // and would undo what is newer than it, so this is only taken up if the dial fails.
+        let mut meanwhile = Vec::new();
+        let mut renewals = self.shared.net.renewals();
+        // Its endpoint may have been replaced while it was dialled.
+        renewals.mark_changed();
+        // And the network may have changed.
+        if dialled < self.changed {
+            let id = self.calls.add(Waiting::new(Call::Ping, None, Done::Nothing));
+            moving = Some((id, Instant::now() + grace(&connection)));
+            if !self.write(&mut to, id).await {
+                end = Some(End::Lost);
+            }
+        }
         for id in self.calls.unsent() {
             if !self.write(&mut to, id).await {
                 end = Some(End::Lost);
@@ -288,6 +327,14 @@ impl Actor {
             };
             tokio::select! {
                 event = events.next::<Event>() => match event {
+                    Ok(Some(event))
+                        if beside.is_some()
+                            && !matches!(event, Event::Reply { .. } | Event::Welcome { .. }) =>
+                    {
+                        (heard, arrived) = (Instant::now(), 0);
+                        asked = None;
+                        meanwhile.push(event);
+                    }
                     // The machine lost track of what it had told us: it starts over.
                     Ok(Some(welcome @ Event::Welcome { .. })) => {
                         (heard, arrived) = (Instant::now(), 0);
@@ -298,6 +345,17 @@ impl Actor {
                     Ok(Some(event)) => {
                         (heard, arrived) = (Instant::now(), 0);
                         asked = None;
+                        // A reply to something sent since the change: it goes both ways.
+                        if let (Some((ping, _)), Event::Reply { id, .. }) = (moving, &event)
+                            && *id >= ping
+                        {
+                            moving = None;
+                            // It stays, unless its endpoint has given way to another.
+                            if endpoint.number() == *renewals.borrow() {
+                                beside = None;
+                                meanwhile.drain(..).for_each(|event| self.hear(event));
+                            }
+                        }
                         self.hear(event);
                     }
                     // A message that can't be read is skipped, as one of a later kind is.
@@ -315,9 +373,6 @@ impl Actor {
                             self.calls.cancel(&sending);
                             None
                         }
-                        Some(Tell::Probe(answer)) => {
-                            Some(Waiting::new(Call::Ping, None, Done::Probe(answer)))
-                        }
                         Some(Tell::Follow(session)) => {
                             let call = self.shared.follow(&self.id, session);
                             Some(Waiting::new(call, None, Done::Nothing))
@@ -326,8 +381,16 @@ impl Actor {
                             Some(Waiting::new(Call::Unfollow { session }, None, Done::Nothing))
                         }
                         Some(Tell::Hurry) => None,
-                        Some(Tell::Stale) => {
-                            end = Some(End::Restart);
+                        Some(Tell::Moved) => {
+                            self.changed = Instant::now();
+                            let id = self.calls.add(Waiting::new(Call::Ping, None, Done::Nothing));
+                            // A late reply to an earlier ping says nothing of this change.
+                            let by = self.changed + grace(&connection);
+                            let by = moving.map_or(by, |(_, first)| first);
+                            moving = Some((id, by));
+                            if !self.write(&mut to, id).await {
+                                end = Some(End::Lost);
+                            }
                             None
                         }
                     };
@@ -339,9 +402,39 @@ impl Actor {
                     }
                 }
                 _ = self.active.changed() => if !*self.active.borrow() { end = Some(End::Back) },
-                _ = self.generation.changed() => end = Some(End::Restart),
+                // No reply yet. This one stays in use, as what the machine sends may still arrive.
+                () = until(moving.map(|(_, at)| at)),
+                    if beside.is_none() && *self.active.borrow() =>
+                {
+                    self.shared.net.renew().await;
+                    beside = Some(Box::pin(connect(self.shared.clone(), self.machine)));
+                }
+                // The endpoint was replaced, here or for another machine. The relay knows only the
+                // newest one, so this connection goes over to it too.
+                renewed = renewals.changed(), if *self.active.borrow() => {
+                    if renewed.is_ok() && *renewals.borrow_and_update() != endpoint.number() {
+                        beside = Some(Box::pin(connect(self.shared.clone(), self.machine)));
+                    }
+                }
+                open = async { beside.as_mut().expect("being dialled").await },
+                    if beside.is_some() =>
+                {
+                    beside = None;
+                    match open {
+                        Ok(next) => end = Some(End::Moved(Box::new(next))),
+                        // Neither gets through yet.
+                        Err(_) => {
+                            meanwhile.drain(..).for_each(|event| self.hear(event));
+                            if moving.is_some() || endpoint.number() != *renewals.borrow() {
+                                let ping = moving.map_or(u64::MAX, |m| m.0);
+                                moving = Some((ping, Instant::now() + PAUSE));
+                            }
+                        }
+                    }
+                }
                 () = until(deadline) => self.expire(),
-                _ = &mut gone => end = Some(End::Lost),
+                // The relay is gone. A dial under way beside this one finds the other by itself.
+                _ = &mut gone, if beside.is_none() => end = Some(End::Lost),
                 _ = beat.tick() => {
                     let datagrams = connection.stats().udp_rx.datagrams;
                     if datagrams != received.0 {
@@ -355,7 +448,8 @@ impl Actor {
                         end = Some(End::Lost);
                     }
                 }
-                () = until(quiet) => {
+                // A dial beside this one gets the time it needs before this one is given up.
+                () = until(quiet), if beside.is_none() => {
                     // A long reply that is still on its way is a sign of life too.
                     if events.arrived() != arrived {
                         arrived = events.arrived();
@@ -374,6 +468,10 @@ impl Actor {
         }
 
         let end = end.unwrap_or(End::Lost);
+        if let End::Moved(mut next) = end {
+            next.replaces = Some((endpoint, connection));
+            return End::Moved(next);
+        }
         self.connection.send_replace(None);
         self.calls.lost();
         if matches!(end, End::Forget) {
@@ -471,9 +569,6 @@ impl Actor {
         while let Some(tell) = self.inbox.recv().await {
             match tell {
                 Tell::Call(waiting) => self.refuse(waiting, &not_paired),
-                Tell::Probe(answer) => {
-                    let _ = answer.send(false);
-                }
                 Tell::Forget => return,
                 _ => {}
             }
@@ -504,6 +599,12 @@ impl Actor {
     }
 }
 
+/// How long this connection has to reply after a change of the network.
+fn grace(connection: &Connection) -> Duration {
+    let round = connection.paths().iter().find(|path| path.is_selected()).map(|path| path.rtt());
+    (round.unwrap_or_default() * 2).clamp(GRACE, GRACE_LONGEST)
+}
+
 /// Sleeps until then, or for ever.
 async fn until(at: Option<Instant>) {
     match at {
@@ -531,6 +632,7 @@ async fn reach(endpoint: &Endpoint, machine: EndpointId) -> Option<Connection> {
 }
 
 async fn connect(shared: Arc<Shared>, machine: EndpointId) -> Result<Line, End> {
+    let dialled = Instant::now();
     let endpoint = shared.net.endpoint().await.map_err(|_| End::Lost)?;
     let connection = reach(&endpoint, machine).await.ok_or(End::Lost)?;
     let hello = Hello {
@@ -547,7 +649,9 @@ async fn connect(shared: Arc<Shared>, machine: EndpointId) -> Result<Line, End> 
         matches!(welcome, Event::Welcome { .. }).then_some((to, events, welcome))
     };
     match timeout(STEP, control).await {
-        Ok(Some((to, events, welcome))) => Ok(Line { endpoint, connection, to, events, welcome }),
+        Ok(Some((to, events, welcome))) => {
+            Ok(Line { endpoint, connection, to, events, welcome, dialled, replaces: None })
+        }
         _ => {
             // A machine that won't have this phone closes with a reason.
             let reason = timeout(Duration::from_secs(1), connection.closed()).await.ok();

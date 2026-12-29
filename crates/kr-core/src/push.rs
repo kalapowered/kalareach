@@ -181,7 +181,7 @@ pub(crate) async fn set_token(
 /// answer from a notification makes its own, and the two would take each other's place.
 pub(crate) async fn settle(shared: &Shared) {
     if !*shared.active.borrow() {
-        shared.net.restart_if(|_| !*shared.active.borrow()).await;
+        shared.net.close_if(|| !*shared.active.borrow()).await;
     }
 }
 
