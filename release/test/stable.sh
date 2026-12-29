@@ -14,6 +14,8 @@
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=release/linux.sh
+. "$repo/release/linux.sh"
 # shellcheck source=/dev/null
 . "${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}"
 : "${BUILD_HOST:?}" "${BUILD_DIR:?}" "${ZIG:?}"
@@ -59,6 +61,7 @@ PY
 exec 9>'$BUILD_DIR/test-builds.lock'
 flock 9
 export CARGO_TARGET_DIR='$BUILD_DIR/target-update-test' CARGO_ZIGBUILD_ZIG_PATH='$ZIG'
+export RUSTFLAGS='$LINUX_RUSTFLAGS'
 for version in $a $b $c $d; do
     KR_VERSION=\$version cargo zigbuild --quiet --release --locked -p kr --target x86_64-unknown-linux-musl
     program=\$CARGO_TARGET_DIR/x86_64-unknown-linux-musl/release/kr

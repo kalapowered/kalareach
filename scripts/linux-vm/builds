@@ -7,6 +7,8 @@
 
 set -euo pipefail
 
+# shellcheck source=release/linux.sh
+. "$(dirname "$0")/../../release/linux.sh"
 source=$(cd "$1" && pwd)
 mkdir -p "$2"
 out=$(cd "$2" && pwd)
@@ -27,7 +29,7 @@ assert found == 1
 open(path, "w").write(text)
 PY
 
-export CARGO_TARGET_DIR=$out/target
+export CARGO_TARGET_DIR=$out/target RUSTFLAGS=$LINUX_RUSTFLAGS
 if [ -n "${ZIG:-}" ]; then export CARGO_ZIGBUILD_ZIG_PATH=$ZIG; fi
 for version in 0.1.90001 0.1.90002 0.1.90003; do
     (cd "$out/src" &&

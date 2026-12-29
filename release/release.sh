@@ -55,6 +55,8 @@ case $channel in test | stable) ;; *) die "the channel is test or stable" ;; esa
 [ -z "$promote" ] || [ -z "$dry_run" ] || die "--promote publishes, so it has no dry run"
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=release/linux.sh
+. "$repo/release/linux.sh"
 config=${KR_RELEASE_CONFIG:-$HOME/.config/kalareach-release.env}
 [ -r "$config" ] || die "no settings at $config"
 # shellcheck source=/dev/null
@@ -235,7 +237,7 @@ export KR_VERSION=$version CARGO_TARGET_DIR='$BUILD_DIR/target' CARGO_ZIGBUILD_Z
 export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=false
 remap="--remap-path-prefix=$BUILD_DIR/src=/kr --remap-path-prefix=$BUILD_DIR/target=/target"
 remap="\$remap --remap-path-prefix=\$(rustc --print sysroot)=/rust"
-export RUSTFLAGS="\$remap --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
+export RUSTFLAGS="\$remap --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/cargo $LINUX_RUSTFLAGS"
 export CFLAGS="-ffile-prefix-map=$BUILD_DIR/src=/kr -ffile-prefix-map=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
 cargo zigbuild --release --locked -p kr --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
 EOF
