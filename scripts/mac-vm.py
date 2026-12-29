@@ -67,7 +67,15 @@ class Mac:
         self.key("return")
 
     def shot(self, file):
-        self.parallels("capture", self.vm, "--file", file)
+        # Parallels now and then fails a picture, and gives it when asked again.
+        for again in (True, True, False):
+            try:
+                self.parallels("capture", self.vm, "--file", file)
+                return
+            except subprocess.CalledProcessError:
+                if not again:
+                    raise
+                time.sleep(2)
 
     def allow(self):
         """Presses Allow on the permission question on the screen. Keys alone can't, so VoiceOver
