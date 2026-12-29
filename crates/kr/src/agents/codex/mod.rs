@@ -13,7 +13,7 @@ mod asks;
 mod follow;
 mod items;
 mod link;
-mod menus;
+pub(super) mod menus;
 mod palette;
 mod relay;
 mod run;

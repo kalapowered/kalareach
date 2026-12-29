@@ -922,7 +922,8 @@ def trust(r):
     """The question about a new folder is answered from the phone."""
     keys(f"cd '{other}' && clear && codex", "Enter")
     ask = card(r, "trust this folder")
-    tap(r, ask, "enter")
+    # What the card's "Trust and continue" presses.
+    tap(r, ask, "1")
     wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     r.no_asks()
     leave_codex(r)

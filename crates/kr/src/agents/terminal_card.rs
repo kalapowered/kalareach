@@ -4,6 +4,7 @@
 //! phone gets that piece of the screen as it is, and can press keys on it. Nothing on it is read as
 //! an answer, and no key is typed that a person didn't press.
 
+use super::codex::menus;
 use super::no;
 use crate::hub::{AskTicket, Cx, Tap};
 use crate::system;
@@ -171,7 +172,11 @@ impl TerminalCard {
                             let text = "A key was just pressed. Look again.";
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
-                        Some(bytes) => {
+                        Some(mut bytes) => {
+                            // A tap on the choice is the person's yes, so Enter goes with it.
+                            if up.headline == menus::TRUST && tap.key == "1" {
+                                bytes.push(b'\r');
+                            }
                             up.pressed = Some((seen, Instant::now()));
                             let cx = cx.clone();
                             tokio::spawn(async move {

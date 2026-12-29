@@ -4,11 +4,15 @@
 //! trust, sign-in and the like, and where its dialog begins. The phone shows that piece of the screen
 //! with its keys.
 
+/// The one menu of Codex's where a number only marks a yes, which Enter alone gives, so that no
+/// stray reply of a terminal can.
+pub const TRUST: &str = "Codex asks whether you trust this folder.";
+
 /// Words on the screen, and what to call it.
 const KNOWN: [(&str, &str); 9] = [
     // Not its title, which a note in the conversation repeats.
     ("Skip until next version", "Codex offers an update."),
-    ("Trust this folder?", "Codex asks whether you trust this folder."),
+    ("Trust this folder?", TRUST),
     ("Sign in with", "Codex needs you to sign in."),
     ("Hooks need review", "Codex asks you to look at new hooks."),
     ("Lifecycle hooks from config", "Codex shows its hooks."),
