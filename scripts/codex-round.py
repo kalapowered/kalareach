@@ -542,6 +542,45 @@ def server_dies(r):
     gone(processes)
 
 
+def chosen_permissions(r):
+    """Permissions chosen at the start hold for a new conversation, an old one opens from another
+    folder with its own, and one that is opened with permissions at the desk is plain Codex's."""
+    keys("clear && codex -s read-only", "Enter")
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    r.say("Reply with exactly one word: MANGO")
+    r.wrote("MANGO")
+    r.idle()
+    before = len(r.items())
+    r.press("codex/new")
+    wait("a new conversation", lambda: r.find("note", lambda i: "New" in i["text"], before), 30)
+    r.say("Reply with exactly one word: LIME")
+    r.wrote("LIME", before)
+    r.idle()
+    choices = wait("the list", lambda: r.button("codex/resume"), 30)["does"]["choices"]
+    old = choices[0]["id"]
+    before = len(r.items())
+    r.press("codex/resume", old)
+    # Said at once, it is for the conversation that comes.
+    r.say("Which single word did I ask for first in this conversation? Reply with that word only.")
+    r.wrote("MANGO", before)
+    r.idle()
+    leave_codex(r)
+
+    before = len(r.items())
+    keys(f"cd '{other}' && clear && codex resume {old}", "Enter")
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+    r.say("Run the command pwd and reply with its output only.")
+    r.wrote(os.path.basename(work), before)
+    r.idle()
+    leave_codex(r)
+
+    keys(f"cd '{work}' && clear && codex --yolo resume --last", "Enter")
+    wait("Codex", lambda: r.session()["app"] == "codex", 30)
+    wait("its screen", lambda: "OpenAI Codex" in screen(), 30)
+    assert not any(command["id"].startswith("codex/") for command in r.session()["commands"])
+    leave_codex(r)
+
+
 def other_asking_tools(r):
     assert not os.path.exists(asking_tool_ran), "another way of asking was started"
 
@@ -554,7 +593,8 @@ def ours():
     found = {parent for _, parent, command in rows if screens in command}
     while more := {pid for pid, parent, _ in rows if parent in found} - found:
         found |= more
-    assert any(pid in found and command.endswith("app-server") for pid, _, command in rows), rows
+    server = any(pid in found and command.endswith("app-server") for pid, _, command in rows)
+    assert server, f"no app server among {len(found)} processes"
     return [int(pid) for pid in found]
 
 
@@ -572,7 +612,8 @@ def gone(processes):
 STEPS = [
     talk, phone_allows, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
     send_now, attach, edit, long_output, restart_while_asked, new_and_resume, quit, resume_last,
-    trust, other_asking_tools, plain, script, started_from_phone, server_dies, killed,
+    trust, other_asking_tools, chosen_permissions, plain, script, started_from_phone, server_dies,
+    killed,
 ]
 
 
@@ -638,17 +679,20 @@ def main():
                     except Exception:
                         pass
     finally:
-        if main_process:
-            for listed in (main_process.status() or {}).get("sessions", []):
-                main_process.call(do="close", session=listed["session"]["id"])
-            main_process.stop()
-        subprocess.run([*tmux, "kill-server"], capture_output=True)
+        # The copy of the sign-in goes first, whatever else goes wrong.
         os.remove(os.path.join(codex_home, "auth.json"))
-        stop_what_is_left()
-        if args.keep:
-            print("left:", base)
-        else:
-            shutil.rmtree(base, ignore_errors=True)
+        try:
+            if main_process:
+                for listed in (main_process.status() or {}).get("sessions", []):
+                    main_process.call(do="close", session=listed["session"]["id"])
+                main_process.stop()
+        finally:
+            subprocess.run([*tmux, "kill-server"], capture_output=True)
+            stop_what_is_left()
+            if args.keep:
+                print("left:", base)
+            else:
+                shutil.rmtree(base, ignore_errors=True)
     sys.exit(1 if failed else 0)
 
 
