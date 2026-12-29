@@ -77,7 +77,7 @@ OTHERS = {
               "alpine-3.25.0-x86_64-cloudinit-r0.qcow2",
 }
 for number, (name, url) in enumerate(OTHERS.items()):
-    MACHINES[name] = {"port": 2240 + number, "desktop": False, "size": "20G"}
+    MACHINES[name] = {"port": 2260 + number, "desktop": False, "size": "20G"}
     SOURCES[name] = (f"{name}.qcow2", url)
 
 
@@ -330,6 +330,11 @@ def build_cloud(vm, extra_commands=()):
     # Alpine has no bash, and its people use what it comes with.
     shell = "/bin/ash" if vm == "alpine" else "/bin/bash"
     commands = [*extra_commands, "touch /etc/cloud/cloud-init.disabled", "sync", "poweroff"]
+    if vm == "alpine":
+        # Its root is locked, which its sshd takes as no login at all, and a poweroff while it
+        # still boots is lost.
+        commands = ["sed -i 's/^root:[^:]*/root:*/' /etc/shadow", *commands[:-1],
+                    "(sleep 30; poweroff) > /dev/null 2>&1 &"]
     listed = "".join(f"  - {json.dumps(command)}\n" for command in commands)
     user_data = f"""#cloud-config
 hostname: {'desk' if MACHINES[vm]['desktop'] else 'rented'}
@@ -347,7 +352,9 @@ users:
     ssh_authorized_keys: ["{public}"]
 runcmd:
 {listed}"""
-    qemu(vm, disk, extra=["-drive", f"file={seed(vm, user_data)},media=cdrom,readonly=on"])
+    # As a virtio disk: the kernel of Debian 12's cloud image has no driver for a CD drive here.
+    qemu(vm, disk, extra=["-drive",
+                          f"file={seed(vm, user_data)},if=virtio,format=raw,readonly=on"])
     print(f"setting up; the log is {folder / 'serial.log'}")
     wait_off(vm, 3600)
 
@@ -465,7 +472,9 @@ def reboot(vm):
     before = boot_id(vm)
     if not before:
         raise SystemExit(f"{vm} doesn't say which boot it is in")
-    subprocess.run([*ssh_args(vm, "root"), "systemctl reboot"], capture_output=True, timeout=60)
+    # Alpine has no systemctl.
+    subprocess.run([*ssh_args(vm, "root"), "systemctl reboot 2>/dev/null || reboot"],
+                   capture_output=True, timeout=60)
     end = time.time() + 300
     while time.time() < end:
         time.sleep(2)

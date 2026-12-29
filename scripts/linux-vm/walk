@@ -260,6 +260,10 @@ class Walk:
         start = time.time()
         self.pair(code)
         self.said("the phone is paired", time.time() - start)
+        if not self.desktop:
+            # What the install says to do next.
+            terminal.until(rb"all commands|help\.", 30)
+            self.keep_text("after-pairing", terminal.text().split("Press Ctrl+C")[-1])
         self.check(took < 60, f"the code took {took:.0f} s")
         self.said(f"installed: {self.guest('~/.kalareach/bin/kr --version')}")
         self.keep_text("status", self.guest("~/.kalareach/bin/kr status --details"))
