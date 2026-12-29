@@ -38,6 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      # The Intel Mac can fail to resolve a name for a moment, and then the toolchain that the
+      # repository asks for doesn't come. Asking again is no retry of a check.
+      - run: rustup toolchain install || { sleep 30; rustup toolchain install; }
+        shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         # Saved also when a test fails, or the next run would build everything again.
         with: { key: "${{ matrix.do }}", cache-on-failure: true }
@@ -76,6 +80,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      - run: rustup toolchain install || { sleep 30; rustup toolchain install; }
+        shell: bash
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: rustup target add x86_64-apple-ios
       - run: scripts/ios-build.sh "$RUNNER_TEMP/derived"
