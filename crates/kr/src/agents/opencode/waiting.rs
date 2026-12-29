@@ -14,14 +14,12 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{sleep, timeout};
 
 /// OpenCode's own "approve everything" answers within a moment. Nobody needs to hear of that.
 const MOMENT: Duration = Duration::from_millis(300);
 /// OpenCode has this long to take a phone's answer. The hub waits a little longer.
 const REPLY: Duration = Duration::from_secs(14);
-/// How long OpenCode may take to stop the turn after a refusal.
-const STOPS: Duration = Duration::from_secs(5);
 
 pub struct Waiting {
     pub cx: Cx,
@@ -156,10 +154,7 @@ impl Waiting {
         let Some(words) = words else { return };
         // OpenCode stops the turn after a refusal, and what reaches it before the stop stays in
         // its queue unanswered.
-        let until = Instant::now() + STOPS;
-        while self.shared.state().busy.contains(&self.session) && Instant::now() < until {
-            sleep(Duration::from_millis(100)).await;
-        }
+        self.shared.stopped(&self.session).await;
         let body: Value = json!({ "text": words, "delivery": "steer" });
         let path = format!("/api/session/{}/prompt", self.session);
         if self.api.post(&path, &body).await.is_err() {

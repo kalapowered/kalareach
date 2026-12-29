@@ -69,6 +69,14 @@ pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: W
             if stopped != Got::Done {
                 return stopped;
             }
+            // Compact refuses a conversation that still works.
+            let session = {
+                let state = shared.state();
+                state.next.clone().or_else(|| state.session.clone())
+            };
+            if let Some(session) = session {
+                shared.stopped(&session).await;
+            }
         }
         return match name {
             "new" | "compact" => run(cx, shared, &format!("opencode/{name}"), None).await,

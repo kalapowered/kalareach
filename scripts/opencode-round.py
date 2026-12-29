@@ -444,6 +444,18 @@ def stop(r):
     wait("the dialog to close", lambda: "Permission required" not in screen(), 10)
 
 
+def interrupt_compact(r):
+    """"Interrupt and send" with /compact stops the turn and then compacts."""
+    r.say("Write a long story of about two thousand words.")
+    r.working()
+    wait("the first words", lambda: r.find("wrote", lambda item: item.get("writing")), 60)
+    before = len(r.items())
+    r.say("/compact", when="now")
+    summed = lambda item: "summarised the conversation" in item["text"]
+    wait("the summary", lambda: r.find("note", summed, before), 90)
+    r.idle()
+
+
 def model(r):
     choices = r.button("opencode/model")["does"]["choices"]
     now = r.button("opencode/model")["does"]["now"]
@@ -601,7 +613,7 @@ def killed(r):
 
 STEPS = [
     talk, told, phone_allows, phone_denies, desk_allows, desk_shell, question, own_words, files, made,
-    queue, stop, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
+    queue, stop, interrupt_compact, model, dialog, restart_while_asked, new_and_resume, server_dies, quit, plain,
     left_from_phone, started_from_phone, killed,
 ]
 

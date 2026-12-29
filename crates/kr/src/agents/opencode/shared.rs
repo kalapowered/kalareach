@@ -7,10 +7,14 @@ use super::link::Down;
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep};
 
 /// How many long outputs are kept for a phone that asks for the whole of one.
 const OUTPUTS: usize = 100;
+/// How long a turn that was stopped may take to be over.
+const STOPS: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Shared {
@@ -50,6 +54,15 @@ pub struct State {
 impl Shared {
     pub fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// OpenCode answers a stop at once and says a moment later that the turn is over. Waits for
+    /// that, though not for ever.
+    pub async fn stopped(&self, session: &str) {
+        let until = Instant::now() + STOPS;
+        while self.state().busy.contains(session) && Instant::now() < until {
+            sleep(Duration::from_millis(20)).await;
+        }
     }
 
     pub fn keep_output(&self, item: &str, output: String) {
