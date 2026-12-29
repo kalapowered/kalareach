@@ -596,3 +596,26 @@ async fn a_phone_that_cannot_write_is_not_paired() {
     assert!(result.is_err());
     assert!(core.machines().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_wakes_up_is_back_within_two_seconds() {
+    let fake = Fake::start().await;
+    let phone = paired("wake", &fake).await;
+    // The phone slept: the connections look open and carry nothing.
+    fake.go_deaf();
+    phone.core.active(false);
+    phone.core.active(true);
+    let woke = Instant::now();
+    phone.say(&fake, "back");
+    wait("delivered", || fake.done(|d| d.said == ["back"])).await;
+    assert!(woke.elapsed() < Duration::from_secs(2), "took {:?}", woke.elapsed());
+
+    // And the same when the network changes under an open connection.
+    wait("connected", || phone.core.machines()[0].link == MachineLink::Connected).await;
+    fake.go_deaf();
+    phone.core.network_changed();
+    let changed = Instant::now();
+    phone.say(&fake, "again");
+    wait("delivered", || fake.done(|d| d.said.len() == 2)).await;
+    assert!(changed.elapsed() < Duration::from_secs(2), "took {:?}", changed.elapsed());
+}

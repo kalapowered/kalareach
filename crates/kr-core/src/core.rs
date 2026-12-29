@@ -133,15 +133,15 @@ impl Core {
         }
         if active {
             push::retry(&self.shared);
+            // The phone may have slept, and then the connections that look open are not.
+            self.changed_network.notify_one();
         } else {
             self.shared.save_now();
             let shared = self.shared.clone();
             self.shared.handle.spawn(async move {
                 // The connections say goodbye first.
                 sleep(Duration::from_millis(300)).await;
-                if !*shared.active.borrow() {
-                    shared.net.restart().await;
-                }
+                shared.net.restart_if(|_| !*shared.active.borrow()).await;
             });
         }
     }
@@ -382,6 +382,10 @@ impl Core {
     ) -> Result<(), Trouble> {
         self.shared.model().order.used(&command, now());
         self.shared.save_soon();
+        if value.as_ref().is_some_and(|value| value.len() > LONGEST) {
+            let text = "That is too long to send.".into();
+            return Err(Trouble::Refused { why: Why::TooBig, text });
+        }
         let call = Call::Run { session, front, command, value };
         done(self.shared.call(&machine, call, ASKING).await?)
     }

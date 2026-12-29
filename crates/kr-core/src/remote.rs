@@ -10,7 +10,7 @@ use crate::shared::Shared;
 use crate::trouble::Trouble;
 use kr_net::iroh::EndpointId;
 use kr_net::iroh::endpoint::{Connection, SendStream};
-use kr_net::{Frames, send};
+use kr_net::{FrameError, Frames, send};
 use kr_wire::{Call, Event, Failure, Hello, Open, Why, closed};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,6 +23,10 @@ const STEP: Duration = Duration::from_secs(8);
 const QUIET: Duration = Duration::from_secs(4);
 /// The longest pause between two tries.
 const PAUSE: Duration = Duration::from_secs(5);
+/// A connection that breaks sooner than this counts as a try that failed.
+const SETTLED: Duration = Duration::from_secs(5);
+/// A try this old gives way to a new one when there is something to send.
+const OLD_TRY: Duration = Duration::from_secs(2);
 
 pub(crate) enum Tell {
     Call(Waiting),
@@ -35,6 +39,8 @@ pub(crate) enum Tell {
     Unfollow(String),
     /// Try to connect now.
     Hurry,
+    /// The connection says nothing any more: make a new one.
+    Stale,
     /// The machine was removed from this phone, or paired again.
     Forget,
 }
@@ -121,14 +127,20 @@ impl Actor {
                 return;
             }
             self.generation.mark_unchanged();
+            let longer = |pause: Duration| (pause * 2).clamp(Duration::from_millis(250), PAUSE);
             let end = match self.dial().await {
                 Ok(open) => {
-                    pause = Duration::ZERO;
-                    self.serve(open).await
+                    let began = Instant::now();
+                    let end = self.serve(open).await;
+                    pause = match end {
+                        End::Lost if began.elapsed() < SETTLED => longer(pause),
+                        _ => Duration::ZERO,
+                    };
+                    end
                 }
                 Err(end) => {
                     if matches!(end, End::Lost) {
-                        pause = (pause * 2).clamp(Duration::from_millis(250), PAUSE);
+                        pause = longer(pause);
                         self.set_link(MachineLink::Away { since: self.seen() });
                     }
                     end
@@ -191,11 +203,12 @@ impl Actor {
                 Told::Kept
             }
             Some(Tell::Hurry | Tell::Follow(_)) => Told::Hurry,
-            Some(Tell::Unfollow(_)) => Told::Kept,
+            Some(Tell::Unfollow(_) | Tell::Stale) => Told::Kept,
         }
     }
 
     async fn dial(&mut self) -> Result<Line, End> {
+        let began = Instant::now();
         let attempt = connect(self.shared.clone(), self.machine);
         tokio::pin!(attempt);
         loop {
@@ -204,8 +217,10 @@ impl Actor {
                 open = &mut attempt => return open,
                 _ = self.generation.changed() => return Err(End::Restart),
                 _ = self.active.changed() => if !*self.active.borrow() { return Err(End::Back) },
-                tell = self.inbox.recv() => if let Told::Gone = self.offline(tell) {
-                    return Err(End::Forget);
+                tell = self.inbox.recv() => match self.offline(tell) {
+                    Told::Gone => return Err(End::Forget),
+                    Told::Hurry if began.elapsed() > OLD_TRY => return Err(End::Restart),
+                    Told::Hurry | Told::Kept => {}
                 },
                 () = until(deadline) => self.expire(),
             }
@@ -253,6 +268,8 @@ impl Actor {
                         asked = None;
                         self.hear(event);
                     }
+                    // A message that can't be read is skipped, as one of a later kind is.
+                    Err(FrameError::Bad) => heard = Instant::now(),
                     _ => end = Some(End::Lost),
                 },
                 tell = self.inbox.recv() => {
@@ -277,6 +294,10 @@ impl Actor {
                             Some(Waiting::new(Call::Unfollow { session }, None, Done::Nothing))
                         }
                         Some(Tell::Hurry) => None,
+                        Some(Tell::Stale) => {
+                            end = Some(End::Restart);
+                            None
+                        }
                     };
                     if let Some(waiting) = waiting {
                         let id = self.calls.add(waiting);
@@ -306,13 +327,15 @@ impl Actor {
         let end = end.unwrap_or(End::Lost);
         self.connection.send_replace(None);
         self.calls.lost();
+        if matches!(end, End::Forget) {
+            connection.close(0u32.into(), b"");
+            return end;
+        }
+        self.set_link(MachineLink::Connecting { since: now() });
         if let Some(code) = connection.close_reason().as_ref().and_then(kr_net::closed_with) {
             return End::Closed(code);
         }
         connection.close(0u32.into(), b"");
-        if matches!(end, End::Lost) {
-            self.set_link(MachineLink::Connecting { since: now() });
-        }
         end
     }
 
