@@ -18,12 +18,14 @@
 //! phone <folder> items <session>
 //! phone <folder> close <session>
 //! phone <folder> watch <seconds>
+//! phone <folder> stay <seconds> machines|terminal <session>|items <session>|away
 //! ```
 
 use kr_core::*;
 use kr_wire::{Answer, AskWhat, Item, QuestionReply, ScreenText, Session, TermSize, When};
 use serde_json::json;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -50,6 +52,9 @@ impl SecretStore for Keys {
 struct Seen {
     cards: Mutex<Vec<MachineCard>>,
     drawn: Mutex<Vec<u8>>,
+    /// Set while only the amount of what is drawn matters, not to keep it.
+    counting: std::sync::atomic::AtomicBool,
+    bytes: AtomicU64,
     items: Mutex<Vec<Item>>,
     unsent: Mutex<Vec<String>>,
 }
@@ -89,7 +94,10 @@ impl TerminalScreen for Seen {
         self.drawn.lock().unwrap().clear();
     }
     fn draw(&self, bytes: Vec<u8>) {
-        self.drawn.lock().unwrap().extend(bytes);
+        self.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        if !self.counting.load(Ordering::Relaxed) {
+            self.drawn.lock().unwrap().extend(bytes);
+        }
     }
     fn size(&self, _size: TermSize) {}
     fn link(&self, _link: MachineLink) {}
@@ -327,6 +335,45 @@ async fn act(
             let new = &drawn[before.min(drawn.len())..];
             say(&json!({ "terminal": String::from_utf8_lossy(new) }));
             screen.stop();
+        }
+        "stay" => {
+            // The app left on one screen, for measuring what that costs.
+            let seconds: u64 = arg(0)?.parse().map_err(|_| "seconds")?;
+            let screen = arg(1)?;
+            let session = rest.get(2).cloned();
+            let session = || session.clone().ok_or_else(|| "which session?".to_owned());
+            seen.counting.store(true, Ordering::Relaxed);
+            let _screen = match screen.as_str() {
+                "machines" => (None, None),
+                "terminal" => {
+                    let size = TermSize { cols: 100, rows: 32 };
+                    (Some(core.terminal(machine, session()?, size, seen.clone())), None)
+                }
+                "items" => (None, Some(core.watch_conversation(machine, session()?, seen.clone()))),
+                "away" => {
+                    core.active(false);
+                    (None, None)
+                }
+                _ => return Err(format!("there is no screen {screen}")),
+            };
+            say(&json!({ "at": now(), "staying": screen }));
+            let until = Instant::now() + Duration::from_secs(seconds);
+            let mut last = None;
+            while Instant::now() < until {
+                let link = seen.cards.lock().unwrap().first().map(|card| card.link.clone());
+                let connected = link == Some(MachineLink::Connected);
+                if last != Some(connected) {
+                    say(&json!({ "at": now(), "connected": connected }));
+                    last = Some(connected);
+                }
+                // Seldom, so that the measurement is of the core and not of this loop.
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+            say(&json!({
+                "at": now(),
+                "drawn": seen.bytes.load(Ordering::Relaxed),
+                "items": seen.items.lock().unwrap().len(),
+            }));
         }
         "watch" => {
             // Every change of the connection, with its time.
