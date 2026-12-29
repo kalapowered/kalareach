@@ -49,8 +49,12 @@ struct MessageField: UIViewRepresentable {
             // An open keyboard keeps its old ways until it is told.
             if view.isFirstResponder { view.reloadInputViews() }
         }
-        view.placeholder.text = placeholder
-        view.placeholder.font = font
+        if view.placeholder.text != placeholder || view.placeholder.font != font {
+            view.placeholder.text = placeholder
+            view.placeholder.font = font
+            // Its frame is measured in layout: without one, longer words keep the old width.
+            view.setNeedsLayout()
+        }
         view.accessibilityLabel = placeholder
         if view.text != text {
             view.text = text
