@@ -674,14 +674,21 @@ def made_files(r):
         ("page.html", "Make a small web page about pears as page.html in this folder, with one shell "
          "command and no other tool."),
     ]
+    keys(f"cd '{work}' && clear && codex", "Enter")
+    wait("Codex's buttons", lambda: r.button("codex/new"), 60)
     for name, words in asked:
         before = len(r.items())
         r.say(words)
-        r.idle(180)
-        file = wait(f"{name} to open", lambda: r.find("file", lambda i: i["file"]["name"] == name, before), 30)
-        assert os.path.getsize(file["file"]["path"]) == file["file"]["size"] > 0, file
-        named = [i for i in r.items()[before:] if i["is"] == "file" and i["file"]["name"] == name]
-        assert len(named) == 1, named
+
+        def shown():
+            return [i for i in r.items()[before:] if i["is"] == "file" and i["file"]["name"] == name]
+
+        # The turn has ended when the file is there.
+        files = wait(f"{name} to open", shown, 180)
+        r.idle()
+        assert len(files) == 1, files
+        assert os.path.getsize(files[0]["file"]["path"]) == files[0]["file"]["size"] > 0, files
+    leave_codex(r)
 
 
 def no_pushary_hook(r):
