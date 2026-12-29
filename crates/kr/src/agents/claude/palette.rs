@@ -54,7 +54,7 @@ impl Follow {
         commands.push(self.mode_picker(4));
         commands.push(button("claude/compact", "Summarise", "/compact", Does::Run, 5));
         commands.push(button("claude/review", "Review changes", "/review", Does::Run, 6));
-        commands.push(button("claude/init", "Init", "/init", Does::Run, 7));
+        commands.push(button("claude/init", "Set up CLAUDE.md", "/init", Does::Run, 7));
         // What they show is read on the phone: one prints it, the other opens it as a card.
         commands.push(button("claude/context", "Context", "/context", Does::Run, 8));
         commands.push(button("claude/usage", "Usage", "/usage", Does::Run, 9));
@@ -111,7 +111,7 @@ impl Follow {
             None
         } else if self.card.up() || !screen::input(&self.screen.rows()) {
             // The card comes a moment after what it shows, and no key of a button may answer that.
-            Some("Claude Code waits for a key in the terminal. Answer that first.")
+            Some("Claude Code asks in the terminal. Answer that first.")
         } else if !self.asks.is_empty() {
             Some("Claude Code waits for your answer first.")
         } else if self.working.is_some() && command != "claude/mode" {
@@ -165,7 +165,7 @@ impl Follow {
         // The others leave a note of their own in the conversation.
         let note = match command {
             "claude/review" => Some("Review changes"),
-            "claude/init" => Some("Init"),
+            "claude/init" => Some("Set up CLAUDE.md"),
             _ => own,
         };
         let note = note.map(str::to_owned);

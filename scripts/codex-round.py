@@ -1116,7 +1116,7 @@ def server_dies(r):
     servers = [pid for pid, _, command in running() if command.endswith("app-server")]
     # The last to start is the server itself, below any wrapper.
     os.kill(max(pid for pid in servers if pid in processes), KILL)
-    wait("the message", lambda: "app server stopped" in screen(), 15)
+    wait("the message", lambda: "stopped unexpectedly" in screen(), 15)
     wait("the shell", lambda: r.session()["app"] == "shell", 15)
     gone(processes)
 

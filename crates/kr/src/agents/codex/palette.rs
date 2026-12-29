@@ -92,7 +92,7 @@ pub fn commands(
         .collect();
     if !efforts.is_empty() {
         let effort = settings["effort"].as_str().or_else(|| settings["reasoningEffort"].as_str());
-        let button = button("codex/effort", "Reasoning effort", "/model", "effort");
+        let button = button("codex/effort", "Effort", "/model", "effort");
         commands.push(picker(button, efforts, effort));
     }
     let permissions = PERMISSIONS.iter().map(|(id, name, ..)| choice(id, name, "")).collect();
@@ -102,9 +102,9 @@ pub fn commands(
     let mode = settings["collaborationMode"]["mode"].as_str().unwrap_or("default");
     commands.push(picker(button("codex/plan", "Plan mode", "/plan", "plan"), modes, Some(mode)));
     if !working {
-        commands.push(button("codex/compact", "Compact", "/compact", "compact"));
+        commands.push(button("codex/compact", "Summarise", "/compact", "compact"));
         commands.push(button("codex/review", "Review changes", "/review", "review"));
-        commands.push(button("codex/init", "Init", "/init", "file"));
+        commands.push(button("codex/init", "Set up AGENTS.md", "/init", "file"));
         for skill in &catalog.skills {
             if let Some(name) = skill["name"].as_str() {
                 let id = format!("codex/skill/{name}");

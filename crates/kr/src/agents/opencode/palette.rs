@@ -130,7 +130,7 @@ fn fitting(catalog: &Catalog, now: &Now) -> Vec<PaletteCommand> {
         return all;
     }
     if now.session.is_some() {
-        all.push(button("opencode/compact", "Compact", "/compact", "compact"));
+        all.push(button("opencode/compact", "Summarise", "/compact", "compact"));
     }
     for command in &catalog.commands {
         let Some(name) = command["name"].as_str() else { continue };

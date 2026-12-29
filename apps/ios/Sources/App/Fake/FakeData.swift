@@ -52,7 +52,7 @@ enum FakeData {
             [command("claude/model", "Model", "/model", "model",
                      .pick(choices: [PickChoice(id: "opus", name: "Opus", detail: "Most capable"),
                                      PickChoice(id: "sonnet", name: "Sonnet", detail: "Faster")], now: "opus")),
-             command("claude/compact", "Compact", "/compact", "compact"),
+             command("claude/compact", "Summarise", "/compact", "compact"),
              command("claude/review", "Review", "/review", "review"),
              command("claude/plan", "Plan first", "shift+tab", "plan"),
              command("claude/resume", "Resume", "/resume", "resume"),

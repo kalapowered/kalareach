@@ -63,7 +63,7 @@ object FakeData {
                 "claude/model", "Model", "/model", "model",
                 Does.Pick(listOf(PickChoice("opus", "Opus", "Most capable"), PickChoice("sonnet", "Sonnet", "Faster")), "opus"),
             ),
-            command("claude/compact", "Compact", "/compact", "compact"),
+            command("claude/compact", "Summarise", "/compact", "compact"),
             command("claude/review", "Review", "/review", "review"),
             command("claude/plan", "Plan first", "shift+tab", "plan"),
             command("claude/resume", "Resume", "/resume", "resume"),
