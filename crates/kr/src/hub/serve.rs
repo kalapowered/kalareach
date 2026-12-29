@@ -172,8 +172,9 @@ async fn answer(
             let _counted = hub.with_a_code();
             let link = match link(hub, read).await? {
                 Ok(link) => link,
-                Err(why) => {
-                    let text = format!("Phones can't reach this computer: {why}. Press Ctrl+C.");
+                // Why is in the log, which `kr status --details` names.
+                Err(_) => {
+                    let text = "Phones can't reach this computer. Press Ctrl+C, then type kr status --details.".to_owned();
                     let news = serde_json::to_value(PairNews::Trouble { text }).unwrap_or_default();
                     say(write, &FromMain::Pair { news }).await?;
                     gone(read).await;
@@ -205,14 +206,14 @@ async fn answer(
             let _counted = hub.with_a_code();
             let got = match link(hub, read).await? {
                 Ok(link) => signed(link.send_code(&email).await),
-                Err(why) => no(Why::Other, &format!("This computer can't sign in: {why}.")),
+                Err(_) => no(Why::Other, "This computer can't sign in. Type kr status --details."),
             };
             say(write, &FromMain::Got { got }).await
         }
         ToMain::SignInCode { email, code } => {
             let got = match link(hub, read).await? {
                 Ok(link) => signed(link.sign_in(&email, &code).await),
-                Err(why) => no(Why::Other, &format!("This computer can't sign in: {why}.")),
+                Err(_) => no(Why::Other, "This computer can't sign in. Type kr status --details."),
             };
             say(write, &FromMain::Got { got }).await
         }
@@ -228,10 +229,13 @@ async fn answer(
                 Ok(Some(true)) => Got::Done,
                 Ok(Some(false)) => text(
                     "Signed out here. KalaReach couldn't be reached, so your phone may still list \
-                     this computer.\nPhones that could get in still can. kr remove takes one off.",
+                     this computer.\nYour phones can still get in. Type kr remove to remove one.",
                 ),
                 Ok(None) => text("This computer isn't signed in."),
-                Err(why) => no(Why::Other, &format!("Couldn't sign out: {why}.")),
+                Err(why) => {
+                    tracing::warn!("couldn't sign out: {why}");
+                    no(Why::Other, "Couldn't sign out. Try again.")
+                }
             };
             say(write, &FromMain::Got { got }).await
         }

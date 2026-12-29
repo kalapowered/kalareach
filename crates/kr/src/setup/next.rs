@@ -74,9 +74,9 @@ pub fn say(fresh: bool, added: &[Shell]) {
         }
         None => {
             let name = if current.name.is_empty() { "this shell" } else { &current.name };
-            println!("KalaReach has no lines for {name}. To put this window on your phone, type:");
+            println!("With {name}, windows don't show up by themselves. To add this one, type:");
             type_this(&full_path());
-            println!("The same program has status, pair, remove and help.");
+            println!("It takes status, pair, remove and help too.");
         }
     }
 }
@@ -87,8 +87,8 @@ fn type_this(line: &str) {
 
 fn commands(kr: &str) {
     println!("{kr} status    what is running here");
-    println!("{kr} pair      add another phone");
-    println!("{kr} remove    cut a phone off");
+    println!("{kr} pair      add a phone");
+    println!("{kr} remove    remove a phone");
     println!("{kr} help      all commands");
 }
 

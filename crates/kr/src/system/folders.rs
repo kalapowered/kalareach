@@ -51,8 +51,7 @@ pub async fn why_no_folder(folder: &Path, line: &str, failed: bool) -> Option<St
         match access(vec![place]).await {
             Access::Asking if !failed => {
                 return Some(format!(
-                    "This waits to open {name}. Somebody has to click Allow on the computer's \
-                     screen, once."
+                    "macOS asks if kr may open {name}. Click Allow on the Mac, once."
                 ));
             }
             Access::Refused if failed => {

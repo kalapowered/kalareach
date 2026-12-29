@@ -113,8 +113,7 @@ fn draw(
         let _ = writeln!(text, "{}", paint(line, Tone::Look, colours));
     }
     if let Some(at) = status.tried {
-        let line =
-            format!("Somebody tried a pairing code that was used already, {}.", ago(at, now));
+        let line = format!("Somebody tried a used code, {}. Check the phones above.", ago(at, now));
         let _ = writeln!(text, "{}", paint(&line, Tone::Look, colours));
     }
     if let Some(after) = sleeps {
@@ -293,7 +292,7 @@ fn tone(state: SessionState) -> Tone {
 fn seen(phone: &Phone, now: u64) -> String {
     match phone.seen {
         _ if phone.here => "connected now".to_owned(),
-        Some(seen) => format!("last here {}", ago(seen, now)),
+        Some(seen) => format!("last used {}", ago(seen, now)),
         None => format!("added {}", ago(phone.paired, now)),
     }
 }
@@ -394,7 +393,7 @@ Signed in as riley@example.org.
 
 Phones that can get in
   1  Riley's iPhone   connected now
-Somebody tried a pairing code that was used already, 5 min ago.
+Somebody tried a used code, 5 min ago. Check the phones above.
 
 Sessions
   1  Claude Code  ~/code/shop  needs you for 40 s: npm install

@@ -334,14 +334,13 @@ async fn show(
                         conversation = id;
                     }
                 },
-                status = server.wait() => {
+                _ = server.wait() => {
                     // A screen without its server only tries to reach it again and again.
                     sys::stop(&mut screen, drawing, &mut tree, LEAVE).await;
                     running(0);
                     saved.undo(UNDO);
-                    let how = status.map_or_else(|why| why.to_string(), |status| status.to_string());
                     let id = conversation.unwrap_or_default();
-                    eprintln!("codex: its app server stopped ({how}). Go on with: codex resume {id}");
+                    eprintln!("codex: stopped unexpectedly. Go on with: codex resume {id}");
                     return Some(Ended::Left(1));
                 }
                 how = stops.next() => {

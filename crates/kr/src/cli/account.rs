@@ -57,7 +57,7 @@ fn signed_in(email: Option<String>, setup: bool) -> anyhow::Result<bool> {
         _ => anyhow::bail!("This version of kr can't read the answer."),
     }
     loop {
-        let code = typed(&format!("We mailed a code to {email}. Type it here: "))?;
+        let code = typed(&format!("We sent a code to {email}. Type it here: "))?;
         if code.is_empty() {
             println!("Not signed in.");
             return Ok(setup);
@@ -81,7 +81,7 @@ pub fn sign_out() -> ExitCode {
         match asked(&mut main, &ToMain::SignOut)? {
             Got::Done => {
                 println!("Signed out.");
-                println!("Phones that could get in still can. kr remove takes one off.");
+                println!("Your phones can still get in. Type kr remove to remove one.");
             }
             Got::Text { text } => println!("{text}"),
             Got::No { failure } => anyhow::bail!("{}", failure.text),

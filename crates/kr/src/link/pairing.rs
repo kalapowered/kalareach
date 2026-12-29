@@ -253,7 +253,8 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
             Err(error) => {
                 if !troubled {
                     troubled = true;
-                    let text = format!("{error}. Trying again.");
+                    tracing::warn!("couldn't give out a code: {error}");
+                    let text = "Can't get a code yet. Trying again.".to_owned();
                     let _ = news.send(PairNews::Trouble { text }).await;
                 }
                 tokio::select! {

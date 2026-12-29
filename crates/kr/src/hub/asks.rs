@@ -321,7 +321,7 @@ fn gone() -> Got {
 
 /// The answer to give where nobody knows: never that something didn't happen when it may have.
 fn may_have() -> Got {
-    no(Why::Gone, "No word back yet. It may still have done it.")
+    no(Why::Gone, "Your answer isn't confirmed yet.")
 }
 
 fn answering() -> Got {

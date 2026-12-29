@@ -176,7 +176,7 @@ async fn compare(link: &Link, connection: &Connection, mut stream: Stream, first
                 }
                 JoinError::No => {
                     "Those aren't the two digits on your phone, so nothing was added. If your \
-                     phone showed none, somebody else asked: change the password of your mail \
+                     phone showed none, somebody else asked: change your email password \
                      and type kr sign-out."
                 }
                 JoinError::Declined => "The phone showed other digits, or was told no.",

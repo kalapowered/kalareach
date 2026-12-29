@@ -118,7 +118,7 @@ impl Main {
 /// What a person reads when the main process is there and says nothing.
 pub fn silent() -> anyhow::Error {
     let log = crate::paths::log();
-    anyhow::anyhow!("KalaReach runs, but doesn't answer. Details are in {}", log.display())
+    anyhow::anyhow!("KalaReach is stuck. Try again in a minute. Log: {}", log.display())
 }
 
 /// Asks the main process to start the session that this window was opened for. True if it did.

@@ -26,7 +26,7 @@ KalaReach: remote control for your terminals.
   kr pair                add a phone
   kr sign-in             sign in, so that your phone finds this computer
   kr sign-out            sign this computer out
-  kr remove <phone>      take a phone's access away
+  kr remove <phone>      remove a phone
   kr open <session>      show a running session in this terminal
   kr close <session>     end a session and what runs in it
   kr stop                switch KalaReach off; open sessions keep running
