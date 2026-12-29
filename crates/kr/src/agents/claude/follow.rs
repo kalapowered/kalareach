@@ -144,6 +144,9 @@ pub struct Follow {
     pub(super) working: Option<u64>,
     /// What the turn has written and run so far, for the files that it made.
     made: Option<made::Turn>,
+    /// Whether a turn was seen to begin, or taken up. Until then what comes in may belong to one
+    /// that began before the main process did.
+    turned: bool,
     /// The last thing that Claude Code wrote in this turn.
     said: String,
     /// The commands that buttons typed of late, and when.
@@ -194,6 +197,7 @@ impl Follow {
             waiting: Vec::new(),
             working: None,
             made: None,
+            turned: false,
             said: String::new(),
             pressed: Vec::new(),
             submitted: 0,
@@ -299,6 +303,13 @@ impl Follow {
         // What the transcript says up to now comes before what this hook says.
         self.follow();
         let tool = event["tool_name"].as_str().unwrap_or_default();
+        let inside = matches!(name, "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "Stop");
+        if !self.turned && agent.is_none() && inside && self.reading.asked_at > 0 {
+            // The turn began with the person's last message, before this main process did.
+            let since = UNIX_EPOCH + Duration::from_millis(self.reading.asked_at);
+            self.turned = true;
+            self.made = Some(files_of_turn(&event, since));
+        }
         match name {
             "SessionStart" => {
                 if event["source"] != "compact" {
@@ -307,13 +318,8 @@ impl Follow {
             }
             // Also for a message that waits its turn, so an open ask stays.
             "UserPromptSubmit" => {
-                self.made.get_or_insert_with(|| made::Turn {
-                    folder: event["cwd"].as_str().unwrap_or_default().into(),
-                    since: SystemTime::now(),
-                    reply: String::new(),
-                    ran: Vec::new(),
-                    shown: Vec::new(),
-                });
+                self.turned = true;
+                self.made.get_or_insert_with(|| files_of_turn(&event, SystemTime::now()));
                 self.submitted = now();
                 self.said.clear();
                 self.live.new_turn();
@@ -343,7 +349,7 @@ impl Follow {
                 }
             }
             "PostToolUse" | "PostToolUseFailure" => {
-                self.note_for_files(tool, &event);
+                self.note_for_files(tool, &event, name == "PostToolUse");
                 let how = match tool {
                     "AskUserQuestion" => tools::answers(&event["tool_response"]),
                     "ExitPlanMode" => "Approved".to_owned(),
@@ -449,7 +455,7 @@ impl Follow {
     }
 
     /// A command may have made files. What an edit tool wrote shows already.
-    fn note_for_files(&mut self, tool: &str, event: &Value) {
+    fn note_for_files(&mut self, tool: &str, event: &Value, worked: bool) {
         let Some(made) = &mut self.made else { return };
         let input = &event["tool_input"];
         match tool {
@@ -460,7 +466,8 @@ impl Follow {
                     made.ran.push((command.to_owned(), folder));
                 }
             }
-            "Write" | "Edit" | "NotebookEdit" => {
+            // One that failed shows nothing, so a command may still make the file.
+            "Write" | "Edit" | "NotebookEdit" if worked => {
                 let path = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str());
                 made.shown.extend(path.map(PathBuf::from));
             }
@@ -749,6 +756,17 @@ impl Follow {
             Some(text) => Got::Text { text },
             None => no(Why::Gone, "That output isn't there any more."),
         }
+    }
+}
+
+/// A turn's record of its files, empty, begun at `since` in the folder that the hook names.
+fn files_of_turn(event: &Value, since: SystemTime) -> made::Turn {
+    made::Turn {
+        folder: event["cwd"].as_str().unwrap_or_default().into(),
+        since,
+        reply: String::new(),
+        ran: Vec::new(),
+        shown: Vec::new(),
     }
 }
 

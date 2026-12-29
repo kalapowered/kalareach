@@ -38,6 +38,8 @@ pub struct Reading {
     queued: Vec<(String, String)>,
     /// The one that left the queue last. Its own record follows, and is the same item.
     dequeued: Option<(String, String)>,
+    /// When the person's last message was written.
+    pub asked_at: u64,
     /// The last message of the person, which an attached picture's record comes after.
     last: Option<(String, String, Vec<FileRef>)>,
     /// Tool calls that have begun to run, because somebody or a rule said yes.
@@ -151,6 +153,7 @@ impl Reading {
         }
         let waited = self.dequeued.take_if(|(_, waiting)| *waiting == text);
         let id = waited.map_or_else(|| id.to_owned(), |(id, _)| id);
+        self.asked_at = at;
         self.last = Some((id.clone(), text.clone(), Vec::new()));
         out.push(said(&id, at, text, false));
     }
