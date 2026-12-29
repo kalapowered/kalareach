@@ -50,12 +50,6 @@ struct WebAppView: View {
                     .disabled(page?.backForwardList.backList.isEmpty != false)
                     Button("Reload", systemImage: "arrow.clockwise") { _ = page?.reload() }
                         .disabled(page == nil)
-                    Spacer()
-                    // Safari reaches it too, as long as this screen keeps the port open.
-                    Button("Open in Safari", systemImage: "safari") {
-                        if let url = page?.url { UIApplication.shared.open(url) }
-                    }
-                    .disabled(page?.url == nil)
                 }
             }
         }
@@ -67,7 +61,9 @@ struct WebAppView: View {
 
     private var shownAddress: String {
         let url = URL(string: address)
-        let path = page?.url?.path() ?? url?.path() ?? ""
+        var path = page?.url?.path() ?? url?.path() ?? ""
+        // The way in, before it sends the web view on to the page.
+        if path.hasPrefix("/.kalareach/") { path = url?.path() ?? "" }
         return "\(url?.host() ?? "localhost"):\(port)\(path == "/" ? "" : path)"
     }
 
@@ -76,12 +72,9 @@ struct WebAppView: View {
         do {
             let app = try await model.core.openWebApp(machine: machine, port: port)
             self.app = app
-            guard var local = URL(string: app.url()) else {
+            guard let local = URL(string: app.url(path: URL(string: address)?.path() ?? "/")) else {
                 failure = "That didn't work."
                 return
-            }
-            if let path = URL(string: address)?.path(), path != "/", !path.isEmpty {
-                local.append(path: path)
             }
             let page = WebPage(navigationDecider: StayOnTheApp(home: local))
             _ = page.load(URLRequest(url: local))

@@ -187,9 +187,9 @@ async fn the_apps_core_does_everything_against_a_real_kr() {
     tokio::spawn(async move {
         while let Ok((mut socket, _)) = server.accept().await {
             tokio::spawn(async move {
-                let mut buf = [0; 4];
-                while socket.read_exact(&mut buf).await.is_ok() {
-                    if socket.write_all(&buf).await.is_err() {
+                let mut buf = [0; 1024];
+                while let Ok(read @ 1..) = socket.read(&mut buf).await {
+                    if socket.write_all(&buf[..read]).await.is_err() {
                         break;
                     }
                 }
@@ -197,8 +197,25 @@ async fn the_apps_core_does_everything_against_a_real_kr() {
         }
     });
     let web = core.open_web_app(id.clone(), port).await.expect("opened");
-    let local: u16 = web.url().trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
-    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("listens");
+    let url = web.url("/".into());
+    let (host, knock) = url.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
+    let local: u16 = host.parse().unwrap();
+    let connect =
+        async || tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("listens");
+    // Let in as the web view is: the address gives it a cookie.
+    let mut tcp = connect().await;
+    let knock = format!("GET /{knock} HTTP/1.1\r\n\r\n");
+    tcp.write_all(knock.as_bytes()).await.expect("sent");
+    let mut reply = String::new();
+    tcp.read_to_string(&mut reply).await.expect("read");
+    let given = reply.lines().find_map(|line| line.strip_prefix("set-cookie: ")).expect("a cookie");
+    let cookie = given.split(';').next().expect("its value");
+    let mut tcp = connect().await;
+    let request = format!("GET / HTTP/1.1\r\ncookie: {cookie}\r\n\r\n");
+    tcp.write_all(request.as_bytes()).await.expect("sent");
+    let mut echoed = vec![0; request.len()];
+    tcp.read_exact(&mut echoed).await.expect("came back");
+    assert_eq!(echoed, request.as_bytes());
     tcp.write_all(b"ping").await.expect("sent");
     let mut answer = [0; 4];
     tcp.read_exact(&mut answer).await.expect("came back");

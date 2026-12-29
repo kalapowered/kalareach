@@ -157,7 +157,7 @@ private final class FakeTerminal: RemoteTerminal, @unchecked Sendable {
 }
 
 private final class FakeWebApp: WebApp, @unchecked Sendable {
-    override func url() -> String {
+    override func url(path: String) -> String {
         let page = """
             <meta name="viewport" content="width=device-width"><title>Shop</title>
             <body style="font:17px -apple-system;margin:24px"><h1>Checkout</h1>

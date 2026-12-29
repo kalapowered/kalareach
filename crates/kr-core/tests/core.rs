@@ -237,13 +237,30 @@ async fn a_phone_does_everything() {
     // A web app on the machine. Its port is taken here, because both are this computer.
     let port = page().await;
     let web = core.open_web_app(fake.id.clone(), port).await.expect("opened");
-    let local: u16 = web.url().trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
+    let url = web.url("/admin?tab=2".into());
+    let (host, knock) = url.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
+    let local: u16 = host.parse().unwrap();
     assert_ne!(local, port);
     for address in ["127.0.0.1", "::1"] {
-        let mut tcp = tokio::net::TcpStream::connect((address, local)).await.expect("listens");
-        tcp.write_all(b"GET / HTTP/1.1\r\nhost: localhost\r\n\r\n").await.expect("sent");
-        let mut reply = String::new();
-        tcp.read_to_string(&mut reply).await.expect("read");
+        let get = async |target: &str, cookie: &str| {
+            let mut tcp = tokio::net::TcpStream::connect((address, local)).await.expect("listens");
+            let request = format!("GET {target} HTTP/1.1\r\nhost: localhost\r\n{cookie}\r\n");
+            tcp.write_all(request.as_bytes()).await.expect("sent");
+            let mut reply = String::new();
+            tcp.read_to_string(&mut reply).await.expect("read");
+            reply
+        };
+        // Another app on the phone gets nothing.
+        assert!(get("/", "").await.starts_with("HTTP/1.1 403"));
+        let guess = format!("cookie: kalareach-{local}=0\r\n");
+        assert!(get("/", &guess).await.starts_with("HTTP/1.1 403"));
+        // The web view is let in and sent on to the page.
+        let reply = get(&format!("/{knock}"), "").await;
+        assert!(reply.starts_with("HTTP/1.1 303"), "{reply}");
+        assert!(reply.contains("location: /admin?tab=2\r\n"), "{reply}");
+        let given = reply.lines().find_map(|line| line.strip_prefix("set-cookie: ")).unwrap();
+        let cookie = format!("cookie: a=1; {}\r\n", given.split(';').next().unwrap());
+        let reply = get("/admin?tab=2", &cookie).await;
         assert!(reply.ends_with("hello from the machine"), "{reply}");
     }
     let nothing = core.open_web_app(fake.id.clone(), 1).await;

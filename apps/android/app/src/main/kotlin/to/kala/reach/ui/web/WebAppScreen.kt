@@ -166,7 +166,7 @@ fun WebAppScreen(model: AppModel, machine: String, port: Int, path: String) {
                                 }
                             }
                             view = this
-                            loadUrl(open.url().removeSuffix("/") + path.ifEmpty { "/" })
+                            loadUrl(open.url(path))
                         }
                     },
                     onRelease = { it.destroy() },

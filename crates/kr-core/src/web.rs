@@ -2,8 +2,12 @@
 
 //! A port of a machine's localhost on this phone's loopback. Each TCP connection here is one stream
 //! to the machine, so WebSockets and event streams pass through as they are.
+//!
+//! Any app on a phone can connect to its loopback. Only what was let in gets through: the address
+//! that [`WebApp::url`] gives holds a secret, which the web view gets back as a cookie.
 
 use crate::shared::Shared;
+use crate::store::random_name;
 use crate::trouble::Trouble;
 use kr_net::iroh::endpoint::Connection;
 use kr_net::{Frames, send};
@@ -12,7 +16,7 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{sleep, timeout};
@@ -20,19 +24,28 @@ use tokio::time::{sleep, timeout};
 const REACH: Duration = Duration::from_secs(10);
 /// More connections than a web view opens to one address.
 const MOST: usize = 64;
+/// The path under which the secret comes.
+const KNOCK: &str = "/.kalareach/";
+/// The longest start of a request that is looked at.
+const HEAD: usize = 64 * 1024;
+/// A web view connects ahead of time and may ask only later.
+const FIRST_WORD: Duration = Duration::from_secs(30);
 
 /// A port of a machine, on this phone, until it is dropped.
 #[derive(uniffi::Object)]
 pub struct WebApp {
     port: u16,
+    secret: String,
     serving: AbortHandle,
 }
 
 #[uniffi::export]
 impl WebApp {
-    /// "http://localhost:5173/"
-    pub fn url(&self) -> String {
-        format!("http://localhost:{}/", self.port)
+    /// The address to load in the web view for a page of the web app, such as "/" or
+    /// "/admin?tab=2". It lets the web view in and sends it on to the page.
+    pub fn url(&self, path: String) -> String {
+        let path = path.trim_start_matches('/');
+        format!("http://localhost:{}{KNOCK}{}/{path}", self.port, self.secret)
     }
 
     pub fn stop(&self) {
@@ -118,25 +131,38 @@ pub(crate) async fn open(
         .local_addr()
         .map_err(|_| Trouble::here("This phone couldn't open a port."))?
         .port();
-    let serving = shared.handle.spawn(serve(shared.clone(), machine, port, local, listeners));
-    Ok(Arc::new(WebApp { port: local, serving: serving.abort_handle() }))
+    let secret = random_name();
+    let door = Arc::new(Door { machine, port, local, secret: secret.clone() });
+    let serving = shared.handle.spawn(serve(shared.clone(), door, listeners));
+    Ok(Arc::new(WebApp { port: local, secret, serving: serving.abort_handle() }))
 }
 
-async fn serve(shared: Arc<Shared>, machine: String, port: u16, local: u16, first: Listeners) {
+/// Where a connection to the phone's port goes, and what it has to show.
+struct Door {
+    machine: String,
+    /// The port on the machine, and the one here.
+    port: u16,
+    local: u16,
+    secret: String,
+}
+
+async fn serve(shared: Arc<Shared>, door: Arc<Door>, first: Listeners) {
     let mut listeners = Some(first);
     let mut active = shared.active.subscribe();
     let mut carried = JoinSet::new();
     loop {
-        let Some(open) = &listeners else {
-            // Nothing is open while the app is away: a phone may kill listening sockets then, and
-            // other apps have no business with them.
-            if !*active.borrow_and_update() {
-                if active.changed().await.is_err() {
-                    return;
-                }
-                continue;
+        // Nothing is open while the app is away: a phone may kill listening sockets then, and
+        // other apps have no business with them.
+        if !*active.borrow_and_update() {
+            listeners = None;
+            carried.abort_all();
+            if active.changed().await.is_err() {
+                return;
             }
-            listeners = Listeners::bind(local).await.ok();
+            continue;
+        }
+        let Some(open) = &listeners else {
+            listeners = Listeners::bind(door.local).await.ok();
             if listeners.is_none() {
                 sleep(Duration::from_secs(1)).await;
             }
@@ -145,20 +171,69 @@ async fn serve(shared: Arc<Shared>, machine: String, port: u16, local: u16, firs
         tokio::select! {
             accepted = open.accept() => match accepted {
                 Ok(stream) if carried.len() < MOST => {
-                    carried.spawn(carry(shared.clone(), machine.clone(), port, stream));
+                    carried.spawn(carry(shared.clone(), door.clone(), stream));
                 }
                 Ok(_) => {}
                 Err(_) => listeners = None,
             },
-            changed = active.changed() => {
-                if changed.is_err() {
-                    return;
-                }
-                listeners = None;
-            }
+            changed = active.changed() => if changed.is_err() {
+                return;
+            },
             Some(_) = carried.join_next() => {}
         }
     }
+}
+
+/// What the start of a request says about who sends it.
+#[derive(Debug, PartialEq)]
+enum Visit {
+    /// It brings the secret: give it the cookie and send it to this page.
+    Knock(String),
+    Known,
+    Stranger,
+}
+
+fn visit(head: &str, door: &Door) -> Visit {
+    let mut lines = head.split("\r\n");
+    let target = lines.next().and_then(|line| line.split(' ').nth(1)).unwrap_or_default();
+    if let Some(rest) = target.strip_prefix(KNOCK)
+        && let Some(page) = rest.strip_prefix(&door.secret)
+        && page.starts_with('/')
+    {
+        // One slash, or the browser would take what follows for another host.
+        return Visit::Knock(format!("/{}", page.trim_start_matches(['/', '\\'])));
+    }
+    let cookie = format!("kalareach-{}={}", door.local, door.secret);
+    let known = lines
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+        .any(|(_, value)| value.split(';').any(|one| one.trim() == cookie));
+    if known { Visit::Known } else { Visit::Stranger }
+}
+
+/// Reads up to the end of the request's headers. Gives what it read, which goes on to the machine.
+async fn head(tcp: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    let mut part = [0; 4096];
+    while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+        let read = tcp.read(&mut part).await.ok()?;
+        if read == 0 || head.len() + read > HEAD {
+            return None;
+        }
+        head.extend_from_slice(&part[..read]);
+    }
+    Some(head)
+}
+
+/// Answers a request here, and closes.
+async fn reply(tcp: &mut TcpStream, status: &str, headers: &str, text: &str) {
+    let reply = format!(
+        "HTTP/1.1 {status}\r\n{headers}content-type: text/plain; charset=utf-8\r\n\
+         content-length: {}\r\ncache-control: no-store\r\nconnection: close\r\n\r\n{text}",
+        text.len()
+    );
+    let _ = tcp.write_all(reply.as_bytes()).await;
+    let _ = tcp.shutdown().await;
 }
 
 type Pipe = tokio::io::Join<kr_net::iroh::endpoint::RecvStream, kr_net::iroh::endpoint::SendStream>;
@@ -175,24 +250,37 @@ async fn forward(connection: &Connection, port: u16) -> Result<Pipe, Option<Trou
     }
 }
 
-async fn carry(shared: Arc<Shared>, machine: String, port: u16, mut tcp: TcpStream) {
+async fn carry(shared: Arc<Shared>, door: Arc<Door>, mut tcp: TcpStream) {
+    let Ok(Some(start)) = timeout(FIRST_WORD, head(&mut tcp)).await else { return };
+    let text = String::from_utf8_lossy(&start);
+    let end = text.find("\r\n\r\n").unwrap_or_default();
+    // Each app's connections are its own, so the first request speaks for the ones that follow.
+    match visit(&text[..end], &door) {
+        Visit::Known => {}
+        Visit::Knock(page) => {
+            let headers = format!(
+                "location: {page}\r\nset-cookie: kalareach-{}={}; Path=/; HttpOnly; SameSite=Lax\r\n",
+                door.local, door.secret
+            );
+            return reply(&mut tcp, "303 See Other", &headers, "").await;
+        }
+        Visit::Stranger => {
+            return reply(&mut tcp, "403 Forbidden", "", "Open this in KalaReach.").await;
+        }
+    }
     let reached = async {
-        let connection = shared.connection(&machine, REACH, || false).await.map_err(Some)?;
-        timeout(REACH, forward(&connection, port)).await.map_err(|_| None)?
+        let connection = shared.connection(&door.machine, REACH, || false).await.map_err(Some)?;
+        timeout(REACH, forward(&connection, door.port)).await.map_err(|_| None)?
     };
     match reached.await {
         Ok(mut pipe) => {
-            let _ = tokio::io::copy_bidirectional(&mut tcp, &mut pipe).await;
+            if pipe.write_all(&start).await.is_ok() {
+                let _ = tokio::io::copy_bidirectional(&mut tcp, &mut pipe).await;
+            }
         }
         Err(trouble) => {
             let text = trouble.map_or_else(|| "The connection broke.".into(), |t| t.to_string());
-            let reply = format!(
-                "HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/plain; charset=utf-8\r\n\
-                 content-length: {}\r\nconnection: close\r\n\r\n{text}",
-                text.len()
-            );
-            let _ = tcp.write_all(reply.as_bytes()).await;
-            let _ = tcp.shutdown().await;
+            reply(&mut tcp, "502 Bad Gateway", "", &text).await;
         }
     }
 }
