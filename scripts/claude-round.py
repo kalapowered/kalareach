@@ -524,7 +524,8 @@ def talk(r):
     r.finished()
     check(r.state() == "finished", f"finished, not {r.state()}")
     said = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "said"]
-    check(any("PONG" in text for text in said), f"what I said: {said}")
+    whole = "Reply with exactly the word PONG.\nNothing else."
+    check(whole in [text.replace("\r\n", "\n") for text in said], f"what I said: {said}")
 
 
 def said_since(r, mark):
@@ -1090,6 +1091,8 @@ def print_mode(r):
     r.wait("its end", lambda: r.state() != "working", 60)
     check(not [i for i in r.items() if i["place"] > mark and i["what"]["is"] in ("said", "wrote")],
           "no conversation items from it")
+    # The shell is in front again a moment later, and until then what a phone types is refused.
+    time.sleep(1)
 
 
 def from_make(r):
@@ -1425,7 +1428,8 @@ def killed_midway(r):
         """The Claude Code that reads a terminal now."""
         if WINDOWS:
             # The one that the shell started: Claude Code has helpers of its own by the same name.
-            newest = ("(Get-Process claude | Where-Object { $_.Parent.ProcessName -eq 'pwsh' } | "
+            newest = ("(Get-Process claude | Where-Object { $_.Parent.ProcessName -match "
+                      "'^(pwsh|powershell)$' } | "
                       "Sort-Object StartTime | Select-Object -Last 1).Id")
             found = subprocess.run(["pwsh" if shutil.which("pwsh") else "powershell", "-NoProfile",
                                     "-Command", newest], capture_output=True, text=True)
@@ -1469,12 +1473,17 @@ def killed_midway(r):
         else:
             rows = [row.strip() for row in r.screen().splitlines() if row.strip()]
             check(rows[-1] == "$", f"{trial}: at the prompt: {rows[-1][:120]!r}")
-        r.desk(*(f"Get-History | % CommandLine > '{history}'" if WINDOWS
-                 else f"fc -ln 1 > {history}"), "enter")
+        if os.path.exists(history):
+            os.remove(history)
+        # Not `>`, which writes another encoding in Windows PowerShell.
+        r.desk(*(f"Get-History | % CommandLine | Set-Content -Encoding utf8 '{history}'"
+                 if WINDOWS else f"fc -ln 1 > {history}"), "enter")
+        r.wait("the history", lambda: os.path.exists(history), 10)
         time.sleep(1)
-        with open(history) as file:
+        with open(history, encoding="utf-8-sig") as file:
             ran = file.read()
-        check("KILLME" not in ran and "midway-" not in ran, f"{trial}: in the history: {ran[-300:]}")
+        check(not any(piece in ran for piece in ("KILLME", "midway-", "word word")),
+              f"{trial}: in the history: {ran[-300:]}")
         left = [name for name in os.listdir(r.folder) if name.startswith("midway-")]
         check(not left, f"{trial}: the shell ran a line of it: {left}")
         r.claude()
@@ -1503,6 +1512,8 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     r = Round(sys.argv[1])
     wanted = sys.argv[2:]
+    if unknown := set(wanted) - {step.__name__ for step in STEPS}:
+        sys.exit(f"no such step: {', '.join(sorted(unknown))}")
     failed = []
     print(f"scratch folder: {r.scratch}")
     # A card of the screen outside the steps that bring up dialogs is a false alarm: say which.
