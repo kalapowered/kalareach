@@ -22,7 +22,8 @@ fi
 scripts/core-ios.sh check
 cd apps/ios
 xcodegen generate
-# The project builds for Apple silicon only, so an Intel Mac has to say that it is one.
+# The project builds for Apple silicon only, so an Intel Mac has to say that it is one. A build
+# from nothing is quickest with whole modules and no index, which only an editor would use.
 xcodebuild -project KalaReach.xcodeproj -scheme KalaReach -destination 'generic/platform=iOS Simulator' \
     -derivedDataPath "$derived" -skipPackagePluginValidation -quiet ARCHS="$(uname -m)" \
-    COMPILER_INDEX_STORE_ENABLE=NO build
+    COMPILER_INDEX_STORE_ENABLE=NO SWIFT_COMPILATION_MODE=wholemodule -showBuildTimingSummary build
