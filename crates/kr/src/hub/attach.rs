@@ -182,6 +182,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         size: info.size,
         old: if pending.made_here { 0 } else { info.next },
         by_kr: !info.from_window && !info.own_window,
+        by_phone: !info.from_window,
         resumed,
         startup: pending.startup,
     };

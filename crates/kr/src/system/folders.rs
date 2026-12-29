@@ -17,9 +17,9 @@ const USUAL: [&str; 3] = ["Documents", "Desktop", "Downloads"];
 /// A file or folder that no question holds opens well before this.
 const AT_ONCE: Duration = Duration::from_secs(2);
 
-/// How many threads may be held at once. A phone that asks again and again while a question is on
-/// the screen mustn't use up every thread of the main process.
-const MOST_HELD: usize = 32;
+/// How many threads may be held at once, far more than a person causes. Somebody who asks again and
+/// again while a question is on the screen mustn't use up every thread of the main process.
+const MOST_HELD: usize = 256;
 static HELD: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(PartialEq, Eq)]
@@ -38,21 +38,24 @@ pub async fn ask_for_folders() -> bool {
         && access(USUAL.map(|name| paths::home().join(name)).to_vec()).await == Access::Asking
 }
 
-/// Why a command waits or failed: it runs in, or names, a place that `kr` may not open. `failed`
-/// says which of the two it is.
-pub async fn why_no_folder(folder: &Path, line: &str, failed: bool) -> Option<String> {
+/// Why a command waits or failed: it runs in, or names, a place that may not be opened. `failed`
+/// says which of the two it is. In a terminal's window macOS asks about the terminal, and `ours` is
+/// false: then only the folders that `kr` was asked about at pairing are tried, so that trying adds
+/// no question of its own. While a question about one of them is up, `kr` waits for it too.
+pub async fn why_no_folder(folder: &Path, line: &str, failed: bool, ours: bool) -> Option<String> {
     if !cfg!(target_os = "macos") {
         return None;
     }
     // Looking for them reads the disk, and a disk on a server may not answer.
     let (folder, line) = (folder.to_path_buf(), line.to_owned());
     let places = aside(move || places(&paths::home(), &folder, &line)).await?;
-    for (place, name) in places {
+    let asked = USUAL.map(|name| paths::home().join(name));
+    for (place, name) in places.into_iter().filter(|(place, _)| ours || asked.contains(place)) {
         match access(vec![place]).await {
             Access::Asking if !failed => {
                 return Some(format!(
-                    "Your Mac is probably asking whether kr may open {name}. Answer that there: \
-                     until then nothing here can open it."
+                    "This waits to open {name}. Somebody has to click Allow on the computer's \
+                     screen, once."
                 ));
             }
             Access::Refused if failed => {
@@ -76,10 +79,10 @@ pub async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static)
         return None;
     }
     let (done, made) = oneshot::channel();
-    let thread = std::thread::Builder::new().spawn(move || {
-        let made = work();
+    let thread = std::thread::Builder::new().stack_size(256 * 1024).spawn(move || {
+        // Nobody may be left to take it, and closing it can hang too.
+        let _ = done.send(work());
         HELD.fetch_sub(1, Ordering::Relaxed);
-        let _ = done.send(made);
     });
     if thread.is_err() {
         HELD.fetch_sub(1, Ordering::Relaxed);
