@@ -218,8 +218,8 @@ pub fn output(
             }
             let also = match always.as_deref() {
                 // After a plan, Claude Code takes a plain yes for "and accept edits": say which
-                // mode follows.
-                None if tool == "ExitPlanMode" => {
+                // mode follows. A hook can't set auto, and accept edits is the nearest to it.
+                None if tool == "ExitPlanMode" && back != "auto" => {
                     Some(set_mode(if back.is_empty() { "default" } else { back }))
                 }
                 Some(EDITS) if tool == "ExitPlanMode" => Some(set_mode("acceptEdits")),
@@ -289,8 +289,9 @@ mod tests {
             let out = output(&answer, "ExitPlanMode", &json!({}), &Value::Null, back).unwrap();
             out["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["mode"].clone()
         };
-        assert_eq!(mode(None, "auto"), "auto");
+        assert_eq!(mode(None, "auto"), Value::Null);
         assert_eq!(mode(None, ""), "default");
+        assert_eq!(mode(None, "default"), "default");
         assert_eq!(mode(Some("edits"), "default"), "acceptEdits");
     }
 
