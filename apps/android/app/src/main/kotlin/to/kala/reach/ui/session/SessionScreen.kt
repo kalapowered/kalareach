@@ -68,12 +68,14 @@ import to.kala.reach.model.AppModel
 import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
+import to.kala.reach.model.isAgent
 import to.kala.reach.ui.cramped
 import to.kala.reach.ui.Confirm
 import to.kala.reach.ui.terminal.TerminalPane
 import uniffi.kr_core.MachineLink
 import uniffi.kr_wire.Session
 import uniffi.kr_wire.SessionKind
+import uniffi.kr_wire.SessionState
 
 @Composable
 fun SessionScreen(model: AppModel, ref: SessionRef) {
@@ -157,7 +159,12 @@ private fun TopBar(
     val isScreen = session?.kind == SessionKind.SCREEN
     val title = if (isScreen && !screen?.title.isNullOrBlank()) screen!!.title else name
     val note = if (isScreen) stringResource(R.string.program_on, name, machine)
-    else listOfNotNull(session?.folder?.let { Words.place(it, home) }, machine.ifEmpty { null }).joinToString(" · ")
+    else listOfNotNull(
+        // An agent that waits for the person says so here as well as in the list.
+        stringResource(R.string.ready).takeIf { session?.state is SessionState.Idle && session.isAgent },
+        session?.folder?.let { Words.place(it, home) },
+        machine.ifEmpty { null },
+    ).joinToString(" · ")
     val others = model.allSessions
 
     fun step(by: Int) {

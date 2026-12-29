@@ -73,7 +73,8 @@ object Words {
         is SessionState.Working -> res.getString(R.string.working_for, span(res, now - s.since.toLong()))
         is SessionState.Finished ->
             res.getString(if (s.failed) R.string.failed_ago else R.string.done_ago, ago(res, s.at, now))
-        is SessionState.Idle -> res.getString(R.string.idle)
+        // An agent with nothing to do is waiting for the person.
+        is SessionState.Idle -> res.getString(if (session.isAgent) R.string.ready else R.string.idle)
         is SessionState.Unknown -> ""
     }
 
