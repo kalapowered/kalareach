@@ -124,10 +124,17 @@ fun SessionRow(
             }
             when {
                 needs && ask != null -> {
-                    Text(
-                        stringResource(R.string.waiting_line, askShort(ask), Words.span(res, now - ask.since.toLong())),
-                        style = Type.secondary, color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    // A long question is cut, never how long it has waited.
+                    Row {
+                        Text(
+                            askShort(ask), Modifier.weight(1f, fill = false), style = Type.secondary,
+                            color = p.inkSecond, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            " · " + Words.span(res, now - ask.since.toLong()),
+                            style = Type.secondary, color = p.inkSecond, maxLines = 1,
+                        )
+                    }
                     val detail = (ask.what as? AskWhat.Permission)?.detail
                     if (!detail.isNullOrBlank()) {
                         Text(detail, style = Type.monoSmall, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
