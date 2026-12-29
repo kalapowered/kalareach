@@ -572,7 +572,11 @@ impl Task {
                         .hub
                         .update(&self.cx.session, |live| live.info.folder.clone_from(folder));
                 }
-                Mark::Title(_) | Mark::Bell | Mark::FullScreen(_) | Mark::Gave(_) => {}
+                Mark::OutputOver
+                | Mark::Title(_)
+                | Mark::Bell
+                | Mark::FullScreen(_)
+                | Mark::Gave(_) => {}
             }
         }
     }

@@ -79,6 +79,8 @@ pub struct Command {
     /// The program took the terminal to talk with the person itself.
     pub interactive: bool,
     pub output: Output,
+    /// What still comes is the shell's own.
+    over: bool,
     state: RunState,
     exit: Option<i32>,
     took: Option<u64>,
@@ -94,6 +96,7 @@ impl Command {
             agent: false,
             interactive: false,
             output,
+            over: false,
             state: RunState::Running,
             exit: None,
             took: None,
@@ -189,11 +192,19 @@ impl Run {
 
     pub fn add(&self, bytes: &[u8], cols: u16) {
         let mut command = self.command();
+        if command.over {
+            return;
+        }
         command.output.cols = cols;
         command.output.add(bytes);
         if !command.hidden() {
             self.changed.notify_one();
         }
+    }
+
+    /// The output is complete.
+    pub fn close(&self) {
+        self.command().over = true;
     }
 
     /// The program in it took the keyboard.

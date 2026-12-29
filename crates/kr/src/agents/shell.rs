@@ -149,6 +149,12 @@ impl Shell {
                     self.end(cx, None);
                     self.begin(cx, marked.at, line.as_deref(), cols);
                 }
+                Mark::OutputOver => {
+                    self.add(before, cols);
+                    if let Some(run) = &self.run {
+                        run.close();
+                    }
+                }
                 Mark::Ended { exit } => {
                     self.add(before, cols);
                     self.marked = true;

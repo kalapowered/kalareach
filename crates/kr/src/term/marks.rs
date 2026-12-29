@@ -18,6 +18,9 @@ pub enum Mark {
     Started {
         line: Option<String>,
     },
+    /// The command's output ends here and its status follows (OSC 133 E). zsh draws a mark of its
+    /// own in between, at the end of output without a last new line.
+    OutputOver,
     /// The command ended (OSC 133 D).
     Ended {
         exit: Option<i32>,
@@ -79,6 +82,7 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
         "B" => Mark::Ready,
         "C" => Mark::Started { line },
         "D" => Mark::Ended { exit },
+        "E" => Mark::OutputOver,
         _ => return None,
     };
     Some(ShellMark { mark, aid })

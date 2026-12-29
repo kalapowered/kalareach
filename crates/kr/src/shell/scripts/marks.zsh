@@ -13,6 +13,13 @@ __kr_encode() {
   REPLY=${text//(#m)[^a-zA-Z0-9._~\/-]/%${(l:2::0:)$(( [##16] #MATCH ))}}
 }
 
+# Says where a command's output ends: zsh draws this mark before the hooks that tell the status,
+# and shows it when the output didn't end with a new line.
+__kr_eol() {
+  [[ -o promptpercent && ${PROMPT_EOL_MARK-} != *'133;E'* ]] || return 0
+  typeset -g PROMPT_EOL_MARK=$'%{\e]133;E;aid='$KR_SESSION$'\a%}'${PROMPT_EOL_MARK-'%B%S%#%s%b'}
+}
+
 __kr_precmd() {
   local -i code=$?
   if (( __kr_ran )); then
@@ -26,6 +33,7 @@ __kr_precmd() {
     print -n "\e]7;file://$HOST$REPLY\a"
   fi
   __kr_path
+  __kr_eol
   print -n "\e]133;A;aid=$KR_SESSION\a"
 }
 

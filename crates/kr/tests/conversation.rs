@@ -353,6 +353,10 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.run("printf '10%%\\r50%%\\r100%%\\n'").await;
     assert_eq!(done.output.trim(), "100%");
 
+    // Output without a last new line has nothing of the shell's behind it.
+    let done = shell.run("printf 'no new line'").await;
+    assert_eq!(done.output.trim_end(), "no new line");
+
     // Also of one line that is longer than what an item holds.
     let done = shell.run("head -c 100000 /dev/zero | tr '\\0' x").await;
     assert!(done.more && done.output.trim_end().ends_with("xxx"), "{done:?}");
