@@ -52,13 +52,15 @@ for line in sys.stdin:
 WINDOWS = os.name == "nt"
 if WINDOWS:
     import windows_round
-# Where Windows has no Git Bash, Claude Code runs commands with PowerShell.
-TOOL = "PowerShell" if WINDOWS else "Bash"
-AND = ";" if WINDOWS else "&&"
+# Where Windows has no Git Bash, Claude Code runs commands with PowerShell. CLAUDE_CODE_GIT_BASH_PATH
+# tells Claude Code, and the round, where one is.
+POWERSHELL = WINDOWS and not os.environ.get("CLAUDE_CODE_GIT_BASH_PATH")
+TOOL = "PowerShell" if POWERSHELL else "Bash"
+AND = ";" if POWERSHELL else "&&"
 
 
 def touch(name):
-    return f"New-Item {name}" if WINDOWS else f"touch {name}"
+    return f"New-Item {name}" if POWERSHELL else f"touch {name}"
 
 
 def disposable():
@@ -907,14 +909,20 @@ def web_app(r):
     down = lambda port: lambda: link(port) and not link(port)[-1]["up"]
     # One that leaves its parents, as `nohup ... &` does.
     port = free_port()
-    serve = f"python3 -m http.server {port}"
+    python = "python" if WINDOWS else "python3"
+    serve = f"{python} -m http.server {port}"
     start = f"nohup {serve} > /dev/null 2>&1 & sleep 1"
-    stop = f"pkill -f 'http.server {port}'"
     if WINDOWS:
+        # Git Bash has no `pkill`, and `nohup` there starts a program that only Windows can stop.
+        find = f"(netstat -ano | Select-String \':{port} .*LISTENING\')[0]"
+        stop = f"Stop-Process -Id (({find}) -split \'\\s+\')[-1]"
+    else:
+        stop = f"pkill -f 'http.server {port}'"
+    if POWERSHELL:
         start = (f"Start-Process -WindowStyle Hidden python -ArgumentList '-m','http.server',{port}; "
                  "sleep 1")
-        stop = (f"Stop-Process -Id ((netstat -ano | Select-String ':{port} .*LISTENING')[0] "
-                "-split '\\s+')[-1]")
+    elif WINDOWS:
+        stop = f'pwsh -NoProfile -Command "{stop}"'
     ask = r.ask_for(f"Run exactly this with {TOOL}: {start}")
     r.answer(ask, **{"is": "allow"})
     r.wait("the link", up(port), 30)
@@ -927,7 +935,6 @@ def web_app(r):
     r.finished()
     # One that Claude Code keeps as its own background work, and stops as it leaves.
     port = free_port()
-    python = "python" if WINDOWS else "python3"
     ask = r.ask_for(f"Start `{python} -m http.server {port}` with the {TOOL} tool's "
                     "run_in_background, then reply done.")
     r.answer(ask, **{"is": "allow"})
