@@ -35,6 +35,8 @@ final class ConversationStore {
     /// What the person is writing. It stays when they leave and come back.
     var draft = ""
     var files: [PendingFile] = []
+    /// What was in front when this draft was begun, for as long as there is a draft.
+    @ObservationIgnored private var begunOver: (app: String?, front: UInt64)?
 
     @ObservationIgnored private let core: any CoreProtocol
     @ObservationIgnored private var handle: Conversation?
@@ -181,9 +183,22 @@ final class ConversationStore {
         return !uploading && (!text.isEmpty || files.contains { if case .ready = $0.state { true } else { false } })
     }
 
-    /// Clears the bar at once; the core shows the message as on its way.
-    func send(when: When) {
-        guard canSend, let front = session?.front else { return }
+    /// Notes what a draft is written over. While a program is still starting, nothing is noted.
+    func noteDraft(over screen: Session?, ready: Bool) {
+        if draft.isEmpty, files.isEmpty {
+            begunOver = nil
+        } else if begunOver == nil, ready, let screen {
+            begunOver = (screen.app, screen.front)
+        }
+    }
+
+    /// Clears the bar at once; the core shows the message as on its way. It goes to the program the
+    /// screen shows. A draft begun over another kind of program goes to that one, which has left: the
+    /// computer says so, and "Send again" is then a choice made seeing what is there now.
+    func send(when: When, to screen: Session?) {
+        guard canSend, let screen else { return }
+        let front = begunOver.map { $0.app != nil && $0.app == screen.app ? screen.front : $0.front } ?? screen.front
+        begunOver = nil
         let attached = files.compactMap { file -> Attachment? in
             if case .ready(let attachment) = file.state { return attachment }
             return nil

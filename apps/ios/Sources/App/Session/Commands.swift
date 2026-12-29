@@ -13,6 +13,8 @@ final class Commands {
     /// The command waiting for its line of text.
     var filling: PaletteCommand?
     var fill = ""
+    /// The program in front when the line was asked for. It is the one the line is for.
+    @ObservationIgnored private var fillingFor: UInt64?
 
     @ObservationIgnored private let model: AppModel
 
@@ -32,12 +34,17 @@ final class Commands {
     var starts: [PaletteCommand] { shown.map(\.command).filter { $0.id.hasPrefix("start/") } }
 
     func run(_ command: PaletteCommand, value: String? = nil) {
-        if case .fill = command.does, value == nil {
-            fill = ""
-            filling = command
-            return
+        var front = model.session(ref)?.front ?? model.conversation(ref).session?.front
+        if case .fill = command.does {
+            guard value != nil else {
+                fill = ""
+                fillingFor = front
+                filling = command
+                return
+            }
+            front = fillingFor
         }
-        guard let front = model.session(ref)?.front ?? model.conversation(ref).session?.front else { return }
+        guard let front else { return }
         model.attempt { [model, ref] in
             try await model.core.run(
                 machine: ref.machine, session: ref.session, front: front, command: command.id, value: value)

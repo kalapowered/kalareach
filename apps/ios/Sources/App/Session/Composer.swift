@@ -22,7 +22,7 @@ struct Composer: View {
 
     private var agent: Bool { session?.isAgent == true }
     /// The program works and takes more text, so "queue" and "now" both mean something.
-    private var twoButtons: Bool { session?.canQueue == true && store.canSend }
+    private var twoButtons: Bool { session?.canQueue == true && store.canSend && ready }
 
     private var placeholder: String {
         guard let session else { return "Message" }
@@ -60,11 +60,11 @@ struct Composer: View {
                 HStack(spacing: Space.xs) {
                     Button("Interrupt and send") {
                         model.interrupt(store.ref)
-                        store.send(when: .now)
+                        store.send(when: .now, to: session)
                     }
                     .buttonStyle(CapsuleStyle(kind: .quiet, height: 44))
                     .accessibilityIdentifier("send-now")
-                    Button("Add to queue") { store.send(when: .queue) }
+                    Button("Add to queue") { store.send(when: .queue, to: session) }
                         .buttonStyle(CapsuleStyle(kind: .primary, height: 44))
                         .accessibilityIdentifier("send-queue")
                 }
@@ -74,6 +74,9 @@ struct Composer: View {
         .photosPicker(isPresented: $choosingPhotos, selection: $photos, maxSelectionCount: 8, matching: .images)
         // Text that was set from outside, such as a draft coming back, has the cursor at its end.
         .onAppear { cursor = (store.draft as NSString).length }
+        .onChange(of: [store.draft.isEmpty, store.files.isEmpty, ready], initial: true) { _, _ in
+            store.noteDraft(over: session, ready: ready)
+        }
         .onChange(of: photos) { _, new in
             guard !new.isEmpty else { return }
             Attach.take(photos: new, into: store)
@@ -116,7 +119,7 @@ struct Composer: View {
     private var sendButton: some View {
         let on = store.canSend && ready
         return Button {
-            store.send(when: .queue)
+            store.send(when: .queue, to: session)
         } label: {
             Image(systemName: agent ? "arrow.up" : "return")
                 .font(.system(size: 15, weight: .bold))

@@ -39,6 +39,8 @@ struct ConversationPane: View {
         .onChange(of: session) { _, _ in commands?.reload() }
         .onChange(of: typing) { _, typing in model.typing = typing }
         .onChange(of: visible) { _, visible in if !visible { typing = false } }
+        // A swipe to another session takes this view away with the keyboard still noted as up.
+        .onDisappear { model.typing = false }
     }
 
     private var working: Bool {
