@@ -6,6 +6,7 @@
 
 use crate::paths;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -15,6 +16,11 @@ const USUAL: [&str; 3] = ["Documents", "Desktop", "Downloads"];
 
 /// A file or folder that no question holds opens well before this.
 const AT_ONCE: Duration = Duration::from_secs(2);
+
+/// How many threads may be held at once. A phone that asks again and again while a question is on
+/// the screen mustn't use up every thread of the main process.
+const MOST_HELD: usize = 32;
+static HELD: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(PartialEq, Eq)]
 enum Access {
@@ -38,12 +44,15 @@ pub async fn why_no_folder(folder: &Path, line: &str, failed: bool) -> Option<St
     if !cfg!(target_os = "macos") {
         return None;
     }
-    for (place, name) in places(&paths::home(), folder, line) {
+    // Looking for them reads the disk, and a disk on a server may not answer.
+    let (folder, line) = (folder.to_path_buf(), line.to_owned());
+    let places = aside(move || places(&paths::home(), &folder, &line)).await?;
+    for (place, name) in places {
         match access(vec![place]).await {
             Access::Asking if !failed => {
                 return Some(format!(
-                    "Your Mac is asking whether kr may open {name}. This waits until somebody \
-                     answers there."
+                    "Your Mac is probably asking whether kr may open {name}. Answer that there: \
+                     until then nothing here can open it."
                 ));
             }
             Access::Refused if failed => {
@@ -62,10 +71,20 @@ pub async fn why_no_folder(folder: &Path, line: &str, failed: bool) -> Option<St
 /// which the main process must neither wait for nor end late for. `None` while it is held: the
 /// thread goes on when somebody answers.
 pub async fn aside<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    if HELD.fetch_add(1, Ordering::Relaxed) >= MOST_HELD {
+        HELD.fetch_sub(1, Ordering::Relaxed);
+        return None;
+    }
     let (done, made) = oneshot::channel();
-    std::thread::spawn(move || {
-        let _ = done.send(work());
+    let thread = std::thread::Builder::new().spawn(move || {
+        let made = work();
+        HELD.fetch_sub(1, Ordering::Relaxed);
+        let _ = done.send(made);
     });
+    if thread.is_err() {
+        HELD.fetch_sub(1, Ordering::Relaxed);
+        return None;
+    }
     timeout(AT_ONCE, made).await.ok()?.ok()
 }
 

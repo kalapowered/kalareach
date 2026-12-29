@@ -252,10 +252,12 @@ pub async fn download(path: &str, mut to: SendStream) {
     let path = path.to_owned();
     // On a Mac the person may first be asked, and nothing may wait for that here.
     let opened = system::aside(move || open(&path)).await.unwrap_or_else(|| {
-        Err(failure(
-            Why::NotNow,
-            "The file didn't open. Your Mac may be asking there whether kr may open it.",
-        ))
+        let why = if cfg!(target_os = "macos") {
+            "The file didn't open. Your Mac may be asking there whether kr may open it."
+        } else {
+            "The file didn't open in time."
+        };
+        Err(failure(Why::NotNow, why))
     });
     let (file, info) = match opened {
         Ok(found) => found,
