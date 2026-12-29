@@ -60,7 +60,9 @@ final class FakeCore: CoreProtocol, @unchecked Sendable {
         return like.isEmpty ? Array(all.prefix(4)) : all.filter { $0.localizedCaseInsensitiveContains(like) }
     }
 
-    func appSeen(machine: String, app: String) {}
+    func appSeen(machine: String, app: String) {
+        main { $0.seen(app: app, on: machine) }
+    }
 
     func watchConversation(machine: String, session: String, listener: any ConversationListener) -> Conversation {
         main { $0.watch(machine, session, listener) }

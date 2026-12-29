@@ -62,6 +62,12 @@ final class FakeWorld {
 
     // MARK: Machines
 
+    func seen(app: String, on machine: String) {
+        guard let c = card(machine), let a = cards[c].apps.firstIndex(where: { $0.id == app }) else { return }
+        cards[c].apps[a].new = false
+        publish()
+    }
+
     func pair(_ code: String, _ listener: any PairListener) async throws -> String {
         for step in [PairStep.looking, .connecting, .checking] {
             listener.step(step: step)

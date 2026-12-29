@@ -26,6 +26,11 @@ struct MachinesList: View {
             }
             .plainRow()
 
+            if let offer {
+                NewAppOffer(card: offer.card, app: offer.app)
+                    .plainRow(top: Space.m)
+            }
+
             ForEach(model.machines) { card in
                 MachineHeader(card: card)
                     .plainRow(top: Space.l, bottom: Space.xxs)
@@ -117,6 +122,14 @@ struct MachinesList: View {
         guard quiet.count > 1 else { return (card.sessions, []) }
         let ids = Set(quiet.map(\.id))
         return (card.sessions.filter { !ids.contains($0.id) }, quiet)
+    }
+
+    /// One at a time, so that the list stays a list.
+    private var offer: (card: MachineCard, app: InstalledApp)? {
+        for card in model.machines where card.link.isConnected {
+            if let app = card.apps.first(where: { $0.new && $0.agent }) { return (card, app) }
+        }
+        return nil
     }
 
     /// "1 needs you, 2 working", or nothing.
