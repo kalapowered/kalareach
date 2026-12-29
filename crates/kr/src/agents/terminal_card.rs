@@ -31,8 +31,6 @@ struct Up {
     headline: String,
     /// Which picture of the screen the phone has.
     seen: u64,
-    /// The last key on it was a phone's.
-    tapped: bool,
     /// The picture that the last key of a phone went in on, and when.
     pressed: Option<(u64, Instant)>,
 }
@@ -56,8 +54,8 @@ impl TerminalCard {
         let Some(headline) = waits else {
             self.since = None;
             if let Some(up) = self.up.take() {
-                let by = if up.tapped { "a phone" } else { "Terminal" };
-                up.ticket.answered_here(format!("Answered in {by}"));
+                // Not by whom: after a phone's arrow key, the person may have finished at the desk.
+                up.ticket.answered_here("Closed");
             }
             return;
         };
@@ -77,7 +75,7 @@ impl TerminalCard {
                 let mut ticket = cx.ask(id, app_name, shown(rows));
                 let taps = ticket.taps();
                 let headline = headline.to_owned();
-                self.up = Some(Up { ticket, taps, headline, seen, tapped: false, pressed: None });
+                self.up = Some(Up { ticket, taps, headline, seen, pressed: None });
             }
             None => {}
             Some(up) => {
@@ -104,7 +102,6 @@ impl TerminalCard {
                             let _ = tap.done.send(no(Why::NotNow, text));
                         }
                         Some(bytes) => {
-                            up.tapped = true;
                             up.pressed = Some((seen, Instant::now()));
                             let cx = cx.clone();
                             tokio::spawn(async move {
