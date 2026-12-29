@@ -171,7 +171,9 @@ fn open_windows(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
         // Windows Terminal reads ";" as the end of one command and the start of another.
         let plain = |word: &str| word.replace(';', "\\;");
         let mut command = Command::new(wt);
-        command.args(["-w", "new", "new-tab"]).arg(plain(&kr.to_string_lossy()));
+        // Without a title of its own the tab is called by the path of kr.
+        command.args(["-w", "new", "new-tab", "--title", "PowerShell"]);
+        command.arg(plain(&kr.to_string_lossy()));
         command.args(args.iter().map(|arg| plain(arg)));
         command.env_clear().envs(env.iter().cloned());
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());

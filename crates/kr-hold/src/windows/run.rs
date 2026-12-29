@@ -98,7 +98,7 @@ fn hold(start: Start) -> io::Result<()> {
     let last = Arc::new(AtomicU64::new(holder::now()));
     let (code, ended) = mpsc::channel();
     watch(&holder, console, shell, closed, last.clone(), code)?;
-    let title = FirstTitle::of(&start.shell);
+    let title = ShellTitle::of(&start.shell);
     read(&holder, printed, title, last, ended)?;
 
     say("ok");
@@ -284,7 +284,7 @@ fn watch(
 fn read(
     holder: &Arc<Holder>,
     mut printed: File,
-    mut title: FirstTitle,
+    mut title: ShellTitle,
     last: Arc<AtomicU64>,
     ended: mpsc::Receiver<Option<i32>>,
 ) -> io::Result<()> {
@@ -295,7 +295,7 @@ fn read(
             match printed.read(&mut buffer) {
                 Ok(n) if n > 0 => {
                     last.store(holder::now(), Ordering::Relaxed);
-                    holder.output(&title.strip(&buffer[..n]));
+                    holder.output(&title.rewrite(&buffer[..n]));
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 _ => break,
@@ -307,38 +307,49 @@ fn read(
     .map(drop)
 }
 
-/// The pseudoconsole starts by naming the window after the shell's file, which would replace the
-/// title that the window had. It is left out, once.
-struct FirstTitle {
+/// The titles that name the window after the shell's file. The pseudoconsole starts with one, and
+/// PowerShell puts it back after every program that it runs. The first is left out, so that the
+/// window keeps the title it had; the later ones say the shell's name instead of its path.
+struct ShellTitle {
     file: String,
-    /// How much output has been looked at.
-    seen: usize,
+    name: &'static str,
+    /// Whether the first one has passed.
+    started: bool,
 }
 
-impl FirstTitle {
-    fn of(shell: &Path) -> FirstTitle {
+impl ShellTitle {
+    fn of(shell: &Path) -> ShellTitle {
         let file = shell.file_name().map(|name| name.to_string_lossy().to_lowercase());
-        FirstTitle { file: file.unwrap_or_default(), seen: 0 }
+        let file = file.unwrap_or_default();
+        let name = if file == "cmd.exe" { "Command Prompt" } else { "PowerShell" };
+        ShellTitle { file, name, started: false }
     }
 
-    fn strip<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+    fn rewrite<'a>(&mut self, bytes: &'a [u8]) -> Cow<'a, [u8]> {
         const OPEN: &[u8] = b"\x1b]0;";
-        if self.seen > 16 * 1024 {
+        let mut out = Vec::new();
+        let (mut done, mut at) = (0, 0);
+        while let Some(from) = bytes[at..].windows(OPEN.len()).position(|part| part == OPEN) {
+            let from = at + from;
+            let Some(length) = bytes[from..].iter().position(|&byte| byte == 7) else { break };
+            at = from + length + 1;
+            let title = String::from_utf8_lossy(&bytes[from + OPEN.len()..from + length]);
+            if !title.to_lowercase().ends_with(&self.file) {
+                continue;
+            }
+            out.extend_from_slice(&bytes[done..from]);
+            if std::mem::replace(&mut self.started, true) {
+                out.extend_from_slice(OPEN);
+                out.extend_from_slice(self.name.as_bytes());
+                out.push(7);
+            }
+            done = at;
+        }
+        if done == 0 {
             return Cow::Borrowed(bytes);
         }
-        self.seen += bytes.len();
-        let Some(from) = bytes.windows(OPEN.len()).position(|part| part == OPEN) else {
-            return Cow::Borrowed(bytes);
-        };
-        let Some(length) = bytes[from..].iter().position(|&byte| byte == 7) else {
-            return Cow::Borrowed(bytes);
-        };
-        let text = String::from_utf8_lossy(&bytes[from + OPEN.len()..from + length]).to_lowercase();
-        if !text.ends_with(&self.file) {
-            return Cow::Borrowed(bytes);
-        }
-        self.seen = usize::MAX / 2;
-        Cow::Owned([&bytes[..from], &bytes[from + length + 1..]].concat())
+        out.extend_from_slice(&bytes[done..]);
+        Cow::Owned(out)
     }
 }
 
@@ -370,18 +381,18 @@ fn quiet() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::FirstTitle;
+    use super::ShellTitle;
     use std::path::Path;
 
     #[test]
-    fn only_the_shells_own_first_title_is_left_out() {
-        let mut title = FirstTitle::of(Path::new(r"C:\Windows\System32\cmd.exe"));
-        let out = title.strip(b"a\x1b]0;C:\\WINDOWS\\SYSTEM32\\cmd.exe\x07b");
+    fn a_title_that_is_the_shells_path_is_left_out_and_then_named() {
+        let mut title = ShellTitle::of(Path::new(r"C:\Windows\System32\cmd.exe"));
+        let out = title.rewrite(b"a\x1b]0;C:\\WINDOWS\\SYSTEM32\\cmd.exe\x07b");
         assert_eq!(&*out, b"ab");
-        let later = b"\x1b]0;C:\\Windows\\System32\\cmd.exe\x07";
-        assert_eq!(&*title.strip(later), later);
-        let mut title = FirstTitle::of(Path::new("pwsh.exe"));
+        let later = b"c\x1b]0;C:\\Windows\\System32\\cmd.exe\x07d\x1b]0;my own\x07";
+        assert_eq!(&*title.rewrite(later), b"c\x1b]0;Command Prompt\x07d\x1b]0;my own\x07");
+        let mut title = ShellTitle::of(Path::new("pwsh.exe"));
         let mine = b"\x1b]0;my own\x07";
-        assert_eq!(&*title.strip(mine), mine);
+        assert_eq!(&*title.rewrite(mine), mine);
     }
 }
