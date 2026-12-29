@@ -24,7 +24,11 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 const FLUSH: Duration = Duration::from_millis(150);
 /// A screen that has no conversation by then is asking something of its own.
 const QUIET: Duration = Duration::from_secs(4);
-const HISTORY: u32 = 200;
+const HISTORY: usize = 200;
+/// The most items that the server gives at once.
+const PAGE: usize = 100;
+/// The most web apps that one terminal is watched for.
+const LINKS: usize = 32;
 /// The most of a command's output that is kept.
 const OUTPUT: usize = 256 * 1024;
 const TERMINAL: &str = "terminal";
@@ -168,7 +172,8 @@ impl Follow {
                 // Asks that ended while we were away have no request here any more.
                 let ids: HashSet<String> =
                     pending.iter().map(|request| request["id"].to_string()).collect();
-                self.asks.retain(|key, _| ids.contains(key) || key.starts_with("q:"));
+                self.asks
+                    .retain(|key, _| ids.contains(key) || key.starts_with("q:") || key == PLAN);
                 if thread.is_none() {
                     self.quiet = Some(Instant::now() + QUIET);
                 }
@@ -220,14 +225,19 @@ impl Follow {
             self.words.clear();
             self.ended = SessionState::Idle;
             self.plan = None;
-            self.asks.remove(PLAN);
+            // What was asked in passing was asked there, and an answer would be said here.
+            self.asks.retain(|key, _| key != PLAN && !key.starts_with("q:"));
         }
         let folder = thread.settings["cwd"].as_str().map(str::to_owned);
         self.folder = folder.or_else(|| self.cx.info().map(|info| info.folder)).unwrap_or_default();
         self.since = thread.turn.as_ref().map(|_| self.since.unwrap_or_else(now));
         let id = thread.id.clone();
         self.thread = Some(id.clone());
-        self.shared.state().thread = Some(thread);
+        {
+            let mut state = self.shared.state();
+            state.thread = Some(thread);
+            state.switching = None;
+        }
         self.quiet = None;
         self.asks.remove(TERMINAL);
         if new || again {
@@ -241,21 +251,9 @@ impl Follow {
     fn load_history(&mut self, thread: String) {
         let (shared, news) = (self.shared.clone(), self.news.clone());
         self.tasks.spawn(async move {
-            let params = json!({ "threadId": thread, "limit": HISTORY, "sortDirection": "desc" });
-            let listing = shared.call("thread/items/list", params);
             // A conversation that nothing was said in yet has no history to give.
-            let listed = timeout(Duration::from_secs(5), listing).await;
-            let mut items: Vec<Value> = match listed {
-                Ok(Ok(mut listed)) => listed["data"]
-                    .as_array_mut()
-                    .into_iter()
-                    .flatten()
-                    .map(|entry| entry["item"].take())
-                    .collect(),
-                _ => Vec::new(),
-            };
-            items.reverse();
-            let _ = news.send(News::History { thread, items });
+            let listed = timeout(Duration::from_secs(10), history(&shared, &thread)).await;
+            let _ = news.send(News::History { thread, items: listed.unwrap_or_default() });
         });
     }
 
@@ -425,6 +423,9 @@ impl Follow {
     fn show(&mut self, item: &Value, done: bool) {
         // A message of ours keeps the id that it had while it waited in the queue.
         let ours = item["clientId"].as_str().filter(|id| id.starts_with("kr-"));
+        if let Some(id) = ours {
+            self.shared.took(id);
+        }
         for (id, what) in items::shown(item, done, &self.folder) {
             let id = ours.map_or(id, str::to_owned);
             if let What::Ran { more: true, .. } = what
@@ -495,7 +496,7 @@ impl Follow {
 
     fn links(&mut self, text: &str) {
         for (port, url) in items::links(text) {
-            if !self.links.insert(port) {
+            if self.links.len() >= LINKS || !self.links.insert(port) {
                 continue;
             }
             let news = self.news.clone();
@@ -571,7 +572,8 @@ impl Follow {
         let Some(plan) = self.plan.take().filter(|_| planning) else { return };
         let what = AskWhat::Permission {
             title: "Implement this plan?".into(),
-            detail: plan.chars().take(4000).collect(),
+            // Whole: the hub cuts what is too long to show, and then takes "Allow" away.
+            detail: plan,
             why: None,
             diff: None,
             always: Vec::new(),
@@ -593,7 +595,7 @@ impl Follow {
             return;
         }
         let item = params["itemId"].as_str().and_then(|item| self.going.get(item));
-        let Some((what, kind)) = asks::ask(method, params, item) else { return };
+        let Some((what, kind)) = asks::ask(method, params, item, &self.folder) else { return };
         let number = id.as_str().map_or_else(|| key.clone(), str::to_owned);
         let wanted = For::Request { id, kind };
         self.wait(key, number, what, wanted);
@@ -680,6 +682,39 @@ impl Follow {
         };
         self.cx.commands(commands);
     }
+}
+
+/// The last items of a conversation, oldest first.
+async fn history(shared: &Shared, thread: &str) -> Vec<Value> {
+    let mut items = Vec::new();
+    let mut cursor = Value::Null;
+    while items.len() < HISTORY {
+        let params = json!({
+            "threadId": thread,
+            "limit": PAGE,
+            "sortDirection": "desc",
+            "cursor": cursor,
+        });
+        let Ok(mut listed) = shared.call("thread/items/list", params).await else { break };
+        let page = listed["data"].as_array_mut().into_iter().flatten();
+        items.extend(page.map(|entry| entry["item"].take()));
+        cursor = listed["nextCursor"].take();
+        if cursor.is_null() {
+            break;
+        }
+    }
+    items.reverse();
+    if items.is_empty() {
+        // An older conversation keeps its items another way.
+        let params = json!({ "threadId": thread, "includeTurns": true });
+        if let Ok(mut read) = shared.call("thread/read", params).await {
+            let turns = read["thread"]["turns"].as_array_mut().into_iter().flatten();
+            let each = turns.filter_map(|turn| turn["items"].as_array_mut().map(std::mem::take));
+            items = each.flatten().collect();
+            items.drain(..items.len().saturating_sub(HISTORY));
+        }
+    }
+    items
 }
 
 /// How long until a used-up limit starts again, in words.

@@ -9,11 +9,13 @@ use crate::agents::{no, with_files};
 use crate::hub::Cx;
 use kr_wire::{Got, What, When, Why};
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 const STARTING: &str = "Codex isn't ready yet. Look at the terminal.";
 
 fn conversation(shared: &Shared) -> Result<Thread, Got> {
-    shared.state().thread.clone().ok_or_else(|| no(Why::NotNow, STARTING))
+    let thread = shared.state().thread.clone().filter(|_| !shared.switching());
+    thread.ok_or_else(|| no(Why::NotNow, STARTING))
 }
 
 fn got(result: Result<Value, String>) -> Got {
@@ -61,7 +63,8 @@ async fn send(
     if thread.turn.is_some() && when == When::Queue {
         let params = json!({ "threadId": thread.id, "clientUserMessageId": id, "input": input });
         let sent = shared.call("thread/queue/add", params).await;
-        if sent.is_ok() {
+        // Codex may have taken it up before it replied.
+        if sent.is_ok() && !shared.has_taken(&id) {
             cx.put(id, waiting);
         }
         return got(sent);
@@ -152,6 +155,8 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
 /// Codex's screen can only change conversation by starting again.
 async fn restart(shared: &Shared, resume: Option<String>) -> Got {
     let out = shared.state().out.clone();
+    // What is said from now on is for the conversation that comes.
+    shared.state().switching = Some(Instant::now());
     match out {
         Some(out) if out.send(Down::Restart { resume }).await.is_ok() => Got::Done,
         _ => no(Why::Gone, "Codex isn't reachable right now."),

@@ -17,7 +17,10 @@ pub enum Kind {
     Access {
         permissions: Value,
     },
-    Questions,
+    /// Questions, and the ids of those whose answers aren't to be shown.
+    Questions {
+        secret: Vec<String>,
+    },
     /// A tool of some MCP server, with the ways to remember a yes.
     Tool {
         remember: Vec<String>,
@@ -26,39 +29,31 @@ pub enum Kind {
     Terminal,
 }
 
-/// What to show for a request of the server's. `item` is the item that it is about. Nothing for a
-/// request that isn't a person's to answer.
-pub fn ask(method: &str, params: &Value, item: Option<&Value>) -> Option<(AskWhat, Kind)> {
+/// Whether a request of the server's waits for a person. The server says when one of these is
+/// done, and not so for its others.
+pub fn persons(method: &str) -> bool {
+    matches!(
+        method,
+        "item/commandExecution/requestApproval"
+            | "item/fileChange/requestApproval"
+            | "item/permissions/requestApproval"
+            | "item/tool/requestUserInput"
+            | "mcpServer/elicitation/request"
+    )
+}
+
+/// What to show for a request of the server's. `item` is the item that it is about, and `folder`
+/// the conversation's. Nothing for a request that isn't a person's to answer.
+pub fn ask(
+    method: &str,
+    params: &Value,
+    item: Option<&Value>,
+    folder: &str,
+) -> Option<(AskWhat, Kind)> {
     let why = params["reason"].as_str().filter(|why| !why.is_empty()).map(str::to_owned);
     Some(match method {
-        "item/commandExecution/requestApproval" => command(params, why),
-        "item/fileChange/requestApproval" => {
-            let changes = item.map(|item| &item["changes"]).and_then(Value::as_array);
-            let changes = changes.into_iter().flatten();
-            let mut paths = Vec::new();
-            let mut diffs = Vec::new();
-            for change in changes {
-                let Some(path) = change["path"].as_str() else { continue };
-                let kind = change["kind"]["type"].as_str().unwrap_or_default();
-                let (diff, ..) =
-                    super::items::unified(kind, change["diff"].as_str().unwrap_or_default());
-                paths.push(path.to_owned());
-                diffs.push(format!("--- {path}\n+++ {path}\n{diff}"));
-            }
-            let detail = match params["grantRoot"].as_str() {
-                Some(root) => format!("Write anywhere in {root}"),
-                None if paths.is_empty() => "Files in this folder".to_owned(),
-                None => paths.join("\n"),
-            };
-            let what = AskWhat::Permission {
-                title: "Edit files".into(),
-                detail,
-                why,
-                diff: (!diffs.is_empty()).then(|| diffs.join("\n")),
-                always: vec![choice("session", "Yes, and don't ask again for these files", "")],
-            };
-            (what, Kind::Files)
-        }
+        "item/commandExecution/requestApproval" => command(params, why, folder),
+        "item/fileChange/requestApproval" => files(params, why, item),
         "item/permissions/requestApproval" => {
             let permissions = params["permissions"].clone();
             let what = AskWhat::Permission {
@@ -71,25 +66,65 @@ pub fn ask(method: &str, params: &Value, item: Option<&Value>) -> Option<(AskWha
             (what, Kind::Access { permissions })
         }
         "item/tool/requestUserInput" => {
-            let questions = params["questions"].as_array()?.iter().filter_map(question).collect();
-            (AskWhat::Question { questions }, Kind::Questions)
+            let asked = params["questions"].as_array()?;
+            let questions: Vec<Question> = asked.iter().filter_map(question).collect();
+            let secret = questions.iter().filter(|question| question.secret);
+            let secret = secret.map(|question| question.id.clone()).collect();
+            (AskWhat::Question { questions }, Kind::Questions { secret })
         }
         "mcpServer/elicitation/request" => elicitation(params),
         _ => return None,
     })
 }
 
+fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat, Kind) {
+    let changes = item.map(|item| &item["changes"]).and_then(Value::as_array);
+    let mut paths = Vec::new();
+    let mut diffs = Vec::new();
+    for change in changes.into_iter().flatten() {
+        let Some(path) = change["path"].as_str() else { continue };
+        let kind = change["kind"]["type"].as_str().unwrap_or_default();
+        let new = change["kind"]["move_path"].as_str();
+        let diff = super::items::diff(kind, change["diff"].as_str().unwrap_or_default());
+        paths.push(match new {
+            Some(new) => format!("{path} -> {new}"),
+            None => path.to_owned(),
+        });
+        diffs.push(format!("--- {path}\n+++ {}\n{diff}", new.unwrap_or(path)));
+    }
+    let detail = match params["grantRoot"].as_str() {
+        Some(root) => format!("Write anywhere in {root}"),
+        // Nobody can say yes to what we can't show.
+        None if paths.is_empty() => {
+            let text = "Answer in the terminal: Codex wants to change files.".into();
+            return (AskWhat::InTerminal { text }, Kind::Terminal);
+        }
+        None => paths.join("\n"),
+    };
+    let what = AskWhat::Permission {
+        title: "Edit files".into(),
+        detail,
+        why,
+        diff: (!diffs.is_empty()).then(|| diffs.join("\n")),
+        always: vec![choice("session", "Yes, and don't ask again for these files", "")],
+    };
+    (what, Kind::Files)
+}
+
 fn choice(id: &str, name: &str, detail: &str) -> Choice {
     Choice { id: id.into(), name: name.into(), detail: detail.into() }
 }
 
-fn command(params: &Value, why: Option<String>) -> (AskWhat, Kind) {
+fn command(params: &Value, why: Option<String>, folder: &str) -> (AskWhat, Kind) {
     let network = params["networkApprovalContext"]["host"].as_str();
     let offered = params["availableDecisions"].as_array();
-    let offers = |decision: &str| offered.is_some_and(|all| all.iter().any(|d| d == decision));
+    // Without a list, Codex takes whatever it proposed.
+    let offers = |name: &str| {
+        offered.is_none_or(|all| all.iter().any(|d| d == name || d.get(name).is_some()))
+    };
     let mut always = Vec::new();
     let mut sends = Vec::new();
-    if offers("acceptForSession") {
+    if offered.is_some() && offers("acceptForSession") {
         let name = match network {
             Some(_) => "Yes, and allow this host for this conversation",
             None => "Yes, and don't ask again for this command in this conversation",
@@ -97,7 +132,9 @@ fn command(params: &Value, why: Option<String>) -> (AskWhat, Kind) {
         always.push(choice("session", name, ""));
         sends.push(("session".to_owned(), json!("acceptForSession")));
     }
-    if let Some(prefix) = params["proposedExecpolicyAmendment"].as_array() {
+    if let Some(prefix) = params["proposedExecpolicyAmendment"].as_array()
+        && offers("acceptWithExecpolicyAmendment")
+    {
         let words = prefix.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ");
         let name = format!("Yes, and don't ask again for commands that start with `{words}`");
         always.push(choice("prefix", &name, ""));
@@ -105,6 +142,7 @@ fn command(params: &Value, why: Option<String>) -> (AskWhat, Kind) {
         sends.push(("prefix".to_owned(), json!({ "acceptWithExecpolicyAmendment": amendment })));
     }
     let amendments = params["proposedNetworkPolicyAmendments"].as_array();
+    let amendments = amendments.filter(|_| offers("applyNetworkPolicyAmendment"));
     for (number, amendment) in amendments.into_iter().flatten().enumerate() {
         let (Some(host), Some("allow")) =
             (amendment["host"].as_str(), amendment["action"].as_str())
@@ -116,13 +154,22 @@ fn command(params: &Value, why: Option<String>) -> (AskWhat, Kind) {
         let apply = json!({ "network_policy_amendment": amendment });
         sends.push((id, json!({ "applyNetworkPolicyAmendment": apply })));
     }
-    let (title, detail) = match network {
-        Some(host) => ("Use the network", host.to_owned()),
-        None => {
-            let line = params["command"].as_str().unwrap_or_default();
-            ("Run a command", super::items::unwrapped(line))
+    let line = params["command"].as_str().map(super::items::unwrapped);
+    let (title, mut detail) = match (network, params["kind"].as_str()) {
+        (Some(host), _) => {
+            let by = line.map(|line| format!("\n{line}")).unwrap_or_default();
+            ("Use the network", format!("{host}{by}"))
         }
+        (None, Some("writeStdin")) => ("Send input to a running command", line.unwrap_or_default()),
+        (None, _) => ("Run a command", line.unwrap_or_default()),
     };
+    if let Some(cwd) = params["cwd"].as_str().filter(|cwd| *cwd != folder) {
+        detail.push_str(&format!("\nin {cwd}"));
+    }
+    let extra = &params["additionalPermissions"];
+    if !extra.is_null() {
+        detail.push_str(&format!("\nwith more access:\n{}", access(extra)));
+    }
     let what = AskWhat::Permission { title: title.into(), detail, why, diff: None, always };
     (what, Kind::Command { always: sends })
 }
@@ -140,7 +187,11 @@ fn access(permissions: &Value) -> String {
         }
     }
     for entry in files["entries"].as_array().into_iter().flatten() {
-        let verb = if entry["access"] == "read" { "Read" } else { "Write to" };
+        let verb = match entry["access"].as_str() {
+            Some("read") => "Read",
+            Some("write") => "Write to",
+            _ => "No access to",
+        };
         let path = &entry["path"];
         let path = path["path"].as_str().or_else(|| path["pattern"].as_str());
         let line = format!("{verb} {}", path.unwrap_or("files of the system"));
@@ -195,14 +246,32 @@ fn elicitation(params: &Value) -> (AskWhat, Kind) {
         })
         .collect();
     let server = params["serverName"].as_str().unwrap_or_default();
+    let mut detail = message.to_owned();
+    for (name, value) in tool_parameters(meta) {
+        let value = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+        detail.push_str(&format!("\n{name}: {value}"));
+    }
     let what = AskWhat::Permission {
         title: format!("Use a tool of {server}"),
-        detail: message.into(),
+        detail,
         why: None,
         diff: None,
         always,
     };
     (what, Kind::Tool { remember })
+}
+
+/// What a tool would be called with, as Codex's screen shows it.
+fn tool_parameters(meta: &Value) -> Vec<(&str, &Value)> {
+    if let Some(shown) = meta["tool_params_display"].as_array() {
+        let shown = shown.iter().filter_map(|param| {
+            let name = param["display_name"].as_str().or_else(|| param["name"].as_str())?;
+            Some((name, &param["value"]))
+        });
+        return shown.collect();
+    }
+    let all = meta["tool_params"].as_object().into_iter().flatten();
+    all.map(|(name, value)| (name.as_str(), value)).collect()
 }
 
 /// The reply that says what the person decided, and what they want Codex told as well.
@@ -211,7 +280,7 @@ pub fn reply(kind: &Kind, answer: &Answer) -> Option<(Value, Option<String>)> {
         Answer::Allow { always } => (true, always.as_deref(), None),
         Answer::Deny { say } => (false, None, say.clone().filter(|say| !say.trim().is_empty())),
         Answer::Replies { replies } => {
-            return matches!(kind, Kind::Questions).then(|| (answers(replies), None));
+            return matches!(kind, Kind::Questions { .. }).then(|| (answers(replies), None));
         }
         Answer::Unknown => return None,
     };
@@ -240,8 +309,8 @@ pub fn reply(kind: &Kind, answer: &Answer) -> Option<(Value, Option<String>)> {
             result
         }
         // Saying no to a question leaves it unanswered.
-        Kind::Questions if !allow => json!({ "answers": {} }),
-        Kind::Questions | Kind::Terminal => return None,
+        Kind::Questions { .. } if !allow => json!({ "answers": {} }),
+        Kind::Questions { .. } | Kind::Terminal => return None,
     };
     Some((result, say))
 }
@@ -281,13 +350,20 @@ pub fn passing_reply(item: &str, titles: &[String], replies: &[QuestionReply]) -
     )
 }
 
-/// What a reply that was given at the desk says, in words.
-pub fn words(result: &Value) -> String {
+/// What a reply says, in words. `secret` are the questions whose answers aren't to be shown.
+pub fn words(result: &Value, secret: &[String]) -> String {
     if let Some(answers) = result["answers"].as_object() {
-        let all = answers.values().flat_map(|answer| answer["answers"].as_array()).flatten();
-        let all = all.filter_map(Value::as_str);
-        let all = all.map(|word| word.strip_prefix("user_note: ").unwrap_or(word));
-        return all.collect::<Vec<_>>().join(", ");
+        let mut all = Vec::new();
+        for (question, answer) in answers {
+            if secret.contains(question) {
+                all.push("(hidden)");
+                continue;
+            }
+            let words =
+                answer["answers"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            all.extend(words.map(|word| word.strip_prefix("user_note: ").unwrap_or(word)));
+        }
+        return all.join(", ");
     }
     if let Some(permissions) = result["permissions"].as_object() {
         return if permissions.is_empty() { "Denied" } else { "Allowed" }.into();
@@ -318,9 +394,22 @@ mod tests {
             "proposedExecpolicyAmendment": ["git", "push"],
             "availableDecisions": ["accept", "cancel"],
         });
-        let (what, kind) = ask("item/commandExecution/requestApproval", &params, None).unwrap();
+        let method = "item/commandExecution/requestApproval";
+        let (what, _) = ask(method, &params, None, "/w").unwrap();
         let AskWhat::Permission { detail, always, .. } = what else { panic!() };
         assert_eq!(detail, "git push");
+        // Codex didn't offer to remember it.
+        assert_eq!(always.len(), 0);
+
+        let mut params = params;
+        let amendment = json!({ "execpolicy_amendment": ["git", "push"] });
+        let remember = json!({ "acceptWithExecpolicyAmendment": amendment });
+        params["availableDecisions"] = json!(["accept", remember, "cancel"]);
+        params["cwd"] = "/elsewhere".into();
+        params["additionalPermissions"] = json!({ "network": { "enabled": true } });
+        let (what, kind) = ask(method, &params, None, "/w").unwrap();
+        let AskWhat::Permission { detail, always, .. } = what else { panic!() };
+        assert_eq!(detail, "git push\nin /elsewhere\nwith more access:\nUse the network");
         assert_eq!(always.len(), 1);
         let allow = Answer::Allow { always: Some("prefix".into()) };
         let amendment = json!({ "execpolicy_amendment": ["git", "push"] });
@@ -343,6 +432,7 @@ mod tests {
         let result = answers(&replies);
         let expected = json!({ "q": { "answers": ["None of the above", "user_note: Kiwi"] } });
         assert_eq!(result["answers"], expected);
-        assert_eq!(words(&result), "None of the above, Kiwi");
+        assert_eq!(words(&result, &[]), "None of the above, Kiwi");
+        assert_eq!(words(&result, &["q".to_owned()]), "(hidden)");
     }
 }

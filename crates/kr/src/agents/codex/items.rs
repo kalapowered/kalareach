@@ -272,10 +272,9 @@ fn changes(id: &str, item: &Value, folder: &str) -> Vec<(String, What)> {
         .collect()
 }
 
-/// A unified diff and how many lines it adds and removes. For a new or deleted file Codex gives
-/// its whole text.
-pub fn unified(kind: &str, text: &str) -> (String, u32, u32) {
-    let diff = match kind {
+/// A change as a unified diff. For a new or deleted file Codex gives its whole text.
+pub fn diff(kind: &str, text: &str) -> String {
+    match kind {
         "add" | "delete" => {
             let mark = if kind == "add" { '+' } else { '-' };
             let lines = text.lines().count();
@@ -290,7 +289,12 @@ pub fn unified(kind: &str, text: &str) -> (String, u32, u32) {
                 .join("\n")
         }
         _ => text.to_owned(),
-    };
+    }
+}
+
+/// The diff of a change as a conversation carries it, and how many lines it adds and removes.
+pub fn unified(kind: &str, text: &str) -> (String, u32, u32) {
+    let diff = diff(kind, text);
     let count = |mark: char, header: &str| {
         diff.lines().filter(|line| line.starts_with(mark) && !line.starts_with(header)).count()
             as u32

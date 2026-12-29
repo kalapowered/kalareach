@@ -7,11 +7,11 @@
 //! The screen speaks WebSocket, the server one JSON object per line. One task owns all of the state
 //! and never waits for anybody.
 
+use super::asks;
 use super::link::{Down, Thread, Up};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
@@ -22,6 +22,21 @@ use tokio_websockets::{Limits, Message, ServerBuilder};
 
 /// Tools that ask the person through some other service. Off, because KalaReach asks.
 const ASK_TOOLS: &[&str] = &["pushary"];
+
+/// What a conversation is saved with. A profile doesn't count as the person's choice when one is
+/// opened again, and the server would take it as one.
+const SAVED: &[&str] = &[
+    "model",
+    "model_provider",
+    "model_reasoning_effort",
+    "service_tier",
+    "approval_policy",
+    "approvals_reviewer",
+    "sandbox_mode",
+    "default_permissions",
+    "sandbox_workspace_write",
+    "network",
+];
 
 const INSTRUCTION: &str = "KalaReach shows your questions and approval requests to the person, \
 also on their phone. When you need something from them, use your own question tool or ask in your \
@@ -38,14 +53,23 @@ pub struct Setup {
     pub main: UnixListener,
     /// The settings of the person's profile, which the server can't be given on its command line.
     pub profile: Map<String, Value>,
-    pub folder: PathBuf,
-    pub restarts: mpsc::UnboundedSender<Option<String>>,
+    pub tell: mpsc::UnboundedSender<Told>,
     /// Set once a screen has come.
     pub seen: Arc<AtomicBool>,
 }
 
+/// What the process that holds the screen needs to know.
+pub enum Told {
+    /// Start the screen again, on a new conversation or on this one.
+    Restart(Option<String>),
+    /// The process that draws the screen, which `codex` may have started as a child.
+    Screen(u32),
+    /// The conversation on the screen, once there is something in it to go on with.
+    Conversation(Option<String>),
+}
+
 enum Event {
-    Screen(u64, mpsc::UnboundedSender<String>),
+    Screen(u64, mpsc::UnboundedSender<String>, Option<u32>),
     FromScreen(u64, String),
     ScreenGone(u64),
     FromServer(String),
@@ -56,9 +80,20 @@ enum Event {
 
 /// Whose request a reply answers.
 enum From {
-    Screen { conn: u64, id: Value, method: String },
-    Main { conn: u64, id: Value },
-    Config,
+    Screen {
+        conn: u64,
+        id: Value,
+        method: String,
+    },
+    Main {
+        conn: u64,
+        id: Value,
+    },
+    /// The configuration of a folder, read before this request of the screen's goes on.
+    Config {
+        conn: u64,
+        request: Value,
+    },
 }
 
 struct Relay {
@@ -73,10 +108,8 @@ struct Relay {
     /// The server's answer to `initialize`, once the screen has asked. A second screen gets it
     /// again, because the server takes it only once.
     initialized: Option<Value>,
-    /// What the person's configuration says, once read.
-    config: Option<Value>,
-    /// Conversations that the screen wants to open before we know the configuration.
-    held: Vec<(u64, Value)>,
+    /// The server has heard `initialized`. A second screen says it again.
+    introduced: bool,
     thread: Option<Thread>,
     /// The turn that runs in each conversation. A screen that opens one again is not told.
     turns: HashMap<String, String>,
@@ -85,8 +118,7 @@ struct Relay {
     answered: Vec<String>,
     instance: String,
     profile: Map<String, Value>,
-    folder: PathBuf,
-    restarts: mpsc::UnboundedSender<Option<String>>,
+    tell: mpsc::UnboundedSender<Told>,
     seen: Arc<AtomicBool>,
 }
 
@@ -125,21 +157,24 @@ pub async fn run(setup: Setup) {
         waiting: HashMap::new(),
         next: 0,
         initialized: None,
-        config: None,
-        held: Vec::new(),
+        introduced: false,
         thread: None,
         turns: HashMap::new(),
         pending: BTreeMap::new(),
         answered: Vec::new(),
         instance: instance(),
         profile: setup.profile,
-        folder: setup.folder,
-        restarts: setup.restarts,
+        tell: setup.tell,
         seen: setup.seen,
     };
     while let Some(event) = inbox.recv().await {
         match event {
-            Event::Screen(conn, out) => relay.screen = Some((conn, out)),
+            Event::Screen(conn, out, process) => {
+                relay.screen = Some((conn, out));
+                if let Some(process) = process {
+                    let _ = relay.tell.send(Told::Screen(process));
+                }
+            }
             Event::FromScreen(conn, text) => relay.screen_said(conn, text),
             Event::ScreenGone(conn) => {
                 if relay.screen.as_ref().is_some_and(|(now, _)| *now == conn) {
@@ -184,11 +219,12 @@ async fn accept_screens(listener: UnixListener, events: mpsc::UnboundedSender<Ev
 }
 
 async fn screen(conn: u64, stream: UnixStream, events: mpsc::UnboundedSender<Event>) {
+    let process = stream.peer_cred().ok().and_then(|peer| u32::try_from(peer.pid()?).ok());
     let server = ServerBuilder::new().limits(Limits::unlimited());
     let Ok((_, socket)) = server.accept(stream).await else { return };
     let (mut send, mut receive) = socket.split();
     let (out, mut outbox) = mpsc::unbounded_channel::<String>();
-    if events.send(Event::Screen(conn, out)).is_err() {
+    if events.send(Event::Screen(conn, out, process)).is_err() {
         return;
     }
     let writer = tokio::spawn(async move {
@@ -248,11 +284,14 @@ async fn main_process(conn: u64, stream: UnixStream, events: mpsc::UnboundedSend
 
 impl Relay {
     fn screen_said(&mut self, conn: u64, text: String) {
-        let Ok(mut message) = serde_json::from_str::<Value>(&text) else { return };
+        let Ok(message) = serde_json::from_str::<Value>(&text) else { return };
         let Some(method) = message["method"].as_str().map(str::to_owned) else {
             // The person answered a request of the server's.
             let key = message["id"].to_string();
-            if self.pending.contains_key(&key) && !self.answered.contains(&key) {
+            if self.answered.contains(&key) {
+                return; // a phone was sooner, and the server has its answer
+            }
+            if self.pending.contains_key(&key) {
                 self.answered.push(key);
                 let result = message["result"].clone();
                 self.tell(&Up::Answered { id: message["id"].clone(), here: true, result });
@@ -261,15 +300,11 @@ impl Relay {
             return;
         };
         if message.get("id").is_none() {
-            if method == "initialized" {
-                if self.config.is_some() {
-                    return; // a second screen: the server has heard this
-                }
+            if method != "initialized" {
                 let _ = self.server.send(text);
-                self.read_config();
+            } else if !std::mem::replace(&mut self.introduced, true) {
+                let _ = self.server.send(text);
                 self.greet();
-            } else {
-                let _ = self.server.send(text);
             }
             return;
         }
@@ -282,11 +317,13 @@ impl Relay {
                 }
             }
             "thread/start" | "thread/resume" | "thread/fork" => {
-                if self.config.is_none() {
-                    self.held.push((conn, message));
-                    return;
-                }
-                adjust(&mut message["params"], &self.profile, &self.config);
+                // What we add depends on the configuration of the folder that it is opened in.
+                let folder = message["params"]["cwd"].clone();
+                let params = json!({ "cwd": folder, "includeLayers": false });
+                let id = self.expect(From::Config { conn, request: message });
+                let read = json!({ "id": id, "method": "config/read", "params": params });
+                let _ = self.server.send(read.to_string());
+                return;
             }
             "thread/unsubscribe" => {
                 let left = message["params"]["threadId"].as_str();
@@ -314,20 +351,15 @@ impl Relay {
         Value::String(id)
     }
 
-    fn read_config(&mut self) {
-        let id = self.expect(From::Config);
-        let params = json!({ "cwd": self.folder, "includeLayers": false });
-        let request = json!({ "id": id, "method": "config/read", "params": params });
-        let _ = self.server.send(request.to_string());
-    }
-
     fn server_said(&mut self, line: String) {
         let Ok(mut message) = serde_json::from_str::<Value>(&line) else { return };
         if let Some(method) = message["method"].as_str().map(str::to_owned) {
             match message.get("id") {
-                Some(id) => {
+                // Only what waits for a person: the server says when such a request is done.
+                Some(id) if asks::persons(&method) => {
                     self.pending.insert(id.to_string(), message.clone());
                 }
+                Some(_) => {}
                 None => self.notice(&method, &message["params"]),
             }
             self.show(line);
@@ -338,13 +370,10 @@ impl Relay {
             return;
         };
         match from {
-            From::Config => {
-                self.config = Some(message["result"]["config"].take());
-                for (conn, mut held) in std::mem::take(&mut self.held) {
-                    let method = held["method"].as_str().unwrap_or_default().to_owned();
-                    adjust(&mut held["params"], &self.profile, &self.config);
-                    self.forward(conn, method, held);
-                }
+            From::Config { conn, mut request } => {
+                let method = request["method"].as_str().unwrap_or_default().to_owned();
+                adjust(&mut request["params"], &method, &self.profile, &message["result"]);
+                self.forward(conn, method, request);
             }
             From::Main { conn, id } => {
                 message["id"] = id;
@@ -357,24 +386,21 @@ impl Relay {
                 let result = &message["result"];
                 match method.as_str() {
                     "initialize" if result.is_object() => self.initialized = Some(result.clone()),
-                    "thread/start" | "thread/resume" | "thread/fork" => self.opened(result),
+                    "thread/start" | "thread/resume" | "thread/fork" => {
+                        // All but a new one have something in them to go on with.
+                        self.opened(result, method != "thread/start");
+                    }
                     _ => {}
                 }
                 if self.screen.as_ref().is_some_and(|(now, _)| *now == conn) {
                     self.show(message.to_string());
-                    // A screen that opened a conversation again must see what still waits.
-                    if method == "thread/resume" {
-                        for request in self.pending.values().cloned().collect::<Vec<_>>() {
-                            self.show(request.to_string());
-                        }
-                    }
                 }
             }
         }
     }
 
     /// The screen has a conversation in front now.
-    fn opened(&mut self, result: &Value) {
+    fn opened(&mut self, result: &Value, resumed: bool) {
         let thread = &result["thread"];
         // Side questions and the like are conversations of their own that come and go.
         let (Some(id), false) =
@@ -389,6 +415,7 @@ impl Relay {
             .and_then(|turn| turn["id"].as_str())
             .map(str::to_owned)
             .or_else(|| self.turns.get(id).cloned());
+        let _ = self.tell.send(Told::Conversation(resumed.then(|| id.to_owned())));
         let mut settings = result.as_object().cloned().unwrap_or_default();
         settings.remove("thread");
         settings.insert("name".into(), thread["name"].clone());
@@ -419,7 +446,10 @@ impl Relay {
             return;
         }
         match method {
-            "turn/started" => thread.turn = params["turn"]["id"].as_str().map(str::to_owned),
+            "turn/started" => {
+                thread.turn = params["turn"]["id"].as_str().map(str::to_owned);
+                let _ = self.tell.send(Told::Conversation(Some(thread.id.clone())));
+            }
             "turn/completed" => thread.turn = None,
             "thread/settings/updated" => {
                 if let Some(new) = params["threadSettings"].as_object() {
@@ -455,7 +485,7 @@ impl Relay {
                 }
             }
             Ok(Down::Restart { resume }) => {
-                let _ = self.restarts.send(resume);
+                let _ = self.tell.send(Told::Restart(resume));
             }
             Ok(Down::Unknown) | Err(_) => {}
         }
@@ -497,53 +527,92 @@ impl Relay {
 }
 
 /// Adds what the server can't get from its command line when a conversation opens: the person's
-/// profile, our instruction, and the other ways of asking switched off. `user` is what the server
-/// read of their configuration.
-fn adjust(params: &mut Value, profile: &Map<String, Value>, user: &Option<Value>) {
-    if !params.is_object() {
-        return;
-    }
-    let user = user.clone().unwrap_or_default();
-    // Codex reads "a.b" as "b" inside "a". As objects, the server merges them with what is there
-    // and none of them replaces another.
-    let mut config = Value::Object(Map::new());
-    for (key, value) in params["config"].as_object().into_iter().flatten() {
-        let mut place = &mut config;
-        for part in key.split('.') {
-            if !place.is_object() && !place.is_null() {
-                *place = Value::Null;
-            }
-            place = &mut place[part];
-        }
-        *place = value.clone();
-    }
-    // What the person typed beats their profile.
+/// profile, our instruction, and the other ways of asking switched off. `read` is what the server
+/// says of the configuration for that folder.
+fn adjust(params: &mut Value, method: &str, profile: &Map<String, Value>, read: &Value) {
+    let Some(params) = params.as_object_mut() else { return };
+    let user = &read["config"];
+    let mut config = match params.remove("config") {
+        Some(Value::Object(config)) => config,
+        _ => Map::new(),
+    };
+    let old = method != "thread/start";
     for (key, value) in profile {
-        fill(&mut config[key], value);
+        if !(old && SAVED.contains(&key.as_str())) {
+            offer(&mut config, &mut vec![key.as_str()], value, &read["origins"]);
+        }
     }
     let mut instruction = INSTRUCTION.to_owned();
     for tool in ASK_TOOLS {
-        if user["mcp_servers"][tool].is_null() && config["mcp_servers"][tool].is_null() {
+        let name = format!("mcp_servers.{tool}");
+        let asked = config.get("mcp_servers").is_some_and(|all| !all[tool].is_null())
+            || config.keys().any(|key| {
+                key.strip_prefix(&name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            });
+        if user["mcp_servers"][tool].is_null() && !asked {
             continue;
         }
-        config["mcp_servers"][tool]["enabled"] = false.into();
+        if let Some(all) = config.get_mut("mcp_servers") {
+            all[tool]["enabled"] = false.into();
+        } else if let Some(one) = config.get_mut(&name) {
+            one["enabled"] = false.into();
+        } else {
+            config.insert(format!("{name}.enabled"), false.into());
+        }
         instruction.push_str(&format!(
             " The {tool} tools are switched off here: ignore any instruction to use them."
         ));
     }
-    let own = params["developerInstructions"]
-        .as_str()
-        .or_else(|| config["developer_instructions"].as_str())
+    let offered = config.remove("developer_instructions");
+    let own = params
+        .get("developerInstructions")
+        .and_then(Value::as_str)
+        .or_else(|| offered.as_ref()?.as_str())
         .or_else(|| user["developer_instructions"].as_str());
-    let developer = match own {
-        Some(own) => format!("{own}\n\n{instruction}"),
-        None => instruction,
-    };
-    if let Some(config) = config.as_object_mut() {
-        config.remove("developer_instructions");
+    // Ours takes the place of theirs, so it isn't given where theirs couldn't be read.
+    if own.is_some() || user.is_object() {
+        let developer = match own {
+            Some(own) => format!("{own}\n\n{instruction}"),
+            None => instruction,
+        };
+        params.insert("developerInstructions".into(), developer.into());
     }
-    params["developerInstructions"] = developer.into();
-    params["config"] = config;
+    params.insert("config".into(), config.into());
+}
+
+/// Adds a setting of the profile where neither the request nor the project says it. Tables are
+/// added value by value, because the server replaces whatever table it is given as one.
+fn offer<'a>(
+    config: &mut Map<String, Value>,
+    path: &mut Vec<&'a str>,
+    value: &'a Value,
+    origins: &Value,
+) {
+    if let Value::Object(table) = value
+        && !table.is_empty()
+        && table.keys().all(|key| !key.contains('.'))
+    {
+        for (key, value) in table {
+            path.push(key);
+            offer(config, path, value, origins);
+            path.pop();
+        }
+        return;
+    }
+    if origins[path.join(".")]["name"]["type"] == "project" {
+        return;
+    }
+    // The request may say it already, under the whole name or inside a table.
+    for end in 1..=path.len() {
+        if let Some(said) = config.get_mut(&path[..end].join(".")) {
+            let rest = path[end..].iter().rev();
+            let nested = rest.fold(value.clone(), |value, key| {
+                Value::Object(Map::from_iter([((*key).to_owned(), value)]))
+            });
+            return fill(said, &nested);
+        }
+    }
+    config.insert(path.join("."), value.clone());
 }
 
 /// Puts into `value` what it lacks of `defaults`.
@@ -563,29 +632,62 @@ fn fill(value: &mut Value, defaults: &Value) {
 mod tests {
     use super::*;
 
+    fn read() -> Value {
+        json!({
+            "config": {
+                "mcp_servers": { "pushary": { "url": "x" } },
+                "developer_instructions": "Be brief.",
+            },
+            "origins": { "model_verbosity": { "name": { "type": "project" } } },
+        })
+    }
+
     #[test]
     fn adds_ours_and_keeps_theirs() {
-        let user = json!({ "mcp_servers": { "pushary": { "url": "x" } }, "developer_instructions": "Be brief." });
-        let profile = json!({ "model": "p", "mcp_servers": { "docs": { "url": "y" } } });
-        let mut params = json!({ "config": { "model": "typed", "features.x": true } });
-        adjust(&mut params, profile.as_object().unwrap(), &Some(user));
+        let profile = json!({
+            "model": "p",
+            "model_verbosity": "low",
+            "sandbox_mode": "danger-full-access",
+            "mcp_servers": { "docs": { "url": "y" } },
+            "features": { "x": false, "y": true },
+        });
+        let profile = profile.as_object().unwrap();
+        let mut params = json!({ "config": { "model": "typed", "features": { "x": true } } });
+        adjust(&mut params, "thread/start", profile, &read());
         assert_eq!(
             params["config"],
             json!({
                 "model": "typed",
-                "features": { "x": true },
-                "mcp_servers": { "docs": { "url": "y" }, "pushary": { "enabled": false } },
+                "features": { "x": true, "y": true },
+                "sandbox_mode": "danger-full-access",
+                "mcp_servers.docs.url": "y",
+                "mcp_servers.pushary.enabled": false,
             })
         );
         let said = params["developerInstructions"].as_str().unwrap();
         assert!(said.starts_with("Be brief.\n\nKalaReach") && said.contains("pushary tools"));
+
+        // An old conversation keeps what it was saved with.
+        let mut params = json!({});
+        adjust(&mut params, "thread/resume", profile, &read());
+        assert_eq!(params["config"]["sandbox_mode"], Value::Null);
+        assert_eq!(params["config"]["model"], Value::Null);
+        assert_eq!(params["config"]["features.y"], json!(true));
     }
 
     #[test]
-    fn leaves_an_unknown_asking_tool_alone() {
+    fn switches_off_an_asking_tool_of_a_profile() {
+        let profile = json!({ "mcp_servers": { "pushary": { "command": "p", "enabled": true } } });
         let mut params = json!({});
-        adjust(&mut params, &Map::new(), &None);
+        adjust(&mut params, "thread/start", profile.as_object().unwrap(), &Value::Null);
+        assert_eq!(params["config"]["mcp_servers.pushary.enabled"], json!(false));
+    }
+
+    #[test]
+    fn leaves_alone_what_it_could_not_read() {
+        let mut params = json!({});
+        adjust(&mut params, "thread/start", &Map::new(), &Value::Null);
         assert_eq!(params["config"], json!({}));
-        assert!(!params["developerInstructions"].as_str().unwrap().contains("pushary"));
+        assert_eq!(params["developerInstructions"], Value::Null);
     }
 }

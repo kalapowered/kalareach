@@ -8,9 +8,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout};
 
 const ANSWER: Duration = Duration::from_secs(15);
+/// How long the screen may take to open another conversation when it was asked to.
+const SWITCH: Duration = Duration::from_secs(10);
 /// How many long outputs are kept for a phone that asks for the whole of one.
 const OUTPUTS: usize = 100;
 
@@ -25,6 +27,8 @@ pub struct State {
     pub out: Option<mpsc::Sender<Down>>,
     /// The conversation on the screen.
     pub thread: Option<Thread>,
+    /// The screen was asked to open another one, at this time, and hasn't yet.
+    pub switching: Option<Instant>,
     /// The person's skills, for their buttons.
     pub skills: Vec<Value>,
     /// Requests of ours that the server hasn't replied to.
@@ -32,6 +36,8 @@ pub struct State {
     next: u64,
     /// Whole outputs, oldest first.
     outputs: VecDeque<(String, String)>,
+    /// Messages of ours that Codex has taken up, newest last.
+    taken: VecDeque<String>,
 }
 
 impl Shared {
@@ -63,6 +69,19 @@ impl Shared {
         }
     }
 
+    /// Whether the screen is on its way to another conversation, and nothing should go to the
+    /// one that is still here.
+    pub fn switching(&self) -> bool {
+        self.state().switching.is_some_and(|since| since.elapsed() < SWITCH)
+    }
+
+    /// Waits for the screen to get there.
+    pub async fn settled(&self) {
+        while self.switching() {
+            sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// An id for a message of ours that was never used before. It starts with "kr-".
     pub fn message_id(&self) -> String {
         let mut state = self.state();
@@ -82,6 +101,19 @@ impl Shared {
         let mut state = self.state();
         state.out = None;
         state.waiting.clear();
+    }
+
+    /// Codex has started on this message of ours.
+    pub fn took(&self, id: &str) {
+        let mut state = self.state();
+        state.taken.push_back(id.to_owned());
+        if state.taken.len() > OUTPUTS {
+            state.taken.pop_front();
+        }
+    }
+
+    pub fn has_taken(&self, id: &str) -> bool {
+        self.state().taken.iter().any(|taken| taken == id)
     }
 
     pub fn keep_output(&self, item: &str, output: String) {

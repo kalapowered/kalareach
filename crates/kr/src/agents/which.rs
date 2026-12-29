@@ -13,6 +13,8 @@ pub fn real_program(name: &str) -> Option<PathBuf> {
     let ends: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
     let path = std::env::var_os("PATH").unwrap_or_default();
     std::env::split_paths(&path)
+        // An empty entry means this folder. A bare name would be looked for on PATH again.
+        .map(|folder| if folder.as_os_str().is_empty() { PathBuf::from(".") } else { folder })
         .chain(usual_folders())
         .filter(|folder| folder.canonicalize().map_or(true, |folder| folder != shims))
         .flat_map(|folder| ends.iter().map(move |end| folder.join(format!("{name}{end}"))))

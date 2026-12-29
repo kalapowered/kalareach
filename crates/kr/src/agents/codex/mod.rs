@@ -24,7 +24,7 @@ mod waiting;
 #[cfg(unix)]
 mod watch;
 
-use crate::hub::Cx;
+use crate::hub::{Cx, Done};
 use crate::system::Program;
 use crate::term::{Marked, View};
 use kr_wire::{Got, When, Why};
@@ -33,7 +33,13 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+/// How long a button may keep the session waiting.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// The words after `codex`, if that is what this process was started as: through our shim, or as
 /// `kr codex`.
@@ -95,15 +101,25 @@ async fn open(_socket: &Path) -> Option<(tokio::io::Empty, tokio::io::Sink)> {
     None
 }
 
+/// What a person wrote, on its way to Codex.
+struct Say {
+    text: String,
+    files: Vec<String>,
+    when: When,
+    done: Done,
+}
+
 /// The module while Codex is in front.
 pub struct Codex {
     shared: Arc<Shared>,
-    follow: JoinHandle<()>,
+    /// One task sends what is said, in order, so that the session never waits for Codex.
+    say: mpsc::UnboundedSender<Say>,
+    tasks: [JoinHandle<()>; 2],
 }
 
 impl Drop for Codex {
     fn drop(&mut self) {
-        self.follow.abort();
+        self.tasks.iter().for_each(JoinHandle::abort);
     }
 }
 
@@ -111,17 +127,30 @@ impl Codex {
     pub fn new(cx: &Cx, group: u32) -> Codex {
         let shared = Arc::new(Shared::default());
         let follow = tokio::spawn(follow::follow(cx.clone(), group, shared.clone()));
-        Codex { shared, follow }
+        let (say, mut said) = mpsc::unbounded_channel::<Say>();
+        let (cx, with) = (cx.clone(), shared.clone());
+        let talk = tokio::spawn(async move {
+            while let Some(Say { text, files, when, done }) = said.recv().await {
+                with.settled().await;
+                // Whoever asked may be gone, and that is fine.
+                let _ = done.send(act::say(&cx, &with, &text, &files, when).await);
+            }
+        });
+        Codex { shared, say, tasks: [follow, talk] }
     }
 
     pub fn output(&mut self, _cx: &Cx, _view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {}
 
-    pub async fn say(&mut self, cx: &Cx, text: &str, files: &[String], when: When) -> Got {
-        act::say(cx, &self.shared, text, files, when).await
+    pub fn say(&self, text: &str, files: &[String], when: When, done: Done) {
+        let (text, files) = (text.to_owned(), files.to_vec());
+        let _ = self.say.send(Say { text, files, when, done });
     }
 
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
-        act::run(cx, &self.shared, command, value).await
+        let done = timeout(PATIENCE, act::run(cx, &self.shared, command, value)).await;
+        done.unwrap_or_else(|_| {
+            crate::agents::no(Why::Other, "Codex is slow to answer. Look at the terminal.")
+        })
     }
 
     pub async fn full_output(&mut self, _cx: &Cx, item: &str) -> Got {

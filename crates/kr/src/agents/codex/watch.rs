@@ -3,6 +3,7 @@
 //! A small copy of `kr codex` that ends the screen if `kr codex` is killed. Without its server the
 //! screen would go on trying to reach it, in a terminal that the shell has taken back.
 
+use std::ffi::CString;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -12,8 +13,8 @@ pub struct Watch(File);
 
 impl Watch {
     /// Makes the copy. Call it only while this process has one thread. `undo` is what puts the
-    /// terminal right after a screen that was ended.
-    pub fn start(undo: &[u8]) -> Option<Self> {
+    /// terminal right after a screen that was ended, and `sockets` are ours, to remove then.
+    pub fn start(undo: &[u8], sockets: Vec<CString>) -> Option<Self> {
         let mut ends = [0; 2];
         // SAFETY: room for the two descriptors that the call makes.
         if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
@@ -33,7 +34,7 @@ impl Watch {
             -1 => None,
             0 => {
                 drop(write);
-                wait(read.as_raw_fd(), undo)
+                wait(read.as_raw_fd(), undo, &sockets)
             }
             _ => Some(Self(write.into())),
         }
@@ -45,7 +46,7 @@ impl Watch {
     }
 }
 
-fn wait(pipe: libc::c_int, undo: &[u8]) -> ! {
+fn wait(pipe: libc::c_int, undo: &[u8], sockets: &[CString]) -> ! {
     // SAFETY: plain system calls on our own buffers, all of them safe after a fork.
     unsafe {
         // Keys and a closing terminal are `kr codex`'s to handle. This waits for it.
@@ -57,9 +58,15 @@ fn wait(pipe: libc::c_int, undo: &[u8]) -> ! {
         while libc::read(pipe, told.as_mut_ptr().cast(), told.len()) == 4 {
             screen = i32::from_ne_bytes(told);
         }
-        if screen > 0 && libc::kill(screen, libc::SIGTERM) == 0 {
-            libc::sleep(1);
-            libc::write(1, undo.as_ptr().cast(), undo.len());
+        if screen > 0 {
+            // At once, before another `kr codex` of this group can have made its own.
+            for socket in sockets {
+                libc::unlink(socket.as_ptr());
+            }
+            if libc::kill(screen, libc::SIGTERM) == 0 {
+                libc::sleep(1);
+                libc::write(1, undo.as_ptr().cast(), undo.len());
+            }
         }
         libc::_exit(0)
     }

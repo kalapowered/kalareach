@@ -77,17 +77,47 @@ const NOT_OURS: &[&str] = &[
     "--version",
 ];
 
+/// Options that say what Codex may do. A screen that runs against a server of its own can't take
+/// them when it opens an old conversation: that keeps the permissions that it was saved with.
+const PERMISSIONS: &[&str] = &[
+    "-a",
+    "--ask-for-approval",
+    "-s",
+    "--sandbox",
+    "--approve-for-me",
+    "--not-so-yolo",
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--yolo",
+    "--full-auto",
+];
+
+/// The same as settings, `-c name=value`.
+const PERMISSION_KEYS: &[&str] = &[
+    "approval_policy",
+    "approvals_reviewer",
+    "default_permissions",
+    "sandbox_mode",
+    "sandbox_workspace_write",
+    "permissions",
+    "network",
+];
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Plan {
     /// The person's words for the Codex screen.
     pub screen: Vec<OsString>,
     /// Settings that the app server needs too.
     pub server: Vec<OsString>,
-    /// Their options alone, for a screen that opens another conversation.
+    /// Their options alone, for a screen that opens a new conversation.
     pub options: Vec<OsString>,
+    /// Those of them that a screen which opens an old conversation can take.
+    pub kept: Vec<OsString>,
     pub profile: Option<String>,
     /// They chose the folder.
     pub folder: bool,
+    /// They open a conversation from another folder than this one, maybe: by its id, or from the
+    /// list of all of them.
+    pub elsewhere: bool,
 }
 
 /// Nothing when Codex has to run as it is.
@@ -95,6 +125,8 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
     let mut plan = Plan::default();
     let mut args = args.iter();
     let mut first_word = true;
+    // `resume` or `fork`, the words after it, and what they were told.
+    let (mut old, mut named, mut last, mut all, mut permissions) = (false, 0, false, false, false);
     while let Some(arg) = args.next() {
         let Some(text) = arg.to_str() else {
             // Not something that we read, so it can only be a prompt or a path.
@@ -110,6 +142,11 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
             if first_word && OTHER.contains(&text) {
                 return None;
             }
+            if first_word && matches!(text, "resume" | "fork") {
+                old = true;
+            } else {
+                named += 1;
+            }
             first_word = false;
             plan.screen.push(arg.clone());
             continue;
@@ -117,7 +154,9 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
         // "--name=value", "-cvalue" or "-c=value".
         let (name, inline) = match text.split_once('=') {
             Some((name, value)) if name.starts_with("--") || name.len() == 2 => (name, Some(value)),
-            _ if !text.starts_with("--") && text.len() > 2 => (&text[..2], Some(&text[2..])),
+            _ if !text.starts_with("--") && text.len() > 2 && text.is_char_boundary(2) => {
+                (&text[..2], Some(&text[2..]))
+            }
             _ => (text, None),
         };
         if NOT_OURS.contains(&name) {
@@ -151,20 +190,39 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
         if inline.is_none() && VALUED.contains(&name) {
             words.extend(args.next().cloned());
         }
+        let mut allows = PERMISSIONS.contains(&name);
         match name {
-            "-c" | "--config" | "--enable" | "--disable" | "--strict-config" => {
+            "-c" | "--config" => {
+                let setting = value.as_deref().and_then(|value| value.to_str());
+                let key = setting.and_then(|setting| setting.split(['=', '.']).next());
+                allows = key.is_some_and(|key| PERMISSION_KEYS.contains(&key.trim()));
+                plan.server.extend(words.iter().cloned());
+            }
+            "--enable" | "--disable" | "--strict-config" => {
                 plan.server.extend(words.iter().cloned());
             }
             "-p" | "--profile" => plan.profile = value.and_then(|value| value.into_string().ok()),
             "-C" | "--cd" => plan.folder = true,
+            "--last" => last = true,
+            "--all" => all = true,
             _ => {}
         }
+        permissions |= allows;
         // These choose a conversation and belong to `resume` and `fork` only.
         if !matches!(name, "--last" | "--all" | "--include-non-interactive") {
             plan.options.extend(words.iter().cloned());
+            if !allows {
+                plan.kept.extend(words.iter().cloned());
+            }
         }
         plan.screen.extend(words);
     }
+    // Codex says no to permissions on an old conversation of a server's, so plain Codex runs.
+    if old && permissions {
+        return None;
+    }
+    // After `--last`, a word is what to say and not which conversation.
+    plan.elsewhere = old && (all || (named > 0 && !last));
     Some(plan)
 }
 
@@ -216,8 +274,40 @@ mod tests {
 
     #[test]
     fn keeps_options_for_another_conversation() {
-        let plan = of("resume --last -i a.png b.png -a never -C /tmp do this").unwrap();
-        assert_eq!(words(&plan.options), "-a never -C /tmp");
+        let plan = of("-i a.png b.png -a never -c sandbox_mode=x -m gpt -C /tmp do this").unwrap();
+        assert_eq!(words(&plan.options), "-a never -c sandbox_mode=x -m gpt -C /tmp");
+        assert_eq!(words(&plan.kept), "-m gpt -C /tmp");
         assert!(plan.folder);
+        assert!(of("-é hello").is_some());
+    }
+
+    #[test]
+    fn leaves_the_permissions_of_an_old_conversation_to_codex() {
+        for line in [
+            "--yolo resume",
+            "resume --last -a never",
+            "-s read-only fork abc",
+            "resume abc -c approval_policy=\"never\"",
+            "-csandbox_workspace_write.network_access=true resume abc",
+        ] {
+            assert!(of(line).is_none(), "{line}");
+        }
+        assert!(of("resume abc -c model=x").is_some());
+    }
+
+    #[test]
+    fn knows_when_a_conversation_may_be_from_another_folder() {
+        for (line, elsewhere) in [
+            ("", false),
+            ("fix it", false),
+            ("resume", false),
+            ("resume --last", false),
+            ("resume --last go on", false),
+            ("resume --all", true),
+            ("resume abc", true),
+            ("fork abc go on", true),
+        ] {
+            assert_eq!(of(line).unwrap().elsewhere, elsewhere, "{line}");
+        }
     }
 }
