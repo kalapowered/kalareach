@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -185,8 +186,12 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
                     .padding(horizontal = Space.page),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(stringResource(R.string.add_machine), Modifier.weight(1f), style = Type.bodyStrong, color = kala.sageText)
-                Icon(Icons.Rounded.Add, null, tint = kala.sageText)
+                // The mark is on the left: the button "New session" floats over the right end.
+                Icon(Icons.Rounded.QrCodeScanner, null, tint = kala.sageText)
+                Text(
+                    stringResource(R.string.add_machine), Modifier.padding(start = Space.s),
+                    style = Type.bodyStrong, color = kala.sageText,
+                )
             }
         }
     }
