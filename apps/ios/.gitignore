@@ -2,3 +2,6 @@
 Core/
 # Written by XcodeGen
 Generated/
+# Made by scripts/build-release.sh
+build/
+__pycache__/
