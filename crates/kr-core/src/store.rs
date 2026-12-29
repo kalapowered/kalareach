@@ -175,7 +175,7 @@ impl Secrets {
     /// Forgets what an earlier install left here. Nothing is touched while it can't be read.
     pub(crate) fn forget(&self) -> Result<(), Trouble> {
         if self.load(KEY)?.is_some() {
-            for name in [KEY, MACHINES, PHONE] {
+            for name in [KEY, MACHINES, PHONE, ACCOUNT] {
                 self.keep.delete(name.into());
             }
         }
