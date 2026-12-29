@@ -37,6 +37,7 @@ pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: W
                 return run(cx, shared, &format!("codex/{command}"), None).await;
             }
             "exit" => return run(cx, shared, "codex/quit", None).await,
+            "stop" => return run(cx, shared, "codex/stop-background", None).await,
             "model" => "Model",
             "permissions" => "Permissions",
             "resume" => "Resume",
@@ -163,6 +164,10 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
             None => no(Why::Other, "Pick a conversation."),
         },
         "compact" => got(shared.call("thread/compact/start", json!({ "threadId": id })).await),
+        "stop-background" => {
+            let params = json!({ "threadId": id });
+            got(shared.call("thread/backgroundTerminals/clean", params).await)
+        }
         "review" => {
             let target = json!({ "type": "uncommittedChanges" });
             let params = json!({ "threadId": id, "target": target });

@@ -501,8 +501,13 @@ impl Follow {
                 }
                 self.show(item, true);
                 self.completed(item);
-                let turn = params["turnId"].as_str().unwrap_or_default().to_owned();
-                self.turns.entry(turn).or_default().note(item, &self.folder);
+                if self.since.is_none() {
+                    // The last of those that ran on takes their button with it.
+                    self.publish();
+                } else {
+                    let turn = params["turnId"].as_str().unwrap_or_default().to_owned();
+                    self.turns.entry(turn).or_default().note(item, &self.folder);
+                }
             }
             "item/agentMessage/delta" | "item/plan/delta" => self.grow(&params, "text"),
             "item/commandExecution/outputDelta" => self.grow(&params, "aggregatedOutput"),
@@ -718,7 +723,10 @@ impl Follow {
             thread.turn = None;
         }
         self.flush();
-        self.going.clear();
+        // A command that still runs goes on in the background, as at the desk: what it prints
+        // still reaches the phones, and they can stop it.
+        self.going
+            .retain(|_, item| item["type"] == "commandExecution" && item["status"] == "inProgress");
         self.desk.clear();
         // A question asked in passing stays on the phone after its turn: an answer only has to start
         // the next one, and a phone may not have been looked at yet. One more turn, and it goes.
@@ -899,10 +907,12 @@ impl Follow {
         }
         let working = self.since.is_some();
         self.cx.can_queue(working);
+        let left_running = self.going.values().any(|item| item["type"] == "commandExecution");
         let state = self.shared.state();
         let commands = state.thread.as_ref().map(|thread| {
             let (settings, id) = (&thread.settings, &thread.id);
-            palette::commands(&self.catalog, settings, id, working, now(), state.quits)
+            let of = palette::Of { working, left_running, quits: state.quits };
+            palette::commands(&self.catalog, settings, id, now(), of)
         });
         drop(state);
         self.cx.commands(commands.unwrap_or_default());

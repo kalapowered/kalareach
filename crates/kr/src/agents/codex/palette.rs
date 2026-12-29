@@ -24,18 +24,32 @@ const PERMISSIONS: [(&str, &str, &str, &str, &str); 4] = [
     ("full", "Full Access", "never", ":danger-full-access", "user"),
 ];
 
+/// What the buttons go by, apart from the conversation.
+#[derive(Clone, Copy, Default)]
+pub struct Of {
+    pub working: bool,
+    /// Commands of a turn that is over still run.
+    pub left_running: bool,
+    /// `kr codex` can be told to end it.
+    pub quits: bool,
+}
+
 pub fn commands(
     catalog: &Catalog,
     settings: &Value,
     thread: &str,
-    working: bool,
     now: u64,
-    quits: bool,
+    of: Of,
 ) -> Vec<PaletteCommand> {
+    let Of { working, left_running, quits } = of;
     let mut commands = Vec::new();
     if working {
         commands.push(button("codex/stop", "Stop", "Esc", "stop"));
     } else {
+        if left_running {
+            let stop = button("codex/stop-background", "Stop background commands", "/stop", "stop");
+            commands.push(stop);
+        }
         commands.push(button("codex/new", "New conversation", "/new", "new"));
         let threads: Vec<PickChoice> = catalog
             .threads
@@ -196,7 +210,8 @@ mod tests {
         };
         let settings = json!({ "model": "m", "approvalPolicy": "never", "sandbox": { "type": "dangerFullAccess" } });
         let ids = |working| {
-            let all = commands(&catalog, &settings, "other", working, 7_200_000, true);
+            let of = Of { working, quits: true, ..Of::default() };
+            let all = commands(&catalog, &settings, "other", 7_200_000, of);
             all.into_iter().map(|command| command.id).collect::<Vec<_>>()
         };
         let waiting = [
@@ -213,6 +228,9 @@ mod tests {
             "quit",
         ];
         assert_eq!(ids(false), waiting.map(|name| format!("codex/{name}")));
+        let of = Of { left_running: true, ..Of::default() };
+        let left = commands(&catalog, &settings, "other", 7_200_000, of);
+        assert_eq!(left[0].id, "codex/stop-background");
         let working = ["stop", "model", "effort", "permissions", "plan", "quit"];
         assert_eq!(ids(true), working.map(|name| format!("codex/{name}")));
         assert_eq!(permission(&settings), Some("full"));
