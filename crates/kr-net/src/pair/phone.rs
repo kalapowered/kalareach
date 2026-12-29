@@ -115,7 +115,8 @@ pub async fn pair(
             let connection = timeout(ANSWER, endpoint.connect(address, kr_wire::PAIR_ALPN)).await;
             let connection = connection.ok()?.ok()?;
             let _ = connected.try_send(());
-            Some(check(endpoint.id(), connection, &code).await)
+            // Anybody can leave a key under the label, and then say nothing at any step.
+            timeout(2 * ANSWER, check(endpoint.id(), connection, &code)).await.ok()
         });
     }
     drop(connected);
@@ -199,7 +200,8 @@ async fn finish(
 }
 
 async fn say(to: &mut SendStream, message: &PairFromPhone) -> Result<(), PairError> {
-    send(to, message).await.map_err(|_| PairError::Unreachable)
+    let said = timeout(ANSWER, send(to, message)).await.map_err(|_| PairError::Unreachable)?;
+    said.map_err(|_| PairError::Unreachable)
 }
 
 async fn hear(from: &mut Frames) -> Result<PairFromMachine, PairError> {
