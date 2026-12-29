@@ -1,0 +1,5 @@
+# Git on Windows would otherwise check files out with CRLF, which breaks shell scripts and test data.
+* text=auto eol=lf
+# Kept byte for byte as committed.
+*.bat -text
+*.raw binary
