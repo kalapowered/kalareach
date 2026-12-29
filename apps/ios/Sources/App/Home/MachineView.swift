@@ -15,6 +15,7 @@ struct MachineView: View {
     @State private var name = ""
     @State private var removing = false
     @State private var removingPhone: Phone?
+    @State private var adding = false
 
     private var card: MachineCard? { model.card(machine) }
 
@@ -87,6 +88,8 @@ struct MachineView: View {
                     } else {
                         QuietLine(text: "Asking \(card.machine.name)", busy: true)
                     }
+                    Button("Add a phone") { adding = true }
+                        .foregroundStyle(.sageText)
                 }
 
                 Section {
@@ -151,6 +154,10 @@ struct MachineView: View {
             .bottomBand()
         }
         .task(id: card.link.isConnected) { await loadPhones() }
+        .alert("Add a phone", isPresented: $adding) {
+        } message: {
+            Text("On \(card.machine.name), type kr pair and point the other phone at the code.")
+        }
         .alert("Rename this machine", isPresented: $renaming) {
             TextField("Name", text: $name)
             Button("Rename") {
