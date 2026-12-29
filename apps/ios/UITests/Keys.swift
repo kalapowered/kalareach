@@ -5,8 +5,7 @@
 
 import XCTest
 
-@MainActor
-final class Keys: Screens {
+extension Screens {
     func testKeyRow() {
         open("demo")
         notNow()

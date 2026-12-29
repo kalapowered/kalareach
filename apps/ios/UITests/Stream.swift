@@ -6,7 +6,7 @@
 import XCTest
 
 @MainActor
-final class Stream: XCTestCase {
+final class StreamedReply: XCTestCase {
     func testFirstReply() {
         let app = XCUIApplication()
         app.launchArguments = ["-fake", "stream"]
