@@ -146,9 +146,10 @@ fun PairScreen(model: AppModel, scan: Boolean, link: String?) {
         progress = Progress(PairStep.Looking, busy = true)
         job = scope.launch {
             try {
-                model.core.pair(text, PairRelay { progress = Progress(it, busy = true) })
+                model.newest = model.core.pair(text, PairRelay { progress = Progress(it, busy = true) })
+                model.welcome = true
                 delay(700)
-                // To Machines, where the new one is, with the question about notifications over it.
+                // To Machines, where the new one comes first, with the question about notifications over it.
                 if (!model.prefs.askedNotifications) model.offerNotifications = true
                 model.homeTab = 0
                 model.go(Go.Home)

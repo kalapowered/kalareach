@@ -144,6 +144,7 @@
     <string name="pair">Pair</string>
     <string name="pair_link_body">A link asks to pair this phone with a computer. Pair only if you just asked your own computer for a code.</string>
     <string name="pair_link_title">Pair with this computer?</string>
+    <string name="is_paired">%1$s is paired</string>
     <string name="paired_with">Paired with %1$s</string>
     <string name="paste">Paste</string>
     <string name="phones_that_control">Phones that can get in</string>

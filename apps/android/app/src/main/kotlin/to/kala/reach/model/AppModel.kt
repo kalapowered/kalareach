@@ -108,6 +108,10 @@ class AppModel(
     /** The ask of a tapped notification: its card comes first. */
     var wantAsk by mutableStateOf<String?>(null)
 
+    /** The machine paired last: it comes first, and is greeted until something is started on it. */
+    var newest by mutableStateOf<String?>(null)
+    var welcome by mutableStateOf(false)
+
     /** The new-session sheet, and the machine it starts on. */
     var newSession by mutableStateOf<NewSession?>(null)
 
@@ -286,6 +290,7 @@ class AppModel(
                 val session = core.start(machine, app, folder, window)
                 folder?.let { prefs.setLastFolder(machine, it) }
                 prefs.setLastApp(machine, app.orEmpty())
+                if (machine == newest) welcome = false
                 // Whoever put the sheet away meanwhile finds the session in the list.
                 if (newSession === asked) {
                     newSession = null

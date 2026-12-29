@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -87,15 +88,19 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
     val now = rememberNow()
     var opened by rememberSaveable { mutableStateOf(listOf<String>()) }
     var ending by remember { mutableStateOf<Pair<SessionRef, String>?>(null) }
+    val list = rememberLazyListState()
+    LaunchedEffect(model.newest) { if (model.welcome) list.scrollToItem(0) }
 
-    LazyColumn(modifier, contentPadding = PaddingValues(bottom = 96.dp)) {
+    LazyColumn(modifier, state = list, contentPadding = PaddingValues(bottom = 96.dp)) {
         item("title") { PageTitle(stringResource(R.string.machines), summary(model)) }
-        for (card in model.machines) {
+        for (card in model.machines.sortedByDescending { it.machine.id == model.newest }) {
             val id = card.machine.id
             item("m-$id") { MachineHeader(model, card, now) }
             if (card.link is MachineLink.Away || card.link == MachineLink.Removed || card.link == MachineLink.UpdateApp) continue
             val fresh = card.apps.firstOrNull { it.new && it.agent }
-            if (fresh != null && card.link == MachineLink.Connected) {
+            if (model.welcome && id == model.newest) {
+                item("p-$id") { Paired(model, card) }
+            } else if (fresh != null && card.link == MachineLink.Connected) {
                 item("n-$id") { NewApp(model, card, fresh) }
             }
             val fold = card.sessions.size > FOLD_OVER && card.sessions.count(::quiet) > 1
@@ -171,10 +176,39 @@ fun MachinesList(model: AppModel, modifier: Modifier) {
     }
 }
 
+/** The machine that has just been paired, with its coding agent one tap away. */
+@Composable
+private fun Paired(model: AppModel, card: MachineCard) {
+    val id = card.machine.id
+    val app = card.apps.firstOrNull { it.id == "claude" } ?: card.apps.firstOrNull { it.agent }
+    Offer(
+        stringResource(R.string.is_paired, card.machine.name),
+        app?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),
+        enabled = card.link == MachineLink.Connected && !model.starting,
+        onStart = { model.startSession(id, app?.id, model.prefs.lastFolder(id), false) },
+        onLater = { model.welcome = false },
+    )
+}
+
 /** A coding agent that the machine has had installed since the person last looked. */
 @Composable
 private fun NewApp(model: AppModel, card: MachineCard, app: InstalledApp) {
     val id = card.machine.id
+    Offer(
+        stringResource(R.string.app_now_on, app.name, card.machine.name),
+        stringResource(R.string.start_named, app.name),
+        enabled = !model.starting,
+        onStart = {
+            model.core.appSeen(id, app.id)
+            model.startSession(id, app.id, model.prefs.lastFolder(id), false)
+        },
+        onLater = { model.core.appSeen(id, app.id) },
+    )
+}
+
+/** A short word about a machine, with the one thing to do about it. */
+@Composable
+private fun Offer(title: String, start: String, enabled: Boolean, onStart: () -> Unit, onLater: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -183,18 +217,11 @@ private fun NewApp(model: AppModel, card: MachineCard, app: InstalledApp) {
             .background(kala.fill)
             .padding(start = Space.m, end = Space.xs, top = Space.s, bottom = Space.xs),
     ) {
-        Text(stringResource(R.string.app_now_on, app.name, card.machine.name), style = Type.secondaryStrong)
+        Text(title, style = Type.secondaryStrong)
         // One under the other where large text leaves no room beside.
         FlowRow(Modifier.padding(top = Space.xs), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
-            KalaButton(
-                stringResource(R.string.start_named, app.name),
-                {
-                    model.core.appSeen(id, app.id)
-                    model.startSession(id, app.id, model.prefs.lastFolder(id), false)
-                },
-                height = 40.dp, style = Type.secondaryStrong, enabled = !model.starting,
-            )
-            TextAction(stringResource(R.string.not_now), { model.core.appSeen(id, app.id) }, color = kala.inkSecond)
+            KalaButton(start, onStart, height = 40.dp, style = Type.secondaryStrong, enabled = enabled)
+            TextAction(stringResource(R.string.not_now), onLater, color = kala.inkSecond)
         }
     }
 }
