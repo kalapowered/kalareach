@@ -129,7 +129,7 @@ final class FakeWorld {
     func watch(_ machine: String, _ session: String, _ listener: any ConversationListener) {
         let key = "\(machine)/\(session)"
         conversations[key] = listener
-        if items[key] == nil { items[key] = FakeData.items(session) }
+        if items[key] == nil { items[key] = FakeData.items(session, scenario: scenario) }
         after(120) { [self] in
             guard let now = self.session(machine, session), let c = card(machine) else { return }
             listener.session(session: now)
@@ -167,12 +167,37 @@ final class FakeWorld {
                 $0.state = .working(since: Date.now.millis)
                 $0.canQueue = true
             }
+            if scenario == "stream" { return stream(machine, session, words: 0) }
             after(2500) { [self] in
                 add(machine, session, .wrote(text: "Done. Tell me if you want it another way.", writing: false))
                 change(machine, session) {
                     $0.state = .finished(at: Date.now.millis, failed: false)
                     $0.canQueue = false
                 }
+            }
+        }
+    }
+
+    /// A reply that arrives a few words at a time, as Claude Code's does.
+    private func stream(_ machine: String, _ session: String, words: Int) {
+        let all = String(repeating: "The totals are kept in one place now, and every page reads them from there. ",
+                         count: 14).split(separator: " ")
+        let key = "\(machine)/\(session)"
+        after(150) { [self] in
+            let done = words + 4 >= all.count
+            let what = What.wrote(text: all.prefix(words + 4).joined(separator: " "), writing: !done)
+            if words == 0 {
+                add(machine, session, what)
+            } else if var item = items[key]?.last {
+                item.rev += 1
+                item.what = what
+                items[key]?[items[key]!.count - 1] = item
+                conversations[key]?.items(items: [item], fresh: false, older: false)
+            }
+            if !done {
+                stream(machine, session, words: words + 4)
+            } else {
+                change(machine, session) { $0.state = .finished(at: Date.now.millis, failed: false) }
             }
         }
     }

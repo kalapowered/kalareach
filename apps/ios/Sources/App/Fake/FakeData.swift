@@ -133,6 +133,9 @@ enum FakeData {
         switch name {
         case "empty":
             return []
+        case "stream":
+            cards[0].asks = []
+            if let i = cards[0].sessions.firstIndex(where: { $0.id == "claude" }) { cards[0].sessions[i].state = .idle }
         case "newapp":
             cards[0].apps[2].new = true
         case "nothing":
@@ -205,8 +208,13 @@ enum FakeData {
         FileRef(path: home + "/work/shop/" + name, name: name, size: size, mime: mime)
     }
 
-    static func items(_ session: String) -> [Item] {
-        switch session {
+    static func items(_ session: String, scenario: String = "") -> [Item] {
+        // As a session looks just after "claude" was typed: hardly anything.
+        if scenario == "stream" {
+            return [item(1, .ran(title: "claude", detail: "", state: .running, output: "", more: false,
+                                 exit: nil, took: nil, folder: nil), at: 5)]
+        }
+        return switch session {
         case "claude", "site":
             [
                 item(1, .said(text: "Add a discount code field to checkout.", files: [], queued: false), at: 600),
