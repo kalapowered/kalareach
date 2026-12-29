@@ -118,8 +118,12 @@ impl Screen {
                 all
             }
             None => {
-                let mut all: Vec<PaletteCommand> = self.plugin().iter().flat_map(own).collect();
+                let plugin = self.plugin();
+                let mut all: Vec<PaletteCommand> = plugin.iter().flat_map(own).collect();
                 all.extend(keys_palette());
+                if let Some(plugin) = &plugin {
+                    leave_first(plugin, &mut all);
+                }
                 all
             }
         })
@@ -368,6 +372,25 @@ fn own(plugin: &Arc<Plugin>) -> impl Iterator<Item = PaletteCommand> {
             (None, None) => button(&id, &own.name, &own.hint, &own.icon),
         }
     })
+}
+
+/// The way out of a program goes first, where it can be seen and tapped, unless one of its own
+/// buttons already says how to leave, as "Save and quit" does.
+fn leave_first(plugin: &Plugin, all: &mut [PaletteCommand]) {
+    // An agent is there to be told things. A container's shell, which says nothing about how it
+    // is left, is a shell.
+    if plugin.agent || (plugin.quit.is_none() && !plugin.stays) {
+        return;
+    }
+    let own = plugin.buttons.iter().find(|button| plugin.quit.as_ref() == Some(&button.keys));
+    if own.is_none() && plugin.buttons.iter().any(|button| button.icon == "exit") {
+        return;
+    }
+    let id = own
+        .map_or_else(|| "screen/quit".to_owned(), |button| format!("{}/{}", plugin.id, button.id));
+    if let Some(at) = all.iter().position(|command| command.id == id) {
+        all[..=at].rotate_right(1);
+    }
 }
 
 /// How a path is written for the account's shell: what reads it may be that shell, started by nano

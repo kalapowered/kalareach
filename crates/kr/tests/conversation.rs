@@ -535,6 +535,9 @@ async fn a_phone_follows_a_real_shell() {
     // A pager that leaves the screen as it is waits for the person all the same.
     shell.start_program("seq 100 | LESS=FRX less").await;
     shell.kind(SessionKind::Screen).await;
+    // Leaving it is the first button.
+    shell.offers("screen/quit").await;
+    assert_eq!(shell.now().commands[0].id, "screen/quit", "{:?}", shell.now().commands);
     shell.button("screen/quit", None).await;
     shell.back().await;
 
