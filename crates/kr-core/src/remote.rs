@@ -246,6 +246,13 @@ impl Actor {
             };
             tokio::select! {
                 event = events.next::<Event>() => match event {
+                    // The machine lost track of what it had told us: it starts over.
+                    Ok(Some(welcome @ Event::Welcome { .. })) => {
+                        heard = Instant::now();
+                        if !self.welcomed_again(&mut to, welcome).await {
+                            end = Some(End::Lost);
+                        }
+                    }
                     Ok(Some(event)) => {
                         heard = Instant::now();
                         asked = None;
@@ -315,6 +322,21 @@ impl Actor {
             self.set_link(MachineLink::Connecting { since: now() });
         }
         end
+    }
+
+    /// Takes a second welcome, and asks again for the conversations that are on screen.
+    async fn welcomed_again(&mut self, to: &mut SendStream, welcome: Event) -> bool {
+        if self.leave.is_some() {
+            return true;
+        }
+        self.shared.welcomed(&self.id, welcome);
+        for call in self.shared.follows(&self.id) {
+            let id = self.calls.add(Waiting { call, until: None, done: Done::Nothing });
+            if !self.write(to, id).await {
+                return false;
+            }
+        }
+        true
     }
 
     async fn write(&mut self, to: &mut SendStream, id: u64) -> bool {

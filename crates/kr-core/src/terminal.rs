@@ -42,7 +42,8 @@ pub trait TerminalScreen: Send + Sync {
 
 enum Show {
     Clear,
-    Draw(Vec<u8>),
+    /// Output, and the offset of the byte after it.
+    Draw(Vec<u8>, u64),
     Size(TermSize),
     Link(MachineLink),
     Ended,
@@ -94,11 +95,12 @@ pub(crate) fn open(
 ) -> Arc<RemoteTerminal> {
     let (ask, asked) = mpsc::unbounded_channel();
     let (show, shown) = mpsc::channel(4);
+    let (drawn, seen) = watch::channel(0);
     let stopped = Arc::new(AtomicBool::new(false));
     let theirs = stopped.clone();
     std::thread::Builder::new()
         .name("kr-draw".into())
-        .spawn(move || draw(screen, shown, theirs))
+        .spawn(move || draw(screen, shown, drawn, theirs))
         .expect("a thread to draw on");
     match shared.remote(&machine) {
         Ok(remote) => {
@@ -112,6 +114,7 @@ pub(crate) fn open(
                 unsure: VecDeque::new(),
                 asked,
                 show,
+                seen,
                 link: None,
             };
             shared.handle.spawn(terminal.run());
@@ -127,6 +130,7 @@ pub(crate) fn open(
 fn draw(
     screen: Arc<dyn TerminalScreen>,
     mut shown: mpsc::Receiver<Show>,
+    drawn: watch::Sender<u64>,
     stopped: Arc<AtomicBool>,
 ) {
     let mut next = None;
@@ -136,10 +140,13 @@ fn draw(
             return;
         }
         match show {
-            Show::Draw(mut bytes) => {
+            Show::Draw(mut bytes, mut end) => {
                 while bytes.len() < BATCH {
                     match shown.try_recv() {
-                        Ok(Show::Draw(more)) => bytes.extend(more),
+                        Ok(Show::Draw(more, after)) => {
+                            bytes.extend(more);
+                            end = after;
+                        }
                         Ok(other) => {
                             next = Some(other);
                             break;
@@ -149,6 +156,7 @@ fn draw(
                 }
                 let started = Instant::now();
                 screen.draw(bytes);
+                drawn.send_replace(end);
                 if !shown.is_empty() {
                     std::thread::sleep(DRAW.saturating_sub(started.elapsed()));
                 }
@@ -174,6 +182,9 @@ struct Terminal {
     unsure: VecDeque<(u64, Vec<u8>)>,
     asked: mpsc::UnboundedReceiver<Ask>,
     show: mpsc::Sender<Show>,
+    /// How far the view has drawn, which the machine wants to know: it sends a slow phone a fresh
+    /// screen and not all that it missed.
+    seen: watch::Receiver<u64>,
     link: Option<MachineLink>,
 }
 
@@ -279,6 +290,7 @@ impl Terminal {
                 return Over::Again;
             }
         }
+        self.seen.mark_unchanged();
         // What waits for the screen to take it. Nothing more is read until it is empty.
         let mut waiting: VecDeque<Show> = VecDeque::new();
         loop {
@@ -296,13 +308,14 @@ impl Terminal {
                 }
                 frame = from.term(), if waiting.is_empty() => match frame {
                     Ok(Some(Term::Output { offset, bytes })) => {
-                        self.next = Some(offset + bytes.len() as u64);
-                        waiting.push_back(Show::Draw(bytes));
+                        let end = offset + bytes.len() as u64;
+                        self.next = Some(end);
+                        waiting.push_back(Show::Draw(bytes, end));
                     }
                     Ok(Some(Term::Snapshot { offset, bytes })) => {
                         self.next = Some(offset);
                         waiting.push_back(Show::Clear);
-                        waiting.push_back(Show::Draw(bytes));
+                        waiting.push_back(Show::Draw(bytes, offset));
                     }
                     Ok(Some(Term::Typed { number })) => self.unsure.retain(|(n, _)| *n > number),
                     Ok(Some(Term::Size(size))) => waiting.push_back(Show::Size(size)),
@@ -325,6 +338,15 @@ impl Terminal {
                     if let Some(frame) = frame
                         && send_term(&mut to, &frame).await.is_err()
                     {
+                        return Over::Again;
+                    }
+                }
+                changed = self.seen.changed() => {
+                    if changed.is_err() {
+                        return Over::Done;
+                    }
+                    let offset = *self.seen.borrow_and_update();
+                    if send_term(&mut to, &Term::Seen { offset }).await.is_err() {
                         return Over::Again;
                     }
                 }

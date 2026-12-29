@@ -207,6 +207,7 @@ async fn a_phone_does_everything() {
     fake.print(b"$ ");
     terminal.type_in(b"ls\r".to_vec());
     wait("the echo", || *screen.drawn.lock().unwrap() == b"$ ls\r").await;
+    wait("the machine to hear how far it is drawn", || fake.done(|d| d.seen == 5)).await;
 
     // Files.
     let (path, bytes) = phone.file(3_000_000);

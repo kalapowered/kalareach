@@ -22,6 +22,7 @@ pub struct Done {
     pub said: Vec<String>,
     pub answered: Vec<(String, Answer)>,
     pub typed: Vec<u8>,
+    pub seen: u64,
     pub uploads: Vec<(String, Vec<u8>)>,
     pub left: Vec<String>,
 }
@@ -377,6 +378,9 @@ impl Fake {
                         if send_term(&mut to, &Term::Typed { number }).await.is_err() {
                             return;
                         }
+                    }
+                    Ok(Some(Term::Seen { offset })) => {
+                        self.state.lock().unwrap().done.seen = offset;
                     }
                     Ok(Some(_)) => {}
                     _ => return,
