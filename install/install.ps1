@@ -33,16 +33,18 @@ function Install-KalaReach {
             Invoke-WebRequest -UseBasicParsing -Uri $address -OutFile (Join-Path $work $file)
         }
 
-        # Where there is no stable list, take the test one, and stay with it.
-        $channel = if ($env:KR_CHANNEL) { $env:KR_CHANNEL } else { 'stable' }
-        try { fetch "$downloads/$channel.txt" 'list' }
-        catch {
-            $channel = 'test'
-            try { fetch "$downloads/test.txt" 'list' }
-            catch { throw "Couldn't reach $downloads. Check the internet connection and run this again." }
+        # Where there is no stable list, or it has nothing for Windows yet, take the test one, and
+        # stay with it.
+        $channels = if ($env:KR_CHANNEL) { @($env:KR_CHANNEL) } else { @('stable', 'test') }
+        $reached = $false
+        foreach ($channel in $channels) {
+            try { fetch "$downloads/$channel.txt" 'list' } catch { continue }
+            $reached = $true
+            # Each line of the list: file name, checksum, place.
+            $line = Get-Content (Join-Path $work 'list') | Where-Object { $_.StartsWith("$name ") } | Select-Object -First 1
+            if ($line) { break }
         }
-        # Each line of the list: file name, checksum, place.
-        $line = Get-Content (Join-Path $work 'list') | Where-Object { $_.StartsWith("$name ") } | Select-Object -First 1
+        if (-not $reached) { throw "Couldn't reach $downloads. Check the internet connection and run this again." }
         if (-not $line) { throw 'There is no version for this computer yet.' }
         $null, $checksum, $place = $line -split ' '
 
