@@ -354,6 +354,63 @@ fn a_window_that_asks_gets_its_session_once_and_at_its_size() {
     });
 }
 
+/// The phone waits only so long for its answer, so a window that takes longer doesn't hold it up.
+/// That window shows the session when it comes, and closing it ends it like any other.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_late_window_holds_nothing_up_and_is_a_window_all_the_same() {
+    let home = Home::new("late");
+    let (_main, asked) = main_with_windows(&home);
+    let before = Instant::now();
+    let got = start_with_window(&home);
+    assert!(before.elapsed() < Duration::from_secs(12), "{:?}", before.elapsed());
+    assert_eq!(got["got"], "started", "{got}");
+    let id = asked();
+    let mut window = Command::new("script")
+        .args(["-qfc", &format!("exec '{KR}' window {id}"), "/dev/null"])
+        .envs([("KR_HOME", &home.0), ("HOME", &home.0)])
+        .env_remove("KR_SESSION")
+        .env_remove("KR_TTY")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the window is seen", || status(&home)[0]["session"]["window"] == true);
+    // Past the time after which a window is given up.
+    std::thread::sleep(Duration::from_secs(18));
+    assert!(!conversation(&home, &id).contains("No window opened"));
+    assert_eq!(status(&home).len(), 1);
+
+    window.kill().unwrap();
+    window.wait().unwrap();
+    let closed = Instant::now();
+    while !status(&home).is_empty() {
+        assert!(closed.elapsed() < Duration::from_secs(60), "the session stayed without a window");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_window_that_never_comes_is_said_in_the_conversation() {
+    let home = Home::new("never");
+    let (_main, _asked) = main_with_windows(&home);
+    let got = start_with_window(&home);
+    let id = got["session"].as_str().unwrap().to_owned();
+    let asked = Instant::now();
+    while !conversation(&home, &id).contains("No window opened") {
+        assert!(asked.elapsed() < Duration::from_secs(40), "nothing says that no window came");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!(status(&home).len(), 1);
+}
+
+#[cfg(target_os = "linux")]
+fn conversation(home: &Home, session: &str) -> String {
+    let older = json!({ "do": "older", "session": session, "before": 1u64 << 62, "limit": 50 });
+    call(home, older, None).to_string()
+}
+
 #[test]
 fn a_shell_that_ends_takes_its_session_along() {
     let home = Home::new("ends");

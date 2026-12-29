@@ -82,6 +82,58 @@ fn script(path: &Path, does: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// A terminal that a terminal app on a Mac opens for a phone is a folder of kr's, named after the
+/// session: the lines find that out from `kr`, within the time that they give it. Any other folder,
+/// also one of ours that was left behind, is a folder like any other.
+fn a_window_for_a_phone(home: &Home, shell: &str) {
+    let open = home.0.join(".kalareach/run/open");
+    let mut first = Window::open(home, shell);
+    first.expect("PS> ");
+    let session = home.sessions().pop().unwrap();
+
+    // A fresh folder of the session's: its window, which closes with it.
+    let folder = open.join(&session);
+    fs::create_dir_all(&folder).unwrap();
+    let mut window = Window::at(home, shell, &["-i"], &folder);
+    // It shows the screen as it is, so the space after the prompt isn't sent.
+    window.expect("PS>");
+    window.line("echo in=$KR_SESSION.");
+    window.expect(&format!("in={session}."));
+    assert!(!folder.exists(), "{shell}: the folder is still there for another window");
+    assert_eq!(home.sessions().len(), 1, "{shell}");
+
+    // Left behind, and folders that only look like it.
+    let old = open.join(&session);
+    fs::create_dir_all(&old).unwrap();
+    let past = std::time::SystemTime::now() - Duration::from_secs(120);
+    File::open(&old).unwrap().set_modified(past).unwrap();
+    let elsewhere = home.0.join("run/open").join(&session);
+    fs::create_dir_all(&elsewhere).unwrap();
+    for folder in [&old, &elsewhere, &open] {
+        let mut other = Window::at(home, shell, &["-i"], folder);
+        other.expect("PS> ");
+        other.line("echo in=$KR_SESSION.");
+        other.expect("in=");
+        other.expect(".");
+        assert_eq!(home.sessions().len(), 2, "{shell}: {}", folder.display());
+        other.line("exit");
+        assert_eq!(other.closed().code(), Some(0), "{shell}");
+    }
+    assert!(old.exists() && elsewhere.exists(), "{shell}");
+
+    window.line("exit");
+    window.closed();
+    first.closed();
+    fs::remove_dir(&old).unwrap();
+    // The holder of a session that ended still knows the name of its terminal, which the next
+    // window may get, and would take that window for one of its own.
+    let until = Instant::now() + SOON;
+    while !home.sessions().is_empty() {
+        assert!(Instant::now() < until, "{shell}: a session stayed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// A terminal window with a shell in it.
 struct Window {
     master: File,
@@ -96,6 +148,10 @@ impl Window {
     }
 
     fn with(home: &Home, shell: &str, args: &[&str]) -> Window {
+        Window::at(home, shell, args, &home.0)
+    }
+
+    fn at(home: &Home, shell: &str, args: &[&str], folder: &Path) -> Window {
         let (mut master, mut slave) = (0, 0);
         let size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: fills in the two descriptors and reads the size.
@@ -108,7 +164,7 @@ impl Window {
         // SAFETY: sets a flag on a descriptor of our own.
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
         let mut command = home.command(shell, shell);
-        command.args(args);
+        command.args(args).current_dir(folder);
         command.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
         // SAFETY: both calls are allowed between fork and exec.
         unsafe {
@@ -251,9 +307,15 @@ fn check(shell: &str) {
         assert_eq!(window.closed().code(), Some(0), "{shell}");
     }
 
+    a_window_for_a_phone(&home, shell);
+
+    // With `kr` gone, stuck or broken, the folder of a session is a folder too.
+    let folder = home.0.join(".kalareach/run/open/abc234");
+    fs::create_dir_all(&folder).unwrap();
     let kr = fs::read_link(home.kr()).unwrap();
     fs::remove_file(home.kr()).unwrap();
     plain(&mut Window::open(&home, shell));
+    plain(&mut Window::at(&home, shell, &["-i"], &folder));
 
     script(&home.kr(), "exec sleep 30");
     let began = Instant::now();
@@ -273,6 +335,16 @@ fn check(shell: &str) {
     script(&home.kr(), "kill -9 $$");
     let mut window = Window::open(&home, shell);
     window.expect(DID_NOT);
+    plain(&mut window);
+    let mut window = Window::at(&home, shell, &["-i"], &folder);
+    window.expect(DID_NOT);
+    plain(&mut window);
+
+    script(&home.kr(), "exec sleep 30");
+    let began = Instant::now();
+    let mut window = Window::at(&home, shell, &["-i"], &folder);
+    window.expect(DID_NOT);
+    assert!(began.elapsed() < Duration::from_secs(10), "{shell}");
     plain(&mut window);
 
     fs::remove_file(home.kr()).unwrap();

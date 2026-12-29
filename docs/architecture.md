@@ -25,7 +25,13 @@ Installation modifies the actual startup file used by the user's shell by adding
 2. `kr` will spawn the session holder and return its identifier. The window then opens on that session.
 3. The terminal in the window will exit when the session finishes. In case the session terminates with an error shortly after starting, the user will see their normal shell prompt and an error message.
 
-The window starts a session that someone at the computer starts in it, giving its processes on macOS the file access permissions of the terminal app. The main process starts a session a phone asks for, window or not. For a session with a window, the main process runs `kr` in a terminal app, and that `kr` reports back what it would have started the session with: its environment, shell, dimensions and terminal settings. Then it displays the session. If no window comes up within ten seconds, the session starts without one. A session a phone asked for has an id which is used in the session name, so a duplicate request only creates a single session.
+The window starts a session that someone at the computer starts in it, giving its processes on macOS the file access permissions of the terminal app. The main process starts a session a phone asks for, window or not. For a session with a window, the main process runs `kr` in a terminal app, and that `kr` reports back what it would have started the session with: its environment, shell, dimensions and terminal settings. Then it displays the session.
+
+Because iTerm2 checks with the user on screen before executing a file, Terminal, iTerm2, and Warp are not given an executable on macOS. Instead, they are told to open a directory named for the session, and statements in the shell's initialization script invoke `kr` for the session based on the current directory.
+
+Because a phone may wait only five seconds for its answer, on macOS the program waits three seconds for a report from a window, and ten seconds elsewhere. After this time, the program initiates the session anyway, and a window arriving later displays it. If it still has none eight seconds later, it attempts again on macOS, running an executable via Terminal. If it still hasn't received a report from a window, it reports this to the user in the conversation.
+
+A session a phone asked for has an id which is used in the session name, so a duplicate request only creates a single session.
 
 So on macOS the processes of every session a phone asked for belong to `kr`, and nobody has to be at the computer to answer a permission question about the terminal app. Shortly after a phone is paired, macOS asks for access to the folders of the user, and Conversation says when a command is waiting for that permission or was denied it.
 

@@ -39,6 +39,13 @@ function __kr_join
     end
     command rm -f $answer
     test "$session" = -; and return
+    # "@" and a name: kr opened this terminal for a phone. It shows that session and goes with it.
+    if string match -q '@*' -- "$session"
+        set -gx KR_WINDOW (string sub -s 2 -- $session)
+        set -gx KR_LOGIN $login
+        builtin cd -- $HOME
+        exec $kr
+    end
     if not string match -qr '^[23456789abcdefghjkmnpqrstuvwxyz]{6}$' -- "$session"
         # Not a name: kr said why, or said nothing at all.
         test -n "$session"; and echo $session

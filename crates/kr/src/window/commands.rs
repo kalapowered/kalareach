@@ -13,9 +13,6 @@ use std::time::Duration;
 /// A session that fails this soon, with nothing typed into it, didn't work.
 const YOUNG: u64 = Duration::from_secs(5).as_millis() as u64;
 
-/// How long a window that `kr` is opening may take to start.
-const OPENING: Duration = Duration::from_secs(15);
-
 /// The lines in a start file became `kr window`. This is their shell, which takes the terminal
 /// back if the session can't be shown, so that there is always a prompt.
 #[derive(Clone)]
@@ -128,8 +125,8 @@ pub fn run(args: &[String]) -> ExitCode {
     // Whether the session was started for this window a moment ago, so that all it has printed is
     // still to be seen. With a shell to go back to, it was.
     let new = back.is_some() || {
-        // The file that opened this window has done its part.
-        let _ = std::fs::remove_file(paths::run().join("open").join(format!("{session}.command")));
+        // What opened this window has done its part.
+        crate::system::forget_window(&session);
         // A session that a phone asked for starts now, and the main process starts it.
         !paths::session_socket(&session).exists() && {
             let wanted =
@@ -170,8 +167,17 @@ pub fn new(args: &[String]) -> ExitCode {
             _ => {}
         }
     }
-    // The shell reads standard output: a name to open, "-" for nothing to do, or else why not.
-    if inside() || opening_a_window() || more_rights_than_usual() {
+    // The shell reads standard output: a name to open, "@" and a name where this terminal is the
+    // window that a phone asked for, "-" for nothing to do, or else why not.
+    if inside() || more_rights_than_usual() {
+        println!("-");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(session) = crate::system::claim_window() {
+        println!("@{session}");
+        return ExitCode::SUCCESS;
+    }
+    if crate::system::opening_a_window() {
         println!("-");
         return ExitCode::SUCCESS;
     }
@@ -189,16 +195,6 @@ pub fn new(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// A terminal app that opens a file runs the person's start files first and only then types the
-/// file's name, so the lines in them must leave such a window alone.
-fn opening_a_window() -> bool {
-    let files = std::fs::read_dir(paths::run().join("open")).into_iter().flatten().flatten();
-    files.into_iter().any(|file| {
-        let written = file.metadata().and_then(|file| file.modified());
-        written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < OPENING))
-    })
 }
 
 /// Somebody chose to run this window as administrator. A session would let a phone, and every

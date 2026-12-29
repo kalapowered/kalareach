@@ -22,6 +22,8 @@ pub struct Pending {
     pub startup: Option<String>,
     /// Where a window that was opened for this session is heard, until it has asked.
     pub window: Option<oneshot::Sender<Window>>,
+    /// A window was asked for, the session starts without it, and it may still come.
+    pub window_late: bool,
     /// Said first in its conversation.
     pub note: Option<String>,
     pub restored: bool,
@@ -197,6 +199,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         old: if pending.made_here { 0 } else { info.next },
         by_kr: !info.from_window,
         ends_when_left: info.from_window || info.own_window,
+        window_late: pending.window_late,
         resumed,
         startup: pending.startup,
     };

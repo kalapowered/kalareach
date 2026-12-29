@@ -12,10 +12,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::oneshot;
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 
-/// How long a terminal app has to show its window before the session starts without one.
-const WINDOW: Duration = Duration::from_secs(10);
+/// How long a window that a phone asked for may take before the session starts without it. A window
+/// that comes later shows the session. On a Mac the phone, which may wait only five seconds, has
+/// its answer within four. Elsewhere a terminal app that starts from cold takes longer, and what
+/// its window says about itself is worth the wait.
+const WINDOW: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 3 } else { 10 });
+
+/// How long a session that is starting may take to be taken in, for a window that asks for it.
+const TAKEN_IN: Duration = Duration::from_secs(10);
 
 pub async fn start(
     hub: &Arc<Hub>,
@@ -24,6 +30,8 @@ pub async fn start(
     window: bool,
     key: Option<&str>,
 ) -> Got {
+    // The phone counts from the moment it asks, so all that follows is inside this time.
+    let by = Instant::now() + WINDOW;
     let id = key.map_or_else(hold::new_id, from_key);
     // A request that is sent again is answered the same way, also when its session has ended since.
     if hub.has_ended(&id) || attach::attach(hub, &id).await {
@@ -67,39 +75,62 @@ pub async fn start(
     hub.pending(&id, Pending { startup: startup.clone(), window: wants, ..Pending::default() });
     let mut there = None;
     if window {
-        // What the phone is told where it asked for a window and there is none.
-        let note = match open_window(&id).await {
-            Ok(None) => None,
-            Ok(Some(true)) => match timeout(WINDOW, asked).await {
-                Ok(Ok(window)) => {
-                    there = Some(window);
-                    None
+        // Whether a window may still come, and what the phone is told where none can.
+        let (mut coming, mut note) = (true, None);
+        let (opening, mut asked, mut opened) = (open_window(&id), asked, false);
+        tokio::pin!(opening);
+        // The window may ask before the call that opened it has returned.
+        loop {
+            tokio::select! {
+                window = &mut asked => {
+                    there = window.ok();
+                    break;
                 }
-                _ => {
-                    system::forget_window(&id);
-                    tracing::warn!("no window came up, so the session starts without one");
-                    Some("No window opened, so it runs without one.")
+                result = &mut opening, if !opened => {
+                    opened = true;
+                    match result {
+                        Ok(Some(true)) => continue,
+                        Ok(None) => coming = false,
+                        Ok(Some(false)) => {
+                            coming = false;
+                            note = Some("No terminal app was found, so it runs without a window.");
+                        }
+                        Err(error) => {
+                            tracing::warn!("couldn't open a window: {error:#}");
+                            coming = false;
+                            note = Some("No window opened, so it runs without one.");
+                        }
+                    }
+                    break;
                 }
-            },
-            Ok(Some(false)) => Some("No terminal app was found, so it runs without a window."),
-            Err(error) => {
-                tracing::warn!("couldn't open a window: {error:#}");
-                Some("No window opened, so it runs without one.")
+                () = sleep_until(by) => break,
             }
-        };
+        }
         if there.is_none() {
             // A window that asks from now on is shown the session that starts without it.
             hub.take_window(&id);
-            if let Some(note) = note {
-                let note = Some(note.into());
-                hub.pending(&id, Pending { startup, note, ..Pending::default() });
-            }
+            let note = note.map(Into::into);
+            let startup = startup.clone();
+            let pending = Pending { startup, note, window_late: coming, ..Pending::default() };
+            hub.pending(&id, pending);
         }
     }
     let (record, answer) = there.map(|window: Window| (window.start, window.started)).unzip();
-    let began = begin(hub, &id, &folder, record).await;
+    let in_window = record.is_some();
+    let mut began = begin(hub, &id, &folder, record).await;
+    let shown = in_window && began.is_ok();
+    // A window's own shell that can't be run doesn't take the session with it.
+    if let Err(error) = &began
+        && in_window
+    {
+        tracing::warn!("couldn't start a session as the window would: {error:#}");
+        // The window is there and shows the session all the same.
+        let pending = Pending { startup, window_late: true, ..Pending::default() };
+        hub.pending(&id, pending);
+        began = begin(hub, &id, &folder, None).await;
+    }
     if let Some(answer) = answer {
-        let _ = answer.send(began.is_ok());
+        let _ = answer.send(shown);
     }
     match began {
         Ok(()) => Got::Started { session: id },
@@ -149,7 +180,7 @@ async fn appears(hub: &Arc<Hub>, id: &str) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
-    let _ = timeout(WINDOW, there).await;
+    let _ = timeout(TAKEN_IN, there).await;
 }
 
 /// A session that this process starts, in a window that asked for it or in none: the person's

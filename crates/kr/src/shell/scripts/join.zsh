@@ -36,6 +36,15 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
     exec {fd}<&-
     trap - INT
     [[ $session == - ]] && return
+    # On a Mac kr writes the running program's name over the shell's, and the spaces make room.
+    local room=
+    [[ $OSTYPE == darwin* ]] && room=${(l:48:: :):-}
+    # "@" and a name: kr opened this terminal for a phone. It shows that session and goes with it.
+    if [[ $session == @* ]]; then
+      builtin cd -q -- ~
+      unset OLDPWD
+      KR_WINDOW=${session#@} KR_LOGIN=${login:+1} exec -a "${login:+-}zsh$room" "$kr"
+    fi
     if [[ ${#session} != 6 || $session == *[^23456789abcdefghjkmnpqrstuvwxyz]* ]]; then
       # Not a name: kr said why, or said nothing at all.
       print -r -- ${session:-'KalaReach did not start. This is a normal terminal.'}
@@ -44,9 +53,6 @@ if [[ -z ${KR_OFF+x}${TMUX-}${STY-}${ZELLIJ-}${INSIDE_EMACS-}${VIM_TERMINAL-}${N
     # The terminal is kr's from here: closing it asks no questions, and a session that can't be
     # shown gives it back with a new shell. A terminal names a window after its program and the
     # program's arguments, so kr gets the shell's name and none: the rest is in the environment.
-    # On a Mac kr writes the running program's name over the shell's, and the spaces make room.
-    local room=
-    [[ $OSTYPE == darwin* ]] && room=${(l:48:: :):-}
     KR_WINDOW=$session KR_BACK=$zsh KR_LOGIN=${login:+1} \
       exec -a "${login:+-}zsh$room" "$kr"
   }

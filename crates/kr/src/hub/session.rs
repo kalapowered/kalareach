@@ -45,6 +45,8 @@ const ANSWERING: Duration = Duration::from_secs(2);
 const PROMPT: Duration = Duration::from_millis(1500);
 /// A shell with our marks has printed one by now, also one that is slow to start.
 const OVERDUE: Duration = Duration::from_secs(6);
+/// How long a window that was asked for may still take, after the session has started without it.
+const LATE: Duration = Duration::from_secs(8);
 
 /// What reaches a session's task.
 pub enum Mail {
@@ -279,6 +281,8 @@ pub(super) struct Start {
     pub by_kr: bool,
     /// A window shows it or did, so closing the last one ends it if nothing runs in it.
     pub ends_when_left: bool,
+    /// A window was asked for and hasn't come yet.
+    pub window_late: bool,
     pub resumed: Option<stash::Resumed>,
     pub startup: Option<String>,
 }
@@ -329,6 +333,12 @@ pub(super) struct Task {
     unsaved: Option<Instant>,
     saved: Option<Instant>,
     leave: Option<Instant>,
+    /// A window was asked for and none has been at the desk yet.
+    window_wanted: bool,
+    /// When that window, which didn't come in time, is looked for again.
+    late: Option<Instant>,
+    /// It was tried once more with a file.
+    tried_file: bool,
 }
 
 impl Task {
@@ -401,6 +411,9 @@ impl Task {
             unsaved: None,
             saved: None,
             leave: None,
+            window_wanted: start.window_late,
+            late: start.window_late.then(|| now + LATE),
+            tried_file: false,
         }
     }
 
@@ -459,6 +472,7 @@ impl Task {
                 () = at(self.recheck) => self.recheck().await,
                 () = at(self.save) => self.save().await,
                 () = at(self.leave) => self.leave().await,
+                () = at(self.late) => self.window_is_late(),
                 () = at(self.startup_at) => self.start_program().await,
             }
         }
@@ -669,6 +683,12 @@ impl Task {
         // session that has nothing running in it.
         let closed = self.desk.window && !desk.window;
         self.desk = desk;
+        // A window that was asked for and came after the session had started is that window all
+        // the same: closing it is closing a window.
+        if desk.window && std::mem::take(&mut self.window_wanted) {
+            self.ends_when_left = true;
+            self.late = None;
+        }
         self.cx.hub.update(&self.cx.session, |live| {
             live.info.window = desk.window;
             live.desk = desk;
@@ -679,6 +699,24 @@ impl Task {
             }
         });
         self.consider_leaving();
+    }
+
+    /// The window that was asked for still isn't there. Where it was to come from a folder, it is
+    /// tried once more with a file. Later the conversation says that there is none; one that comes
+    /// after all is still that window.
+    fn window_is_late(&mut self) {
+        let id = self.cx.session.clone();
+        if !self.tried_file {
+            self.tried_file = true;
+            self.late = Some(Instant::now() + LATE);
+            // Opening an app can take long, and the session goes on meanwhile.
+            tokio::task::spawn_blocking(move || system::open_window_file(&id));
+            return;
+        }
+        self.late = None;
+        system::forget_window(&id);
+        let text = "No window opened, so it runs without one.".to_owned();
+        self.cx.put("no-window", What::Note { text, bad: false });
     }
 
     /// Something changed that was not in the output: an item, a state, who looks.

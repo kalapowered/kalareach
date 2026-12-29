@@ -10,6 +10,7 @@ use crate::paths;
 use anyhow::bail;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// The terminal apps that a window can be opened in on Linux, each with what goes between its name
 /// and the program to run. Where the person's own isn't known, the first that is there is taken.
@@ -32,10 +33,24 @@ const APPS: [(&str, &[&str]); 16] = [
     ("xterm", &["-e"]),
 ];
 
+/// How long a window that `kr` is opening with a file may take to start.
+const OPENING: Duration = Duration::from_secs(15);
+
+/// A terminal app that opens a file runs the person's start files first and only then types the
+/// file's name, so the lines in them must leave such a window alone.
+pub fn opening_a_window() -> bool {
+    let files = std::fs::read_dir(paths::run().join("open")).into_iter().flatten().flatten();
+    files.filter(|file| file.path().extension().is_some_and(|is| is == "command")).any(|file| {
+        let written = file.metadata().and_then(|file| file.modified());
+        written.is_ok_and(|at| at.elapsed().is_ok_and(|age| age < OPENING))
+    })
+}
+
 /// Which terminal app `kr` is running in, kept for the next window that a phone asks for.
 pub fn remember_terminal() {
-    // Over SSH the terminal is on another computer.
-    if std::env::var_os("SSH_CONNECTION").is_some() {
+    // Over SSH the terminal is on another computer. A window that is opened with a file may be in
+    // another app than the person's.
+    if std::env::var_os("SSH_CONNECTION").is_some() || opening_a_window() {
         return;
     }
     let Some(app) = started_by().or_else(told_by) else { return };
@@ -113,7 +128,8 @@ pub fn expects_screen() -> bool {
             .any(|at| Path::new(at).join("systemd/system/display-manager.service").exists())
 }
 
-/// A window that runs `kr window <session>`. False if no terminal app was found.
+/// A window that runs `kr window <session>`, or that the lines in the shells' start files make run
+/// it. False if no terminal app was found.
 pub fn open_window(session: &str) -> anyhow::Result<bool> {
     let kr = paths::this_kr();
     let args = ["window", session];
@@ -178,17 +194,41 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
     };
     if let Some((name, before)) = direct {
         let mut open = open();
-        open.args(["-na", name, "--args"]).args(before).arg(kr).args(args);
+        // Named after its shell, as a login window is.
+        open.args(["-na", name, "--args"]).args(before).arg(kr).args(args).arg("--login");
         if run(&mut open) {
             return Ok(());
         }
     }
-    // Terminal, iTerm2 and Warp open a file that can be run, without asking for permission.
+    // Terminal, iTerm2 and Warp open a folder with the person's own shell in it and ask nothing,
+    // where iTerm2 asks at the screen before it runs a file. The lines in the shell's start file see
+    // which folder they are in and show that session.
     let name = match app.as_str() {
         "iterm" => "iTerm",
         "warp" => "Warp",
         _ => "Terminal",
     };
+    let folder = window_folder(session);
+    std::fs::create_dir_all(&folder)?;
+    if !run(open().args(["-a", name]).arg(&folder)) {
+        forget_window(session);
+        bail!("couldn't open a {name} window");
+    }
+    Ok(())
+}
+
+/// A file that runs `kr window <session>`, opened in Terminal, which runs it without asking. It is
+/// for a window that didn't come from its folder: a terminal app with a command of its own instead
+/// of the shell, or start files without `kr`'s lines. False if it couldn't be opened.
+pub fn open_window_file(session: &str) -> bool {
+    // The folder goes first, so that a window that still comes from it takes nothing: the window
+    // of the file has the session alone.
+    cfg!(target_os = "macos")
+        && std::fs::remove_dir(window_folder(session)).is_ok()
+        && write_window_file(&paths::this_kr(), session).is_ok()
+}
+
+fn write_window_file(kr: &Path, session: &str) -> anyhow::Result<()> {
     let file = command_file(session);
     std::fs::create_dir_all(paths::run().join("open"))?;
     // A home of its own is only for tests and development, but the window has to know it.
@@ -213,9 +253,8 @@ fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))?;
     }
-    if !run(open().args(["-a", name]).arg(&file)) {
-        forget_window(session);
-        bail!("couldn't open a {name} window");
+    if !run(open().args(["-a", "Terminal"]).arg(&file)) {
+        bail!("couldn't open a Terminal window");
     }
     Ok(())
 }
@@ -232,9 +271,36 @@ fn command_file(session: &str) -> PathBuf {
     paths::run().join("open").join(format!("{session}.command"))
 }
 
-/// The window didn't come.
+/// The folder that a terminal app on a Mac opens for a session, until its window has come.
+fn window_folder(session: &str) -> PathBuf {
+    paths::run().join("open").join(session)
+}
+
+/// How long after it was made a session's folder still stands for its window.
+const FRESH: Duration = Duration::from_secs(60);
+
+/// The session whose window this terminal is: a terminal app opened the session's folder for it a
+/// moment ago. Taking it removes the folder, so that one terminal gets it and no other. A folder
+/// that was left behind is a folder like any other.
+pub fn claim_window() -> Option<String> {
+    // Both as the system names them, without the links on the way.
+    let here = std::env::current_dir().ok()?;
+    if here.parent()? != paths::run().join("open").canonicalize().ok()? {
+        return None;
+    }
+    let made = here.metadata().ok()?.modified().ok()?;
+    if made.elapsed().is_ok_and(|age| age > FRESH) {
+        return None;
+    }
+    let session = here.file_name()?.to_str()?.to_owned();
+    std::fs::remove_dir(&here).ok()?;
+    Some(session)
+}
+
+/// The window has come, or won't any more.
 pub fn forget_window(session: &str) {
     let _ = std::fs::remove_file(command_file(session));
+    let _ = std::fs::remove_dir(window_folder(session));
 }
 
 fn quoted(word: &str) -> String {
