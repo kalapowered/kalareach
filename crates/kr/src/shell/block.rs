@@ -103,15 +103,14 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
             Some(text) if at == 0 => (BOM.len(), text),
             _ => (at, line),
         };
-        match first {
-            None if line.starts_with(FIRST) => {
-                let made = line.windows(MADE.len()).any(|part| part == MADE);
-                first = Some((at_text, made));
-            }
-            Some((from, made)) if line.trim_ascii_end() == LAST => {
-                return Ok(Some(Found { from: place(from), to: place(next), made }));
-            }
-            _ => {}
+        // The heading nearest to the end: one further up is the person's own.
+        if line.starts_with(FIRST) {
+            let made = line.windows(MADE.len()).any(|part| part == MADE);
+            first = Some((at_text, made));
+        } else if let Some((from, made)) = first
+            && line.trim_ascii_end() == LAST
+        {
+            return Ok(Some(Found { from: place(from), to: place(next), made }));
         }
         at = next;
     }
@@ -128,16 +127,36 @@ fn find(content: &[u8], file: &Path) -> io::Result<Option<Found>> {
 /// it to know the encoding. A Unix shell reads it as part of the first word, which would turn our
 /// comment into an error that stops the whole file, so there the lines go in front of it.
 fn top(content: &[u8], powershell: bool) -> usize {
-    if content.starts_with(WIDE) {
-        return WIDE.len();
-    }
-    let mark = if powershell && content.starts_with(BOM) { BOM.len() } else { 0 };
-    if content[mark..].starts_with(b"#!")
-        && let Some(end) = content.iter().position(|&byte| byte == b'\n')
+    let (seen, place) = narrow(content);
+    let marked = powershell && content.starts_with(BOM);
+    let mut top = if marked { BOM.len() } else { 0 };
+    if seen[top..].starts_with(b"#!")
+        && let Some(end) = seen.iter().position(|&byte| byte == b'\n')
     {
-        return end + 1;
+        top = end + 1;
     }
-    mark
+    if powershell {
+        top = after_using(&seen, top);
+    }
+    place(top)
+}
+
+/// PowerShell takes `using` statements only before everything else, and refuses a whole profile in
+/// which one comes later. The end of the last of them, or else `from`.
+fn after_using(content: &[u8], from: usize) -> usize {
+    let (mut at, mut after, mut comment) = (from, from, false);
+    for line in content[from..].split_inclusive(|&byte| byte == b'\n') {
+        at += line.len();
+        let line = line.trim_ascii();
+        if comment || line.starts_with(b"<#") {
+            comment = !line.windows(2).any(|pair| pair == b"#>");
+        } else if line.get(..6).is_some_and(|word| word.eq_ignore_ascii_case(b"using ")) {
+            after = at;
+        } else if !line.is_empty() && !line.starts_with(b"#") {
+            break;
+        }
+    }
+    after
 }
 
 /// Replaced whole, so that a full disk can't leave half a profile. `ReplaceFileW` keeps who may
@@ -280,6 +299,13 @@ mod tests {
         assert!(text.ends_with("function h\u{e9} {}"));
         remove(&profile).unwrap();
         assert_eq!(fs::read(&profile).unwrap(), original);
+
+        // `using` has to stay ahead of everything that does something.
+        let head = "# mine\r\nusing namespace System.IO\r\n<# a\r\nnote #>\r\nUsing module x\r\n";
+        fs::write(&profile, format!("{head}$a = 1\r\n")).unwrap();
+        add(&profile, b". x").unwrap();
+        let with = fs::read_to_string(&profile).unwrap();
+        assert!(with.starts_with(&format!("{head}# >>> KalaReach:")), "{with}");
         fs::remove_dir_all(&folder).unwrap();
     }
 }
@@ -344,6 +370,13 @@ mod unix_tests {
         remove(&marked).unwrap();
         assert_eq!(fs::read(&other).unwrap(), b"\xef\xbb\xbfa\n");
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 6);
+
+        // A heading of theirs above ours that looks like ours stays theirs.
+        let theirs: &[u8] = b"# >>> KalaReach: aliases\nalias k=kr\n";
+        add(&new, b". x").unwrap();
+        fs::write(&new, [theirs, &fs::read(&new).unwrap()].concat()).unwrap();
+        remove(&new).unwrap();
+        assert_eq!(fs::read(&new).unwrap(), theirs);
         fs::remove_dir_all(&folder).unwrap();
     }
 }
