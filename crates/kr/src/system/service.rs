@@ -106,21 +106,16 @@ fn answers() -> bool {
 /// The main process on its own, so that it outlives the terminal that started it.
 #[cfg(unix)]
 fn detach() -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
     std::fs::create_dir_all(paths::root())?;
     let log = std::fs::File::options().create(true).append(true).open(paths::log())?;
     let mut command = Command::new(paths::this_kr());
     command.arg("main").current_dir("/").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // The session of the terminal that this one happens to be in is none of its business.
     command.env_remove("KR_SESSION").env_remove("KR_TTY");
-    // SAFETY: setsid is safe to call between fork and exec.
-    unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
-    command.spawn().map(drop)
+    // Nobody's child: a window starts it too, and goes on to be a shell, which would never wait
+    // for it.
+    super::on_its_own(&mut command);
+    command.spawn()?.wait().map(drop)
 }
 
 #[cfg(windows)]

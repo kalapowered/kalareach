@@ -420,6 +420,61 @@ fn conversation(home: &Home, session: &str) -> String {
     call(home, older, None).to_string()
 }
 
+/// A window that finds no main process starts one. That one is nobody's child: a window goes on to
+/// be a shell when its session can't be shown, and a shell never waits for what it didn't start.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_main_process_that_a_window_starts_is_nobodys_child() {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let home = Home::new("adopt");
+    home.window_session("abc234");
+    let (mut master, mut slave) = (0, 0);
+    let name = std::ptr::null_mut();
+    // SAFETY: fills in the two descriptors.
+    let opened =
+        unsafe { libc::openpty(&mut master, &mut slave, name, std::ptr::null(), std::ptr::null()) };
+    assert_eq!(opened, 0);
+    // SAFETY: both were just opened, and nothing else owns them.
+    let (master, slave) =
+        unsafe { (std::fs::File::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+    let mut window = home.kr(&["window", "abc234"]);
+    window.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
+    // SAFETY: both calls are allowed between fork and exec.
+    unsafe {
+        window.pre_exec(|| {
+            libc::setsid();
+            libc::ioctl(0, libc::TIOCSCTTY, 0);
+            Ok(())
+        })
+    };
+    let mut window = window.spawn().unwrap();
+    // What it shows is read, so that it never waits for that.
+    std::thread::spawn(move || std::io::copy(&mut &master, &mut std::io::sink()));
+    until("the main process answers", || UnixStream::connect(home.0.join("run/main")).is_ok());
+    let parent = |pid: &str| {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        status.lines().find_map(|line| line.strip_prefix("PPid:")).map(|id| id.trim().to_owned())
+    };
+    let ours = home.0.to_string_lossy().into_owned();
+    let mains: Vec<String> = std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|pid| {
+            let command = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let env = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+            command.ends_with(b"\0main\0") && String::from_utf8_lossy(&env).contains(&ours)
+        })
+        .collect();
+    assert_eq!(mains.len(), 1, "{mains:?}");
+    let window_is = window.id().to_string();
+    assert_ne!(parent(&mains[0]), Some(window_is));
+    window.kill().unwrap();
+    window.wait().unwrap();
+    let ended = Command::new("kill").args(["-9", &mains[0]]).status().unwrap();
+    assert!(ended.success());
+}
+
 #[test]
 fn a_shell_that_ends_takes_its_session_along() {
     let home = Home::new("ends");
