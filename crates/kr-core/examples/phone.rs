@@ -562,6 +562,13 @@ async fn act(
             tokio::time::sleep(Duration::from_millis(1500)).await;
             say(&json!({ "pressed": true }));
         }
+        "web" => {
+            // Holds a port of the computer open here, for something else on this computer to ask.
+            let port = arg(0)?.parse().map_err(|_| "port")?;
+            let app = core.open_web_app(machine, port).await.map_err(trouble)?;
+            say(&json!({ "url": app.url(String::new()) }));
+            tokio::time::sleep(Duration::from_secs(20)).await;
+        }
         "close" => {
             core.close(machine, arg(0)?).await.map_err(trouble)?;
             say(&json!({ "closed": true }));
