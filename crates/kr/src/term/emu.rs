@@ -62,6 +62,8 @@ pub struct Emulator {
     pub term: Term<Events>,
     parser: Processor<NoSync>,
     events: Events,
+    /// It gets nothing: what comes would be kept without end.
+    muted: bool,
     /// Lines of scrollback that it keeps for this many columns.
     history: fn(u16) -> usize,
 }
@@ -71,11 +73,23 @@ impl Emulator {
         let size = sane(size);
         let events = Events::default();
         let term = Term::new(config(history(size.cols)), &Dim(size), events.clone());
-        Emulator { term, parser: Processor::new(), events, history }
+        Emulator { term, parser: Processor::new(), events, muted: false, history }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut self.term, bytes);
+        if !self.muted {
+            self.parser.advance(&mut self.term, bytes);
+        }
+    }
+
+    /// Ends the sequence it is in with what it has, and takes nothing more until `unmute`.
+    pub fn mute(&mut self) {
+        self.feed(b"\x18");
+        self.muted = true;
+    }
+
+    pub fn unmute(&mut self) {
+        self.muted = false;
     }
 
     pub fn resize(&mut self, size: TermSize) {

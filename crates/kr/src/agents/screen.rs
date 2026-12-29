@@ -91,7 +91,9 @@ impl Screen {
             Some(state) if state.prompt == nano::Prompt::Text => {
                 let mut rest = text.to_owned();
                 for file in files {
-                    rest = rest.replace(&format!("[{}]", agents::file_name(file)), "");
+                    if let Some(name) = agents::mention(&rest, file) {
+                        rest = rest.replacen(&name, "", 1);
+                    }
                     bytes.push(0x12);
                     // Opened beside the file that is being edited. pico can only read it into it.
                     if !state.pico && !self.new_buffer {
@@ -188,11 +190,14 @@ impl Screen {
         agents::not_now()
     }
 
+    /// Whether nano's own buffers were switched on, which switching again would undo.
     pub fn stash(&self) -> Option<Vec<u8>> {
-        None
+        self.new_buffer.then(Vec::new)
     }
 
-    pub fn restore(&mut self, _cx: &Cx, _blob: &[u8]) {}
+    pub fn restore(&mut self, _cx: &Cx, _blob: &[u8]) {
+        self.new_buffer = true;
+    }
 }
 
 /// The buttons for any program that is shown as its screen.

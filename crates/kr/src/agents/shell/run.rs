@@ -17,6 +17,8 @@ const KEEP: usize = 1 << 20;
 /// How much of the end the item is made from.
 const PREVIEW: usize = 32 << 10;
 const LINES: usize = 40;
+/// A command that ended sooner than this ran into something, or only printed an answer.
+const QUICK: u64 = 5000;
 /// The item changes at most this often while the command runs.
 const EVERY: Duration = Duration::from_millis(200);
 
@@ -43,20 +45,26 @@ impl Output {
         }
     }
 
-    /// The last `most` bytes, from the start of a line when some are left out.
+    /// The last `most` bytes, from the start of a line when some are left out and a line starts
+    /// early enough. One line can be very long.
     pub fn end(&self, most: usize) -> &[u8] {
         if self.raw.len() <= most {
             return &self.raw;
         }
         let end = &self.raw[self.raw.len() - most..];
-        end.iter().position(|&b| b == b'\n').map_or(end, |at| &end[at + 1..])
+        end[..most / 2].iter().position(|&b| b == b'\n').map_or(end, |at| &end[at + 1..])
     }
 
     /// Everything that is kept, as it looked.
     pub fn text(&self) -> String {
         let mut settler = Settler::new(self.cols);
-        settler.feed(self.end(KEEP));
-        settler.tail(usize::MAX).0
+        let end = self.end(KEEP);
+        settler.feed(end);
+        let (text, above) = settler.tail(usize::MAX);
+        match above || self.trimmed || end.len() < self.raw.len() {
+            true => format!("[Earlier lines aren't kept]\n{text}"),
+            false => text,
+        }
     }
 }
 
@@ -66,8 +74,10 @@ pub struct Command {
     /// Given when it isn't the folder of the command before.
     pub folder: Option<String>,
     pub since: Instant,
-    /// An agent, whose own module shows what it does.
+    /// An agent's command.
     pub agent: bool,
+    /// The program took the terminal to talk with the person itself.
+    pub interactive: bool,
     pub output: Output,
     state: RunState,
     exit: Option<i32>,
@@ -82,6 +92,7 @@ impl Command {
             folder: None,
             since: Instant::now(),
             agent: false,
+            interactive: false,
             output,
             state: RunState::Running,
             exit: None,
@@ -89,13 +100,27 @@ impl Command {
         }
     }
 
+    /// An agent's own module shows what it does. What it printed shows here only when that says
+    /// nothing: it was asked for one answer, or it failed or ended at once.
+    fn hidden(&self) -> bool {
+        let quick = self.took.is_some_and(|took| took < QUICK);
+        self.agent && self.interactive && self.state != RunState::Failed && !quick
+    }
+
     fn put(&self, cx: &Cx, links: &Links) {
-        let mut settler = Settler::new(self.output.cols);
-        let end = self.output.end(PREVIEW);
-        settler.feed(end);
-        let (output, above) = settler.tail(LINES);
-        links.look(cx, &output);
-        let more = above || self.output.trimmed || end.len() < self.output.raw.len();
+        let (output, more) = match self.hidden() {
+            true => (String::new(), false),
+            false => {
+                let mut settler = Settler::new(self.output.cols);
+                let end = self.output.end(PREVIEW);
+                settler.feed(end);
+                // Addresses are looked for in more than what shows: a server says where it is
+                // and then goes on.
+                links.look(cx, &settler.tail(usize::MAX).0);
+                let (output, above) = settler.tail(LINES);
+                (output, above || self.output.trimmed || end.len() < self.output.raw.len())
+            }
+        };
         cx.put(
             self.id.clone(),
             What::Ran {
@@ -160,9 +185,17 @@ impl Run {
     pub fn add(&self, bytes: &[u8], cols: u16) {
         let mut command = self.command();
         command.output.cols = cols;
-        if !command.agent {
-            command.output.add(bytes);
+        command.output.add(bytes);
+        if !command.hidden() {
             self.changed.notify_one();
+        }
+    }
+
+    /// The program in it took the keyboard.
+    pub fn open(&self, cx: &Cx, links: &Links) {
+        let mut command = self.command();
+        if !std::mem::replace(&mut command.interactive, true) {
+            command.put(cx, links);
         }
     }
 

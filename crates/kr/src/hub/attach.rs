@@ -103,7 +103,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
             left.kept.talk.resume();
             let lost = info.first > left.offset;
             (
-                View::restore(left.size, left.offset, &left.snapshot),
+                View::restore(left.size, left.offset, &left.snapshot, id),
                 left.kept.talk,
                 Some((
                     left.kept.state,
@@ -117,7 +117,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
             )
         }
         None => {
-            let view = View::new(info.size, info.first);
+            let view = View::new(info.size, info.first, id);
             (view, talk::Talk::new(epoch()), None, None, false)
         }
     };

@@ -6,6 +6,7 @@
 use super::contain::contained;
 use super::draw;
 use super::emu::Emulator;
+use super::scan::{Found, Scanner, Sequence};
 use kr_wire::TermSize;
 
 /// Programs move the cursor up over their own progress bars, so it has to be taller than they are.
@@ -14,19 +15,49 @@ const ROWS: u16 = 200;
 /// Takes a command's output as it comes.
 pub struct Settler {
     emulator: Emulator,
+    scanner: Scanner,
+    found: Vec<Found>,
     cols: u16,
 }
 
 impl Settler {
     pub fn new(cols: u16) -> Settler {
         let emulator = Emulator::new(TermSize { cols, rows: ROWS }, |_| 5000);
-        Settler { emulator, cols }
+        Settler { emulator, scanner: Scanner::new(0), found: Vec::new(), cols }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
-        if contained(|| self.emulator.feed(bytes)).is_none() {
+        if contained(|| self.take(bytes)).is_none() {
             self.start_over();
         }
+    }
+
+    fn take(&mut self, bytes: &[u8]) {
+        let base = self.scanner.consumed();
+        self.scanner.scan(bytes, &mut self.found);
+        let mut fed = 0;
+        for Found { from, at, what } in self.found.drain(..) {
+            let until = match what {
+                Sequence::Mute | Sequence::Unmute => at,
+                Sequence::Skip => from,
+                _ => continue,
+            };
+            let end = (until.saturating_sub(base) as usize).max(fed);
+            self.emulator.feed(&bytes[fed..end]);
+            fed = end;
+            match what {
+                Sequence::Skip => fed = fed.max(at.saturating_sub(base) as usize),
+                Sequence::Mute => self.emulator.mute(),
+                _ => {
+                    self.emulator.unmute();
+                    // The `ESC` that ended a string came with the bytes before.
+                    if at < base {
+                        self.emulator.feed(b"\x1b");
+                    }
+                }
+            }
+        }
+        self.emulator.feed(&bytes[fed..]);
     }
 
     /// A new emulator in place of one that panicked: what it had is lost.

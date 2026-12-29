@@ -11,9 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
+use tokio::sync::Notify;
 
-/// How often it looks whether a folder has changed. A look costs one `stat` for each folder.
-const EVERY: Duration = Duration::from_secs(5);
+/// How often it looks by itself whether a folder has changed. A look costs one `stat` for each
+/// folder. Nothing wakes a machine more often than this while no phone is there.
+const EVERY: Duration = Duration::from_secs(60);
+
+/// Something happened that may have installed a program, or a phone came to see them.
+static AGAIN: Notify = Notify::const_new();
 
 /// Where installers put programs without the folder always being in the PATH.
 const EXTRA: &[&str] = &[
@@ -63,12 +68,23 @@ pub async fn follow(hub: Arc<Hub>) {
             look(&hub, &path, &all);
             before = Some(stamps);
         }
-        tokio::time::sleep(EVERY).await;
+        tokio::select! {
+            () = tokio::time::sleep(EVERY) => {}
+            () = AGAIN.notified() => {}
+        }
     }
+}
+
+/// Looks now, without waiting for the next time.
+pub fn look_again() {
+    AGAIN.notify_one();
 }
 
 /// A phone has seen that this program is new.
 pub fn seen(hub: &Hub, app: &str) {
+    // One at a time, so that two phones don't write over each other.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = lock(&WRITING);
     let mut seen = read_seen().unwrap_or_default();
     if seen.seen.insert(app.to_owned()) {
         write_seen(&seen);

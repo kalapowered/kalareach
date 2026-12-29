@@ -53,7 +53,8 @@ pub fn read(view: &View) -> Option<Read> {
     let name = if name == "New Buffer" { "" } else { name };
 
     // pico and nano before version 5 leave a row empty under the title.
-    let old = pico || version.split('.').next().is_some_and(|major| major < "5");
+    let major = version.split('.').next().and_then(|major| major.parse::<u32>().ok());
+    let old = pico || major.is_some_and(|major| major < 5);
     let top = 1 + usize::from(old && plain.get(1).is_some_and(|row| row.is_empty()));
     let height = plain.len();
     let keys = |row: &String| {
@@ -196,7 +197,7 @@ mod tests {
     fn golden(name: &str, cuts: &[usize]) {
         let folder = format!("{}/testdata/term", env!("CARGO_MANIFEST_DIR"));
         let output = std::fs::read(format!("{folder}/{name}.raw")).unwrap();
-        let mut view = View::new(kr_wire::TermSize { cols: 80, rows: 24 }, 0);
+        let mut view = View::new(kr_wire::TermSize { cols: 80, rows: 24 }, 0, "");
         let mut fed = 0;
         let mut text = String::new();
         for &cut in cuts {

@@ -150,9 +150,9 @@ fn same(whole: &mut View, resumed: &mut View, wraps: bool, what: &str) {
 /// `wraps`: compare which rows go on in the next. Random output leaves that mark in places that no
 /// program does, where it can't be written down.
 fn check(output: &[u8], size: TermSize, cut: usize, wraps: bool, what: &str) {
-    let mut whole = View::new(size, 0);
+    let mut whole = View::new(size, 0, "here");
     whole.output(output);
-    let mut first = View::new(size, 0);
+    let mut first = View::new(size, 0, "here");
     for piece in output[..cut].chunks(1 + cut % 977) {
         first.output(piece);
     }
@@ -161,7 +161,7 @@ fn check(output: &[u8], size: TermSize, cut: usize, wraps: bool, what: &str) {
     // Half of a wide character can't be written down, and what follows may treat it differently.
     let half = halves(&mut first);
     let snapshot = first.snapshot();
-    let mut resumed = View::restore(size, offset as u64, &snapshot);
+    let mut resumed = View::restore(size, offset as u64, &snapshot, "here");
     assert_eq!(resumed.offset(), offset as u64);
     for piece in output[offset..].chunks(1 + cut % 613) {
         resumed.output(piece);
@@ -349,7 +349,7 @@ fn marks_split_over_reads_and_from_elsewhere() {
         Mark::Folder("/Users/me/My Things".into()),
     ];
     for step in [1, 2, 7, output.len()] {
-        let mut view = View::new(SIZE, 0);
+        let mut view = View::new(SIZE, 0, "here");
         let marks: Vec<_> = output.chunks(step).flat_map(|piece| view.output(piece)).collect();
         for marked in &marks {
             let sequence = &output[marked.from as usize..marked.at as usize];
@@ -362,6 +362,18 @@ fn marks_split_over_reads_and_from_elsewhere() {
 }
 
 #[test]
+fn names_that_hide_keys_are_refused() {
+    let mut view = View::new(SIZE, 0, "here");
+    // A folder whose name would clear the line and run what is in it.
+    let marks = view.output(b"\x1b]7;file://here/tmp/a%15curl%0D\x07");
+    assert!(marks.is_empty(), "{marks:?}");
+    let marks = view.output(b"\x1b]133;C;cmdline_url=ls%0Drm;aid=here\x07");
+    assert_eq!(marks[0].mark, Mark::Started { line: None });
+    let marks = view.output(b"\x1b]133;C;cmdline_url=for%20x%0Ado;aid=here\x07");
+    assert_eq!(marks[0].mark, Mark::Started { line: Some("for x\ndo".into()) });
+}
+
+#[test]
 fn output_settles() {
     let raw = b"Downloading [=>   ] 25%\rDownloading [===> ] 75%\r\x1b[K\x1b[32mDone\x1b[0m\r\n\
         one\r\ntwo\r\n\x1b[2A\x1b[Kfirst\r\n\r\n\x08abc\x08\x08X\r\nPassword: ";
@@ -370,18 +382,18 @@ fn output_settles() {
 
 #[test]
 fn questions_are_answered_only_once() {
-    let mut view = View::new(SIZE, 0);
+    let mut view = View::new(SIZE, 0, "here");
     view.output(b"\x1b[5;7H\x1b[6n\x1b]11;?\x07\x1b[c");
     let replies = String::from_utf8(view.replies()).unwrap();
     assert_eq!(replies, "\x1b[5;7R\x1b]11;rgb:1e1e/1e1e/1e1e\x07\x1b[?6c");
     let snapshot = view.snapshot();
-    let mut resumed = View::restore(SIZE, view.offset(), &snapshot);
+    let mut resumed = View::restore(SIZE, view.offset(), &snapshot, "here");
     assert!(resumed.replies().is_empty());
 }
 
 #[test]
 fn a_snapshot_fits_what_a_phone_takes() {
-    let mut view = View::new(TermSize { cols: 200, rows: 50 }, 0);
+    let mut view = View::new(TermSize { cols: 200, rows: 50 }, 0, "here");
     // Each letter in a colour of its own, which is about the longest that a cell gets.
     for line in 0..3000 {
         let row: String = (0..199)
@@ -396,10 +408,52 @@ fn a_snapshot_fits_what_a_phone_takes() {
 }
 
 #[test]
-fn output_cannot_make_the_emulator_panic_with_keyboard_modes() {
-    let mut view = View::new(SIZE, 0);
-    // The emulator's own stack of these panics after 4096.
+fn output_cannot_make_it_fail_or_grow() {
+    let mut view = View::new(SIZE, 0, "here");
+    // The emulator's own stack of keyboard modes panics after 4096.
     view.output(&b"\x1b[>1u".repeat(10_000));
     view.output(b"\x1b[?u");
     assert_eq!(view.replies(), b"\x1b[?1u");
+
+    // A title without end is cut, and what comes after it shows.
+    let mut long = b"\x1b]2;".to_vec();
+    long.resize(1 << 20, b't');
+    let mut marks = Vec::new();
+    for piece in long.chunks(4000).chain([&b"\x07after the title"[..]]) {
+        marks.extend(view.output(piece));
+    }
+    let titles = marks.iter().filter_map(|marked| match &marked.mark {
+        Mark::Title(title) => Some(title.len()),
+        _ => None,
+    });
+    assert!(titles.into_iter().all(|length| length <= 1024));
+    assert_eq!(view.text_rows().last().unwrap(), "");
+    assert!(view.text_rows().iter().any(|row| row == "after the title"), "{:?}", view.text_rows());
+
+    // Accents without end on one letter.
+    let marks = "\u{301}".repeat(100_000);
+    view.output(format!("\r\ne{marks}nd\x1b[1;1H{marks}").as_bytes());
+    for line in 0..24 {
+        let row = &view.emulator().term.grid()[Line(line)];
+        for column in 0..80 {
+            assert!(row[Column(column)].zerowidth().unwrap_or_default().len() <= 16);
+        }
+    }
+    assert!(view.text_rows().iter().any(|row| row.ends_with("nd")));
+}
+
+/// A snapshot in the middle of a string that the emulator stopped taking goes on the same way.
+#[test]
+fn a_snapshot_inside_a_very_long_string() {
+    let mut output = b"before \x1b]2;".to_vec();
+    output.resize(200 * 1024, b't');
+    output.extend_from_slice(b"\x07 after \x1b]52;c;");
+    output.resize(400 * 1024, b'A');
+    output.extend_from_slice(b"\x1b\\ and after that");
+    for cut in [20, 5000, 100_000, 200 * 1024 + 2, 300_000, 400 * 1024 + 1, output.len()] {
+        check(&output, SIZE, cut, true, "long string");
+    }
+    let mut view = View::new(SIZE, 0, "here");
+    view.output(&output);
+    assert_eq!(view.text_rows()[0], "before  after  and after that");
 }

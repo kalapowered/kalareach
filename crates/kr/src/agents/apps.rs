@@ -5,7 +5,7 @@
 
 mod find;
 
-pub use find::{command, follow, seen};
+pub use find::{command, follow, look_again, seen};
 
 use crate::system::Program;
 

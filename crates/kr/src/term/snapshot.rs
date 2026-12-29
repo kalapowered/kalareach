@@ -63,11 +63,11 @@ pub fn draw(emulator: &mut Emulator, extra: &Extra, lines: usize) -> Vec<u8> {
     modes(mode, extra, &mut out);
     keyboard(&extra.keys[usize::from(alt)], &mut out);
     let _ = write!(out, "\x1b]{STATE}");
-    if let Some(aid) = &extra.aid {
-        let _ = write!(out, ";aid={aid}");
-    }
     if extra.running {
         out.push_str(";running");
+    }
+    if let Some(kind) = extra.long {
+        let _ = write!(out, ";long={}", char::from(kind));
     }
     out.push('\x07');
     out.into_bytes()

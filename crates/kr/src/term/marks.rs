@@ -65,7 +65,10 @@ pub fn shell(osc: &str) -> Option<ShellMark<'_>> {
     for (i, part) in parts.enumerate() {
         match part.split_once('=') {
             Some(("aid", value)) => aid = Some(value),
-            Some(("cmdline_url", value)) => line = Some(percent(value)),
+            // What a shell ran may be typed again from a phone, so no key may hide in it.
+            Some(("cmdline_url", value)) => {
+                line = Some(percent(value)).filter(|line| !hides_keys(line, &['\n', '\t']));
+            }
             Some(_) => {}
             None if i == 0 => exit = part.parse().ok(),
             None => {}
@@ -96,6 +99,10 @@ pub fn title(osc: &str) -> Option<&str> {
 fn local_path(address: &str) -> Option<String> {
     let rest = address.strip_prefix("file://")?;
     let path = percent(&rest[rest.find('/')?..]);
+    // A folder's name can be made to end the line it is typed in.
+    if hides_keys(&path, &[]) {
+        return None;
+    }
     // Windows: `/C:/Users` is `C:/Users`.
     let drive = path.as_bytes().get(2) == Some(&b':');
     let path = if drive { path[1..].to_owned() } else { path };
@@ -108,7 +115,9 @@ pub fn gift(osc: &[u8]) -> Option<Gift> {
     let text = std::str::from_utf8(osc).ok()?;
     if let Some(link) = text.strip_prefix("8;") {
         let (_, address) = link.split_once(';')?;
-        return local_path(address).map(Gift::Path);
+        // A file on another computer, such as over ssh, isn't one here.
+        let host = address.strip_prefix("file://")?.split('/').next()?;
+        return local_path(address).filter(|_| here(host)).map(Gift::Path);
     }
     let (args, data) = text.strip_prefix("1337;File=")?.split_once(':')?;
     let name = args
@@ -121,12 +130,44 @@ pub fn gift(osc: &[u8]) -> Option<Gift> {
     Some(Gift::Data { name, bytes })
 }
 
+/// A control character, which a terminal reads as a key.
+fn hides_keys(text: &str, allowed: &[char]) -> bool {
+    text.chars().any(|c| c.is_control() && !allowed.contains(&c))
+}
+
+/// The host of a `file:` address means this computer.
+fn here(host: &str) -> bool {
+    let first = |name: &str| name.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    host.is_empty() || host.eq_ignore_ascii_case("localhost") || first(host) == first(&host_name())
+}
+
+#[cfg(unix)]
+fn host_name() -> String {
+    let mut name = [0u8; 256];
+    // SAFETY: the buffer is as long as it says.
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return String::new();
+    }
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    String::from_utf8_lossy(&name[..end]).into_owned()
+}
+
+#[cfg(windows)]
+fn host_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
+/// A picture that is longer than this, as text, is left out.
+const PICTURE: usize = 16 << 20;
+
 /// Pictures in kitty's way (`ESC _ G`). Only whole files are kept: a PNG sent in pieces, or the path
 /// of a file.
 #[derive(Default)]
 pub struct Kitty {
     pieces: Vec<u8>,
     taking: bool,
+    /// The one being taken is too long.
+    dropped: bool,
 }
 
 impl Kitty {
@@ -142,23 +183,31 @@ impl Kitty {
                 return None;
             }
             if matches!(key("t"), Some("f" | "t")) {
-                let path = BASE64.decode(data.as_bytes()).ok()?;
-                return String::from_utf8(path).ok().map(Gift::Path);
+                let path = String::from_utf8(BASE64.decode(data.as_bytes()).ok()?).ok()?;
+                return (!hides_keys(&path, &[])).then_some(Gift::Path(path));
             }
             if key("f") != Some("100") || key("o").is_some() {
                 return None;
             }
             self.taking = true;
+            self.dropped = false;
             self.pieces.clear();
         }
-        if self.pieces.len() + data.len() < 32 * 1024 * 1024 {
+        self.dropped |= self.pieces.len() + data.len() > PICTURE;
+        if self.dropped {
+            self.pieces = Vec::new();
+        } else {
             self.pieces.extend_from_slice(data.as_bytes());
         }
         if more {
             return None;
         }
         self.taking = false;
-        let bytes = BASE64.decode(&std::mem::take(&mut self.pieces)).ok()?;
+        let pieces = std::mem::take(&mut self.pieces);
+        if self.dropped {
+            return None;
+        }
+        let bytes = BASE64.decode(&pieces).ok()?;
         Some(Gift::Data { name: "image.png".into(), bytes })
     }
 }

@@ -25,7 +25,7 @@ pub use codex::Codex;
 pub use opencode::OpenCode;
 pub use screen::Screen;
 pub use shell::Shell;
-pub use typing::{file_name, quote, quote_cmd, type_in, typed, with_files};
+pub use typing::{mention, quote, quote_cmd, type_in, typed, with_files};
 
 use crate::hub::{Cx, Done, Hook};
 use crate::system::Program;
@@ -37,7 +37,8 @@ use kr_wire::{Does, Failure, Got, PaletteCommand, PickChoice, Spot, When, Why};
 /// Every function returns quickly. Anything that takes time runs in a task of the module's own,
 /// with a clone of the [`Cx`].
 pub enum Front {
-    Shell(Shell),
+    /// Boxed, because it keeps far more than the others.
+    Shell(Box<Shell>),
     Screen(Screen),
     Claude(Claude),
     Codex(Codex),
@@ -57,6 +58,20 @@ macro_rules! each {
 }
 
 impl Front {
+    /// Tells the shell whether an agent is in front of it, before the output that says.
+    pub fn under(&mut self, agent: bool) {
+        if let Front::Shell(shell) = self {
+            shell.under(agent);
+        }
+    }
+
+    /// A shell without our marks shows its screen, once it has been quiet for a while.
+    pub fn unmarked(&mut self, cx: &Cx, view: &View) {
+        if let Front::Shell(shell) = self {
+            shell.unmarked(cx, view);
+        }
+    }
+
     /// New output, with the marks in it. `view` already has it.
     pub fn output(&mut self, cx: &Cx, view: &View, offset: u64, bytes: &[u8], marks: &[Marked]) {
         each!(self, module => module.output(cx, view, offset, bytes, marks))

@@ -246,10 +246,8 @@ fn start_files(home: &Path) {
     write(".config/fish/config.fish", format!("set fish_greeting\nsource '{at}/marks.fish'\n"));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_phone_follows_a_real_shell() {
-    let mut machine = Machine::start();
-    start_files(&machine.home);
+/// A machine with a phone that follows a new session in it, in the folder `work`.
+async fn start(machine: &mut Machine) -> (Shell, Arc<Conversation>, Box<dyn std::any::Any>) {
     let folder = machine.home.join("phone").to_string_lossy().into_owned();
     let setup = CoreSetup {
         folder,
@@ -259,7 +257,7 @@ async fn a_phone_follows_a_real_shell() {
     };
     let core = Core::new(setup, Arc::new(Keychain::default())).expect("a core");
     let phone = Arc::new(Phone::default());
-    let _watch = core.watch_machines(phone.clone());
+    let watch = core.watch_machines(phone.clone());
     core.active(true);
     let (_socket, code) = machine.show_code();
     let id = core.pair(code.link(), phone.clone()).await.expect("paired");
@@ -271,10 +269,33 @@ async fn a_phone_follows_a_real_shell() {
     let session = core.start(id.clone(), None, folder, false).await.expect("started");
     machine.sessions.push(session.clone());
     let talk = core.watch_conversation(id.clone(), session.clone(), phone.clone());
-    let mut shell = Shell { core, phone: phone.clone(), machine: id, session, name: String::new() };
-    let called = || phone.session.lock().unwrap().as_ref().map(|s| s.title.clone());
+    let mut shell = Shell { core, phone, machine: id, session, name: String::new() };
+    let called = || shell.phone.session.lock().unwrap().as_ref().map(|s| s.title.clone());
     shell.name = wait("the shell's name", || called().filter(|title| !title.is_empty())).await;
+    (shell, talk, Box::new(watch))
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shell_without_marks_shows_its_screen() {
+    let mut machine = Machine::start();
+    // Start files without our lines. An empty one keeps zsh from asking to write one.
+    std::fs::create_dir_all(machine.home.join(".config/fish")).unwrap();
+    for file in [".zshrc", ".bashrc", ".bash_profile", ".config/fish/config.fish"] {
+        std::fs::write(machine.home.join(file), "").unwrap();
+    }
+    let (shell, _talk, _watch) = start(&mut machine).await;
+    shell.kind(SessionKind::Screen).await;
+    shell.say("echo un\"\"marked", Vec::new());
+    shell.shows("unmarked").await;
+    assert!(shell.items().is_empty(), "{:?}", shell.items());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_follows_a_real_shell() {
+    let mut machine = Machine::start();
+    start_files(&machine.home);
+    let (shell, talk, _watch) = start(&mut machine).await;
+    let work = machine.home.join("work");
     // Buttons for what is installed: every machine that runs this has nano.
     shell.offers("start/nano").await;
     let name = shell.name.clone();
@@ -292,6 +313,19 @@ async fn a_phone_follows_a_real_shell() {
     // Progress bars end as their last line.
     let done = shell.run("printf '10%%\\r50%%\\r100%%\\n'").await;
     assert_eq!(done.output.trim(), "100%");
+
+    // Also of one line that is longer than what an item holds.
+    let done = shell.run("head -c 100000 /dev/zero | tr '\\0' x").await;
+    assert!(done.more && done.output.trim_end().ends_with("xxx"), "{done:?}");
+
+    // An agent's command says what it printed when it ends at once.
+    let agent = work.join("claude");
+    std::fs::write(&agent, "#!/bin/sh\necho 'Not logged in. Run /login.' >&2\nexit 1\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(&agent, mode).unwrap();
+    let done = shell.run("./claude").await;
+    assert_eq!((done.state, done.exit), (RunState::Failed, Some(1)));
+    assert!(done.output.contains("Not logged in"), "{done:?}");
 
     // Long output keeps the end, and all of it can be asked for.
     let done = shell.run("seq 1 3000").await;

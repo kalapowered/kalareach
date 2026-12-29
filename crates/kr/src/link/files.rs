@@ -115,7 +115,7 @@ async fn save(
         tracing::warn!("an upload: {error}");
         failure(Why::Other, "The file couldn't be saved on this computer.")
     };
-    let folder = folder(session).map_err(cant)?;
+    let folder = session_folder(session).map_err(cant)?;
     let (path, file) = create(&folder, &safe_name(name)).map_err(cant)?;
     let mut file = tokio::fs::File::from_std(file);
     let written = async {
@@ -151,7 +151,7 @@ pub fn base() -> PathBuf {
 
 /// `/tmp/kalareach-<uid>/<session>`, which only this person can open. When somebody else on this
 /// computer has taken that name, a folder of our own in `~/.kalareach` instead.
-fn folder(session: &str) -> io::Result<PathBuf> {
+pub fn session_folder(session: &str) -> io::Result<PathBuf> {
     let mut base = base();
     if let Err(error) = own_folder(&base) {
         tracing::warn!("{error}");

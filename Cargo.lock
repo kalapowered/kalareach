@@ -1994,6 +1994,7 @@ dependencies = [
  "tokio-websockets",
  "toml",
  "tracing",
+ "unicode-width",
  "webpki-roots",
  "windows-sys 0.61.2",
 ]

@@ -23,8 +23,9 @@ use tokio::time::Instant;
 
 const HISTORY: usize = 50;
 const FOLDERS: usize = 20;
-/// The output of ended commands that is kept for when somebody wants all of one.
+/// The output of ended commands that is kept for when somebody wants all of one, and of how many.
 const KEPT: usize = 2 << 20;
+const KEPT_COMMANDS: usize = 200;
 /// How much of a running command's output is kept over a restart of the main process.
 const SAVED: usize = 64 << 10;
 
@@ -44,8 +45,13 @@ pub struct Shell {
     /// From the last output: what typing has to look like.
     paste: bool,
     app_cursor: bool,
-    /// The program reads what the person types by itself, so its screen shows.
+    /// The program reads what the person types by itself, or the shell has no marks, so the screen
+    /// shows.
     live: Option<screen::text::Sender>,
+    /// Output before this offset has been taken. A restarted main process reads some of it again.
+    seen: u64,
+    /// One of the agents is in front.
+    agent: bool,
     links: links::Links,
     files: files::Files,
 }
@@ -56,8 +62,10 @@ struct Stash {
     marked: bool,
     folder: String,
     told: String,
+    seen: u64,
     history: VecDeque<String>,
     folders: VecDeque<String>,
+    links: Vec<String>,
     run: Option<Saved>,
 }
 
@@ -69,6 +77,8 @@ struct Saved {
     ran: u64,
     trimmed: bool,
     cols: u16,
+    agent: bool,
+    interactive: bool,
     raw: String,
 }
 
@@ -111,8 +121,16 @@ impl Shell {
         if cfg!(windows) && self.cmd != Some(true) { format!("& {quoted}") } else { quoted }
     }
 
-    /// `at` is the offset of the first byte. An agent's output isn't given, only its marks.
+    /// Said before the output that an agent in front of the shell prints.
+    pub fn under(&mut self, agent: bool) {
+        self.agent = agent;
+    }
+
+    /// `at` is the offset of the first byte.
     pub fn output(&mut self, cx: &Cx, view: &View, at: u64, bytes: &[u8], marks: &[Marked]) {
+        let again = (self.seen.saturating_sub(at) as usize).min(bytes.len());
+        let (at, bytes) = (at + again as u64, &bytes[again..]);
+        self.seen = at + bytes.len() as u64;
         self.paste = view.bracketed_paste();
         self.app_cursor = view.app_cursor();
         let cols = view.dimensions().cols;
@@ -131,6 +149,8 @@ impl Shell {
                     self.add(before, cols);
                     self.marked = true;
                     self.end(cx, *exit);
+                    // It may have installed something.
+                    apps::look_again();
                 }
                 Mark::Prompt => {
                     self.add(before, cols);
@@ -157,8 +177,31 @@ impl Shell {
             }
             next = place(marked.at);
         }
+        // Also for what started it, when the line didn't say so.
+        if self.agent
+            && let Some(run) = &self.run
+        {
+            run.command().agent = true;
+            self.live = None;
+        }
         self.add(&bytes[next..], cols);
-        self.show_typing(cx, view);
+        // The first mark says that this shell has them after all.
+        if self.marked && self.run.is_none() && self.live.take().is_some() {
+            cx.kind(SessionKind::Shell);
+            cx.commands(self.palette(cx));
+        }
+        if !self.agent {
+            self.show_typing(cx, view);
+        }
+    }
+
+    /// A shell that has printed no mark says nothing about commands, so its screen shows.
+    pub fn unmarked(&mut self, cx: &Cx, view: &View) {
+        if !self.marked && self.live.is_none() {
+            self.live = Some(screen::text::Sender::default());
+            cx.commands(self.palette(cx));
+            self.show_typing(cx, view);
+        }
     }
 
     fn add(&self, bytes: &[u8], cols: u16) {
@@ -188,9 +231,13 @@ impl Shell {
 
     fn end(&mut self, cx: &Cx, exit: Option<i32>) {
         let Some(run) = self.run.take() else { return };
-        self.kept.push_back(run.end(cx, &self.links, exit));
+        let ended = run.end(cx, &self.links, exit);
+        if !ended.1.raw.is_empty() {
+            self.kept.push_back(ended);
+        }
         while self.kept.len() > 1
-            && self.kept.iter().map(|(_, output)| output.raw.len()).sum::<usize>() > KEPT
+            && (self.kept.len() > KEPT_COMMANDS
+                || self.kept.iter().map(|(_, output)| output.raw.len()).sum::<usize>() > KEPT)
         {
             self.kept.pop_front();
         }
@@ -203,19 +250,29 @@ impl Shell {
     /// A program that turns bracketed paste on while it runs reads lines itself: a shell over ssh,
     /// `sudo -s`, a REPL, an agent that we don't know. Its screen shows.
     fn show_typing(&mut self, cx: &Cx, view: &View) {
-        let Some(run) = &self.run else { return };
-        if view.full_screen() || run.command().agent {
+        let reads = view.bracketed_paste() || view.full_screen();
+        if let Some(run) = &self.run {
+            if reads {
+                run.open(cx, &self.links);
+            }
+            if run.command().agent {
+                return;
+            }
+        }
+        if view.full_screen() {
             return;
         }
         if self.live.is_none()
+            && self.run.is_some()
             && view.bracketed_paste()
             && cx.info().is_some_and(|info| info.kind == SessionKind::Shell)
         {
             self.live = Some(screen::text::Sender::default());
-            cx.kind(SessionKind::Screen);
             cx.commands(self.palette(cx));
         }
         if let Some(live) = &self.live {
+            // Said again each time, because what is in front is described anew now and then.
+            cx.kind(SessionKind::Screen);
             live.send(cx, screen::text::of(view));
         }
     }
@@ -259,6 +316,10 @@ impl Shell {
 
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
         match (command, value) {
+            // They answer what a command asks, and the prompt asks nothing.
+            ("shell/enter" | "shell/yes" | "shell/no", _) if self.run.is_none() && self.marked => {
+                agents::no(Why::NotNow, "That command has ended.")
+            }
             ("shell/enter", _) => agents::type_in(cx, b"\r").await,
             ("shell/yes", _) => agents::type_in(cx, b"y\r").await,
             ("shell/no", _) => agents::type_in(cx, b"n\r").await,
@@ -302,6 +363,8 @@ impl Shell {
                 ran: command.since.elapsed().as_millis() as u64,
                 trimmed: command.output.trimmed || end.len() < command.output.raw.len(),
                 cols: command.output.cols,
+                agent: command.agent,
+                interactive: command.interactive,
                 raw: BASE64.encode(end),
             }
         });
@@ -309,6 +372,8 @@ impl Shell {
             marked: self.marked,
             folder: self.folder.clone(),
             told: self.told.clone(),
+            seen: self.seen,
+            links: self.links.addresses(),
             history: self.history.clone(),
             folders: self.folders.clone(),
             run,
@@ -321,15 +386,17 @@ impl Shell {
         self.marked = stash.marked;
         self.folder = stash.folder;
         self.told = stash.told;
+        self.seen = stash.seen;
+        self.links.restore(cx, &stash.links);
         self.history = stash.history;
         self.folders = stash.folders;
         let Some(saved) = stash.run else { return };
         let mut output = run::Output::new(saved.cols);
         output.raw = BASE64.decode(saved.raw.as_bytes()).unwrap_or_default();
         output.trimmed = saved.trimmed;
-        let agent = is_agent(&saved.title);
         let mut command = run::Command::new(saved.id, saved.title, output);
-        command.agent = agent;
+        command.agent = saved.agent;
+        command.interactive = saved.interactive;
         command.folder = saved.folder;
         let now = Instant::now();
         command.since = now.checked_sub(Duration::from_millis(saved.ran)).unwrap_or(now);

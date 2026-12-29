@@ -51,6 +51,8 @@ pub async fn run(
         return;
     }
     link.inner.phones.greet(&caller, &hello);
+    // What is installed is looked at again while a phone is there to see it.
+    crate::agents::apps::look_again();
     let _ = to.set_priority(2);
     let (out, queue) = mpsc::channel(64);
     let (now, changes) = link.inner.hub.watch();

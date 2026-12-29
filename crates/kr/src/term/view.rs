@@ -18,6 +18,8 @@ fn history(cols: u16) -> usize {
     (500_000 / usize::from(cols.max(1))).clamp(1000, 5000)
 }
 
+/// A title is a line of a list, not a text.
+const TITLE: usize = 1024;
 /// How many keyboard modes are remembered on each screen.
 const PUSHED: usize = 64;
 
@@ -44,11 +46,11 @@ pub struct Extra {
     /// The kitty keyboard protocol's flags on the primary and the other screen: the one that is set
     /// without pushing, then what programs pushed. The last is in force.
     pub keys: [Vec<u16>; 2],
-    /// The session that the local shell's marks name. Marks that name another one come from
-    /// somewhere else, such as a shell over ssh.
-    pub aid: Option<String>,
     /// Between a command's start and its end.
     pub running: bool,
+    /// The kind of string that the next byte belongs to, when that string is too long to be read
+    /// again from its start.
+    pub long: Option<u8>,
 }
 
 /// Follows one session's output.
@@ -60,12 +62,15 @@ pub struct View {
     kitty: marks::Kitty,
     replies: Vec<u8>,
     size: TermSize,
-    /// Reading a snapshot of its own, which also says which session this is.
+    /// The session, which its shell's marks name. Marks that name another one, or none, come from
+    /// somewhere else, such as a shell over ssh.
+    session: String,
+    /// Reading a snapshot of its own.
     restoring: bool,
 }
 
 impl View {
-    pub fn new(size: TermSize, offset: u64) -> View {
+    pub fn new(size: TermSize, offset: u64, session: &str) -> View {
         View {
             emulator: Emulator::new(size, history),
             scanner: Scanner::new(offset),
@@ -74,18 +79,25 @@ impl View {
             kitty: marks::Kitty::default(),
             replies: Vec::new(),
             size: sane(size),
+            session: session.to_owned(),
             restoring: false,
         }
     }
 
     /// Goes on from a snapshot that an earlier main process left.
-    pub fn restore(size: TermSize, offset: u64, snapshot: &[u8]) -> View {
-        let mut view = View::new(size, 0);
+    pub fn restore(size: TermSize, offset: u64, snapshot: &[u8], session: &str) -> View {
+        let mut view = View::new(size, 0, session);
         view.restoring = true;
         view.output(snapshot);
         view.restoring = false;
         view.replies.clear();
-        view.scanner = Scanner::new(offset);
+        view.scanner = match view.extra.long {
+            Some(kind) => {
+                view.emulator.mute();
+                Scanner::in_long_string(offset, kind)
+            }
+            None => Scanner::new(offset),
+        };
         view
     }
 
@@ -104,7 +116,7 @@ impl View {
     fn start_over(&mut self, offset: u64) {
         tracing::warn!("a session's screen started over after an error in the terminal emulator");
         let restoring = self.restoring;
-        *self = View::new(self.size, offset);
+        *self = View::new(self.size, offset, &self.session);
         self.restoring = restoring;
     }
 
@@ -116,6 +128,7 @@ impl View {
     pub fn skip_to(&mut self, offset: u64) {
         if offset > self.scanner.consumed() {
             // Cancels a sequence that was only half there.
+            self.emulator.unmute();
             if contained(|| self.emulator.feed(b"\x18")).is_none() {
                 self.start_over(offset);
             }
@@ -140,7 +153,25 @@ impl View {
         let mut fed = 0;
         for Found { from, at, what } in found.drain(..) {
             let mut mark = |mark| marked.push(Marked { from, at, mark });
+            // Where the next byte of the sequence is, in these bytes.
+            let end = at.saturating_sub(base) as usize;
             match what {
+                Sequence::Skip => {
+                    self.feed(bytes, &mut fed, from.saturating_sub(base) as usize);
+                    fed = fed.max(end);
+                }
+                Sequence::Mute => {
+                    self.feed(bytes, &mut fed, end);
+                    self.emulator.mute();
+                }
+                Sequence::Unmute => {
+                    self.feed(bytes, &mut fed, end);
+                    self.emulator.unmute();
+                    // The `ESC` that ended a string came with the bytes before.
+                    if at < base {
+                        self.emulator.feed(b"\x1b");
+                    }
+                }
                 Sequence::Bell => mark(Mark::Bell),
                 Sequence::Shift(out) => self.extra.shifted = out,
                 Sequence::Apc(apc) => {
@@ -151,28 +182,19 @@ impl View {
                 Sequence::Osc(osc) => self.osc(&osc, &mut mark),
                 Sequence::Csi { params, last } => {
                     if self.csi(&params, last) {
-                        let end = (at - base) as usize;
                         self.screens(&params, last, bytes, &mut fed, end, &mut mark);
                     }
                     if last == b'u' && matches!(params.first(), Some(b'>' | b'<' | b'=' | b'?')) {
                         // Which screen it is for is only known once the emulator is this far, and
                         // an answer comes after the answers to what was asked before.
-                        let end = (at - base) as usize;
-                        self.emulator.feed(&bytes[fed..end]);
-                        fed = end;
+                        self.feed(bytes, &mut fed, end);
                         self.keys(&params);
                     }
                 }
                 Sequence::Esc { inner, last: b'c' } if inner.is_empty() => {
-                    let end = (at - base) as usize;
                     let was = self.emulator.alt();
-                    self.emulator.feed(&bytes[fed..end]);
-                    fed = end;
-                    self.extra = Extra {
-                        aid: self.extra.aid.take(),
-                        running: self.extra.running,
-                        ..Extra::default()
-                    };
+                    self.feed(bytes, &mut fed, end);
+                    self.extra = Extra { running: self.extra.running, ..Extra::default() };
                     if was {
                         mark(Mark::FullScreen(false));
                     }
@@ -181,24 +203,26 @@ impl View {
             }
         }
         self.found = found;
-        self.emulator.feed(&bytes[fed..]);
+        self.feed(bytes, &mut fed, bytes.len());
         self.emulator.answers(&mut self.replies);
         marked
     }
 
+    /// Gives the emulator the bytes up to `end` that it doesn't have yet.
+    fn feed(&mut self, bytes: &[u8], fed: &mut usize, end: usize) {
+        if end > *fed {
+            self.emulator.feed(&bytes[*fed..end]);
+            *fed = end;
+        }
+    }
+
     fn osc(&mut self, osc: &[u8], mark: &mut impl FnMut(Mark)) {
-        // A long one can only be a file, which is mostly not text that fits the others.
-        let text = if osc.len() < 16 * 1024 { std::str::from_utf8(osc).ok() } else { None };
+        // A long one is a file, or a mark for a very long command line.
+        let short = osc.len() < 16 * 1024 || osc.starts_with(b"133;");
+        let text = if short { std::str::from_utf8(osc).ok() } else { None };
         if let Some(text) = text {
             if let Some(shell) = marks::shell(text) {
-                let ours = match (&self.extra.aid, shell.aid) {
-                    (Some(ours), aid) => aid == Some(ours.as_str()),
-                    (None, aid) => {
-                        self.extra.aid = aid.map(str::to_owned);
-                        true
-                    }
-                };
-                if ours {
+                if shell.aid == Some(self.session.as_str()) {
                     match shell.mark {
                         Mark::Started { .. } => self.extra.running = true,
                         Mark::Ended { .. } | Mark::Prompt => self.extra.running = false,
@@ -216,15 +240,17 @@ impl View {
                 return;
             }
             if let Some(title) = marks::title(text) {
-                self.extra.title = (!title.is_empty()).then(|| title.to_owned());
-                mark(Mark::Title(title.to_owned()));
+                let title: String = title.chars().take(TITLE).collect();
+                self.extra.title = (!title.is_empty()).then(|| title.clone());
+                mark(Mark::Title(title));
                 return;
             }
             if let Some(state) = text.strip_prefix(snapshot::STATE) {
                 if self.restoring {
-                    let aid = state.strip_prefix(";aid=").and_then(|rest| rest.split(';').next());
-                    self.extra.aid = aid.map(str::to_owned);
-                    self.extra.running = state.ends_with(";running");
+                    self.extra.running = state.split(';').any(|part| part == "running");
+                    self.extra.long = state
+                        .split(';')
+                        .find_map(|part| part.strip_prefix("long=")?.bytes().next());
                 }
                 return;
             }
@@ -252,7 +278,7 @@ impl View {
                 }
                 screens
             }
-            (first, b'r') if !matches!(first, Some(b'?' | b'>' | b'<' | b'=')) => {
+            (_, b'r') if params.iter().all(|&b| b.is_ascii_digit() || b == b';') => {
                 let mut sides = numbers(params);
                 let top = sides.next().unwrap_or(0).max(1);
                 let bottom = sides.next().filter(|&n| n > 0).unwrap_or(self.size.rows);
@@ -272,11 +298,6 @@ impl View {
                 if values.next() == Some(4) {
                     self.extra.other_keys = values.next().filter(|&level| level > 0);
                 }
-                false
-            }
-            (Some(b'!'), b'p') => {
-                self.extra.region = None;
-                self.extra.modes.clear();
                 false
             }
             _ => false,
@@ -335,8 +356,7 @@ impl View {
         mark: &mut impl FnMut(Mark),
     ) {
         let was = self.emulator.alt();
-        self.emulator.feed(&bytes[*fed..end]);
-        *fed = end;
+        self.feed(bytes, fed, end);
         // The emulator only knows 1049. The older numbers mean the same screen.
         let older = numbers(&params[1..]).any(|mode| matches!(mode, 47 | 1047));
         if older && self.emulator.alt() != (last == b'h') {
@@ -362,6 +382,7 @@ impl View {
     }
 
     fn drawn(&mut self) -> Vec<u8> {
+        self.extra.long = self.scanner.inside_long_string();
         // A phone takes no more than this at once, so with a lot of colour the oldest lines go.
         let mut lines = history(self.size.cols);
         loop {

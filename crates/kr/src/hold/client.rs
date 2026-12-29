@@ -115,6 +115,12 @@ impl Client {
         self.send(proto::input(self.instance, 0, bytes)).await
     }
 
+    /// Like `type_in`, for the answer to what a program asked. It is dropped, not waited for, while
+    /// the holder doesn't take input, because what reads the answer may wait for us.
+    pub fn answer(&self, bytes: &[u8]) {
+        let _ = self.typing.try_send(proto::input(self.instance, 0, bytes));
+    }
+
     /// The size that fits this screen now.
     pub async fn fits(&self, size: TermSize) -> Result<(), Closed> {
         self.send(proto::fits(size, (0, 0))).await

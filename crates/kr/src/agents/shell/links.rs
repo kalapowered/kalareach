@@ -4,59 +4,119 @@
 
 use crate::hub::Cx;
 use kr_wire::What;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
-/// The ports that are watched.
+/// The ports that one session watches at most.
+const MOST: usize = 8;
+/// A longer address isn't one that a person opens.
+const LONGEST: usize = 2048;
+/// How often a port is looked at while a phone looks at the session, and otherwise.
+const SEEN: Duration = Duration::from_secs(2);
+const UNSEEN: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Default)]
 pub struct Links {
-    watched: Arc<Mutex<BTreeSet<u16>>>,
+    watched: Arc<Mutex<Watched>>,
+}
+
+#[derive(Default)]
+struct Watched {
+    ports: BTreeMap<u16, Site>,
+    /// Numbers the watchers, so that one whose port was given up knows.
+    started: u64,
+}
+
+struct Site {
+    url: String,
+    up: bool,
+    watcher: u64,
+}
+
+fn lock(watched: &Mutex<Watched>) -> MutexGuard<'_, Watched> {
+    watched.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl Links {
     /// Adds the addresses in the text, styled or not.
     pub fn look(&self, cx: &Cx, text: &str) {
         for (url, port) in find(text) {
-            let mut watched = self.watched.lock().unwrap_or_else(|p| p.into_inner());
-            if watched.insert(port) {
-                tokio::spawn(watch(cx.clone(), self.watched.clone(), url, port));
-            }
+            self.add(cx, url, port, false);
         }
+    }
+
+    /// Watches again what an earlier main process watched and has put in the conversation.
+    pub fn restore(&self, cx: &Cx, addresses: &[String]) {
+        for (url, port) in addresses.iter().flat_map(|address| find(address)) {
+            self.add(cx, url, port, true);
+        }
+    }
+
+    pub fn addresses(&self) -> Vec<String> {
+        lock(&self.watched).ports.values().map(|site| site.url.clone()).collect()
+    }
+
+    fn add(&self, cx: &Cx, url: String, port: u16, known: bool) {
+        let mut watched = lock(&self.watched);
+        if let Some(site) = watched.ports.get_mut(&port) {
+            // The watcher says the new address.
+            site.url = url;
+            return;
+        }
+        if watched.ports.len() >= MOST {
+            // The place of one that is down is free for a new one.
+            let down = watched.ports.iter().find(|(_, site)| !site.up).map(|(port, _)| *port);
+            let Some(down) = down else { return };
+            watched.ports.remove(&down);
+        }
+        watched.started += 1;
+        let watcher = watched.started;
+        watched.ports.insert(port, Site { url, up: false, watcher });
+        tokio::spawn(watch(cx.clone(), self.watched.clone(), port, watcher, known));
     }
 }
 
-async fn watch(cx: Cx, watched: Arc<Mutex<BTreeSet<u16>>>, url: String, port: u16) {
+async fn watch(cx: Cx, watched: Arc<Mutex<Watched>>, port: u16, watcher: u64, known: bool) {
     // A server may print its address a moment before it listens.
-    let mut up = false;
+    let mut up = listens(port).await;
     for _ in 0..10 {
-        up = listens(port).await;
-        if up {
+        if up || known {
             break;
         }
         sleep(Duration::from_millis(500)).await;
+        up = listens(port).await;
     }
-    if !up {
-        watched.lock().unwrap_or_else(|p| p.into_inner()).remove(&port);
-        return;
-    }
+    let mut said = None;
     loop {
-        let link = What::Link { url: url.clone(), port, title: String::new(), up };
-        cx.put(format!("link-{port}"), link);
-        loop {
-            sleep(Duration::from_secs(2)).await;
-            if cx.info().is_none() {
+        let url = {
+            let mut watched = lock(&watched);
+            let Some(site) = watched.ports.get_mut(&port).filter(|site| site.watcher == watcher)
+            else {
+                return;
+            };
+            site.up = up;
+            let url = site.url.clone();
+            // Nothing ever listened here.
+            if !up && !known && said.is_none() {
+                watched.ports.remove(&port);
                 return;
             }
-            let now = listens(port).await;
-            if now != up {
-                up = now;
-                break;
-            }
+            url
+        };
+        if said.as_ref() != Some(&(url.clone(), up)) {
+            said = Some((url.clone(), up));
+            let link = What::Link { url, port, title: String::new(), up };
+            cx.put(format!("link-{port}"), link);
         }
+        sleep(if cx.looked_at() { SEEN } else { UNSEEN }).await;
+        if cx.info().is_none() {
+            return;
+        }
+        up = listens(port).await;
     }
 }
 
@@ -78,6 +138,7 @@ fn find(text: &str) -> Vec<(String, u16)> {
     let mut found = Vec::new();
     for (at, _) in plain.match_indices("http") {
         let rest = &plain[at..];
+        let rest = rest.char_indices().nth(LONGEST).map_or(rest, |(end, _)| &rest[..end]);
         let end = rest.find(|c: char| c.is_whitespace() || "\"'<>`".contains(c));
         let url =
             rest[..end.unwrap_or(rest.len())].trim_end_matches(['.', ',', ';', ':', ')', ']']);

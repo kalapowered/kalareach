@@ -37,6 +37,8 @@ const LEAVE: Duration = Duration::from_secs(30);
 const LEAVE_AGAIN: Duration = Duration::from_secs(600);
 /// A command that ran longer than this is "finished" until somebody has looked.
 const FINISHED: Duration = Duration::from_secs(5);
+/// A command that ran longer than this may have had a person answer what it asked.
+const ANSWERING: Duration = Duration::from_secs(2);
 /// A shell without our marks has its prompt when it has been quiet this long.
 const PROMPT: Duration = Duration::from_millis(1500);
 
@@ -125,6 +127,11 @@ impl Cx {
 
     pub fn session(&self) -> &str {
         &self.session
+    }
+
+    /// A phone shows the session now.
+    pub fn looked_at(&self) -> bool {
+        !self.hub.lookers(&self.session).is_empty()
     }
 
     pub fn info(&self) -> Option<Session> {
@@ -220,6 +227,11 @@ impl Cx {
         self.hold.type_in(bytes).await
     }
 
+    /// Types the answer to what a program asked, if the terminal takes it now.
+    pub fn answer(&self, bytes: &[u8]) {
+        self.hold.answer(bytes);
+    }
+
     /// Pastes text into the terminal, so that line breaks in it don't submit it.
     pub async fn paste(&self, text: &str) -> Result<(), hold::Closed> {
         self.type_in(format!("\x1b[200~{text}\x1b[201~").as_bytes()).await
@@ -300,7 +312,7 @@ impl Task {
         wake: Arc<Notify>,
         start: Start,
     ) -> Task {
-        let mut shell = Front::Shell(Shell::new());
+        let mut shell = Front::Shell(Box::new(Shell::new()));
         let now = Instant::now();
         let mut task_number = 1;
         let mut command = None;
@@ -400,6 +412,9 @@ impl Task {
                 () = at(self.settled) => {
                     self.settled = None;
                     self.look_in_front().await;
+                    if !self.marked && self.over.is_none() {
+                        self.shell.unmarked(&self.cx, &self.view);
+                    }
                 }
                 () = at(self.recheck) => self.recheck().await,
                 () = at(self.save) => self.save().await,
@@ -422,28 +437,24 @@ impl Task {
         let end = offset + bytes.len() as u64;
         self.view.skip_to(offset);
         let marks = self.view.output(bytes);
-        // The shell needs its own marks even when a program is in front of it, and the output too
-        // unless the program is an agent.
-        let agent = self.is_agent();
-        match &mut self.over {
-            Some(over) => {
-                over.output(&self.cx, &self.view, offset, bytes, &marks);
-                let shown: &[u8] = if agent { &[] } else { bytes };
-                if !shown.is_empty() || !marks.is_empty() {
-                    self.shell.output(&self.cx, &self.view, offset, shown, &marks);
-                }
-            }
-            None => self.shell.output(&self.cx, &self.view, offset, bytes, &marks),
+        // The shell needs the marks and the output also when a program is in front of it: the
+        // command that started it may be all there is to show.
+        self.shell.under(self.is_agent());
+        if let Some(over) = &mut self.over {
+            over.output(&self.cx, &self.view, offset, bytes, &marks);
         }
+        self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
         self.marks(&marks);
         let replies = self.view.replies();
         if !self.desk.window && !replies.is_empty() && end > self.old {
-            let _ = self.cx.type_in(&replies).await;
+            self.cx.answer(&replies);
         }
         let now = Instant::now();
         let after_pause = now.duration_since(self.last_output) > PAUSE;
         self.last_output = now;
-        self.settled = Some(now + PAUSE);
+        // A shell's first prompt, which has its first marks, may come a while after what is
+        // printed before it.
+        self.settled = Some(now + if self.marked { PAUSE } else { PROMPT });
         if after_pause {
             let at = self::now();
             self.cx.hub.update(&self.cx.session, |live| {
@@ -487,6 +498,12 @@ impl Task {
                 }
                 Mark::Ended { exit } => {
                     if let Some(command) = self.command.take() {
+                        // A person may have been answering what it asked. An answer that comes
+                        // late mustn't reach the shell, which would run it.
+                        if command.since.elapsed() >= ANSWERING {
+                            self.number += 1;
+                            self.describe();
+                        }
                         let failed = exit.is_some_and(|exit| exit != 0);
                         self.command_ended(&command, failed);
                         if failed {
@@ -811,7 +828,14 @@ impl Task {
         match mail {
             Mail::ToFront { front, act, done } => self.act(front, act, done).await,
             Mail::Output { item, done } => {
-                let _ = done.send(self.front().full_output(&cx, &item).await);
+                // The shell's own commands stay readable while another program is in front.
+                let got = match self.front().full_output(&cx, &item).await {
+                    Got::No { .. } if self.over.is_some() => {
+                        self.shell.full_output(&cx, &item).await
+                    }
+                    got => got,
+                };
+                let _ = done.send(got);
             }
             Mail::Snapshot(done) => {
                 let _ = done.send((self.view.offset(), self.size, self.view.snapshot()));

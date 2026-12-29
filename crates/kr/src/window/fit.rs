@@ -63,7 +63,8 @@ pub fn screen(
     within: Duration,
 ) -> Option<(u64, Vec<u8>)> {
     let (offset, size, snapshot) = crate::hub::client::snapshot(session, within)?;
-    let view = View::restore(size, offset, &snapshot);
+    // Only for what it looks like, so no marks are read.
+    let view = View::restore(size, offset, &snapshot, "");
     let (line, column) = view.cursor();
     // Of a taller screen, the part with the cursor.
     let top = (line + 1).saturating_sub(window.rows);
