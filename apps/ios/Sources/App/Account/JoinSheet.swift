@@ -91,6 +91,8 @@ struct JoinSheet: View {
                     .accessibilityIdentifier("number")
                 }
             }
+            // A stray tap as they come up would be the right one once in three.
+            .settled()
             Button("Cancel") { dismiss() }.buttonStyle(.plainLink)
         case .confirming:
             if case .computer = request.kind {
