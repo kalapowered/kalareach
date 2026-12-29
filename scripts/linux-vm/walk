@@ -654,6 +654,7 @@ def main():
         walk.run(args.only)
     except Failed as failure:
         print(f"FAILED: {failure}")
+        walk.shot("failed")
         sys.exit(1)
 
 
