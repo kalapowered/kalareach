@@ -48,7 +48,7 @@ import uniffi.kr_wire.AskWhat
 
 /** Keeps the sheet on one ask until it is over, then moves to the next. */
 @Composable
-fun NeedsYouHost(model: AppModel) {
+fun NeedsYouHost(model: AppModel, mayRise: Boolean) {
     var current by remember { mutableStateOf<String?>(null) }
     val waiting = model.asksToShow
     val held = current?.let { id ->
@@ -57,7 +57,7 @@ fun NeedsYouHost(model: AppModel) {
             ?: model.overtaken[id]?.open
             ?: waiting.firstOrNull { it.id == id }
     }
-    val shown = held ?: waiting.firstOrNull()
+    val shown = held ?: waiting.firstOrNull()?.takeIf { mayRise }
     SideEffect { current = shown?.id }
     if (shown != null) NeedsYouSheet(model, shown, waiting.count { it.id != shown.id })
 }

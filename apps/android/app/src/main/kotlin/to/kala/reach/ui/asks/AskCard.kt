@@ -181,7 +181,7 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     val p = kala
     val answering = model.answering[open.id]
     var more by remember(open.id) { mutableStateOf(false) }
-    var say by remember(open.id) { mutableStateOf<String?>(null) }
+    val work = remember(open.id) { model.work(open.id) }
 
     // No fingerprint here: only an unlocked phone shows the app, and whoever has it could as well
     // type into the terminal. A notification's Allow still asks.
@@ -267,15 +267,19 @@ private fun Permission(model: AppModel, open: OpenAsk, what: AskWhat.Permission,
     }
     hint?.let { Text(stringResource(it), Modifier.padding(bottom = Space.xs), style = Type.footnoteStrong, color = p.inkSecond) }
     Failure(answering)
-    say?.let { text ->
+    work.say?.let { text ->
         OutlinedTextField(
-            text, { say = it },
+            text, { work.say = it },
             Modifier.fillMaxWidth().testTag("say"),
             placeholder = { Text(stringResource(R.string.tell_instead_hint)) },
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextAction(stringResource(R.string.cancel), { say = null })
-            TextAction(stringResource(R.string.send), { model.answer(open, Answer.Deny(text.trim())); say = null }, enabled = text.isNotBlank())
+            TextAction(stringResource(R.string.cancel), { work.say = null })
+            // The words stay until they have arrived.
+            TextAction(
+                stringResource(R.string.send), { model.answer(open, Answer.Deny(text.trim())) },
+                enabled = text.isNotBlank() && answering?.state != Answering.State.Sending,
+            )
         }
         return
     }
@@ -359,8 +363,9 @@ private fun Failure(answering: Answering?) {
 /** One or more questions: choices, a field for something else, and Send. */
 @Composable
 private fun Questions(model: AppModel, open: OpenAsk, questions: List<Question>, compact: Boolean) {
-    val picked = remember(open.id) { mutableStateMapOf<String, Set<String>>() }
-    val typed = remember(open.id) { mutableStateMapOf<String, String>() }
+    val work = remember(open.id) { model.work(open.id) }
+    val picked = work.picked
+    val typed = work.typed
     val answering = model.answering[open.id]
     // Where the one question is the headline above, its choices need the air that its words would give.
     val bare = questions.size == 1 && !(compact && !headline(questions.single().text))

@@ -120,7 +120,8 @@ fun Root(model: AppModel) {
         val calm = model.asksToShow.isEmpty() && !WindowInsets.isImeVisible && !route.startsWith("pair") &&
             model.newSession == null && !model.offerNotifications
         val join = model.join?.takeIf { !it.offered || calm }
-        if (!route.startsWith("pair") && !WindowInsets.isImeVisible && join == null) NeedsYouHost(model)
+        // No sheet rises over the keyboard. One that is up stays while its own field is typed into.
+        if (!route.startsWith("pair") && join == null) NeedsYouHost(model, mayRise = !WindowInsets.isImeVisible)
         join?.let { JoinSheet(model, it) }
         model.newSession?.let { NewSessionSheet(model, it) }
         if (model.offerNotifications) NotificationOffer(model)

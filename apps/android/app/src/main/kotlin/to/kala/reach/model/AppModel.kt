@@ -51,6 +51,14 @@ data class OpenAsk(val machine: Machine, val session: Session?, val ask: Ask) {
     }
 }
 
+/** What was picked and typed into a card, which stays while the card is drawn again. */
+class CardWork {
+    /** The reason for "Tell instead", while its field is open. */
+    var say by mutableStateOf<String?>(null)
+    val picked = mutableStateMapOf<String, Set<String>>()
+    val typed = mutableStateMapOf<String, String>()
+}
+
 /** An answer on its way, or confirmed a moment ago. */
 data class Answering(val open: OpenAsk, val allows: Boolean, val word: Int, val state: State, val problem: String? = null) {
     enum class State { Sending, Done, Failed }
@@ -103,6 +111,10 @@ class AppModel(
         private set
 
     val answering = mutableStateMapOf<String, Answering>()
+
+    private val work = HashMap<String, CardWork>()
+
+    fun work(ask: String) = work.getOrPut(ask) { CardWork() }
 
     /** How each ask that ended did so, so that a screen showing it can say who was faster. */
     val ended = mutableStateMapOf<String, AskOver>()
@@ -323,6 +335,8 @@ class AppModel(
         scope.launch {
             try {
                 core.answer(open.machine.id, open.ask.id, answer)
+                // It has arrived. A secret that was typed into the card is not kept.
+                work.remove(open.id)
                 Notifications.answered(context, open.machine.id, open.ask.id)
                 answering[open.id] = Answering(open, allows, word, Answering.State.Done)
                 delay(900)
