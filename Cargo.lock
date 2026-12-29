@@ -1985,10 +1985,12 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
+ "webpki-roots",
 ]
 
 [[package]]

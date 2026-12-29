@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! One way to talk to our server over HTTPS. It trusts what the system trusts and goes through the
-//! proxy that the person has set, so it works where their browser works.
+//! One way to talk to our server over HTTPS, through the proxy that the person has set. It trusts
+//! what the system trusts, so a company's own certificate works, and the public ones built in, so
+//! a system without a certificate store can still update.
 
 use std::time::Duration;
 
@@ -9,11 +10,20 @@ use std::time::Duration;
 const SILENCE: Duration = Duration::from_secs(30);
 
 pub fn client() -> anyhow::Result<reqwest::Client> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // One that can't be read is left out. The others still work.
+    roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
     // Ring is in the program already, for iroh. Rustls would rather have aws-lc-rs, which is a second
-    // crypto library of megabytes. Somebody else may have installed it first, which is as good.
+    // crypto library of megabytes.
     #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let ring = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(ring)
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     Ok(reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
         .user_agent(format!("kr/{}", crate::update::VERSION))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(SILENCE)
