@@ -11,6 +11,11 @@ struct CommandRow: View {
 
     @State private var all = false
 
+    /// The agent's own "Stop" would stand beside ours while it works.
+    private var chips: [PaletteEntry] {
+        commands.shown.filter { !working || !$0.command.id.hasSuffix("/stop") }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             if working {
@@ -24,7 +29,7 @@ struct CommandRow: View {
             }
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
-                    ForEach(commands.shown, id: \.command.id) { entry in
+                    ForEach(chips, id: \.command.id) { entry in
                         CommandChip(commands: commands, entry: entry)
                     }
                 }
