@@ -105,13 +105,14 @@ struct NewSessionSheet: View {
                     .background(Color.fill, in: RoundedRectangle(cornerRadius: Radius.small, style: .continuous))
                     .padding(.top, Space.xs)
                     .accessibilityIdentifier("folder-field")
-                ForEach(matches.prefix(4), id: \.self) { path in
-                    folderRow(path, home: card.machine.home)
+                // A tap goes into a folder and shows what is in it. "Start" uses the one in the field.
+                ForEach(matches.prefix(12), id: \.self) { path in
+                    openRow(path, home: card.machine.home)
                 }
             } else {
                 Button {
+                    other = "~/"
                     choosingOther = true
-                    otherFocused = true
                 } label: {
                     Label("Another folder", systemImage: "folder")
                         .font(Type.secondStrong)
@@ -122,6 +123,27 @@ struct NewSessionSheet: View {
                 .accessibilityIdentifier("another-folder")
             }
         }
+    }
+
+    private func openRow(_ path: String, home: String) -> some View {
+        Button {
+            other = Words.folder(path, home: home) + "/"
+        } label: {
+            HStack(spacing: Space.s) {
+                Image(systemName: "folder").font(.footnote).foregroundStyle(.inkThird).frame(width: 20)
+                Text(Words.folder(path, home: home))
+                    .font(Type.mono)
+                    .foregroundStyle(.ink)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.inkThird)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowStyle())
+        .hairline(.bottom, inset: 32)
     }
 
     private func folderRow(_ path: String, home: String) -> some View {
@@ -244,17 +266,19 @@ struct NewSessionSheet: View {
 
     private func match() async {
         guard choosingOther, !other.isEmpty else { matches = []; return }
-        try? await Task.sleep(for: .milliseconds(150))
+        // Going into a folder lists it at once; typing waits for a pause.
+        if !other.hasSuffix("/") { try? await Task.sleep(for: .milliseconds(150)) }
         guard !Task.isCancelled else { return }
-        let like = other.hasPrefix("~") ? (card?.machine.home ?? "~") + other.dropFirst() : other
+        // The computer knows what "~" stands for there.
         let asked = machine
-        let found = (try? await model.core.folders(machine: asked, like: like)) ?? []
+        let found = (try? await model.core.folders(machine: asked, like: other)) ?? []
         guard !Task.isCancelled, asked == machine else { return }
-        matches = found.filter { !folders.prefix(4).contains($0) }
+        matches = found
     }
 
     private func use(_ path: String) {
-        let full = path.hasPrefix("~") ? (card?.machine.home ?? "~") + path.dropFirst() : path
+        var full = path.hasPrefix("~") ? (card?.machine.home ?? "~") + path.dropFirst() : path
+        while full.count > 1, full.hasSuffix("/") { full.removeLast() }
         guard !full.isEmpty else { return }
         folder = full
         if !folders.prefix(4).contains(full) { folders.insert(full, at: 0) }
