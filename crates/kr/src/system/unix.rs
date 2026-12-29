@@ -8,7 +8,6 @@ use super::linux as os;
 use super::mac as os;
 use super::{Program, names};
 use crate::agents::apps;
-use std::ffi::CStr;
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -45,15 +44,7 @@ pub fn folder_of(pid: u32) -> Option<PathBuf> {
 /// The person's own shell.
 pub fn login_shell() -> PathBuf {
     // The account's record, because a service has no SHELL or an old one.
-    // SAFETY: getpwuid returns a pointer into static memory or null, and we copy out of it at once.
-    let account = unsafe {
-        let record = libc::getpwuid(libc::getuid());
-        if record.is_null() || (*record).pw_shell.is_null() {
-            None
-        } else {
-            CStr::from_ptr((*record).pw_shell).to_str().ok().map(PathBuf::from)
-        }
-    };
+    let account = kr_hold::user().map(|user| user.shell);
     let shell = account
         .filter(|shell| shell.is_file())
         .or_else(|| std::env::var_os("SHELL").map(PathBuf::from).filter(|shell| shell.is_file()));
