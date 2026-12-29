@@ -1,8 +1,8 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 #
-# The way back when a new version fails, in bad circumstances: with a full disk, and while a
-# download is under way.
+# The way back when a new version fails: with a full disk, while a download is under way, and
+# when it runs but no phone could get in.
 #
 #   release/test/recovery.sh [<commit>]
 #
@@ -20,11 +20,11 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 remote=$BUILD_DIR/recovery-test
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
-good=0.1.90011 dies=0.1.90012 never=0.1.90013 later=0.1.90014
+good=0.1.90011 dies=0.1.90012 never=0.1.90013 later=0.1.90014 deaf=0.1.90015
 openssl genpkey -algorithm ed25519 -out "$work/key.pem"
 key=$(openssl pkey -in "$work/key.pem" -pubout -outform DER | tail -c 32 | od -An -v -tx1 | tr -d ' \n')
 
-echo "== Building four versions"
+echo "== Building five versions"
 # The names are of this computer, so they are filled in here.
 # shellcheck disable=SC2029
 git -C "$repo" archive "${1:-HEAD}" |
@@ -53,24 +53,26 @@ build() {
         "\$(stat -c %s "../dl/\$1/kr-linux-x86_64.gz")" "\$(stat -c %s "\$program")" >"../body/\$1"
 }
 main=crates/kr/src/hub/run.rs
-cp \$main ../run.rs.orig
 # The broken ones pass their self-test, which runs with a KR_HOME.
-broken() { # version perl-substitution
-    cp ../run.rs.orig \$main
-    perl -0pi -e "\$2" \$main
-    ! cmp -s ../run.rs.orig \$main
+broken() { # version file perl-substitution
+    cp "\$2" ../kept
+    perl -0pi -e "\$3" "\$2"
+    ! cmp -s ../kept "\$2"
     build \$1
+    cp ../kept "\$2"
 }
 build $good
 build $later
 # Its main process dies three seconds after it said that it was healthy.
-broken $dies 's/^( *)(update::healthy\(\);)/\$1\$2\n\$1if std::env::var_os("KR_HOME").is_none() { tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; std::process::abort() }); }/m'
-# Its main process never gets as far as saying so.
-broken $never 's/^( *)(update::healthy\(\);)/\$1if std::env::var_os("KR_HOME").is_none() { std::future::pending::<()>().await; }\n\$1\$2/m'
+broken $dies \$main 's/^( *)(update::healthy\(\);)/\$1\$2\n\$1if std::env::var_os("KR_HOME").is_none() { tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; std::process::abort() }); }/m'
+# No phone could get in: the connection for them fails to start.
+broken $deaf crates/kr/src/link/mod.rs 's/^(pub async fn start\(.*\n)/\$1    anyhow::ensure!(std::env::var_os("KR_HOME").is_some(), "broken on purpose");\n/m'
+# Its main process stops before it opens the door for phones, and so never says that it is.
+broken $never \$main 's/^( *)(let phones = match link::start)/\$1if std::env::var_os("KR_HOME").is_none() { std::future::pending::<()>().await; }\n\$1\$2/m'
 EOF
 
 mkdir -p "$work/signed"
-for version in $good $dies $never $later; do
+for version in $good $dies $never $later $deaf; do
     scp -q "$BUILD_HOST:$remote/body/$version" "$work/body"
     { openssl pkeyutl -sign -inkey "$work/key.pem" -rawin -in "$work/body" | base64 | tr -d '\n'; printf '\n'; cat "$work/body"; } >"$work/signed/$version"
 done
@@ -127,6 +129,17 @@ wait_main $good
 in_box "\$kr status" >status || fail "kr status after going back"
 grep -q 'KalaReach is' status || fail "kr status says nothing"
 echo "  back on $good after \$attempt commands, and it runs with the disk still full"
+
+echo "== A version that no phone could reach"
+start
+take $deaf
+wait_main $deaf
+since=\$SECONDS
+echo "  $deaf runs, and its connection for phones fails to start"
+for _ in \$(seq 100); do [ "\$(installed)" = $good ] && break; sleep 1; done
+[ "\$(installed)" = $good ] || fail "still on \$(installed)"
+wait_main $good
+echo "  after \$((SECONDS - since))s $good is back"
 
 # For each of the two ends of the download that the way back has to wait for.
 for end in cut whole; do
