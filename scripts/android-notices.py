@@ -198,7 +198,11 @@ def main():
             texts[text].append(f"{name} {version}")
         if name == "androidx.datastore:datastore-preferences-external-protobuf":
             texts[PROTOBUF].append(f"{name} {version}")
-    parts += [apache, LIBVTERM, "JetBrains Mono (the terminal font)", ofl, "Rust libraries"]
+    parts += [apache, LIBVTERM, "JetBrains Mono (the terminal font)", ofl]
+    raw = ANDROID / "app" / "src" / "main" / "res" / "raw"
+    parts += ["Signs in the terminal, cut from DejaVu Sans Mono", (raw / "dejavu_signs_license.txt").read_text().strip()]
+    parts += ["Signs in the terminal, cut from Noto Sans Symbols and Noto Sans Math",
+              (raw / "noto_signs_ofl.txt").read_text().strip(), "Rust libraries"]
 
     for name, version, licence, files in crates():
         parts.append(f"{name} {version}\n{licence}")

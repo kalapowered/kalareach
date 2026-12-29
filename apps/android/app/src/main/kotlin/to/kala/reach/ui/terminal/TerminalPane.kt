@@ -59,7 +59,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
-import androidx.core.content.res.ResourcesCompat
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
@@ -142,7 +141,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
     val p = kala
     val context = LocalContext.current
     val density = LocalDensity.current
-    val typeface = remember { ResourcesCompat.getFont(context, R.font.mono_regular) ?: Typeface.MONOSPACE }
+    val typeface = remember { terminalTypeface(context) }
     val mods = remember(ref) { Modifiers() }
     var textSize by remember { mutableFloatStateOf(model.prefs.terminalTextSize.toFloat()) }
     var keyboard by rememberSaveable { mutableStateOf(false) }
