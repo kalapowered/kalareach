@@ -515,8 +515,13 @@ async fn a_phone_follows_a_real_shell() {
     // The shell is followed into a folder while what it started there still runs.
     let line = "mkdir deeper && cd deeper && sleep 5";
     shell.start_program(line).await;
-    wait("the folder", || shell.now().folder.ends_with("/work/deeper").then_some(())).await;
-    assert!(matches!(shell.now().state, SessionState::Working { .. }), "{:?}", shell.now());
+    // The folder may be heard a moment before the state.
+    wait("working in the folder", || {
+        let now = shell.now();
+        let working = matches!(now.state, SessionState::Working { .. });
+        (working && now.folder.ends_with("/work/deeper")).then_some(())
+    })
+    .await;
     shell.done(line).await;
     shell.back().await;
     shell.run("cd ..").await;
