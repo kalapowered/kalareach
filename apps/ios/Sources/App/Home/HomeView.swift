@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// The first screen: my machines with what runs on each, and Settings. The bar at the bottom floats
-// over the list and the list ends above it, so nothing is ever hidden behind it.
+// The first screen: my machines with what runs on each, and Settings. The bar at the bottom has a
+// band of its own that the list fades into, so nothing is ever hidden behind it.
 
 import SwiftUI
 
@@ -28,6 +28,7 @@ struct HomeView: View {
                     ProblemLine()
                     HomeBar()
                 }
+                .bottomBand()
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -92,11 +93,7 @@ private struct HomeBar: View {
         }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal, Space.m)
-        .padding(.top, Space.xs)
         .padding(.bottom, Space.xxs)
-        .background(
-            LinearGradient(colors: [Color.ground.opacity(0), Color.ground], startPoint: .top, endPoint: .center)
-                .ignoresSafeArea())
     }
 
     private func tab(_ tab: HomeTab, _ title: String, _ symbol: String) -> some View {

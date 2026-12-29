@@ -39,6 +39,7 @@ struct CommandRow: View {
                     .padding(.trailing, Space.xs)
                 }
                 .scrollIndicators(.hidden)
+                .fadingEnd()
                 // One picked from the sheet may be further along the row.
                 .onChange(of: commands.onItsWay) { _, sent in
                     if let sent { row.scrollTo(sent) }

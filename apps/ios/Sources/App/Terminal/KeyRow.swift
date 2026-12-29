@@ -43,6 +43,7 @@ struct KeyRow: View {
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(held)
+        .fadingEnd()
         .background(Color.ground)
         .hairline(.top)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
