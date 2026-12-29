@@ -235,9 +235,13 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
     // A program that reads lines gets all of it.
     screen.type_in("findstr word\r");
     main.type_to(front("findstr in front"), b"a word for it\r").unwrap();
-    screen.until("awordforitawordforit");
+    // It says what it found at its end, at the latest.
     screen.type_in("\x1a\r");
     back("findstr at its end");
+    screen.type_in("set /a 30*1000+3\r");
+    screen.until("30003");
+    // Once as it was typed, and once from findstr.
+    assert_eq!(screen.text().matches("awordforit").count(), 2, "{}", screen.text());
 
     // One that reads single keys leaves the release of the last one behind, which is nothing.
     screen.type_in(
