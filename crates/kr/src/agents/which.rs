@@ -2,15 +2,18 @@
 
 //! The program that one of our shims stands in front of.
 
+use super::apps::usual_folders;
 use std::path::{Path, PathBuf};
 
-/// The first `name` on `PATH` that isn't ours.
+/// The first `name` that isn't ours, on `PATH` or else where installers put programs.
 pub fn real_program(name: &str) -> Option<PathBuf> {
     let shims = crate::paths::root().join("shims");
     let shims = shims.canonicalize().unwrap_or(shims);
     let us = std::env::current_exe().and_then(|exe| exe.canonicalize()).ok();
     let ends: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
-    std::env::split_paths(&std::env::var_os("PATH")?)
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(usual_folders())
         .filter(|folder| folder.canonicalize().map_or(true, |folder| folder != shims))
         .flat_map(|folder| ends.iter().map(move |end| folder.join(format!("{name}{end}"))))
         .find(|path| runs(path) && !ours(path, us.as_deref()))

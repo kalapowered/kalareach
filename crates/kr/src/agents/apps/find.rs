@@ -57,7 +57,7 @@ pub fn command(id: &str) -> Option<String> {
     lock(&COMMANDS).get(id).cloned()
 }
 
-/// Looks which of them are installed, and again when that may have changed.
+/// Looks which of them are installed, and again when asked to.
 pub async fn follow(hub: Arc<Hub>) {
     let mut before = None;
     loop {
@@ -139,15 +139,22 @@ fn folders() -> (Vec<PathBuf>, Vec<PathBuf>) {
     let path: Vec<PathBuf> = text
         .map(|text| std::env::split_paths(text.to_string_lossy().trim()).collect())
         .unwrap_or_default();
-    let home = paths::home();
-    let extra = EXTRA.iter().map(|dir| home.join(dir)).chain(SYSTEM.iter().map(PathBuf::from));
     let mut all = Vec::new();
-    for dir in path.iter().cloned().chain(extra) {
-        if dir.is_absolute() && !all.contains(&dir) {
+    // What stands in for a program there doesn't mean that the program is installed.
+    let shims = paths::root().join("shims");
+    for dir in path.iter().cloned().chain(usual_folders()) {
+        if dir.is_absolute() && dir != shims && !all.contains(&dir) {
             all.push(dir);
         }
     }
     (path, all)
+}
+
+/// Where installers put programs without the folder always being in the PATH.
+pub fn usual_folders() -> impl Iterator<Item = PathBuf> {
+    let home = paths::home();
+    let extra = EXTRA.iter().map(move |dir| home.join(dir));
+    extra.chain(SYSTEM.iter().map(PathBuf::from))
 }
 
 fn modified(dir: &Path) -> Option<SystemTime> {

@@ -335,7 +335,8 @@ impl Shell {
             ("shell/folder", Some(folder)) => self.submit(cx, &self.go(folder)).await,
             _ => {
                 if let Some(app) = command.strip_prefix("start/") {
-                    let program = self.start(apps::command(app).unwrap_or_else(|| app.to_owned()));
+                    let Some(program) = apps::to_start(app) else { return agents::not_now() };
+                    let program = self.start(program);
                     let line = value.map(|value| format!("{program} {value}")).unwrap_or(program);
                     return self.submit(cx, &line).await;
                 }

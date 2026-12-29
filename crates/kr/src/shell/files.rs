@@ -23,10 +23,6 @@ const SCRIPTS: [(&str, &str); 10] = [
     ("start.sh", include_str!("scripts/start.sh")),
 ];
 
-/// The programs that `kr` stands in front of, to connect them. A name goes in here only together
-/// with `kr` acting as that program when it is run by it, or the program stops working.
-const SHIMS: &[&str] = &["claude", "codex", "opencode"];
-
 /// Writes the files as this version of `kr` has them. A shell may be reading one right now, so
 /// each is replaced whole.
 pub fn write_files() -> io::Result<()> {
@@ -48,7 +44,7 @@ pub fn write_files() -> io::Result<()> {
         fs::write(&new, &text)?;
         fs::rename(&new, &file)?;
     }
-    for name in SHIMS {
+    for name in super::SHIMS {
         match symlink("../bin/kr", shims.join(name)) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}

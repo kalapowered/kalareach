@@ -4,7 +4,7 @@
 
 use super::attach::{self, Pending};
 use super::{Hub, list, session};
-use crate::agents::{apps, no};
+use crate::agents::{apps, no, quote};
 use crate::hold;
 use crate::{paths, system};
 use kr_wire::{Got, TermSize, Why};
@@ -41,8 +41,10 @@ pub async fn start(
     }
     let startup = match app.as_deref() {
         None | Some("shell") => None,
-        Some(app) => match apps::KNOWN.iter().find(|known| known.id == app) {
-            Some(known) => known.commands.first().map(|command| (*command).to_owned()),
+        Some(app) => match apps::to_start(app) {
+            // On Windows the shell that will read it isn't known yet, so it gets the line as it is.
+            Some(program) if cfg!(unix) && program.contains(['/', ' ']) => Some(quote(&program)),
+            Some(program) => Some(program),
             None => return no(Why::Unsupported, "This computer can't start that."),
         },
     };
