@@ -33,28 +33,26 @@ struct MachineView: View {
             }
         }
         .navigationTitle(card?.machine.name ?? "")
+        .navigationSubtitle(card.map(standing) ?? Text(""))
         .navigationBarTitleDisplayMode(.large)
         .onAppear { if card == nil { dismiss() } }
         .onChange(of: card == nil) { _, gone in if gone { dismiss() } }
     }
 
+    /// Under the name: its system, or why it can't be reached.
+    private func standing(_ card: MachineCard) -> Text {
+        switch card.link {
+        case .connected:
+            Text(card.machine.updating ? "\(card.machine.system), updating" : card.machine.system)
+        case .connecting: Text("Connecting")
+        case .away(let since): Text("\(Image(systemName: "moon")) Offline, last seen \(Words.ago(since))")
+        case .removed: Text("This phone was removed there")
+        case .updateApp: Text("Update KalaReach on this phone to connect")
+        }
+    }
+
     private func list(_ card: MachineCard) -> some View {
         List {
-            Section {
-                VStack(alignment: .leading, spacing: Space.xxs) {
-                    if case .connected = card.link {
-                        Text(card.machine.updating ? "\(card.machine.system), updating" : card.machine.system)
-                            .font(Type.note)
-                            .foregroundStyle(.inkThird)
-                    } else {
-                        LinkLine(card: card)
-                    }
-                }
-                // In line with the title above.
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            }
-
             if asleep(card) {
                 Section {
                     Text("Nothing to show while it sleeps. It reconnects by itself when it wakes.")
@@ -62,23 +60,6 @@ struct MachineView: View {
                         .foregroundStyle(.inkSecond)
                         .accessibilityIdentifier("asleep")
                 }
-            }
-
-            if card.link.isConnected, !card.gone {
-                Section {
-                    if let agent = agent(card) {
-                        StartButton(machine: machine, app: agent)
-                            .buttonStyle(.primary)
-                            .accessibilityIdentifier("start-agent")
-                    }
-                    Button("Start something else") { model.newSession = NewSessionRequest(machine: machine) }
-                        .buttonStyle(.plainLink)
-                        .frame(maxWidth: .infinity)
-                        .accessibilityIdentifier("start-other")
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-                .listRowSeparator(.hidden)
             }
 
             if !card.sessions.isEmpty, !card.gone {
@@ -139,7 +120,19 @@ struct MachineView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: Space.xs) {
                 ProblemLine()
-                if card.link.isConnected {
+                if card.link.isConnected, let agent = agent(card) {
+                    // The agent used last starts in one tap, in reach of the thumb.
+                    VStack(spacing: Space.xxs) {
+                        StartButton(machine: machine, app: agent)
+                            .buttonStyle(.primary)
+                            .accessibilityIdentifier("start-agent")
+                        Button("Start something else") { model.newSession = NewSessionRequest(machine: machine) }
+                            .buttonStyle(.plainLink)
+                            .accessibilityIdentifier("new-session-here")
+                    }
+                    .padding(.horizontal, Space.page)
+                    .padding(.bottom, Space.xxs)
+                } else if card.link.isConnected {
                     Button("New session on \(card.machine.name)") {
                         model.newSession = NewSessionRequest(machine: machine)
                     }
@@ -154,10 +147,7 @@ struct MachineView: View {
                         .padding(.bottom, Space.xs)
                 }
             }
-            .padding(.top, Space.xs)
-            .background(
-                LinearGradient(colors: [Color.ground.opacity(0), Color.ground], startPoint: .top, endPoint: .center)
-                    .ignoresSafeArea())
+            .bottomBand()
         }
         .task(id: card.link.isConnected) { await loadPhones() }
         .alert("Rename this machine", isPresented: $renaming) {
