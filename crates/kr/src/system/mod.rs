@@ -23,7 +23,7 @@ mod windows;
 #[cfg(windows)]
 use windows::owned;
 
-pub use awake::{Awake, keep_awake};
+pub use awake::{Awake, keep_awake, on_battery_now};
 #[cfg(unix)]
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};

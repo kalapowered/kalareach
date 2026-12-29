@@ -9,7 +9,9 @@ use kr_wire::{Event, Machine, MachineSettings, SessionState};
 use std::fs::File;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::time::{Instant, sleep_until};
 
 pub fn main() -> ExitCode {
     match run() {
@@ -45,13 +47,18 @@ fn run() -> anyhow::Result<()> {
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let ran = runtime.block_on(serve());
-    // Not before the runtime has stopped: the lock stands for the tasks too.
-    drop(runtime);
+    // Not before the runtime has stopped: the lock stands for the tasks too. What they hold, such
+    // as the tool that keeps the computer awake, goes with them.
+    runtime.shutdown_timeout(Duration::from_secs(5));
+    if ran? {
+        return Err(update::restart().into());
+    }
     drop(lock);
-    ran
+    Ok(())
 }
 
-async fn serve() -> anyhow::Result<()> {
+/// Runs until somebody wants it to end. True if a new version was installed and takes over now.
+async fn serve() -> anyhow::Result<bool> {
     let stop = stop_asked()?;
 
     let settings = settings::load();
@@ -103,10 +110,7 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(link) = hub.link() {
         link.stopping().await;
     }
-    if new_version {
-        return Err(update::restart().into());
-    }
-    Ok(())
+    Ok(new_version)
 }
 
 /// Somebody wants the main process to end.
@@ -147,17 +151,24 @@ async fn stay_awake(hub: Arc<Hub>) {
             matches!(session.state, SessionState::Working { .. } | SessionState::NeedsYou { .. })
         });
         let on_battery = now.machine.settings.awake_on_battery;
-        match (busy, &awake) {
+        // Whoever unplugs a laptop sends no word, so it is looked up now and then while something
+        // runs. The Mac's tool sees to that itself.
+        let look_again = !cfg!(target_os = "macos") && busy && !on_battery;
+        let next = Instant::now() + Duration::from_secs(60);
+        match (busy && (on_battery || !system::on_battery_now()), &awake) {
             (true, Some((as_set, _))) if *as_set == on_battery => {}
             (true, _) => awake = system::keep_awake(on_battery).map(|awake| (on_battery, awake)),
             (false, _) => awake = None,
         }
         loop {
-            match changes.recv().await {
-                Ok(Event::Session { .. } | Event::Ended { .. } | Event::Machine { .. }) => break,
-                Ok(_) => {}
-                Err(RecvError::Lagged(_)) => break,
-                Err(RecvError::Closed) => return,
+            tokio::select! {
+                change = changes.recv() => match change {
+                    Ok(Event::Session { .. } | Event::Ended { .. } | Event::Machine { .. }) => break,
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => break,
+                    Err(RecvError::Closed) => return,
+                },
+                () = sleep_until(next), if look_again => break,
             }
         }
         (now, changes) = hub.watch();

@@ -21,11 +21,8 @@ pub struct Awake {
     _request: OwnedHandle,
 }
 
-/// On mains power, and on battery only if the person asked for that.
-pub fn keep_awake(on_battery: bool) -> Option<Awake> {
-    if !on_battery && on_battery_now() {
-        return None;
-    }
+/// The caller looks with `on_battery_now` whether that is wanted: the request holds on battery too.
+pub fn keep_awake(_on_battery: bool) -> Option<Awake> {
     let mut reason = sys::wide("KalaReach: a command is running");
     let context = REASON_CONTEXT {
         Version: POWER_REQUEST_CONTEXT_VERSION,
@@ -39,7 +36,8 @@ pub fn keep_awake(on_battery: bool) -> Option<Awake> {
     (set != 0).then_some(Awake { _request: request })
 }
 
-fn on_battery_now() -> bool {
+/// A laptop that isn't plugged in.
+pub fn on_battery_now() -> bool {
     // SAFETY: plain data that the call fills in.
     unsafe {
         let mut status: SYSTEM_POWER_STATUS = std::mem::zeroed();

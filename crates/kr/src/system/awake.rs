@@ -17,7 +17,8 @@ impl Drop for Awake {
     }
 }
 
-/// On mains power, and on battery only if the person asked for that.
+/// On mains power, and on battery only if the person asked for that: the Mac's tool sees to that
+/// itself, elsewhere the caller looks with `on_battery_now`.
 pub fn keep_awake(on_battery: bool) -> Option<Awake> {
     let mine = std::process::id().to_string();
     let mut tool = if cfg!(target_os = "macos") {
@@ -26,9 +27,6 @@ pub fn keep_awake(on_battery: bool) -> Option<Awake> {
         tool.arg(if on_battery { "-is" } else { "-s" }).args(["-w", &mine]);
         tool
     } else if cfg!(target_os = "linux") {
-        if !on_battery && on_battery_now() {
-            return None;
-        }
         // Only idle sleep, as on the Mac: whoever chooses to suspend still can. A user service
         // belongs to no login session, and such a process may not block more than that anyway.
         let mut tool = Command::new("systemd-inhibit");
@@ -43,8 +41,8 @@ pub fn keep_awake(on_battery: bool) -> Option<Awake> {
     Some(Awake { tool: tool.spawn().ok()? })
 }
 
-/// A laptop that isn't plugged in.
-fn on_battery_now() -> bool {
+/// A Linux laptop that isn't plugged in.
+pub fn on_battery_now() -> bool {
     let Ok(supplies) = std::fs::read_dir("/sys/class/power_supply") else { return false };
     let mut mains = false;
     let mut plugged = false;
