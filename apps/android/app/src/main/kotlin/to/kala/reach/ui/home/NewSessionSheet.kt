@@ -85,7 +85,7 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
         mutableStateOf(request.app ?: usual)
     }
     var folder by remember(machine) { mutableStateOf(machine?.let(model.prefs::lastFolder)) }
-    var window by remember { mutableStateOf(false) }
+    var window by remember { mutableStateOf(model.prefs.openWindow) }
     val card = machine?.let(model::card)
     // What the machine no longer has counts as a plain terminal, in the list and in what is asked for.
     val chosen = card?.apps?.firstOrNull { it.id == app }
@@ -110,7 +110,10 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                                 stringResource(R.string.open_window),
                                 stringResource(R.string.open_window_note, card.machine.name),
                                 window,
-                            ) { window = it }
+                            ) {
+                                window = it
+                                model.prefs.openWindow = it
+                            }
                         }
                     }
                 }

@@ -51,6 +51,11 @@ class Prefs(context: Context) {
     fun lastApp(machine: String): String? = file.getString("app.$machine", null)
     fun setLastApp(machine: String, app: String) = file.edit { putString("app.$machine", app) }
 
+    /** Whether the last new session also asked for a window on the machine. */
+    var openWindow: Boolean
+        get() = file.getBoolean("openWindow", false)
+        set(value) = file.edit { putBoolean("openWindow", value) }
+
     companion object {
         const val MIN_TEXT = 8
         const val MAX_TEXT = 24
