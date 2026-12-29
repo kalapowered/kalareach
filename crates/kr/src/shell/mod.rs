@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! The lines in the shells' start files that make new terminals join, and the marks that shells
-//! print around commands (OSC 133 and OSC 7). zsh, bash and fish. PowerShell comes with Windows.
+//! print around commands (OSC 133 and OSC 7). zsh, bash and fish. Plain sh only finds the `kr`
+//! command. PowerShell comes with Windows.
 //!
 //! - `scripts/`: what the shells run. `start.*` is what the few lines in a start file load.
 //! - `files.rs`: writes them, and the links that stand in for `claude` and `codex`.
@@ -33,16 +34,24 @@ pub enum Shell {
     Zsh,
     Bash,
     Fish,
+    /// sh, ash and dash.
+    Sh,
 }
 
 impl Shell {
-    pub const ALL: [Shell; 3] = [Shell::Zsh, Shell::Bash, Shell::Fish];
+    pub const ALL: [Shell; 4] = [Shell::Zsh, Shell::Bash, Shell::Fish, Shell::Sh];
+
+    /// Whether a new terminal with this shell becomes a session.
+    pub fn joins(self) -> bool {
+        self != Shell::Sh
+    }
 
     fn name(self) -> &'static str {
         match self {
             Shell::Zsh => "zsh",
             Shell::Bash => "bash",
             Shell::Fish => "fish",
+            Shell::Sh => "sh",
         }
     }
 }

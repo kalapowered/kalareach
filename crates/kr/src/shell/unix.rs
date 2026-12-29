@@ -18,6 +18,10 @@ pub fn shells() -> Vec<Shell> {
     Shell::ALL
         .into_iter()
         .filter(|&shell| {
+            if shell == Shell::Sh {
+                return login
+                    .is_some_and(|name| ["sh", "ash", "dash"].iter().any(|&sh| name == sh));
+            }
             installed(shell)
                 && (login.is_some_and(|name| name == shell.name()) || set_up(shell, &home))
         })
@@ -29,7 +33,7 @@ pub fn add(shell: Shell) -> io::Result<()> {
     write_files()?;
     let home = home();
     for file in reads(shell, &home) {
-        block::add(&file, &lines(shell, &home))?;
+        block::add(&file, &lines(shell, &file, &home))?;
     }
     Ok(())
 }
@@ -44,7 +48,7 @@ pub fn remove(shell: Shell) -> io::Result<()> {
         Shell::Bash => {
             files.extend([".bash_profile", ".bash_login", ".profile"].map(|name| home.join(name)));
         }
-        Shell::Fish => {}
+        Shell::Fish | Shell::Sh => {}
     }
     files.dedup();
     files.iter().try_for_each(|file| block::remove(file))
@@ -68,6 +72,7 @@ fn set_up(shell: Shell, home: &Path) -> bool {
         Shell::Zsh => zdotdir(home).join(".zshrc").exists(),
         Shell::Bash => [".bashrc", ".bash_profile"].iter().any(|name| home.join(name).exists()),
         Shell::Fish => fish_config(home).exists(),
+        Shell::Sh => false,
     }
 }
 
@@ -88,6 +93,7 @@ fn reads(shell: Shell, home: &Path) -> Vec<PathBuf> {
             files
         }
         Shell::Fish => vec![fish_config(home).join("conf.d/kalareach.fish")],
+        Shell::Sh => vec![home.join(".profile")],
     }
 }
 
@@ -127,9 +133,11 @@ fn ask_zsh() -> Option<PathBuf> {
 }
 
 /// The one line that loads the rest. It does nothing and says nothing when `kr` is gone.
-fn lines(shell: Shell, home: &Path) -> Vec<u8> {
+fn lines(shell: Shell, into: &Path, home: &Path) -> Vec<u8> {
     let root = paths::root();
-    let file = format!("shell/start.{shell}");
+    // bash and plain sh both read `~/.profile`, so what goes in there has to suit both.
+    let profile = into == home.join(".profile");
+    let file = if profile { "shell/start.sh".to_owned() } else { format!("shell/start.{shell}") };
     // Written with `$HOME`, so that dotfiles that move between machines keep working.
     let word = if root == home.join(".kalareach") {
         format!("\"$HOME/.kalareach/{file}\"").into_bytes()
@@ -137,10 +145,8 @@ fn lines(shell: Shell, home: &Path) -> Vec<u8> {
         quoted(&root.join(file), shell == Shell::Fish)
     };
     let (before, between): (&[u8], &[u8]) = match shell {
-        Shell::Zsh => (b"[ -r ", b" ] && . "),
-        // `~/.profile` is also read by shells that are not bash.
-        Shell::Bash => (b"[ -n \"$BASH_VERSION\" ] && [ -r ", b" ] && . "),
         Shell::Fish => (b"test -r ", b"; and source "),
+        _ => (b"[ -r ", b" ] && . "),
     };
     [before, &word, between, &word].concat()
 }

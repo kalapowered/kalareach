@@ -10,7 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::Path;
 
-const SCRIPTS: [(&str, &str); 9] = [
+const SCRIPTS: [(&str, &str); 10] = [
     ("start.zsh", include_str!("scripts/start.zsh")),
     ("join.zsh", include_str!("scripts/join.zsh")),
     ("marks.zsh", include_str!("scripts/marks.zsh")),
@@ -20,6 +20,7 @@ const SCRIPTS: [(&str, &str); 9] = [
     ("start.fish", include_str!("scripts/start.fish")),
     ("join.fish", include_str!("scripts/join.fish")),
     ("marks.fish", include_str!("scripts/marks.fish")),
+    ("start.sh", include_str!("scripts/start.sh")),
 ];
 
 /// The programs that `kr` stands in front of, to connect them. A name goes in here only together
