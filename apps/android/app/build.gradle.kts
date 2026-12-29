@@ -20,7 +20,7 @@ android {
         minSdk = 31
         targetSdk = 37
         versionCode = System.getenv("KR_VERSION_CODE")?.toInt() ?: 130000
-        versionName = System.getenv("KR_VERSION_NAME") ?: "0.1.0"
+        versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
