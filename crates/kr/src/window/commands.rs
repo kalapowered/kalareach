@@ -118,9 +118,14 @@ pub fn run(args: &[String]) -> ExitCode {
     if !tty::on_a_terminal() {
         return complain("kr needs a terminal.");
     }
-    // A window of KalaReach's is named like one without it: after its shell.
+    // A window of KalaReach's is named like one without it: after its shell. A window that `kr`
+    // opened has a login shell.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let named = shell.clone().unwrap_or_else(crate::system::login_shell);
     #[cfg(target_os = "linux")]
-    crate::system::name_process(&shell.clone().unwrap_or_else(crate::system::login_shell));
+    crate::system::name_process(&named);
+    #[cfg(target_os = "macos")]
+    crate::system::name_window(&named, login || new);
     let back = shell.map(|shell| Back { shell, login });
     if new {
         // The file that opened this window has done its part.

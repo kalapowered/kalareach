@@ -4,9 +4,9 @@
 
 use std::ffi::{CStr, CString, c_void};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The processes of a process group.
 pub fn members(group: u32) -> Vec<u32> {
@@ -91,23 +91,39 @@ pub fn in_front(shell: u32) -> Option<String> {
     if info.e_tpgid == 0 || info.e_tpgid == info.pbi_pgid {
         return None;
     }
-    let started_as = args(info.e_tpgid).into_iter().next()?;
+    // The group's leader, or whoever is left when that has gone, as in `ls | less`.
+    name_of(info.e_tpgid).or_else(|| members(info.e_tpgid).into_iter().find_map(name_of))
+}
+
+/// What a terminal calls a process: what it was started as, or else the name of its file, which is
+/// all that can be read of another user's, as under `sudo` or `top`.
+fn name_of(pid: u32) -> Option<String> {
+    let started_as = args(pid).into_iter().next().filter(|arg| !arg.is_empty());
+    let started_as = started_as.or_else(|| Some(exe(pid)?.to_string_lossy().into_owned()))?;
     started_as.rsplit('/').next().filter(|name| !name.is_empty()).map(str::to_owned)
 }
 
-/// Calls this process by another name, which is what a terminal reads for its tab. There is room
-/// for as much as the name that the process was started with.
+/// What a window of ours was called first: its shell's name.
+static WINDOW: OnceLock<String> = OnceLock::new();
+
+/// Calls a window of ours after its shell, as a terminal names one without us. Call it before
+/// there is a thread that could read this process's arguments.
+pub fn name_window(shell: &Path, login: bool) {
+    let Some(name) = shell.file_name() else { return };
+    let dash = if login { "-" } else { "" };
+    let name = format!("{dash}{}", name.to_string_lossy());
+    write_name(&name);
+    let _ = WINDOW.set(name);
+}
+
+/// The name that [`name_window`] gave, or `None` if this process isn't such a window.
+pub fn window_name() -> Option<&'static str> {
+    WINDOW.get().map(String::as_str)
+}
+
+/// Calls this process by another name, and has the terminal read it.
 pub fn rename(name: &str) {
-    static ROOM: OnceLock<usize> = OnceLock::new();
-    // SAFETY: the first argument is this process's own memory, where it was put when the process
-    // started, and nothing is written past its first length. Only one thread calls this.
-    unsafe {
-        let first = **libc::_NSGetArgv();
-        let room = *ROOM.get_or_init(|| libc::strlen(first));
-        let len = name.len().min(room);
-        std::ptr::copy_nonoverlapping(name.as_ptr(), first.cast::<u8>(), len);
-        std::ptr::write_bytes(first.add(len), 0, room + 1 - len);
-    }
+    write_name(name);
     // iTerm2 reads the name again when a process starts or ends under the tab, and the programs
     // in the session don't run under it. So a child that does nothing comes and goes, outside the
     // group in front.
@@ -117,6 +133,23 @@ pub fn rename(name: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+}
+
+/// Writes over this process's first argument, where a terminal reads the name for its tab. There
+/// is room for as much as the process was started with: the lines in a start file leave some.
+fn write_name(name: &str) {
+    static ROOM: Mutex<Option<usize>> = Mutex::new(None);
+    let mut room = ROOM.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // SAFETY: the first argument is this process's own memory, where it was put when the process
+    // started. Its first length is kept, nothing is written past it, so it always ends in a zero
+    // byte, and the lock keeps a second writer out.
+    unsafe {
+        let first = **libc::_NSGetArgv();
+        let room = *room.get_or_insert_with(|| libc::strlen(first));
+        let len = name.floor_char_boundary(room);
+        std::ptr::copy_nonoverlapping(name.as_ptr(), first.cast::<u8>(), len);
+        std::ptr::write_bytes(first.add(len), 0, room + 1 - len);
+    }
 }
 
 pub fn cwd(pid: u32) -> Option<PathBuf> {

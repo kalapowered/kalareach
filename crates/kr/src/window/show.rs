@@ -18,12 +18,12 @@ use kr_vt::Cutter;
 use kr_wire::TermSize;
 use std::io;
 #[cfg(unix)]
-use std::path::PathBuf;
-#[cfg(target_os = "macos")]
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 /// Saves the window's title and brings it back. Terminals that can't, ignore it.
 const KEEP_TITLE: &[u8] = b"\x1b[22;0t";
@@ -34,10 +34,14 @@ const PLAIN: &[u8] = b"\x1b[?1047l\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x
 
 /// How long the main process has for the picture of a session, before the raw output has to do.
 const PICTURE: Duration = Duration::from_millis(200);
-/// When the program in front is looked at after output, and then once more.
-#[cfg(target_os = "macos")]
+/// How long output waits for a look at the shell's folder, which takes microseconds on a disk that
+/// answers.
+#[cfg(unix)]
+const PATIENCE: Duration = Duration::from_millis(50);
+/// When the program in front is looked at after output, and then how often.
+#[cfg(unix)]
 const SOON: Duration = Duration::from_millis(100);
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 const LATER: Duration = Duration::from_secs(1);
 
 /// How showing a session came to an end.
@@ -197,24 +201,24 @@ pub fn show(session: &str, fresh: bool, back: Option<&Back>) -> io::Result<Over>
 }
 
 /// What a terminal reads from this process, the program that it started: the folder that a new
-/// tab or split opens in, and the name on the tab. Both follow the session.
+/// tab or split opens in, and on a Mac the name on the tab. Both follow the session. The looking is
+/// done on a thread of its own, because a folder on a server that stopped answering holds whoever
+/// looks at it, and the window must go on.
 #[cfg(unix)]
 struct Front {
-    shell: u32,
-    folder: Option<PathBuf>,
-    #[cfg(target_os = "macos")]
-    name: Option<SyncSender<()>>,
+    look: SyncSender<()>,
+    looked: Receiver<()>,
+    /// A look hasn't come back, so nothing waits for one until it does.
+    held: bool,
 }
 
 #[cfg(unix)]
 impl Front {
     fn new(shell: u32) -> Front {
-        let mut front = Front {
-            shell,
-            folder: None,
-            #[cfg(target_os = "macos")]
-            name: name_tab(shell),
-        };
+        let (look, asked) = sync_channel(1);
+        let (answer, looked) = sync_channel(1);
+        let _ = thread::Builder::new().spawn(move || watch(shell, &asked, &answer));
+        let mut front = Front { look, looked, held: false };
         front.follow();
         front
     }
@@ -222,47 +226,79 @@ impl Front {
     /// Called before output goes on to the terminal, so that the folder is already right when the
     /// terminal sees the next prompt.
     fn follow(&mut self) {
-        if let Some(folder) = system::folder_of(self.shell)
-            && self.folder.as_ref() != Some(&folder)
-            && std::env::set_current_dir(&folder).is_ok()
-        {
-            self.folder = Some(folder);
+        if self.held {
+            if self.looked.try_recv().is_err() {
+                return;
+            }
+            self.held = false;
         }
-        #[cfg(target_os = "macos")]
-        if let Some(name) = &self.name {
-            let _ = name.try_send(());
+        if self.look.try_send(()).is_ok() {
+            self.held = self.looked.recv_timeout(PATIENCE) == Err(RecvTimeoutError::Timeout);
         }
     }
 }
 
-/// Calls this process by the name of the program in front in the session, and by the shell's while
-/// the shell is. It looks a moment after output and once more later, because a program can take a
-/// moment to start and may then say nothing. The lines in a start file leave room for the name
-/// with spaces behind the shell's; a `kr` that a person typed keeps its own.
-#[cfg(target_os = "macos")]
-fn name_tab(shell: u32) -> Option<SyncSender<()>> {
-    let started_as = std::env::args_os().next()?.into_string().ok()?;
-    let own = started_as.trim_end().to_owned();
-    if own == started_as {
-        return None;
-    }
-    system::rename(&own);
-    let (output, news) = sync_channel(1);
-    let _ = thread::Builder::new().spawn(move || {
-        let mut shown = own.clone();
-        while news.recv().is_ok() {
-            for pause in [SOON, LATER] {
-                thread::sleep(pause);
-                let _ = news.try_recv();
-                let name = system::in_front(shell).unwrap_or_else(|| own.clone());
-                if name != shown {
-                    system::rename(&name);
-                    shown = name;
-                }
-            }
+/// Keeps this process in the folder of the session's shell, and on a Mac calls it by the name of
+/// the program in front. It looks when there is output and then for a moment longer, because a
+/// program can take a moment to start and may say nothing, and for as long as one is in front.
+#[cfg(unix)]
+fn watch(shell: u32, asked: &Receiver<()>, answer: &SyncSender<()>) {
+    let mut folder = None;
+    #[cfg(target_os = "macos")]
+    let mut tab = Tab { shell, shown: None };
+    let mut again: Option<Instant> = None;
+    let mut output = Instant::now();
+    loop {
+        let news = match again {
+            Some(at) => asked.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => asked.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        if news == Err(RecvTimeoutError::Disconnected) {
+            return;
         }
-    });
-    Some(output)
+        if let Some(now) = system::folder_of(shell)
+            && folder.as_ref() != Some(&now)
+            && std::env::set_current_dir(&now).is_ok()
+        {
+            folder = Some(now);
+        }
+        if news.is_ok() {
+            let _ = answer.try_send(());
+            output = Instant::now();
+            let soon = output + SOON;
+            again = Some(again.map_or(soon, |at| at.min(soon)));
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        let busy = tab.follow();
+        #[cfg(not(target_os = "macos"))]
+        let busy = false;
+        again = (busy || output.elapsed() < LATER).then(|| Instant::now() + LATER);
+    }
+}
+
+/// The name on the terminal's tab.
+#[cfg(target_os = "macos")]
+struct Tab {
+    shell: u32,
+    shown: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl Tab {
+    /// Calls this process by the name of the program in front, and by the shell's while the shell
+    /// is. Says whether a program is. A `kr` that a person typed keeps its own name.
+    fn follow(&mut self) -> bool {
+        let Some(own) = system::window_name() else { return false };
+        let front = system::in_front(self.shell);
+        let busy = front.is_some();
+        let name = front.unwrap_or_else(|| own.to_owned());
+        if self.shown.as_ref() != Some(&name) {
+            system::rename(&name);
+            self.shown = Some(name);
+        }
+        busy
+    }
 }
 
 /// The picture is of a program that draws the whole screen.
