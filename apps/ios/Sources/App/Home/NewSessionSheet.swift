@@ -222,7 +222,7 @@ struct NewSessionSheet: View {
     private func windowToggle(_ card: MachineCard) -> some View {
         Toggle(isOn: $window) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Open a window there too")
+                Text("Open a window on the computer")
                 Text(window ? "It opens on \(card.machine.name)'s screen" : "It stays out of sight on \(card.machine.name)")
                     .font(Type.note)
                     .foregroundStyle(.inkThird)

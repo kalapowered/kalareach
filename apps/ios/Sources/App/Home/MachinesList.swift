@@ -264,7 +264,7 @@ struct LinkLine: View {
                     Text("Offline, last seen \(Words.ago(since))")
                 }
             case .removed:
-                Text("This phone was removed there")
+                Text("This phone was removed on that computer")
             case .updateApp:
                 Text("Update KalaReach on this phone to connect")
                     .foregroundStyle(.danger)

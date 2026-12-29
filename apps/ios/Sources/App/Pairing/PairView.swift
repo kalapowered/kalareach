@@ -107,7 +107,7 @@ struct PairView: View {
 
     private var heading: some View {
         VStack(spacing: Space.xs) {
-            Text(link != nil ? "Pair this computer?" : typing || !Scanner.hasCamera ? "Type the code" : "Point at the code")
+            Text(link != nil ? "Pair this computer?" : typing || !Scanner.hasCamera ? "Type the code" : "Point the camera at the code")
                 .font(Type.askTitle)
                 .accessibilityAddTraits(.isHeader)
             Text(link != nil

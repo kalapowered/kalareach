@@ -48,7 +48,7 @@ struct MachineView: View {
             Text(card.machine.updating ? "\(card.machine.system), updating" : card.machine.system)
         case .connecting: Text("Connecting")
         case .away(let since): Text("\(Image(systemName: "moon")) Offline, last seen \(Words.ago(since))")
-        case .removed: Text("This phone was removed there")
+        case .removed: Text("This phone was removed on that computer")
         case .updateApp: Text("Update KalaReach on this phone to connect")
         }
     }
@@ -97,7 +97,7 @@ struct MachineView: View {
                         .listRowInsets(EdgeInsets())
                     }
                 } header: {
-                    SectionTitle(card.asleep ? "Last time it had" : "Running")
+                    SectionTitle(card.asleep ? "What it last had" : "Running")
                 }
             }
 
@@ -196,7 +196,7 @@ struct MachineView: View {
             }
         }
         .confirmationDialog(
-            "This phone will lose control of \(card.machine.name).",
+            "\(removingPhone?.name ?? "That phone") can no longer reach \(card.machine.name).",
             isPresented: Binding(get: { removingPhone != nil }, set: { if !$0 { removingPhone = nil } }),
             titleVisibility: .visible, presenting: removingPhone
         ) { phone in

@@ -26,7 +26,7 @@ struct FilePreview: View {
                     WebView(page).opacity(page.isLoading ? 0 : 1)
                 }
                 if unread {
-                    Text("That file couldn't be read.").font(Type.second).foregroundStyle(.inkSecond)
+                    Text("This file couldn't be read.").font(Type.second).foregroundStyle(.inkSecond)
                 } else if coming, slow {
                     VStack(spacing: Space.s) {
                         ProgressView()
