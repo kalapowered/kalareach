@@ -262,6 +262,10 @@ class Round:
 
         wait("Codex to finish", quiet, seconds)
 
+    def offered(self, name):
+        named = lambda i: i["file"]["name"] == name
+        return wait(f"{name} in the conversation", lambda: self.find("file", named), 30)
+
     def touch(self, name):
         self.say(f"Run this command once, and then stop: touch {name}")
         ask = self.asked()
@@ -394,7 +398,7 @@ def plan(r):
 
 
 def queue(r):
-    r.say("Run the command: sleep 8. Then reply with exactly one word: PLUM")
+    r.say("Run the command: sleep 8 && echo x > q.md. Then reply with exactly one word: PLUM")
     r.working()
     assert r.session()["can_queue"]
     r.say("Reply with exactly one word: KIWI")
@@ -403,6 +407,8 @@ def queue(r):
     r.wrote("KIWI")
     r.idle()
     assert r.find("said", lambda i: i["id"] == queued["id"] and not i.get("queued"))
+    # The turn that made the file was over only after the next one had begun.
+    r.offered("q.md")
 
 
 def stop(r):
@@ -557,14 +563,16 @@ def compact_and_review(r):
 
 def restart_while_asked(r):
     """The main process goes away while Codex waits, and Codex doesn't notice."""
-    ask = r.touch("e.txt")
+    ask = r.touch("e.md")
     r.main.stop(signal.SIGKILL)
     r.main.start()
     again = r.asked()
     assert again["id"] == ask["id"], (ask, again)
     r.answer(again, {"is": "allow"})
-    wait("e.txt", lambda: r.there("e.txt"))
+    wait("e.md", lambda: r.there("e.md"))
     r.idle()
+    # The turn began before this main process did.
+    r.offered("e.md")
     assert r.find("wrote", lambda i: "PINEAPPLE" in i["text"]), "the history is back"
     ids = [item["id"] for item in r.items()]
     assert len(ids) == len(set(ids))
