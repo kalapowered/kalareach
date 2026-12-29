@@ -26,6 +26,8 @@ pub struct Done {
     pub uploads: Vec<(String, Vec<u8>)>,
     pub left: Vec<String>,
     pub passes: Vec<Option<kr_wire::push::PushPass>>,
+    /// What each of those said about a finished turn.
+    pub finished: Vec<bool>,
 }
 
 #[derive(Default)]
@@ -387,8 +389,10 @@ impl Fake {
                 self.state.lock().unwrap().done.left.push(pairing.clone());
                 Got::Done
             }
-            Call::SetPush { pass } => {
-                self.state.lock().unwrap().done.passes.push(pass.clone());
+            Call::SetPush { pass, finished } => {
+                let mut state = self.state.lock().unwrap();
+                state.done.passes.push(pass.clone());
+                state.done.finished.push(*finished);
                 Got::Done
             }
             Call::Output { .. } => Got::Text { text: "all of it".into() },

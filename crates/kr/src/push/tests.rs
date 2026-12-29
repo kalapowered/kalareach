@@ -25,6 +25,8 @@ struct Sent {
 
 struct Fake {
     phones: Mutex<Vec<String>>,
+    /// Those of them that want nothing when an agent has finished.
+    quiet: Mutex<Vec<String>>,
     /// What the server answers next. When nothing is left it takes everything.
     failures: Mutex<VecDeque<IntroError>>,
     tries: Mutex<u32>,
@@ -43,6 +45,7 @@ impl Out for Arc<Fake> {
             phone: phone.clone(),
             name: "Riley's iPhone".into(),
             pass: pass_of(phone),
+            finished: !self.quiet.lock().unwrap().contains(phone),
         };
         phones.iter().map(pushable).collect()
     }
@@ -97,6 +100,7 @@ impl Test {
         let (sender, sent) = mpsc::unbounded_channel();
         let fake = Arc::new(Fake {
             phones: Mutex::new(phones.iter().map(|phone| (*phone).to_owned()).collect()),
+            quiet: Mutex::default(),
             failures: Mutex::default(),
             tries: Mutex::default(),
             gone: Mutex::default(),
@@ -278,6 +282,26 @@ async fn an_agents_turn_is_worth_a_push_when_it_ends() {
     assert_eq!(push.id.len(), 32);
     assert!(!push.id.contains("s1"));
     test.quiet().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_phone_that_wants_no_word_of_a_finished_turn_still_hears_what_asks() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    test.fake.quiet.lock().unwrap().push("p2".into());
+    let mut seen = Seen::default();
+    for state in [
+        SessionState::Working { since: 1_000 },
+        SessionState::Finished { at: 20_000, failed: false },
+    ] {
+        test.pusher.changed(&mut seen, session(SessionKind::Agent, state));
+    }
+    let push = test.next().await;
+    assert_eq!((push.note.what, push.pass), (NoteWhat::Finished, pass_of("p1").pass));
+    test.quiet().await;
+    let _ticket = test.pusher.hub.ask(ask("a1"));
+    let mut rung = [test.next().await.pass, test.next().await.pass];
+    rung.sort();
+    assert_eq!(rung, [pass_of("p1").pass, pass_of("p2").pass]);
 }
 
 #[tokio::test(start_paused = true)]

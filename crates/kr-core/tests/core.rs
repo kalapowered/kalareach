@@ -500,6 +500,14 @@ async fn a_machine_that_is_paired_again_gets_a_new_pass() {
     let pass = fake.done(|d| d.passes[1].clone()).expect("a pass");
     assert_eq!(pass.pass, format!("pass-{}", fake.id));
 
+    // No word of finished turns: the machine hears it at once, with a new pass.
+    assert!(phone.core.notifies_finished());
+    phone.core.set_notify_finished(false).await.expect("set");
+    wait("the choice", || fake.done(|d| d.finished == [true, true, false])).await;
+    assert!(!phone.core.notifies_finished());
+    phone.core.set_notify_finished(true).await.expect("set");
+    wait("the other choice", || fake.done(|d| d.finished == [true, true, false, true])).await;
+
     phone.core.set_push_token(None).await.expect("unregistered");
     wait("no pass", || fake.done(|d| d.passes.last() == Some(&None))).await;
 }

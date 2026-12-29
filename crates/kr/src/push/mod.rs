@@ -360,6 +360,9 @@ impl<O: Out> Pusher<O> {
             // Looked up each time: the phone may be removed, or have a new pass by now.
             let found = self.out.phones().into_iter().find(|other| other.phone == phone);
             let Some(to) = found else { return (phone, Done::No) };
+            if note.what == NoteWhat::Finished && !to.finished {
+                return (phone, Done::Yes);
+            }
             if kind.loud && self.hub.lookers(&note.session).contains(&phone) {
                 return (phone, Done::No);
             }

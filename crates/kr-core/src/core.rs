@@ -572,6 +572,18 @@ impl Core {
         let shared = self.shared.clone();
         self.on_runtime(async move { push::set_token(&shared, token).await }).await
     }
+
+    /// Whether this phone is told when an agent has finished. It is, unless the person turned that
+    /// off.
+    pub fn notifies_finished(&self) -> bool {
+        push::notifies_finished(&self.shared)
+    }
+
+    /// Turns that off or on at every computer. Questions and requests to allow still come.
+    pub async fn set_notify_finished(&self, on: bool) -> Result<(), Trouble> {
+        let shared = self.shared.clone();
+        self.on_runtime(async move { push::set_notify_finished(&shared, on).await }).await
+    }
 }
 
 impl Core {

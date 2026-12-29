@@ -71,6 +71,10 @@ struct Written {
     on: bool,
     /// Machines that have their pass.
     delivered: Vec<String>,
+    /// The person wants no notification when an agent has finished.
+    quiet: bool,
+    /// Machines that were last told that.
+    told_quiet: Vec<String>,
     /// Machines that were removed, whose passes the server still has to take back.
     forget: Vec<String>,
 }
@@ -112,11 +116,15 @@ impl Push {
         self.asked.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub(crate) fn delivered(&self, shared: &Shared, machine: &str) {
+    pub(crate) fn delivered(&self, shared: &Shared, machine: &str, quiet: bool) {
         self.asked().remove(machine);
         self.change(&shared.folder, |written| {
             written.delivered.retain(|m| m != machine);
             written.delivered.push(machine.to_owned());
+            written.told_quiet.retain(|m| m != machine);
+            if quiet {
+                written.told_quiet.push(machine.to_owned());
+            }
         });
     }
 
@@ -181,6 +189,23 @@ pub(crate) async fn set_token(
     done
 }
 
+pub(crate) fn notifies_finished(shared: &Shared) -> bool {
+    !shared.push.written.lock().unwrap_or_else(|p| p.into_inner()).quiet
+}
+
+pub(crate) async fn set_notify_finished(shared: &Arc<Shared>, on: bool) -> Result<(), Trouble> {
+    {
+        let _one = shared.push.one.lock().await;
+        shared.push.change(&shared.folder, |written| written.quiet = !on);
+        // A pass that is still on its way says what was so before: a new one takes its place.
+        shared.push.asked().clear();
+    }
+    let Some(token) = shared.push.token() else { return Ok(()) };
+    let done = register(shared, &token).await;
+    settle(shared).await;
+    done
+}
+
 /// Requests to the server, and answers from notifications, make the endpoint. An app that isn't in
 /// front keeps none, because another process of this phone with the same key would take its place.
 pub(crate) async fn settle(shared: &Shared) {
@@ -219,12 +244,14 @@ async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble
     };
     for machine in paired {
         let has_key = kept.iter().any(|k| k.id == machine && !k.seals.is_empty());
-        let delivered = {
+        let (delivered, told, quiet) = {
             let written = shared.push.written.lock().unwrap_or_else(|p| p.into_inner());
-            written.delivered.contains(&machine)
+            let told_quiet = written.told_quiet.contains(&machine);
+            (written.delivered.contains(&machine), told_quiet, written.quiet)
         };
         let known = passed.as_ref().is_none_or(|passed| passed.contains(&machine));
-        if shared.push.asked().contains(&machine) || (has_key && delivered && known) {
+        let has_all = has_key && delivered && known && told == quiet;
+        if shared.push.asked().contains(&machine) || has_all {
             continue;
         }
         let answer = request(shared, "POST", "/passes", json!({ "machine": machine })).await?;
@@ -242,8 +269,8 @@ async fn register(shared: &Arc<Shared>, token: &PushToken) -> Result<(), Trouble
         })?;
         shared.push.lost(&shared.folder, &machine);
         shared.push.asked().insert(machine.clone());
-        let call = Call::SetPush { pass: Some(PushPass { pass, key }) };
-        shared.tell(&machine, Tell::Call(Waiting::new(call, None, Done::Push)));
+        let call = Call::SetPush { pass: Some(PushPass { pass, key }), finished: !quiet };
+        shared.tell(&machine, Tell::Call(Waiting::new(call, None, Done::Push { quiet })));
     }
     Ok(())
 }
@@ -256,13 +283,16 @@ async fn unregister(shared: &Arc<Shared>) -> Result<(), Trouble> {
         return Ok(());
     }
     request(shared, "DELETE", "/phones", json!({})).await?;
-    shared.push.change(&shared.folder, |written| *written = Written::default());
+    // What the person chose stays for when notifications are turned on again.
+    shared.push.change(&shared.folder, |written| {
+        *written = Written { quiet: written.quiet, ..Written::default() };
+    });
     shared.push.asked().clear();
     shared.secrets.change_machines(|list| list.iter_mut().for_each(|k| k.seals.clear()))?;
     let machines: Vec<String> =
         shared.model().machines.iter().map(|r| r.machine.id.clone()).collect();
     for machine in machines {
-        shared.send_quietly(&machine, Call::SetPush { pass: None });
+        shared.send_quietly(&machine, Call::SetPush { pass: None, finished: true });
     }
     Ok(())
 }

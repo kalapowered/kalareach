@@ -105,6 +105,10 @@ pub struct Request {
     pub call: Call,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Call {
@@ -208,6 +212,9 @@ pub enum Call {
     SetPush {
         #[serde(default)]
         pass: Option<PushPass>,
+        /// Also tell me when an agent has finished. An older app doesn't say, and gets it.
+        #[serde(default = "yes")]
+        finished: bool,
     },
     SetSettings {
         settings: MachineSettings,

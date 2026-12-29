@@ -27,8 +27,11 @@ pub(crate) enum Done {
     Reply(oneshot::Sender<Result<Got, Trouble>>),
     /// Something the person said, by its id in the outbox.
     Say(String),
-    /// The push pass that the machine now has.
-    Push,
+    /// The push pass that the machine now has, and whether it was told to say nothing of a
+    /// finished turn.
+    Push {
+        quiet: bool,
+    },
     Nothing,
 }
 

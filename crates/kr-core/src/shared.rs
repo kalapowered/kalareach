@@ -658,8 +658,8 @@ impl Shared {
             Done::Reply(answer) => {
                 let _ = answer.send(Ok(got));
             }
-            Done::Push => match got {
-                Got::Done => self.push.delivered(self, machine),
+            Done::Push { quiet } => match got {
+                Got::Done => self.push.delivered(self, machine, quiet),
                 _ => self.push.refused(machine),
             },
             Done::Say(said) => match got {

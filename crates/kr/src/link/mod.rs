@@ -41,6 +41,8 @@ pub struct Pushable {
     pub phone: String,
     pub name: String,
     pub pass: PushPass,
+    /// Also wants to know when an agent has finished.
+    pub finished: bool,
 }
 
 /// The connection to the phones.
@@ -220,8 +222,8 @@ impl Link {
                 ),
                 Err(why) => no(why, "This computer didn't accept that removal."),
             },
-            Call::SetPush { pass } if !me.is_empty() => {
-                if self.inner.phones.set_push(me, pass) {
+            Call::SetPush { pass, finished } if !me.is_empty() => {
+                if self.inner.phones.set_push(me, pass, finished) {
                     Got::Done
                 } else {
                     no(Why::Other, "Notifications couldn't be set up.")

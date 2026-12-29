@@ -55,6 +55,9 @@ struct Entry {
     /// was kept.
     #[serde(default)]
     wire: u32,
+    /// Wants no notification when an agent has finished.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quiet: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -558,7 +561,7 @@ impl Phones {
         Some((phone, connections))
     }
 
-    pub fn set_push(&self, pairing: &str, pass: Option<PushPass>) -> bool {
+    pub fn set_push(&self, pairing: &str, pass: Option<PushPass>, finished: bool) -> bool {
         // Both are short: a token of our server and 32 bytes in base64.
         if pass.as_ref().is_some_and(|pass| pass.pass.len() > 4096 || pass.key.len() > 128) {
             return false;
@@ -569,6 +572,7 @@ impl Phones {
             return false;
         };
         entry.push = pass;
+        entry.quiet = !finished;
         self.write(&state.saved).is_ok()
     }
 
@@ -617,6 +621,7 @@ impl Phones {
                     phone: entry.pairing.clone(),
                     name: entry.name.clone(),
                     pass: entry.push.clone()?,
+                    finished: !entry.quiet,
                 })
             })
             .collect()
@@ -655,6 +660,7 @@ fn entry(phone: &NewPhone) -> Entry {
         seen: None,
         push: None,
         wire: 0,
+        quiet: false,
     }
 }
 
