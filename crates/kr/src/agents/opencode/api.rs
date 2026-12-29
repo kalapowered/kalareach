@@ -26,7 +26,6 @@ pub struct Api {
 pub struct Refused {
     pub words: String,
     /// There is no such thing on the server.
-    #[cfg_attr(windows, expect(dead_code, reason = "kr runs no OpenCode of its own there"))]
     pub missing: bool,
     /// The server may have done it all the same: the request left and no clear answer came.
     pub unsure: bool,
@@ -89,7 +88,6 @@ impl Api {
 
     /// Whether the server turns away a request that comes without the password. One that answers
     /// it would answer any other person on this computer.
-    #[cfg_attr(windows, expect(dead_code, reason = "kr runs no OpenCode of its own there"))]
     pub async fn guarded(&self) -> bool {
         let request = self.client.get(self.url("/api/session", false)).timeout(ANSWER);
         let answer = request.send().await;
@@ -132,12 +130,10 @@ impl Api {
     }
 
     /// A POST that is per folder.
-    #[cfg(unix)]
     pub async fn post_here(&self, path: &str) -> Result<Value, Refused> {
         self.send(self.with(Method::POST, self.url(path, true), &serde_json::json!({}))).await
     }
 
-    #[cfg(unix)]
     pub async fn put(&self, path: &str, body: &Value) -> Result<Value, Refused> {
         self.send(self.with(Method::PUT, self.url(path, false), body)).await
     }

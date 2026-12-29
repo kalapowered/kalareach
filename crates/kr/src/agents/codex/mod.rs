@@ -20,10 +20,10 @@ mod run;
 mod shared;
 #[cfg_attr(windows, path = "sock_windows.rs")]
 #[cfg_attr(unix, path = "sock_unix.rs")]
-mod sock;
+pub(super) mod sock;
 #[cfg_attr(windows, path = "run_windows.rs")]
 #[cfg_attr(unix, path = "run_unix.rs")]
-mod sys;
+pub(super) mod sys;
 mod waiting;
 #[cfg(unix)]
 pub(super) mod watch;

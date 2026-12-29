@@ -47,19 +47,35 @@ pub fn group() -> u32 {
     std::process::id()
 }
 
-/// npm puts Codex in place as a `.cmd` script. `cmd` takes no argument with a line break in it, and
-/// asks "Terminate batch job (Y/N)?" after Ctrl+C, so Node runs what the script would.
-pub fn command(codex: &Path) -> std::process::Command {
-    let script = codex.with_file_name(r"node_modules\@openai\codex\bin\codex.js");
-    if codex.extension().is_some_and(|end| end.eq_ignore_ascii_case("cmd")) && script.is_file() {
-        let beside = codex.with_file_name("node.exe");
-        if let Some(node) = beside.is_file().then_some(beside).or_else(|| real_program("node")) {
-            let mut command = std::process::Command::new(node);
-            command.arg(script);
-            return command;
+/// What npm's `.cmd` script for a program runs, from the folder that the script is in.
+const NPM: &[(&str, &str)] = &[
+    ("codex", r"node_modules\@openai\codex\bin\codex.js"),
+    ("opencode", r"node_modules\@opencode\cli\bin\opencode.exe"),
+];
+
+/// npm puts a program in place as a `.cmd` script. `cmd` takes no argument with a line break in
+/// it, and asks "Terminate batch job (Y/N)?" after Ctrl+C, so we run what the script would.
+pub fn command(program: &Path) -> std::process::Command {
+    let ran = NPM.iter().find_map(|(name, ran)| {
+        let ours = program.extension().is_some_and(|end| end.eq_ignore_ascii_case("cmd"))
+            && program.file_stem().is_some_and(|stem| stem.eq_ignore_ascii_case(name));
+        ours.then(|| program.with_file_name(ran)).filter(|ran| ran.is_file())
+    });
+    match ran {
+        Some(script) if script.extension().is_some_and(|end| end == "js") => {
+            let beside = program.with_file_name("node.exe");
+            match beside.is_file().then_some(beside).or_else(|| real_program("node")) {
+                Some(node) => {
+                    let mut command = std::process::Command::new(node);
+                    command.arg(script);
+                    command
+                }
+                None => std::process::Command::new(program),
+            }
         }
+        Some(native) => std::process::Command::new(native),
+        None => std::process::Command::new(program),
     }
-    std::process::Command::new(codex)
 }
 
 /// Plain Codex. We wait for it, because Windows can't put it in our place.
@@ -86,7 +102,7 @@ pub fn plain(codex: &Path, args: &[OsString]) -> ExitCode {
             ExitCode::from(status.code().and_then(|code| code.try_into().ok()).unwrap_or(1))
         }
         Err(why) => {
-            eprintln!("codex: {why}");
+            eprintln!("{}: {why}", codex.file_stem().unwrap_or_default().to_string_lossy());
             ExitCode::from(126)
         }
     }

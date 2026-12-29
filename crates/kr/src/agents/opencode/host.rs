@@ -3,8 +3,8 @@
 //! `kr opencode`'s side of the socket that the main process joins.
 
 use super::link::{Down, Up};
+use crate::agents::codex::sock::{Listener, Stream};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Duration, sleep};
 
@@ -22,7 +22,7 @@ pub struct Host {
 }
 
 impl Host {
-    pub async fn run(self, listener: UnixListener) {
+    pub async fn run(self, mut listener: Listener) {
         loop {
             match listener.accept().await {
                 Ok((stream, _)) => {
@@ -34,7 +34,7 @@ impl Host {
         }
     }
 
-    async fn serve(mut self, stream: UnixStream) {
+    async fn serve(mut self, stream: Stream) {
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
         let mut up = Some(Up::Hello {

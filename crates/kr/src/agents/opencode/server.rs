@@ -3,6 +3,7 @@
 //! The private `opencode serve` of one `kr opencode`. It lives on its standard input, which only
 //! that process holds, so it can't stay behind.
 
+use crate::agents::codex::sys;
 use serde_json::Value;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::Path;
@@ -19,6 +20,9 @@ const LEAVE: Duration = Duration::from_secs(2);
 
 pub struct Server {
     child: Child,
+    /// The job that it and all it starts are in, so that they end together.
+    #[cfg(windows)]
+    tree: sys::Tree,
     input: Option<ChildStdin>,
     /// "http://127.0.0.1:4096".
     pub url: String,
@@ -27,7 +31,7 @@ pub struct Server {
 
 impl Server {
     pub async fn start(opencode: &Path, password: &str, folder: &Path) -> Option<Server> {
-        let mut command = Command::new(opencode);
+        let mut command = Command::from(sys::command(opencode));
         command
             .args(["serve", "--stdio", "--port", "0"])
             .current_dir(folder)
@@ -41,13 +45,18 @@ impl Server {
         // closes hangs up all that is in its session: the server has to outlive that, so that
         // what we told the model can be taken back. It ends when its input does.
         // SAFETY: setsid is safe to call between fork and exec.
+        #[cfg(unix)]
         unsafe {
             command.pre_exec(|| {
                 libc::setsid();
                 Ok(())
             });
         }
+        #[cfg(windows)]
+        sys::apart(&mut command);
         let mut child = command.spawn().ok()?;
+        #[cfg(windows)]
+        let tree = sys::Tree::of(&child);
         let input = child.stdin.take();
         let mut output = BufReader::new(child.stdout.take()?).lines();
         let said = async {
@@ -70,7 +79,14 @@ impl Server {
         let address = address.ok()?.find(|address| address.ip().is_loopback())?;
         // So that it never waits for somebody to read what else it says.
         tokio::spawn(async move { while let Ok(Some(_)) = output.next_line().await {} });
-        Some(Server { child, input, url, address })
+        Some(Server {
+            child,
+            #[cfg(windows)]
+            tree,
+            input,
+            url,
+            address,
+        })
     }
 
     /// Ends when the server has.
@@ -80,11 +96,17 @@ impl Server {
 
     pub async fn stop(mut self) {
         drop(self.input.take());
-        if timeout(LEAVE, self.child.wait()).await.is_err()
-            && let Some(group) = self.child.id()
-        {
-            // SAFETY: the server leads a process group of its own.
-            unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
+        if timeout(LEAVE, self.child.wait()).await.is_err() {
+            #[cfg(unix)]
+            if let Some(group) = self.child.id() {
+                // SAFETY: the server leads a process group of its own.
+                unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
+            }
+            #[cfg(windows)]
+            self.tree.end();
         }
+        // It ended when it was asked to, so what it left running stays.
+        #[cfg(windows)]
+        self.tree.leave();
     }
 }

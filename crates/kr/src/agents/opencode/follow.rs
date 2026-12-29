@@ -9,6 +9,7 @@ use super::link::{Down, Up};
 use super::palette::{self, Catalog, Now};
 use super::shared::Shared;
 use super::turns::Turns;
+use crate::agents::codex::sock::{self, Stream};
 use crate::agents::made;
 use crate::agents::shell::links::Links;
 use crate::agents::terminal_card::TerminalCard;
@@ -19,7 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
@@ -194,25 +195,17 @@ async fn at(when: Option<Instant>) {
     }
 }
 
-#[cfg(unix)]
-async fn connect(
-    group: u32,
-) -> Option<(tokio::net::unix::OwnedReadHalf, tokio::net::unix::OwnedWriteHalf)> {
+async fn connect(group: u32) -> Option<(ReadHalf<Stream>, WriteHalf<Stream>)> {
     let socket = super::link::socket(group);
     let trying = async {
         loop {
-            if let Ok(stream) = tokio::net::UnixStream::connect(&socket).await {
-                return stream.into_split();
+            if let Ok(stream) = sock::connect(&socket).await {
+                return tokio::io::split(stream);
             }
             sleep(Duration::from_millis(100)).await;
         }
     };
     tokio::time::timeout(Duration::from_secs(10), trying).await.ok()
-}
-
-#[cfg(windows)]
-async fn connect(_group: u32) -> Option<(tokio::io::Empty, tokio::io::Sink)> {
-    None
 }
 
 /// Reads the server's events for as long as anybody wants them.

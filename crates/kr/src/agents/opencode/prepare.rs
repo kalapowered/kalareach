@@ -137,9 +137,8 @@ pub async fn clean_up(api: Api, run: &Path) {
             continue;
         }
         let name = file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        let group = name.split('-').next().and_then(|group| group.parse::<i32>().ok());
-        // SAFETY: takes no pointer.
-        if group.is_none_or(|group| unsafe { libc::killpg(group, 0) } == 0) {
+        let group = name.split('-').next().and_then(|group| group.parse::<u32>().ok());
+        if group.is_none_or(runs) {
             continue;
         }
         let mut all = true;
@@ -149,6 +148,20 @@ pub async fn clean_up(api: Api, run: &Path) {
         if all {
             let _ = std::fs::remove_file(&file);
         }
+    }
+}
+
+/// Whether the `kr opencode` of this number still runs.
+fn runs(group: u32) -> bool {
+    // Its process group, which may outlive it, or on Windows its own process.
+    #[cfg(unix)]
+    {
+        // SAFETY: takes no pointer.
+        unsafe { libc::killpg(group as libc::pid_t, 0) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        crate::system::alive(group)
     }
 }
 

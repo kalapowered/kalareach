@@ -40,7 +40,7 @@ pub fn command(codex: &Path) -> std::process::Command {
 
 pub fn plain(codex: &Path, args: &[OsString]) -> ExitCode {
     let why = std::process::Command::new(codex).args(args).exec();
-    eprintln!("codex: {why}");
+    eprintln!("{}: {why}", codex.file_stem().unwrap_or_default().to_string_lossy());
     ExitCode::from(126)
 }
 

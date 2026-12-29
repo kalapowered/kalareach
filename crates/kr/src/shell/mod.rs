@@ -28,7 +28,7 @@ pub use windows::{add, remove, shells, write_files};
 /// with `kr` acting as that program when it is run by it, or the program stops working. On Windows
 /// Claude Code is connected by its environment, which reaches it however it is started.
 pub const SHIMS: &[&str] =
-    if cfg!(windows) { &["codex"] } else { &["claude", "codex", "opencode"] };
+    if cfg!(windows) { &["codex", "opencode"] } else { &["claude", "codex", "opencode"] };
 
 /// Typed into the shell's prompt, this puts what is on the line aside until the next prompt. It is
 /// a key that no keyboard has: one from the private range, in the one form that fish reads too, or
