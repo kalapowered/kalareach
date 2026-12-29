@@ -206,20 +206,24 @@ async fn write_all(
     mut frames: mpsc::Receiver<Vec<u8>>,
     mut listened: oneshot::Receiver<()>,
 ) {
-    loop {
-        tokio::select! {
-            frame = frames.recv() => {
-                let Some(frame) = frame else { break };
-                if to.write_all(&frame).await.is_err() {
-                    return;
-                }
+    let writing = async move {
+        while let Some(frame) = frames.recv().await {
+            if to.write_all(&frame).await.is_err() {
+                return None;
             }
-            // The holder is gone, or nobody listens: the client is of no use to anybody then.
-            _ = &mut listened => return,
         }
-    }
+        Some(to)
+    };
+    // The holder is gone, or nobody listens: the client is of no use to anybody then, also in the
+    // middle of a write that a stuck holder doesn't take.
+    let done = tokio::select! {
+        done = writing => done,
+        _ = &mut listened => return,
+    };
     // Keep the connection open for whoever still listens: half a close would end the news.
-    let _ = listened.await;
+    if done.is_some() {
+        let _ = listened.await;
+    }
 }
 
 /// Asks the holder one thing at a time.
