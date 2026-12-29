@@ -139,7 +139,9 @@ struct SaidBubble: View {
                         .foregroundStyle(.inkThird)
                         .fixedSize()
                         .padding(.bottom, Space.xxs)
-                        .alignmentGuide(.leading) { $0.width + Space.xs }
+                        // No width of its own, so that it ends where the message begins.
+                        .frame(width: 0, alignment: .trailing)
+                        .offset(x: -Space.xs)
                 }
             }
             if let note {
