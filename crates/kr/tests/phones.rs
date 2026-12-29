@@ -450,20 +450,22 @@ async fn read_all(mut from: RecvStream, into: &mut Vec<u8>) {
 }
 
 /// What waits in a session behind something slow is not typed once the phone has given up on it.
+// On Windows `sleep` is the shell's own, and no program comes in front.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn what_waits_in_a_session_too_long_is_not_typed() {
     let mut machine = Machine::start();
     let phone = Phone::pair(Phone::endpoint().await, &machine).await;
     let mut control = phone.control().await;
     let session = control.start_session(&mut machine).await;
-    let front = async |title: &str| {
+    let front = async |key: &str, value: &str| {
         let start = std::time::Instant::now();
         loop {
             let now = machine.status()["sessions"][0]["session"].clone();
-            if now["title"] == title {
+            if now[key] == value {
                 return now["front"].as_u64().unwrap();
             }
-            assert!(start.elapsed() < SOON, "{title} isn't in front: {now}");
+            assert!(start.elapsed() < SOON, "{value} isn't in front: {now}");
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     };
@@ -474,9 +476,9 @@ async fn what_waits_in_a_session_too_long_is_not_typed() {
         files: Vec::new(),
         when: Default::default(),
     };
-    let at_the_shell = front("bash").await;
+    let at_the_shell = front("app", "shell").await;
     assert_eq!(control.call(None, say(at_the_shell, "sleep 30")).await, Got::Done);
-    let at_sleep = front("sleep").await;
+    let at_sleep = front("title", "sleep").await;
 
     // A program that reads nothing keeps the session busy for some seconds.
     control.ask(None, None, say(at_sleep, "one")).await;
