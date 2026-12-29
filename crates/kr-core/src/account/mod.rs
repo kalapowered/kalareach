@@ -83,6 +83,9 @@ struct Sent {
     /// that it isn't in are asked to look at the account.
     #[serde(default)]
     computers: BTreeMap<String, String>,
+    /// Our server hasn't heard of it yet. It is told at every look until it has.
+    #[serde(default)]
+    unsaid: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

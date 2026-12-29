@@ -714,6 +714,24 @@ async fn a_server_that_calls_a_removed_phone_a_computer_does_not_hide_it() {
     wait("the lost phone to be cut off", || phones(&machine) == 1).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removal_reaches_the_computers_while_our_server_is_down() {
+    const OWNER: &str = "alex@example.com";
+    let machine = Machine::start();
+    let (lost, new) = lost_and_new(&machine, OWNER).await;
+    testing::book().account(OWNER).down = true;
+    new.core.remove_device(lost.id()).await.expect("removed");
+    wait("the lost phone to be cut off", || phones(&machine) == 1).await;
+    assert!(new.account().devices.iter().all(|d| d.id != lost.id()));
+    assert!(testing::book().account(OWNER).removals.is_empty());
+    testing::book().account(OWNER).down = false;
+    looked("our server to hear of it", &new, |card| {
+        let told = testing::book().account(OWNER).removals.iter().any(|r| r.removed == lost.id());
+        told && card.devices.iter().all(|d| d.id != lost.id())
+    })
+    .await;
+}
+
 /// What `kr status` prints.
 fn status_text(machine: &Machine) -> String {
     let said = machine::kr(&machine.home).arg("status").output().expect("kr status");
