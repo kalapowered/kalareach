@@ -300,6 +300,17 @@ def phone_allows(r):
     r.settle()
 
 
+def quoted_command(r):
+    """A command with quotes of both kinds reads on the card as it is typed."""
+    command = """touch "it's done!.txt" && echo 'she said "yes"'"""
+    r.say(f"Run exactly this command once, unchanged, and then stop:\n{command}")
+    ask = r.asked()
+    assert ask["what"]["detail"] == command, ask
+    r.answer(ask, {"is": "allow"})
+    wait("the file", lambda: r.there("it's done!.txt"))
+    r.settle()
+
+
 def phone_denies(r):
     ask = r.touch("b.txt")
     before = len(r.items())
@@ -1016,7 +1027,7 @@ def gone(processes):
 
 
 STEPS = [
-    talk, phone_allows, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
+    talk, phone_allows, quoted_command, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
