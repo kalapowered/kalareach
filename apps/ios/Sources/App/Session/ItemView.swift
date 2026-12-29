@@ -102,8 +102,8 @@ struct SaidBubble: View {
     var outlined = false
     var sending = false
 
-    /// The room left of my own messages, where "Sending" stands.
-    private static let gutter: CGFloat = 56
+    /// The room left of my own messages, where "Sending" stands, as large as the person's text.
+    @ScaledMetric(relativeTo: .caption) private var gutter: CGFloat = 56
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 3) {
@@ -142,6 +142,7 @@ struct SaidBubble: View {
                         .font(Type.small)
                         .foregroundStyle(.inkThird)
                         .fixedSize()
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .padding(.bottom, Space.xxs)
                         // No width of its own, so that it ends where the message begins.
                         .frame(width: 0, alignment: .trailing)
@@ -153,7 +154,7 @@ struct SaidBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, Self.gutter)
+        .padding(.leading, min(gutter, 104))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             "\(sending ? "Sending" : "You said"): \(([text] + files).filter { !$0.isEmpty }.joined(separator: ", "))")
