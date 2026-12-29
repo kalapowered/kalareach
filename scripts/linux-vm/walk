@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-"""walk <ubuntu|debian> --phone <program> [--only <part>] [--builds <folder>] [--pictures <folder>]
+"""walk <ubuntu|debian|workstation> --phone <program> [--only <part>] [--builds <folder>] [--pictures <folder>]
 
 Goes through what a person does with KalaReach on a clean Linux machine of `vmk`, from the install
-line to `kr uninstall`, and says how long each step took. `ubuntu` is a desktop, `debian` a server
-that is reached over ssh only. The phone is the test phone of kr-core
+line to `kr uninstall`, and says how long each step took. `ubuntu` and `workstation` (Fedora) are
+desktops, `debian` a server that is reached over ssh only. The phone is the test phone of kr-core
 (cargo build -p kr-core --example phone), so the walk goes through the real pairing server and relay.
 
 Without `--builds` it installs what the public install line installs. The updates are walked only
@@ -54,6 +54,7 @@ INSTALL = {
     # A clean Ubuntu desktop has wget and no curl.
     "ubuntu": "wget -qO- https://reach.kala.to/install | sh",
     "debian": "curl -fsSL https://reach.kala.to/install | sh",
+    "workstation": "curl -fsSL https://reach.kala.to/install | sh",
 }
 PUBLISHED = "https://reach.kala.to/dl"
 # The first published version that the walk can start from and follow through an update.
@@ -244,7 +245,13 @@ class Walk:
             terminal.ready()
             start = time.time()
             terminal.send(line)
-            code = terminal.until(rb"Code: (\S{4}-\S{4})", 90).group(1).decode()
+            shown = rb"Code: (\S{4}-\S{4})|Enter to skip"
+            code = terminal.until(shown, 90).group(1)
+            if code is None:
+                # The one question, an address to sign in with. A person presses Enter past it.
+                terminal.send("")
+                code = terminal.until(rb"Code: (\S{4}-\S{4})", 30).group(1)
+            code = code.decode()
             self.said("a QR code and a code on the screen", time.time() - start)
             took = time.time() - start
             self.keep_text("install-code", terminal.text())
@@ -262,11 +269,19 @@ class Walk:
     def read_qr(self, seconds):
         shot = vmk.home(self.vm) / "qr.png"
         end = time.time() + seconds
+        setting_up, entered = None, False
         while time.time() < end:
             vmk.shot(self.vm, shot)
             found = subprocess.run(["zbarimg", "-q", "--raw", shot], capture_output=True, text=True)
             if found.returncode == 0:
                 return found.stdout.strip().removeprefix("kalareach:")
+            # The setup may ask for an address to sign in with, and a person presses Enter past it.
+            # The screen is a picture, so Enter is pressed once the setup has sat there a moment.
+            if setting_up is None and self.guest("pgrep -f '[k]r(-first)? setup'", ok=True):
+                setting_up = time.time()
+            elif setting_up and not entered and time.time() - setting_up > 3:
+                self.keys("ret")
+                entered = True
             time.sleep(0.3)
         raise Failed("no QR code that can be read")
 
@@ -422,7 +437,7 @@ class Walk:
         self.check(before, "nothing is open to come back")
         if self.desktop:
             # As on most desktops: nobody is logged in until the password is typed.
-            self.guest("sed -i 's/Enable=true/Enable=false/' /etc/gdm3/custom.conf", user="root")
+            self.guest("sed -i 's/Enable=true/Enable=false/' /etc/gdm*/custom.conf", user="root")
         start = time.time()
         vmk.reboot(self.vm)
         if self.desktop:
@@ -626,7 +641,7 @@ def number(version):
 def main():
     arguments = argparse.ArgumentParser(description=__doc__,
                                         formatter_class=argparse.RawDescriptionHelpFormatter)
-    arguments.add_argument("vm", choices=["ubuntu", "debian"])
+    arguments.add_argument("vm", choices=list(INSTALL))
     arguments.add_argument("--phone", required=True, type=Path)
     arguments.add_argument("--only", choices=["install", "phone", "restart", "updates"])
     arguments.add_argument("--builds", type=Path)

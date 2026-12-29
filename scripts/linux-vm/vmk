@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 """The clean Linux machines that KalaReach is tried on, in QEMU with KVM.
 
-    vmk build <ubuntu|debian|fedora>    make the clean machine, once
+    vmk build <ubuntu|debian|fedora|workstation>
+                                        make the clean machine, once
     vmk up <vm>                         start it
     vmk down <vm>                       power it off
     vmk revert <vm>                     throw away all that happened since `build`, and start
@@ -17,10 +18,12 @@
     vmk click <vm> <x> <y>
 
 The machines live in KR_VMS (~/kr-vms): ubuntu is a desktop with GNOME on Wayland, debian a server
-without a desktop, fedora a desktop with KDE. All three have one ordinary person, riley, who may use
-sudo with the password "kalareach". `up` needs no password and no root on the host.
+without a desktop, fedora a desktop with KDE, workstation Fedora Workstation. All have one ordinary
+person, riley, who may use sudo with the password "kalareach". `up` needs no password and no root on
+the host.
 """
 
+import base64
 import json
 import os
 import shutil
@@ -39,6 +42,7 @@ MACHINES = {
     "ubuntu": {"port": 2231, "desktop": True, "size": "40G"},
     "debian": {"port": 2232, "desktop": False, "size": "20G"},
     "fedora": {"port": 2233, "desktop": True, "size": "40G"},
+    "workstation": {"port": 2235, "desktop": True, "size": "40G"},
 }
 
 SOURCES = {
@@ -51,6 +55,9 @@ SOURCES = {
                "https://download.fedoraproject.org/pub/fedora/linux/releases/43/Cloud/x86_64/images/"
                "Fedora-Cloud-Base-Generic-43-1.6.x86_64.qcow2"),
 }
+
+
+SOURCES["workstation"] = SOURCES["fedora"]
 
 
 def run(*args, **kwargs):
@@ -202,9 +209,15 @@ def wait_desktop(vm, seconds=180):
                                "systemctl --user show-environment | grep -q ^WAYLAND_DISPLAY="],
                               capture_output=True, timeout=30)
         if done.returncode == 0:
-            return
+            break
         time.sleep(1)
-    raise SystemExit(f"{vm} shows no desktop")
+    else:
+        raise SystemExit(f"{vm} shows no desktop")
+    if vm == "workstation":
+        # GNOME starts a login in its overview, where a window that opens gets no keys.
+        time.sleep(3)
+        chord(Qmp(vm), ["esc"])
+        time.sleep(1)
 
 
 # ---------------------------------------------------------------- build
@@ -279,7 +292,7 @@ def build_cloud(vm, extra_commands=()):
     shutil.copy(source(vm), disk)
     run("qemu-img", "resize", "-q", disk, MACHINES[vm]["size"])
     public = Path(f"{key_file()}.pub").read_text().strip()
-    admin = "wheel" if vm == "fedora" else "sudo"
+    admin = "sudo" if vm == "debian" else "wheel"
     commands = [*extra_commands, "touch /etc/cloud/cloud-init.disabled", "sync", "poweroff"]
     listed = "".join(f"  - {json.dumps(command)}\n" for command in commands)
     user_data = f"""#cloud-config
@@ -303,6 +316,38 @@ runcmd:
     wait_off(vm, 3600)
 
 
+WORKSTATION_SETTINGS = """[org/gnome/desktop/session]
+idle-delay=uint32 0
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+[org/gnome/shell]
+welcome-dialog-last-shown-version='999'
+[org/gnome/settings-daemon/plugins/media-keys]
+custom-keybindings=['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/terminal/']
+[org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/terminal]
+binding='<Control><Alt>t'
+command='ptyxis --new-window'
+name='Terminal'
+"""
+
+
+def build_workstation():
+    """Fedora Workstation, from the cloud image and the packages of the Workstation edition."""
+    settings = base64.b64encode(WORKSTATION_SETTINGS.encode()).decode()
+    build_cloud("workstation", [
+        "dnf -y install @workstation-product-environment",
+        "systemctl set-default graphical.target",
+        "systemctl enable gdm",
+        "printf '[daemon]\\nAutomaticLoginEnable=true\\nAutomaticLogin=riley\\n' > /etc/gdm/custom.conf",
+        "mkdir -p /etc/dconf/db/local.d /etc/dconf/profile /home/riley/.config",
+        "printf 'user-db:user\\nsystem-db:local\\n' > /etc/dconf/profile/user",
+        f"echo {settings} | base64 -d > /etc/dconf/db/local.d/00-test",
+        "dconf update",
+        "echo yes > /home/riley/.config/gnome-initial-setup-done",
+        "chown -R riley:riley /home/riley/.config",
+    ])
+
+
 def build(vm):
     off(vm, 1)
     folder = home(vm)
@@ -313,6 +358,8 @@ def build(vm):
         build_ubuntu()
     elif vm == "debian":
         build_cloud(vm)
+    elif vm == "workstation":
+        build_workstation()
     else:
         build_cloud(vm, [
             "dnf -y install @kde-desktop-environment",
