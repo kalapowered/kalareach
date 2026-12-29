@@ -13,10 +13,10 @@ import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ShortNavigationBar
+import androidx.compose.material3.ShortNavigationBarItem
+import androidx.compose.material3.ShortNavigationBarItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -38,8 +38,8 @@ fun HomeScreen(model: AppModel) {
     }
     val p = kala
     val tab = model.homeTab
-    val colors = NavigationBarItemDefaults.colors(
-        selectedIconColor = p.sageText, selectedTextColor = p.sageText, indicatorColor = p.sageTint,
+    val colors = ShortNavigationBarItemDefaults.colors(
+        selectedIconColor = p.sageText, selectedTextColorTopIconPosition = p.sageText, selectedIndicatorColor = p.sageTint,
         unselectedIconColor = p.inkSecond, unselectedTextColor = p.inkSecond,
     )
     Scaffold(
@@ -47,13 +47,14 @@ fun HomeScreen(model: AppModel) {
         bottomBar = {
             Column {
                 ProblemLine(model)
-                NavigationBar(containerColor = p.ground, tonalElevation = androidx.compose.ui.unit.Dp(0f)) {
-                    NavigationBarItem(
+                // The short bar: small, and low on the screen.
+                ShortNavigationBar(containerColor = p.ground) {
+                    ShortNavigationBarItem(
                         tab == 0, { model.homeTab = 0 }, { Icon(Icons.Rounded.Computer, null) },
                         label = { Text(stringResource(R.string.machines)) }, colors = colors,
                         modifier = Modifier.testTag("tab-machines"),
                     )
-                    NavigationBarItem(
+                    ShortNavigationBarItem(
                         tab == 1, { model.homeTab = 1 }, { Icon(Icons.Rounded.Tune, null) },
                         label = { Text(stringResource(R.string.settings)) }, colors = colors,
                         modifier = Modifier.testTag("tab-settings"),
