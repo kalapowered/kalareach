@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+# GitHub often has no Apple silicon Mac to give, and drops the iPhone job after a quarter of an
+# hour without having run it. This starts that one job again, at most every twenty minutes.
+name: retry
+
+on:
+  schedule:
+    - cron: "9,29,49 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iphone:
+    if: github.repository == 'kalapowered/kalareach'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write # to start the job again
+      checks: read # to read why it was dropped
+    concurrency:
+      group: retry
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: scripts/retry-dropped.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
