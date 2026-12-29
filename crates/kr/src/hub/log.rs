@@ -12,18 +12,40 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Metadata, span};
 
-/// It is cut in half when it gets bigger than this.
+/// A log that grows past this is put aside, in place of the one before it.
 const MOST: u64 = 1024 * 1024;
 
-struct Log(Mutex<File>);
+struct Open {
+    file: File,
+    size: u64,
+}
+
+struct Log(Mutex<Open>);
+
+fn open() -> std::io::Result<Open> {
+    let path = paths::log();
+    let file = File::options().create(true).append(true).open(&path)?;
+    let _ = system::make_private(&path);
+    Ok(Open { size: file.metadata()?.len(), file })
+}
+
+impl Open {
+    fn write(&mut self, line: &[u8]) {
+        if self.size > MOST {
+            let path = paths::log();
+            let _ = std::fs::rename(&path, path.with_extension("log.old"));
+            if let Ok(next) = open() {
+                *self = next;
+            }
+        }
+        if self.file.write_all(line).is_ok() {
+            self.size += line.len() as u64;
+        }
+    }
+}
 
 pub fn start() {
-    let file = paths::log();
-    if std::fs::metadata(&file).is_ok_and(|meta| meta.len() > MOST) {
-        let _ = std::fs::rename(&file, file.with_extension("log.old"));
-    }
-    let Ok(open) = File::options().create(true).append(true).open(&file) else { return };
-    let _ = system::make_private(&file);
+    let Ok(open) = open() else { return };
     // Fails only if there is one already.
     let _ = tracing::subscriber::set_global_default(Log(Mutex::new(open)));
     std::panic::set_hook(Box::new(|panic| tracing::error!("{panic}")));
@@ -50,8 +72,8 @@ impl tracing::Subscriber for Log {
         let mut line = Line(format!("{} {}", stamp(), event.metadata().level()));
         event.record(&mut line);
         line.0.push('\n');
-        if let Ok(mut file) = self.0.lock() {
-            let _ = file.write_all(line.0.as_bytes());
+        if let Ok(mut log) = self.0.lock() {
+            log.write(line.0.as_bytes());
         }
     }
 
