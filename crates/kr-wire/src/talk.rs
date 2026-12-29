@@ -86,6 +86,11 @@ pub struct Request {
     /// The same for a retry. The machine does a key once and gives a retry the first reply.
     #[serde(default)]
     pub key: Option<String>,
+    /// For how many milliseconds more the machine may begin this, counted from when it reads it.
+    /// After that the person is told that it didn't happen, so the machine does nothing and says so.
+    /// A retry of what it has already begun gets its reply all the same. Nothing: whenever.
+    #[serde(default)]
+    pub within: Option<u32>,
     pub call: Call,
 }
 

@@ -272,6 +272,9 @@ impl Actor {
     async fn serve(&mut self, open: Line) -> End {
         let Line { endpoint, connection, mut to, mut events, welcome, dialled, replaces } = open;
         self.calls.lost();
+        if let Event::Welcome { wire, .. } = &welcome {
+            self.calls.welcomed(*wire);
+        }
         self.shared.welcomed(&self.id, welcome);
         self.set_link(MachineLink::Connected);
         self.connection.send_replace(Some(connection.clone()));
@@ -534,14 +537,7 @@ impl Actor {
             match waiting.done {
                 Done::Reply(answer) => {
                     let name = self.shared.model().name_of(&self.id);
-                    let trouble = if sent {
-                        Trouble::NoAnswer {
-                            text: format!("{name} didn't answer. It may still have done it."),
-                        }
-                    } else {
-                        Trouble::unreachable(&name)
-                    };
-                    let _ = answer.send(Err(trouble));
+                    let _ = answer.send(Err(Trouble::no_answer(&name, sent)));
                 }
                 Done::Say(said) => self.shared.gave_up(&said),
                 _ => {}

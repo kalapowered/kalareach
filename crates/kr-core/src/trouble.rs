@@ -31,6 +31,14 @@ impl Trouble {
         Trouble::NoAnswer { text: format!("Can't reach {name}. Check that it is on and online.") }
     }
 
+    /// What was asked for may have left this phone, so nobody can say that nothing came of it.
+    pub(crate) fn no_answer(name: &str, sent: bool) -> Trouble {
+        if !sent {
+            return Trouble::unreachable(name);
+        }
+        Trouble::NoAnswer { text: format!("{name} didn't answer. It may still have done it.") }
+    }
+
     pub(crate) fn not_paired(name: &str) -> Trouble {
         Trouble::NotPaired {
             text: format!("This phone isn't paired with {name} any more. Run kr pair on it."),

@@ -17,8 +17,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{Semaphore, broadcast, mpsc};
-use tokio::time::{sleep, timeout};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
+use tokio::time::{Instant, sleep, timeout};
 
 /// The oldest app that this `kr` still understands.
 const OLDEST_WIRE: u32 = 1;
@@ -26,6 +26,9 @@ const OLDEST_WIRE: u32 = 1;
 const MAX_KEY: usize = 200;
 /// Requests of one phone that are under way at once, not counting what is typed.
 const AT_ONCE: usize = 16;
+/// Requests of one phone that wait or are under way. A phone has a few: one that sends more is told
+/// so, and the reading goes on.
+const WAITING: usize = 256;
 /// How long a phone that takes itself off has to hear so.
 const LAST_WORD: Duration = Duration::from_secs(3);
 
@@ -66,15 +69,18 @@ pub async fn run(
     tokio::spawn(write(connection.clone(), to, queue));
     let (follows, commands) = mpsc::channel(16);
     tokio::spawn(feed(link.clone(), caller.clone(), out.clone(), changes, commands));
-    let (typing, typed) = mpsc::channel(64);
+    // Nothing may hold up the reading: a request's time counts from when it is read.
+    let (typing, typed) = mpsc::unbounded_channel();
     tokio::spawn(in_order(link.clone(), caller.clone(), out.clone(), typed));
     let others = Arc::new(Semaphore::new(AT_ONCE));
+    let seats = Arc::new(Semaphore::new(WAITING));
 
     while let Ok(Some(request)) = from.next::<Request>().await {
         if !link.inner.phones.allows(&caller) {
             break;
         }
-        let Request { id, key, call } = request;
+        let Request { id, key, within, call } = request;
+        let by = within.map(|ms| Instant::now() + Duration::from_millis(ms.into()));
         if key.as_ref().is_some_and(|key| key.len() > MAX_KEY) {
             let failure = failure(Why::Unsupported, "That request can't be read.");
             let _ = out.send(reply(id, Got::No { failure })).await;
@@ -93,20 +99,36 @@ pub async fn run(
                 leave(&link, &caller, &connection, &out, id).await;
                 false
             }
-            call @ (Call::Say { .. }
-            | Call::Run { .. }
-            | Call::Press { .. }
-            | Call::MoveCursor { .. }
-            | Call::Scroll { .. }) => typing.send((id, key, call)).await.is_ok(),
             call => {
-                let Ok(permit) = others.clone().acquire_owned().await else { break };
-                let (link, caller, out) = (link.clone(), caller.clone(), out.clone());
-                tokio::spawn(async move {
-                    let got = done(&link, &caller, key, call).await;
-                    let _ = out.send(reply(id, got)).await;
-                    drop(permit);
-                });
-                true
+                let Ok(seat) = seats.clone().try_acquire_owned() else {
+                    let failure = failure(Why::NotNow, "Too much is waiting on the computer.");
+                    let _ = out.send(reply(id, Got::No { failure })).await;
+                    continue;
+                };
+                if matches!(
+                    call,
+                    Call::Say { .. }
+                        | Call::Run { .. }
+                        | Call::Press { .. }
+                        | Call::MoveCursor { .. }
+                        | Call::Scroll { .. }
+                ) {
+                    typing.send((id, key, by, call, seat)).is_ok()
+                } else {
+                    let (link, caller, out) = (link.clone(), caller.clone(), out.clone());
+                    let others = others.clone();
+                    tokio::spawn(async move {
+                        let _seat = seat;
+                        let Ok(_permit) = others.acquire_owned().await else { return };
+                        // It may have been taken off while this waited.
+                        if !link.inner.phones.allows(&caller) {
+                            return;
+                        }
+                        let got = done(&link, &caller, key, by, call).await;
+                        let _ = out.send(reply(id, got)).await;
+                    });
+                    true
+                }
             }
         };
         if !passed {
@@ -174,25 +196,35 @@ async fn leave(
     let _ = out.send(Out::Last(Event::Reply { id, got })).await;
 }
 
+/// A typed request: its number, its key, by when it may be begun, what it is, and its place among
+/// those that wait.
+type Typed = (u64, Option<String>, Option<Instant>, Call, OwnedSemaphorePermit);
+
 /// What is typed happens in the order that the phone sent it.
 async fn in_order(
     link: Link,
     caller: Caller,
     out: mpsc::Sender<Out>,
-    mut typed: mpsc::Receiver<(u64, Option<String>, Call)>,
+    mut typed: mpsc::UnboundedReceiver<Typed>,
 ) {
-    while let Some((id, key, call)) = typed.recv().await {
+    while let Some((id, key, by, call, _seat)) = typed.recv().await {
         if !link.inner.phones.allows(&caller) {
             return;
         }
-        let got = done(&link, &caller, key, call).await;
+        let got = done(&link, &caller, key, by, call).await;
         // A phone that hung up still gets the rest typed.
         let _ = out.send(reply(id, got)).await;
     }
 }
 
 /// Does a call, once for its key. It goes on when the phone hangs up.
-async fn done(link: &Link, caller: &Caller, key: Option<String>, call: Call) -> Got {
+async fn done(
+    link: &Link,
+    caller: &Caller,
+    key: Option<String>,
+    by: Option<Instant>,
+    call: Call,
+) -> Got {
     let who =
         Who::Phone { id: caller.pairing.clone(), name: link.inner.phones.name(&caller.pairing) };
     let hub = link.inner.hub.clone();
@@ -212,7 +244,7 @@ async fn done(link: &Link, caller: &Caller, key: Option<String>, call: Call) -> 
                 let key = key.clone();
                 async move { hub.call(&who, call, Some(&key)).await }
             };
-            link.inner.once.run(&caller.key, &key, work).await
+            link.inner.once.run(&caller.key, &key, by, work).await
         }
         None => hub.call(&who, call, None).await,
     }

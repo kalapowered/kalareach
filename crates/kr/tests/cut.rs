@@ -336,8 +336,8 @@ async fn nothing_is_lost_or_done_twice_when_the_network_goes() {
     wait("the machine", || screen.connected()).await;
     let home = machine.home.to_string_lossy().into_owned();
 
-    // Starting a session: one for each tap. A tap is given up after some seconds without a reply,
-    // and then nothing may come of it later.
+    // Starting a session: one for each tap. The machine may begin what was tapped for a few seconds
+    // only, and then nothing may come of it.
     let mut session = String::new();
     for (after, held) in [(0, BLIP), (20, OUTAGE), (60, OUTAGE), (90, BLIP)] {
         wait("the machine", || screen.connected()).await;

@@ -43,7 +43,9 @@ pub const ALPN: &[u8] = b"kalareach/1";
 /// The protocol of a phone that wants to pair with a code.
 pub const PAIR_ALPN: &[u8] = b"kalareach-pair/1";
 /// Goes up when something is added that the other side may want to know about.
-pub const WIRE: u32 = 1;
+pub const WIRE: u32 = 2;
+/// The first computer that keeps to `Request::within`.
+pub const WITHIN: u32 = 2;
 
 /// Milliseconds since 1970.
 pub type Millis = u64;

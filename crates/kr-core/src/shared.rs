@@ -3,7 +3,7 @@
 //! What the core's parts share, and what the machines' messages change.
 
 use crate::account::{self, Account};
-use crate::calls::{Done, Waiting};
+use crate::calls::{BACK, Done, Waiting};
 use crate::core::CoreSetup;
 use crate::goodbye;
 use crate::machines::{MachineLink, MachinesNews};
@@ -261,22 +261,47 @@ impl Shared {
         })
     }
 
-    /// Asks a machine something and waits for its reply, over as many connections as it takes.
+    /// Asks a machine something and waits for its reply, over as many connections as it takes. The
+    /// machine begins it within `limit` or not at all.
     pub(crate) async fn call(
         &self,
         machine: &str,
         call: Call,
         limit: Duration,
     ) -> Result<Got, Trouble> {
-        let remote = self.remote(machine)?;
         let (answer, answered) = oneshot::channel();
         let waiting = Waiting::within(call, limit, Done::Reply(answer));
+        self.reply(machine, waiting, answered).await
+    }
+
+    /// The same for what must be over by `end`, as a button of a notification: the machine begins
+    /// it a moment before, or not at all.
+    pub(crate) async fn call_by(
+        &self,
+        machine: &str,
+        call: Call,
+        end: Duration,
+    ) -> Result<Got, Trouble> {
+        let (answer, answered) = oneshot::channel();
+        let waiting = Waiting::by(call, end.saturating_sub(BACK), end, Done::Reply(answer));
+        self.reply(machine, waiting, answered).await
+    }
+
+    async fn reply(
+        &self,
+        machine: &str,
+        waiting: Waiting,
+        answered: oneshot::Receiver<Result<Got, Trouble>>,
+    ) -> Result<Got, Trouble> {
+        let remote = self.remote(machine)?;
+        let left = waiting.until.map_or(0, |until| until.saturating_sub(now()));
         let gone = || Trouble::unreachable(&self.model().name_of(machine));
         remote.tell.send(Tell::Call(waiting)).map_err(|_| gone())?;
         // The task gives up by itself. This is for a task that is held up.
-        match timeout(limit + Duration::from_secs(1), answered).await {
+        match timeout(Duration::from_millis(left) + Duration::from_secs(1), answered).await {
             Ok(answered) => answered.map_err(|_| gone())?,
-            Err(_) => Err(gone()),
+            // Whether it left is not known here, so nothing is said about what was done.
+            Err(_) => Err(Trouble::no_answer(&self.model().name_of(machine), true)),
         }
     }
 

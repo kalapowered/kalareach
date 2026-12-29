@@ -6,7 +6,7 @@
 //! The extension that opens a note starts no [`Core`](crate::Core), because it has little memory
 //! and a few seconds.
 
-use crate::calls::{Done, Waiting};
+use crate::calls::{BACK, Done, Waiting};
 use crate::core::{SecretStore, running};
 use crate::direct::deliver;
 use crate::model::told_apart;
@@ -428,7 +428,7 @@ pub async fn answer_from_push(
         && shared.remote(&note.machine).is_ok()
     {
         let call = Call::Answer { ask, answer };
-        return done(shared.call(&note.machine, call, limit).await?);
+        return done(shared.call_by(&note.machine, call, limit).await?);
     }
     let secrets = Secrets::new(keep);
     let machines = secrets.machines()?;
@@ -452,16 +452,15 @@ pub async fn answer_from_push(
     let request = Request {
         id: 1,
         key: Some(format!("push-{}", HEXLOWER.encode(&digest.as_ref()[..16]))),
+        within: None,
         call: Call::Answer { ask, answer },
     };
     let endpoint = timeout_at(deadline, kr_net::endpoint(key, &[]))
         .await
         .map_err(|_| Trouble::unreachable(&name))?
         .map_err(|_| Trouble::here("This phone couldn't open a connection."))?;
-    let result =
-        timeout_at(deadline, deliver(&endpoint, machine, &name, &hello, &request, deadline))
-            .await
-            .unwrap_or_else(|_| Err(Trouble::unreachable(&name)));
+    let begin = Some(deadline - BACK.min(limit));
+    let result = deliver(&endpoint, machine, &name, &hello, request, begin, deadline).await;
     // Outside the limit: an answer that was confirmed at the last moment has arrived.
     let _ = timeout(Duration::from_secs(1), endpoint.close()).await;
     result

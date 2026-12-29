@@ -2,6 +2,10 @@
 
 //! What was asked of a machine and hasn't been answered. Each has its own key, so it can be sent
 //! again after a reconnect and the machine still does it once.
+//!
+//! What the person asks for has two limits. The machine begins it by the first or never, and the
+//! phone waits until the second, which leaves time for the work and the reply. So the phone says that
+//! nothing came only of what is not done, or of what it could not hear about.
 
 use crate::model::now;
 use crate::store::random_name;
@@ -11,6 +15,12 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
+
+/// The longest that a machine takes over what it has begun, and for the reply to get back. A start
+/// that waits for a window that never shows is the longest.
+pub(crate) const TAKES: Duration = Duration::from_secs(30);
+/// How long a reply is given to get back, for a call that must be over by a set time.
+pub(crate) const BACK: Duration = Duration::from_secs(3);
 
 /// Who waits for a reply.
 pub(crate) enum Done {
@@ -24,8 +34,10 @@ pub(crate) enum Done {
 
 pub(crate) struct Waiting {
     pub call: Call,
-    /// Give up then. By the clock on the wall, which also goes on while the phone sleeps, so that
-    /// nothing goes to a machine long after the person meant it. Nothing: never.
+    /// The machine begins it by then or never. By the clock on the wall, which also goes on while
+    /// the phone sleeps, so that nothing is done long after the person meant it. Nothing: whenever.
+    pub begin: Option<u64>,
+    /// Stop waiting for the reply then. Nothing: never.
     pub until: Option<u64>,
     pub done: Done,
     /// The key it has from before. Nothing: it gets a new one.
@@ -33,18 +45,30 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    /// Waited for until `until`, and begun by then too.
     pub(crate) fn new(call: Call, until: Option<u64>, done: Done) -> Waiting {
-        Waiting { call, until, done, key: None }
+        Waiting { call, begin: until, until, done, key: None }
     }
 
-    /// Given up after `limit`.
+    /// To be begun within `limit`, and then given the time it takes.
     pub(crate) fn within(call: Call, limit: Duration, done: Done) -> Waiting {
-        Waiting::new(call, Some(now() + limit.as_millis() as u64), done)
+        // Nobody hears what became of it, or it only reads: nothing to wait longer for.
+        let learns = !matches!(done, Done::Nothing) && !only_reads(&call);
+        let until = limit + if learns { TAKES } else { Duration::ZERO };
+        Waiting::by(call, limit, until, done)
     }
 
-    fn late(&self) -> bool {
-        self.until.is_some_and(|until| until <= now())
+    /// To be begun within `begin`, and waited for no longer than `until`.
+    pub(crate) fn by(call: Call, begin: Duration, until: Duration, done: Done) -> Waiting {
+        let now = now();
+        let at = |limit: Duration| Some(now + limit.as_millis() as u64);
+        Waiting { call, begin: at(begin), until: at(until), done, key: None }
     }
+}
+
+/// Nothing happens on the machine by it, so nobody need wait to learn what did.
+fn only_reads(call: &Call) -> bool {
+    matches!(call, Call::Older { .. } | Call::Output { .. } | Call::Folders { .. } | Call::Phones)
 }
 
 struct Pending {
@@ -55,13 +79,30 @@ struct Pending {
     ever_sent: bool,
 }
 
+impl Pending {
+    /// When it is given up: what never left has only to be begun, and what did is waited for.
+    fn by(&self) -> Option<u64> {
+        if self.ever_sent { self.waiting.until } else { self.waiting.begin }
+    }
+
+    fn late(&self) -> bool {
+        self.by().is_some_and(|by| by <= now())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Calls {
     last: u64,
     list: BTreeMap<u64, Pending>,
+    /// What the machine on the other end speaks.
+    wire: u32,
 }
 
 impl Calls {
+    pub(crate) fn welcomed(&mut self, wire: u32) {
+        self.wire = wire;
+    }
+
     pub(crate) fn add(&mut self, waiting: Waiting) -> u64 {
         // A newer pass takes the place of one that hasn't arrived.
         if matches!(waiting.call, Call::SetPush { .. }) {
@@ -77,7 +118,14 @@ impl Calls {
     /// The frame for a call, which counts as sent from now on. Nothing if there is no such call or
     /// it is too late for it.
     pub(crate) fn request(&mut self, id: u64) -> Option<Request> {
-        let pending = self.list.get_mut(&id).filter(|pending| !pending.waiting.late())?;
+        let wire = self.wire;
+        let pending = self.list.get_mut(&id).filter(|pending| !pending.late())?;
+        // Too late to begin: only a machine that knows of that may be asked what became of it. One
+        // from before would do it now.
+        let over = pending.waiting.begin.is_some_and(|begin| begin <= now());
+        if over && wire < kr_wire::WITHIN {
+            return None;
+        }
         pending.sent = Some(Instant::now());
         pending.ever_sent = true;
         // What only reads or looks is as good done twice, and needn't be remembered there.
@@ -86,7 +134,12 @@ impl Calls {
             Call::Follow { .. } | Call::Unfollow { .. } | Call::Ping
         );
         let key = (!harmless).then(|| pending.key.clone());
-        Some(Request { id, key, call: pending.waiting.call.clone() })
+        // Nothing left of it: the machine only says what became of a copy that it got before.
+        let within = pending
+            .waiting
+            .begin
+            .map(|begin| u32::try_from(begin.saturating_sub(now())).unwrap_or(u32::MAX));
+        Some(Request { id, key, within, call: pending.waiting.call.clone() })
     }
 
     /// The outbox id, if this is something the person said.
@@ -100,7 +153,7 @@ impl Calls {
     /// Gives up on a call then.
     pub(crate) fn until(&mut self, id: u64, until: u64) {
         if let Some(pending) = self.list.get_mut(&id) {
-            pending.waiting.until = Some(until);
+            (pending.waiting.begin, pending.waiting.until) = (Some(until), Some(until));
         }
     }
 
@@ -133,7 +186,7 @@ impl Calls {
     /// Takes out what has waited too long, and says of each whether it was ever sent.
     pub(crate) fn expired(&mut self) -> Vec<(Waiting, bool)> {
         let late: Vec<u64> =
-            self.list.iter().filter(|(_, p)| p.waiting.late()).map(|(id, _)| *id).collect();
+            self.list.iter().filter(|(_, p)| p.late()).map(|(id, _)| *id).collect();
         late.iter()
             .filter_map(|id| self.list.remove(id))
             .map(|pending| (pending.waiting, pending.ever_sent))
@@ -141,7 +194,7 @@ impl Calls {
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
-        let until = self.list.values().filter_map(|pending| pending.waiting.until).min()?;
+        let until = self.list.values().filter_map(Pending::by).min()?;
         Some(Instant::now() + Duration::from_millis(until.saturating_sub(now())))
     }
 
@@ -158,5 +211,40 @@ impl Calls {
 
     pub(crate) fn drain(&mut self) -> Vec<Waiting> {
         std::mem::take(&mut self.list).into_values().map(|pending| pending.waiting).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close() -> Call {
+        Call::Close { session: "one".into() }
+    }
+
+    #[test]
+    fn what_may_no_longer_be_begun_is_asked_about_only_where_that_is_known() {
+        for (wire, asked) in [(kr_wire::WITHIN - 1, false), (kr_wire::WITHIN, true)] {
+            let mut calls = Calls::default();
+            calls.welcomed(wire);
+            let (answer, _heard) = oneshot::channel();
+            let limit = Duration::from_millis(500);
+            let id = calls.add(Waiting::by(close(), limit, TAKES, Done::Reply(answer)));
+            assert!(calls.request(id).is_some());
+            calls.lost();
+            std::thread::sleep(limit);
+            let again = calls.request(id).map(|request| request.within);
+            assert_eq!(again, asked.then_some(Some(0)), "wire {wire}");
+        }
+    }
+
+    #[test]
+    fn what_nobody_hears_of_is_not_waited_for() {
+        let limit = Duration::from_secs(10);
+        let typed = Waiting::within(close(), limit, Done::Nothing);
+        assert_eq!(typed.until, typed.begin);
+        let (answer, _heard) = oneshot::channel();
+        let asked = Waiting::within(close(), limit, Done::Reply(answer));
+        assert_eq!(asked.until, asked.begin.map(|begin| begin + TAKES.as_millis() as u64));
     }
 }

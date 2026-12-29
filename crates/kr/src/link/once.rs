@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 //! A request with a key is done once. A phone that lost the connection sends it again and gets the
-//! first reply, also after the main process restarted.
+//! first reply, also after the main process restarted. One that comes too late for the person who
+//! asked isn't begun.
 //!
 //! The file gets one line when a request starts, and one with its reply.
 
@@ -16,6 +17,7 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 const KEEP_FOR: u64 = 24 * 60 * 60 * 1000;
 // Presses and scrolls count too, and those of one phone must not push out the message that
@@ -89,11 +91,12 @@ impl Once {
 
     /// Runs `work` for the first request with this key, and gives every later one its reply. The
     /// work goes on when nobody waits for it any more. It is noted before it starts, so that a main
-    /// process that is killed in the middle doesn't do it again.
+    /// process that is killed in the middle doesn't do it again. It is not begun after `by`.
     pub async fn run(
         &self,
         phone: &str,
         key: &str,
+        by: Option<Instant>,
         work: impl Future<Output = Got> + Send + 'static,
     ) -> Got {
         let mut reply = {
@@ -103,6 +106,15 @@ impl Once {
             match state.entries.get(&id) {
                 Some(Entry::Done(got)) => return got.clone(),
                 Some(Entry::Running(reply)) => reply.clone(),
+                None if by.is_some_and(|by| by <= Instant::now()) => {
+                    // Kept: a copy that still waits here may have a later time by our clock, and
+                    // must not be done after the phone was told that nothing was.
+                    let at = now();
+                    state.entries.insert(id.clone(), Entry::Done(too_late()));
+                    state.order.push_back((at, id.clone()));
+                    state.append(&id, at, Some(too_late()));
+                    return too_late();
+                }
                 None => {
                     let (done, reply) = watch::channel(None);
                     let at = now();
@@ -129,6 +141,10 @@ impl Once {
         let got = reply.wait_for(Option::is_some).await.ok().and_then(|got| got.clone());
         got.unwrap_or_else(unsure)
     }
+}
+
+pub fn too_late() -> Got {
+    crate::agents::no(Why::NotNow, "That got here too late, so nothing was done.")
 }
 
 fn unsure() -> Got {
@@ -197,5 +213,30 @@ impl State {
         file.write_all(&out)?;
         std::fs::rename(new, &self.path)?;
         Ok((file, lines))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Once, too_late};
+    use kr_wire::Got;
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn what_comes_too_late_is_not_begun_and_what_was_begun_is_still_answered() {
+        let folder = std::env::temp_dir().join(format!("kr-once-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let once = Once::load(folder.join("replies.jsonl"));
+        let late = Some(Instant::now() - Duration::from_millis(1));
+        let got = once.run("phone", "late", late, async { unreachable!("it was begun") }).await;
+        assert_eq!(got, too_late());
+        // A copy that still waited here comes with time left by our clock, and stays refused.
+        let got = once.run("phone", "late", None, async { unreachable!("done after all") }).await;
+        assert_eq!(got, too_late());
+        assert_eq!(once.run("phone", "in-time", None, async { Got::Done }).await, Got::Done);
+        let got = once.run("phone", "in-time", late, async { unreachable!("it ran twice") }).await;
+        assert_eq!(got, Got::Done);
+        std::fs::remove_dir_all(&folder).expect("removed");
     }
 }

@@ -22,7 +22,7 @@ pub(crate) async fn say(shared: Arc<Shared>, machine: String, pairing: String) {
     let Ok(id) = machine.parse::<EndpointId>() else { return shared.left(&machine, &pairing) };
     let hello = hello(&shared);
     let call = Call::Leave { pairing: pairing.clone() };
-    let request = Request { id: 1, key: Some(random_name()), call };
+    let request = Request { id: 1, key: Some(random_name()), within: None, call };
     let mut active = shared.active.subscribe();
     let mut pause = Duration::from_secs(1);
     while shared.is_leaving(&machine, &pairing) {
@@ -35,7 +35,8 @@ pub(crate) async fn say(shared: Arc<Shared>, machine: String, pairing: String) {
         }
         if let Ok(endpoint) = shared.net.endpoint().await {
             let deadline = Instant::now() + TRY;
-            match deliver(&endpoint, id, "the computer", &hello, &request, deadline).await {
+            let leave = request.clone();
+            match deliver(&endpoint, id, "the computer", &hello, leave, None, deadline).await {
                 // It heard, or doesn't know this phone anyway.
                 Ok(()) | Err(Trouble::NotPaired { .. }) => return shared.left(&machine, &pairing),
                 Err(_) => {}
