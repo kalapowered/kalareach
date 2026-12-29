@@ -25,7 +25,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Lint and test are apart, so that neither waits for the other.
+  # Lint and test are apart, so that neither waits for the other. On the Mac, the slowest here, the
+  # tests are too much for one job: those in the crates' `tests` folders have one, and all others
+  # go with the lint.
   rust:
     name: ${{ matrix.do }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -33,10 +35,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04, windows-2025]
+        do: [lint, test]
         # The Intel Mac: releases are built for both kinds, and jobs for the other kind waited
         # up to a quarter of an hour for a runner and were then dropped.
-        os: [ubuntu-24.04, macos-26-intel, windows-2025]
-        do: [lint, test]
+        include:
+          - { os: macos-26-intel, do: lint-and-unit-tests }
+          - { os: macos-26-intel, do: integration-tests }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -49,13 +54,19 @@ jobs:
         with: { key: "${{ matrix.do }}", cache-on-failure: true }
       - if: matrix.do == 'lint' && runner.os == 'Linux'
         run: cargo fmt --all --check
-      - if: matrix.do == 'lint'
+      - if: matrix.do == 'lint' || matrix.do == 'lint-and-unit-tests'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # A test follows the account's own shell, which on a person's Mac is zsh.
-      - if: matrix.do == 'test' && runner.os == 'macOS'
+      - if: runner.os == 'macOS'
         run: sudo chsh -s /bin/zsh "$USER"
       - if: matrix.do == 'test'
         run: cargo test --workspace --locked --no-fail-fast
+      - if: matrix.do == 'lint-and-unit-tests'
+        run: cargo test --workspace --locked --no-fail-fast --lib --bins
+      - if: matrix.do == 'lint-and-unit-tests'
+        run: cargo test --workspace --locked --no-fail-fast --doc
+      - if: matrix.do == 'integration-tests'
+        run: cargo test --workspace --locked --no-fail-fast --test '*'
 
   # The iPhone app is built here, on the Intel Mac, which GitHub has to give at once. `iphone` builds
   # it on an Apple silicon Mac and starts it, apart from this gate, because that one is often late.
