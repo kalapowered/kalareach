@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception -->
+<resources>
+    <string name="app_name" translatable="false">KalaReach</string>
+    <color name="icon_ground">#0E1B22</color>
+    <color name="mark_frame">#071217</color>
+    <color name="mark_leaf">#FDB333</color>
+    <color name="mark_chevron">#5E8A7A</color>
+</resources>

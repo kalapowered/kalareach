@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception -->
+<resources>
+    <color name="mark_frame">#F2F1EE</color>
+    <color name="mark_chevron">#8FB4A8</color>
+</resources>
