@@ -856,7 +856,12 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Value> {
     }
     items.reverse();
     if items.is_empty() {
-        // An older conversation keeps its items another way.
+        // An older conversation keeps its items another way. Asked for that way, a newer one
+        // makes Codex warn the person, so which kind this is comes first.
+        let kind = shared.call("thread/read", json!({ "threadId": thread })).await;
+        if !kind.is_ok_and(|read| read["thread"]["historyMode"] != "paginated") {
+            return items;
+        }
         let params = json!({ "threadId": thread, "includeTurns": true });
         if let Ok(mut read) = shared.call("thread/read", params).await {
             let turns = read["thread"]["turns"].as_array_mut().map(std::mem::take);
