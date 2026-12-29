@@ -803,6 +803,15 @@ impl Task {
         if !as_before {
             self.settle();
         }
+        // A shell says where it is at each prompt. What was started right after a `cd` runs where
+        // the shell is now.
+        if !same
+            && self.program.is_some()
+            && let Some(folder) = system::folder_of(info.shell)
+        {
+            let folder = folder.to_string_lossy().into_owned();
+            self.cx.hub.update(&self.cx.session, |live| live.info.folder = folder);
+        }
         self.describe();
         match &mut self.over {
             Some(over) => {
