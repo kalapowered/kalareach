@@ -63,6 +63,14 @@ snapshot() {
             else echo "$(stat -c %a "$file") $file/"; fi
         done
 }
+# Not every system here has cmp and diff.
+same() { # one other what
+    [ "$(cat "$1")" = "$(cat "$2")" ] && return 0
+    echo "$3:"
+    grep -vxF -f "$2" "$1" | sed 's/^/  before: /' || :
+    grep -vxF -f "$1" "$2" | sed 's/^/  after:  /' || :
+    exit 1
+}
 snapshot >/tmp/before
 if command -v curl >/dev/null; then get='curl -fsSL'; else get='wget -qO-'; fi
 started=$(date +%s)
@@ -103,7 +111,7 @@ snapshot >/tmp/after
 sh /tmp/install.sh >/dev/null
 snapshot >/tmp/again
 grep -v '\.kalareach' /tmp/after >/tmp/a; grep -v '\.kalareach' /tmp/again >/tmp/b
-cmp /tmp/a /tmp/b || { echo "a second install changed something"; diff /tmp/a /tmp/b; exit 1; }
+same /tmp/a /tmp/b "a second install changed something"
 echo "a second install changes nothing"
 
 # With kr deleted or broken, a new terminal must still give a prompt.
@@ -126,7 +134,7 @@ chmod 755 "$target"
 
 "$HOME/.kalareach/bin/kr" uninstall --yes
 snapshot >/tmp/removed
-cmp /tmp/before /tmp/removed || { echo "uninstall left a difference:"; diff /tmp/before /tmp/removed; exit 1; }
+same /tmp/before /tmp/removed "uninstall left a difference"
 echo "after uninstall the home folder is as before"
 SH
 
