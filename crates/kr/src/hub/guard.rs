@@ -10,10 +10,11 @@ use std::io;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
-const EVERY: Duration = Duration::from_secs(5);
+/// Rare, as every ask wakes the computer: at rest it is most of what the main process does.
+const EVERY: Duration = Duration::from_secs(20);
 /// How long each ask in turn waits, longer each time, for a computer that is only busy. The last is
 /// short and looks once more right before the end: an ask that failed at once says nothing about the
-/// time since. So a hang is over within 40 seconds.
+/// time since. So a hang is over within 55 seconds.
 const PATIENCE: [Duration; 4] = [
     Duration::from_secs(5),
     Duration::from_secs(10),
