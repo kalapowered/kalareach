@@ -107,7 +107,8 @@ struct AccountView: View {
         let computers = model.account.devices.filter(\.computer)
         Section("Computers") {
             if computers.isEmpty {
-                Text("None yet. Type kr sign-in on your computer.").foregroundStyle(.inkSecond)
+                Text(model.account.looking ? "Looking for your computer" : "None yet. Type kr sign-in on your computer.")
+                    .foregroundStyle(.inkSecond)
             }
             ForEach(computers) { device in row(device) }
         }

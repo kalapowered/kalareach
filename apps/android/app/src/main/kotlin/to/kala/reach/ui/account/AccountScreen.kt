@@ -192,7 +192,7 @@ fun AccountScreen(model: AppModel) {
                 if (computers.isEmpty()) {
                     item {
                         Text(
-                            stringResource(R.string.no_computers_yet),
+                            stringResource(if (account.looking) R.string.looking else R.string.no_computers_yet),
                             Modifier.padding(horizontal = Space.page, vertical = Space.s),
                             style = Type.body, color = p.inkSecond,
                         )

@@ -755,6 +755,22 @@ async fn a_removal_that_the_phone_could_not_save_is_said_and_saved_later() {
     wait("it to be saved", saved).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_did_not_come_is_not_shown_as_no_computers() {
+    const OWNER: &str = "max@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, OWNER);
+    // The code is taken and the first look for the list fails.
+    testing::book().account(OWNER).down = true;
+    let phone = Phone::new(&machine, "phone", "iPhone", Arc::default());
+    phone.sign_in_as(OWNER).await;
+    wait("signed in", || phone.account().email.is_some()).await;
+    assert!(phone.account().looking, "{:?}", phone.account());
+    testing::book().account(OWNER).down = false;
+    looked("the list", &phone, |card| !card.looking && card.devices.iter().any(|d| d.computer))
+        .await;
+}
+
 /// What `kr status` prints.
 fn status_text(machine: &Machine) -> String {
     let said = machine::kr(&machine.home).arg("status").output().expect("kr status");

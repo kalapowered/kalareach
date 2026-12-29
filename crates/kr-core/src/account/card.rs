@@ -16,6 +16,9 @@ pub struct AccountCard {
     pub devices: Vec<AccountDevice>,
     /// The computers that a removed phone isn't cut off from yet.
     pub waiting: Vec<Waiting>,
+    /// Signed in, and the account's list hasn't come yet: no device in it says nothing.
+    #[uniffi(default = false)]
+    pub looking: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -78,6 +81,8 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
             AccountDevice { id, name, computer, signed_in: true, here, newer, gets_into }
         })
         .collect();
+    // A list that has come names at least this phone.
+    let looking = written.devices.is_empty();
     // Phones that a computer lets in and that aren't on the account can be removed too.
     for listed in written.devices.iter().filter_map(|device| device.phones.as_ref()).flatten() {
         let key = &listed.phone;
@@ -98,7 +103,7 @@ pub(super) fn card(shared: &Shared) -> AccountCard {
             gets_into,
         });
     }
-    AccountCard { email: Some(signed.at.email), devices, waiting }
+    AccountCard { email: Some(signed.at.email), devices, waiting, looking }
 }
 
 /// The computers that say they let this phone in, less those that have yet to hear that it was
