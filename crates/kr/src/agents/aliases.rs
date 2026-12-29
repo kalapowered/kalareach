@@ -132,7 +132,14 @@ fn defined(shell: &str, printed: &str) -> Vec<(String, String)> {
 fn fish(line: &[String]) -> Option<(String, String)> {
     let (name, means) = match line.first()?.as_str() {
         // Ones that work anywhere in a line or compute what they stand for are no commands.
-        "abbr" if line.iter().any(|word| word == "anywhere" || word == "--function") => {
+        "abbr"
+            if line.iter().any(|word| {
+                word == "anywhere"
+                    || word == "--function"
+                    || word == "--regex"
+                    || word.starts_with("--set-cursor")
+            }) =>
+        {
             return None;
         }
         "abbr" => line.get(line.iter().position(|word| word == "--")? + 1..)?.split_first()?,

@@ -405,14 +405,14 @@ async fn a_phone_follows_a_real_shell() {
     let all = talk.output(done.id).await.expect("all of it");
     assert!(plain(&all).starts_with("1\n2\n3\n"), "{}", &all[..40]);
 
-    // A program that asks for the ground colour is told what the phone draws: light until it says.
+    // A program that asks for the ground colour is told what the phone draws: dark until it says.
     std::fs::write(work.join("ground.py"), GROUND).unwrap();
     let asked = shell.run("python3 ground.py").await;
-    assert_eq!(asked.output.trim(), "rgb:fdfd/fdfd/fcfc");
-    shell.core.appearance(true);
-    // Another line, so that the first run's item isn't taken for this one.
-    let asked = shell.run("python3 ground.py dark").await;
     assert_eq!(asked.output.trim(), "rgb:0505/0d0d/1111");
+    shell.core.appearance(false);
+    // Another line, so that the first run's item isn't taken for this one.
+    let asked = shell.run("python3 ground.py light").await;
+    assert_eq!(asked.output.trim(), "rgb:fdfd/fdfd/fcfc");
 
     // What is written while a command runs goes to it. A password is never kept.
     let line = "sh -c 'printf \"Name? \"; read name; echo \"got $name\"'";

@@ -76,7 +76,8 @@ __kr_first_prompt() {
   [[ -r $file ]] && old=$(<$file)
   [[ $old == $found ]] || print -r -- $found >|$file 2>/dev/null
   # The aliases, and how often the history uses each, for buttons on the phone.
-  ( print -rN -- ${(kv)aliases} | @ROOT@/bin/kr aliases zsh "${HISTFILE-}" ) &>/dev/null &!
+  ( print -rN -- "${(@kv)aliases}" |
+        @ROOT@/bin/kr aliases zsh "${SHELL_SESSION_HISTFILE_SHARED-${HISTFILE-}}" ) &>/dev/null &!
   # The status back for the mark. Not `(exit $code)`: zsh runs exit hooks in a subshell, and
   # Terminal's one saves the shell's state.
   __kr_return $code

@@ -81,7 +81,9 @@ struct Saved {
     ran: u64,
     trimmed: bool,
     cols: u16,
+    #[serde(default)]
     agent: bool,
+    #[serde(default)]
     interactive: bool,
     raw: String,
 }
@@ -420,8 +422,11 @@ impl Shell {
         self.links.restore(cx, &stash.links);
         self.history = stash.history;
         self.folders = stash.folders;
-        // A main process that just started doesn't know them.
-        cx.offer_aliases(stash.aliases.clone());
+        // A main process that just started doesn't know them. A shell that never handed any over
+        // must not clear what another one did.
+        if !stash.aliases.is_empty() {
+            cx.offer_aliases(stash.aliases.clone());
+        }
         self.aliases = stash.aliases;
         let Some(saved) = stash.run else { return };
         let mut output = run::Output::new(saved.cols);

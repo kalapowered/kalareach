@@ -248,7 +248,8 @@ impl Hub {
             no_link: OnceLock::new(),
             list: Notify::new(),
             frozen: AtomicBool::new(false),
-            dark: AtomicBool::new(false),
+            // Until a phone says how it draws, as most terminals are.
+            dark: AtomicBool::new(true),
             attaching: Mutex::default(),
         })
     }
