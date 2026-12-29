@@ -191,7 +191,11 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 initialCols = 80,
                 defaultForeground = p.ttyText,
                 defaultBackground = p.tty,
-                onKeyboardInput = { remote.type(mods.apply(typed(it))) },
+                onKeyboardInput = {
+                    val clean = typed(it)
+                    // Held Ctrl and Alt are for a key, not for what is left of a longer piece.
+                    remote.type(if (clean === it) mods.apply(it) else clean)
+                },
                 // What a program prints never writes the clipboard, so there is no onClipboardCopy.
                 autoDetectUrls = true,
                 maxScrollbackLines = 5000,
