@@ -174,6 +174,9 @@ print("\npicked " + items[at])
 "#;
 
 /// A program that a plugin file calls an agent, and that keeps what it was told.
+/// What goes by the name of `ssh`: a password, and then lines that it reads itself.
+const REMOTE: &str = "import getpass\ngetpass.getpass('Password: ')\ninput('remote$ ')\n";
+
 const ECHO: &str = r#"#!/usr/bin/env python3
 import sys
 print("echo agent ready", flush=True)
@@ -872,6 +875,37 @@ async fn a_phone_follows_a_real_shell() {
     shell.open(line).await;
     shell.say("x", Vec::new());
     shell.done(line).await;
+    shell.back().await;
+    shell.prompt().await;
+
+    // At the password of a program that shows its screen, its own buttons stay. Its Stop stops it,
+    // and a phone that sends the password as a message reads on the screen where it went.
+    std::fs::write(work.join("ssh"), REMOTE).unwrap();
+    let line = "python3 ./ssh";
+    shell.start_program(line).await;
+    wait("its question", || shell.now().password).await;
+    shell.button("screen/stop", None).await;
+    shell.back().await;
+    shell.prompt().await;
+    shell.start_program(line).await;
+    let asked = wait("its question", || shell.now().password).await;
+    shell.kind(SessionKind::Screen).await;
+    shell.say("sekret-as-a-message", Vec::new());
+    wait("where it went", || {
+        let screen = shell.phone.screen.lock().unwrap().clone()?;
+        (screen.status == "Not sent: a password is asked for here. Type it in Terminal.")
+            .then_some(())
+    })
+    .await;
+    shell.password(asked, "sekret").await.expect("typed");
+    shell.shows("remote$").await;
+    wait("its buttons", || {
+        let ids: Vec<String> = shell.now().commands.into_iter().map(|command| command.id).collect();
+        let own = ids.iter().any(|id| id == "screen/escape");
+        (own && !ids.iter().any(|id| id.starts_with("shell/"))).then_some(())
+    })
+    .await;
+    shell.say("exit", Vec::new());
     shell.back().await;
     shell.prompt().await;
 

@@ -862,6 +862,18 @@ impl Task {
         }
     }
 
+    /// Says where a message went that arrived at a password question: in the conversation, and on
+    /// the screen, which may be all that an app shows.
+    fn tell_unsent(&self) {
+        let text = "Not sent: a password is asked for here. Type it in Terminal.";
+        if let Some(mut screen) = self.cx.hub.screen(&self.cx.session) {
+            screen.status = text.to_owned();
+            self.cx.screen(screen);
+        }
+        let note = What::Note { text: text.to_owned(), bad: true };
+        self.cx.put(format!("unsent-{}", now()), note);
+    }
+
     /// A password question began or ended: the session waits for the person, or goes on.
     fn tell_question(&mut self) {
         let open = self.question.open();
@@ -1313,8 +1325,7 @@ impl Task {
             // words must not stay, so a message counts as arrived and a note says where it went.
             let got = match act {
                 Act::Say { .. } => {
-                    let text = "Not sent: a password is asked for here.".to_owned();
-                    self.cx.put(format!("unsent-{}", now()), What::Note { text, bad: true });
+                    self.tell_unsent();
                     Got::Done
                 }
                 _ => agents::no(Why::NotNow, "Not done: a password is asked for here."),
