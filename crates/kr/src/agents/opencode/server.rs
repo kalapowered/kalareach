@@ -27,7 +27,8 @@ pub struct Server {
 
 impl Server {
     pub async fn start(opencode: &Path, password: &str, folder: &Path) -> Option<Server> {
-        let mut child = Command::new(opencode)
+        let mut command = Command::new(opencode);
+        command
             .args(["serve", "--stdio", "--port", "0"])
             .current_dir(folder)
             .env("OPENCODE_PASSWORD", password)
@@ -35,11 +36,18 @@ impl Server {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            // Keys at the desk are for the screen only.
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
+            .kill_on_drop(true);
+        // A session of its own. Keys at the desk are for the screen only, and a terminal that
+        // closes hangs up all that is in its session: the server has to outlive that, so that
+        // what we told the model can be taken back. It ends when its input does.
+        // SAFETY: setsid is safe to call between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = command.spawn().ok()?;
         let input = child.stdin.take();
         let mut output = BufReader::new(child.stdout.take()?).lines();
         let said = async {

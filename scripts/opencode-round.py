@@ -586,6 +586,10 @@ def started_from_phone(r):
         r.main.call(do="close", session=r.chosen)
         r.chosen = None
     gone(pids)
+    # What it had told the model was taken back on the way.
+    records = os.path.join(kr_home, "run", "opencode")
+    left = [name for name in os.listdir(records) if name.endswith(".told")]
+    assert not left, left
 
 
 def killed(r):
