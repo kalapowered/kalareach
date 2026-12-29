@@ -55,6 +55,8 @@ pub struct Conn {
     pub size_sent: Option<TermSize>,
     pub desk_sent: Option<Desk>,
     pub ended_sent: bool,
+    /// All of it is written, up to how the shell ended.
+    pub told: bool,
 }
 
 struct Screen {

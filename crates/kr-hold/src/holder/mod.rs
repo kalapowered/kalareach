@@ -280,7 +280,12 @@ impl Holder {
                 return wire.cut();
             }
             if last {
-                return wire.finish();
+                wire.finish();
+                if let Some(conn) = self.state().conns.get_mut(&conn) {
+                    conn.told = true;
+                }
+                self.life.notify_all();
+                return;
             }
         }
     }
@@ -341,9 +346,12 @@ impl Holder {
             state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
         }
         // Whoever is attached gets the last output, and a window that is on its way gets its moment.
+        // Written is enough: the socket keeps it, whether or not they hang up.
         let due = (self.facts.from_window || self.facts.own_window) && !state.window_seen;
         let until = Instant::now() + if due { WINDOW_DUE } else { LAST };
-        while state.conns.values().any(|conn| conn.at.is_some()) || (due && !state.window_seen) {
+        while state.conns.values().any(|conn| conn.at.is_some() && !conn.told)
+            || (due && !state.window_seen)
+        {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
