@@ -8,7 +8,7 @@ use crate::shared::Shared;
 use crate::store::random_name;
 use crate::talk::TalkNews;
 use crate::trouble::{Trouble, surprise};
-use kr_wire::{Call, Failure, FileRef, Got, Item, PaletteCommand, ScreenText, Session};
+use kr_wire::{Call, Failure, FileRef, Got, Item, PaletteCommand, ScreenText, Session, Why};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -121,9 +121,21 @@ impl Conversation {
             .get(&sending)
             .is_some_and(|out| out.failed.is_some() || out.sent.is_none());
         if gone {
+            let held = model.outbox.get(&sending).is_some_and(|out| {
+                out.failed.as_ref().is_some_and(|failed| failed.why == Why::Held)
+            });
+            let front = model.machine(&self.machine).and_then(|r| r.session(&self.session));
+            let front = front.map_or(0, |session| session.front);
             model.outbox.remove(&sending);
             model.tell_sending(&self.machine, &self.session);
             self.shared.tell(&self.machine, Tell::Cancel(sending));
+            // Its file waited there to be opened, and the person no longer wants that.
+            if held {
+                let command = "nano/forget".to_owned();
+                let session = self.session.clone();
+                let forget = Call::Run { session, front, command, value: None };
+                self.shared.send_quietly(&self.machine, forget);
+            }
             drop(model);
             self.shared.save_outbox();
         }

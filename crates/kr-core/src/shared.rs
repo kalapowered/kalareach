@@ -716,6 +716,18 @@ impl Shared {
 
     /// What was said didn't happen. The person sees why, and can send it again.
     pub(crate) fn failed(&self, said: &str, failure: Failure) {
+        // The computer keeps one file waiting: only the latest can still be saved and opened.
+        if failure.why == Why::Held {
+            let mut model = self.model();
+            let of = model.outbox.get(said).map(|out| (out.machine.clone(), out.session.clone()));
+            for out in &mut model.outbox.0 {
+                if of.as_ref() == Some(&(out.machine.clone(), out.session.clone()))
+                    && let Some(older) = out.failed.as_mut().filter(|older| older.why == Why::Held)
+                {
+                    older.why = Why::NotNow;
+                }
+            }
+        }
         self.change_said(said, |out| {
             out.failed = Some(failure);
             out.shown = false;
