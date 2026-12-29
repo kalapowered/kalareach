@@ -17,7 +17,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
     let needs_you = || NoteWhat::NeedsYou { ask: ask.id.clone() };
     // Where what is shown may not be all of it.
     let mut partly = false;
-    let (body, what) = match &ask.what {
+    let (body, mut what) = match &ask.what {
         AskWhat::Permission { title, detail, .. } => {
             // Empty lines and characters that don't show are left out of the words below.
             partly = ask.partly_shown || detail.chars().count() > BODY || detail.chars().any(hides);
@@ -44,9 +44,11 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         AskWhat::InTerminal { text } => (one_line(text), needs_you()),
         AskWhat::Unknown => ("Waits for you".to_owned(), needs_you()),
     };
-    // Nobody allows or answers what they can't read in full.
-    let cut = partly || body.chars().count() > BODY;
-    let mut note = Note {
+    // Nobody allows or answers what they can't read in full. `bytes` sees to what doesn't fit.
+    if partly || body.chars().count() > BODY {
+        what = needs_you();
+    }
+    Note {
         machine: machine.id.clone(),
         session: ask.session.clone(),
         at: ask.since,
@@ -55,12 +57,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
         what,
         sent: 0,
         open: None,
-    };
-    let whole = serde_json::to_vec(&note).expect("wire types always serialise");
-    if cut || whole.len() > MAX_NOTE {
-        note.what = needs_you();
     }
-    note
 }
 
 /// "Run: npm install" from "Run a command" and "npm install".
@@ -159,21 +156,26 @@ pub fn over(shown: &Note, ask: &str) -> Note {
 }
 
 /// The note as it is sealed, cut to what a push can carry. The list of what waits goes first: the
-/// words matter more.
+/// words matter more. Then the buttons, so that no words are cut under them.
 pub fn bytes(note: &Note) -> Vec<u8> {
     let mut note = note.clone();
     note.title = clip(&note.title, TITLE);
+    note.body = clip(&note.body, BODY);
     let mut room = BODY;
     loop {
-        note.body = clip(&note.body, room);
         let json = serde_json::to_vec(&note).expect("wire types always serialise");
         if json.len() <= MAX_NOTE || room == 0 {
             return json;
         }
-        match note.open.take() {
-            Some(_) => {}
-            None => room /= 2,
+        if note.open.take().is_some() {
+            continue;
         }
+        if let NoteWhat::Permission { ask } | NoteWhat::Question { ask, .. } = &note.what {
+            note.what = NoteWhat::NeedsYou { ask: ask.clone() };
+            continue;
+        }
+        room /= 2;
+        note.body = clip(&note.body, room);
     }
 }
 
@@ -330,6 +332,23 @@ mod tests {
         assert!(json.len() <= MAX_NOTE, "{}", json.len());
         let note: Note = serde_json::from_slice(&json).unwrap();
         assert!(note.body.starts_with("Run: ") && note.body.ends_with('…'), "{}", note.body);
+    }
+
+    #[test]
+    fn a_note_that_has_to_be_cut_to_fit_has_no_allow_button() {
+        // Few enough letters to be read, and about too many bytes once it is stamped.
+        let mut allowed = 0;
+        for letters in 450..=BODY - "Run: ".len() {
+            let command = "😀".repeat(letters);
+            let mut note = ask(&machine(), &waiting(run(&command)));
+            note.sent = u64::MAX;
+            let sent: Note = serde_json::from_slice(&bytes(&note)).unwrap();
+            if sent.what == (NoteWhat::Permission { ask: "ask-1".into() }) {
+                assert_eq!(sent.body, format!("Run: {command}"));
+                allowed += 1;
+            }
+        }
+        assert!((1..BODY - 450).contains(&allowed), "{allowed}");
     }
 
     #[test]

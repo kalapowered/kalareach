@@ -143,10 +143,14 @@ pub(crate) fn waiting(shared: &Shared) -> Vec<String> {
     live.map(|r| r.machine.id.clone()).filter(|id| !delivered.contains(id)).collect()
 }
 
-/// Setting up notifications is going on, and closing the connections now would leave it half done.
+/// Setting up notifications is going on, and closing the connections now would leave it half done:
+/// the server is being asked, or a pass is on its way to a machine that is there or is still being
+/// looked for.
 pub(crate) fn busy(shared: &Shared) -> bool {
-    shared.push.one.try_lock().is_err()
-        || waiting(shared).iter().any(|machine| shared.connected(machine))
+    shared.push.one.try_lock().is_err() || {
+        let asked: Vec<String> = shared.push.asked().iter().cloned().collect();
+        asked.iter().any(|machine| shared.within_reach(machine))
+    }
 }
 
 /// Makes up what didn't work before: a server that couldn't be reached, a machine that is new.

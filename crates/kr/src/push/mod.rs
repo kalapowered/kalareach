@@ -39,9 +39,10 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 const LAST_LINE: Duration = Duration::from_secs(1);
 /// How many rung phones the record keeps.
 const RANG: usize = 1000;
-/// After a start, what asks a question connects again. Until it has had this long, a list of what
-/// waits would be missing some, and phones would take those off their screens.
-const BACK: Duration = Duration::from_secs(10);
+/// After a start, what asks a question connects again, and an agent's follower gets ten seconds for
+/// each try. Until it has all had this long, a list of what waits may be missing some, and phones
+/// would take those off their screens.
+const BACK: Duration = Duration::from_secs(60);
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 const DAY: u64 = 24 * 60 * 60;
@@ -326,8 +327,9 @@ impl<O: Out> Pusher<O> {
                 return (phone, Done::Yes);
             }
             let mut out = Note::clone(&note);
-            out.sent = now();
-            out.open = (Instant::now() >= self.lists_from).then(|| self.hub.open_asks());
+            let (sent, open) = self.hub.open_asks();
+            out.sent = sent;
+            out.open = (Instant::now() >= self.lists_from).then_some(open);
             let Some(sealed) = seal::seal(&to.pass.key, &note::bytes(&out)) else {
                 tracing::warn!("{} gave a key for notifications that is none", to.name);
                 return (phone, Done::Yes);

@@ -5,6 +5,7 @@
 //! The process that asks owns the ask: an agent's hook, or the module that talks to its API. It
 //! makes the random id and keeps it when it has to connect again. This is only the list.
 
+use super::session::now;
 use super::{Hub, Who};
 use crate::agents::no;
 use kr_net::hides;
@@ -135,9 +136,10 @@ impl Drop for Ending<'_> {
 }
 
 impl Hub {
-    /// The ids of what waits for a person.
-    pub fn open_asks(&self) -> Vec<String> {
-        self.state().asks.open.keys().cloned().collect()
+    /// The ids of what waits for a person, and when that was so.
+    pub fn open_asks(&self) -> (u64, Vec<String>) {
+        let state = self.state();
+        (now(), state.asks.open.keys().cloned().collect())
     }
 
     /// Puts something in front of the person on all their phones.
@@ -146,8 +148,14 @@ impl Hub {
         let (send, receive) = oneshot::channel();
         let id = ask.id.clone();
         let session = ask.session.clone();
-        let open = Open { ask: ask.clone(), to: Some(send), from: None };
-        self.state().asks.open.insert(id.clone(), open);
+        {
+            let mut state = self.state();
+            // Stamped under the lock that `open_asks` reads under: what a list leaves out is never
+            // older than the list.
+            ask.since = now();
+            let open = Open { ask: ask.clone(), to: Some(send), from: None };
+            state.asks.open.insert(id.clone(), open);
+        }
         self.send(Event::Ask { ask });
         self.update(&session, |_| {});
         AskTicket { hub: self.clone(), id, reply: Some(receive) }

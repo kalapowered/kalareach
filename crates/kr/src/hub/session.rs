@@ -225,7 +225,8 @@ impl Cx {
             app: info.as_ref().and_then(|info| info.app.clone()).unwrap_or_default(),
             app_name: app_name.to_owned(),
             folder: info.map(|info| info.folder).unwrap_or_default(),
-            since: now(),
+            // The hub says when.
+            since: 0,
             what,
             // The hub says so, if it is so.
             partly_shown: false,
