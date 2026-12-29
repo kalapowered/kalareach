@@ -29,6 +29,26 @@ impl Settler {
         Settler { emulator, scanner: Scanner::new(0), found: Vec::new(), cols }
     }
 
+    pub fn cols(&self) -> u16 {
+        self.cols
+    }
+
+    /// As new, but keeping the rows that it has made.
+    pub fn clear(&mut self) {
+        self.scanner = Scanner::new(0);
+        self.found.clear();
+        let reset = || {
+            self.emulator.unmute();
+            // Out of any sequence that was half there, then the terminal's own reset.
+            self.emulator.feed(b"\x18\x1bc");
+            // What it would have answered to the output is for nobody.
+            self.emulator.answers(&mut Vec::new());
+        };
+        if contained(reset).is_none() {
+            self.start_over();
+        }
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) {
         if contained(|| self.take(bytes)).is_none() {
             self.start_over();

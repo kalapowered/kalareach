@@ -3,7 +3,7 @@
 //! A terminal that gets a snapshot and the output after it must end up like one that got all of the
 //! output, on recordings of real programs and on random output.
 
-use super::{Mark, View, settle};
+use super::{Mark, Settler, View, settle};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
@@ -400,6 +400,19 @@ fn output_settles() {
     let raw = b"Downloading [=>   ] 25%\rDownloading [===> ] 75%\r\x1b[K\x1b[32mDone\x1b[0m\r\n\
         one\r\ntwo\r\n\x1b[2A\x1b[Kfirst\r\n\r\n\x08abc\x08\x08X\r\nPassword: ";
     assert_eq!(settle(raw, 40), "\x1b[0;32mDone\x1b[0m\nfirst\ntwo\naXc\nPassword:");
+}
+
+#[test]
+fn a_cleared_settler_reads_like_a_new_one() {
+    let mut settler = Settler::new(40);
+    // More lines than fit on the screen, so that some are kept above it.
+    settler.feed("earlier\r\n".repeat(300).as_bytes());
+    // It ends in red, in a narrow scrolling part of the other screen, half way through a title.
+    settler.feed(b"old\r\nlines\r\n\x1b[31mred\x1b[?1049h\x1b[2;3r\x1b]0;tit");
+    settler.clear();
+    let raw = b"new\r\n\r\nmore\r\n";
+    settler.feed(raw);
+    assert_eq!(settler.tail(usize::MAX).0, settle(raw, 40));
 }
 
 #[test]

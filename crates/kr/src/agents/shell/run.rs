@@ -10,17 +10,22 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::sync::Notify;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 
 /// The raw output kept for one command. The holder keeps the rest of the terminal.
 const KEEP: usize = 1 << 20;
 /// How much of the end the item is made from.
 const PREVIEW: usize = 32 << 10;
 const LINES: usize = 40;
+/// How many lines of the output the preview is read from. Few, so that the settler keeps every row
+/// it has made for the next time, also when lines wrap.
+const PREVIEW_LINES: usize = 400;
 /// A command that ended sooner than this ran into something, or only printed an answer.
 const QUICK: u64 = 5000;
 /// The item changes at most this often while the command runs.
 const EVERY: Duration = Duration::from_millis(200);
+/// After this long without output, a preview starts from scratch.
+const QUIET: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Output {
@@ -55,6 +60,13 @@ impl Output {
         end[..most / 2].iter().position(|&b| b == b'\n').map_or(end, |at| &end[at + 1..])
     }
 
+    /// [`Self::end`], and no more lines of it than this.
+    fn last_lines(&self, most: usize, lines: usize) -> &[u8] {
+        let end = self.end(most);
+        let ends = end.iter().enumerate().rev().filter(|(_, byte)| **byte == b'\n');
+        ends.map(|(at, _)| &end[at + 1..]).nth(lines).unwrap_or(end)
+    }
+
     /// Everything that is kept, as it looked.
     pub fn text(&self) -> String {
         let mut settler = Settler::new(self.cols);
@@ -83,6 +95,10 @@ pub struct Command {
     pub output: Output,
     /// What still comes is the shell's own.
     over: bool,
+    /// Reads the preview, and serves again the next time: making one is a row of memory for each
+    /// line of output, and five times a second that is more than the allocator of the static Linux
+    /// program gives back.
+    preview: Option<Settler>,
     state: RunState,
     exit: Option<i32>,
     took: Option<u64>,
@@ -100,6 +116,7 @@ impl Command {
             asks: false,
             output,
             over: false,
+            preview: None,
             state: RunState::Running,
             exit: None,
             took: None,
@@ -113,12 +130,17 @@ impl Command {
         self.agent && self.interactive && self.state != RunState::Failed && !quick
     }
 
-    fn put(&self, cx: &Cx, links: &Links) {
+    fn put(&mut self, cx: &Cx, links: &Links) {
         let (output, more) = match self.hidden() {
             true => (String::new(), false),
             false => {
-                let mut settler = Settler::new(self.output.cols);
-                let end = self.output.end(PREVIEW);
+                let cols = self.output.cols;
+                if self.preview.as_ref().is_some_and(|settler| settler.cols() != cols) {
+                    self.preview = None;
+                }
+                let settler = self.preview.get_or_insert_with(|| Settler::new(cols));
+                settler.clear();
+                let end = self.output.last_lines(PREVIEW, PREVIEW_LINES);
                 settler.feed(end);
                 // Addresses are looked for in more than what shows: a server says where it is
                 // and then goes on.
@@ -167,7 +189,7 @@ fn lock(command: &Mutex<Command>) -> MutexGuard<'_, Command> {
 }
 
 impl Run {
-    pub fn start(cx: &Cx, links: &Links, command: Command) -> Run {
+    pub fn start(cx: &Cx, links: &Links, mut command: Command) -> Run {
         command.put(cx, links);
         let shared = Arc::new(Mutex::new(command));
         let changed = Arc::new(Notify::new());
@@ -175,11 +197,16 @@ impl Run {
         let (cx, links) = (cx.clone(), links.clone());
         tokio::spawn(async move {
             loop {
-                woken.notified().await;
+                // A command that has stopped printing keeps no settler for its preview.
+                if timeout(QUIET, woken.notified()).await.is_err() {
+                    let Some(command) = weak.upgrade() else { break };
+                    lock(&command).preview = None;
+                    woken.notified().await;
+                }
                 sleep(EVERY).await;
                 // Gone once the command has ended, and then the last word is said.
                 let Some(command) = weak.upgrade() else { break };
-                let command = lock(&command);
+                let mut command = lock(&command);
                 if command.state != RunState::Running {
                     break;
                 }
@@ -222,6 +249,8 @@ impl Run {
         let mut command = self.command();
         if !std::mem::replace(&mut command.interactive, true) {
             command.put(cx, links);
+            // So that the preview that this made goes again if nothing more is printed.
+            self.changed.notify_one();
         }
     }
 
