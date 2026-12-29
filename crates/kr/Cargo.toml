@@ -31,6 +31,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 libc = "0.2"
 
 [dev-dependencies]
+kr-core = { path = "../kr-core" }
 kr-net = { workspace = true, features = ["testing"] }
 
 [lints]

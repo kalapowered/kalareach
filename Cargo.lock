@@ -1976,6 +1976,7 @@ dependencies = [
  "data-encoding",
  "flate2",
  "kr-brand",
+ "kr-core",
  "kr-hold",
  "kr-net",
  "kr-wire",

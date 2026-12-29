@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The core of the phone apps against a real `kr main`, over a relay and a pairing server on this
+//! computer.
+
+#![cfg(unix)]
+
+mod machine;
+
+use kr_core::*;
+use kr_wire::{Answer, TermSize, When, Why};
+use machine::{Machine, SOON};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(Default)]
+struct Keychain(Mutex<HashMap<String, Vec<u8>>>);
+
+impl SecretStore for Keychain {
+    fn load(&self, name: String) -> Result<Option<Vec<u8>>, Unreadable> {
+        Ok(self.0.lock().unwrap().get(&name).cloned())
+    }
+    fn save(&self, name: String, value: Vec<u8>) -> bool {
+        self.0.lock().unwrap().insert(name, value);
+        true
+    }
+    fn delete(&self, name: String) {
+        self.0.lock().unwrap().remove(&name);
+    }
+}
+
+#[derive(Default)]
+struct Screen {
+    cards: Mutex<Vec<MachineCard>>,
+    drawn: Mutex<Vec<u8>>,
+    sending: Mutex<Vec<Sending>>,
+}
+
+impl MachinesListener for Screen {
+    fn machines(&self, machines: Vec<MachineCard>) {
+        *self.cards.lock().unwrap() = machines;
+    }
+    fn ask_over(&self, _machine: String, _ask: String, _over: kr_wire::AskOver) {}
+}
+
+impl ConversationListener for Screen {
+    fn items(&self, _items: Vec<kr_wire::Item>, _fresh: bool, _older: bool) {}
+    fn sending(&self, sending: Vec<Sending>) {
+        *self.sending.lock().unwrap() = sending;
+    }
+    fn session(&self, _session: kr_wire::Session) {}
+    fn screen(&self, _screen: Option<kr_wire::ScreenText>) {}
+    fn link(&self, _link: MachineLink) {}
+    fn ended(&self) {}
+}
+
+impl TerminalScreen for Screen {
+    fn clear(&self) {
+        self.drawn.lock().unwrap().clear();
+    }
+    fn draw(&self, bytes: Vec<u8>) {
+        self.drawn.lock().unwrap().extend(bytes);
+    }
+    fn size(&self, _size: TermSize) {}
+    fn link(&self, _link: MachineLink) {}
+    fn ended(&self) {}
+}
+
+impl TransferProgress for Screen {
+    fn progress(&self, _done: u64, _total: u64) -> bool {
+        true
+    }
+}
+
+impl PairListener for Screen {
+    fn step(&self, _step: PairStep) {}
+}
+
+impl Screen {
+    fn card(&self) -> MachineCard {
+        self.cards.lock().unwrap().first().expect("a machine").clone()
+    }
+
+    fn drawn(&self, wanted: &str) -> bool {
+        String::from_utf8_lossy(&self.drawn.lock().unwrap()).contains(wanted)
+    }
+
+    fn connected(&self) -> bool {
+        self.cards.lock().unwrap().first().is_some_and(|c| c.link == MachineLink::Connected)
+    }
+}
+
+async fn wait(what: &str, mut until: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !until() {
+        assert!(started.elapsed() < SOON, "waited too long for {what}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_apps_core_does_everything_against_a_real_kr() {
+    let mut machine = Machine::start();
+    let folder = machine.home.join("phone").to_string_lossy().into_owned();
+    let setup = CoreSetup {
+        folder: folder.clone(),
+        phone: "Riley's iPhone".into(),
+        system: "iOS 27.2".into(),
+        version: "0.1.0 (1)".into(),
+    };
+    let core = Core::new(setup, Arc::new(Keychain::default())).expect("a core");
+    let screen = Arc::new(Screen::default());
+    let _watch = core.watch_machines(screen.clone());
+    core.active(true);
+
+    let (_socket, code) = machine.show_code();
+    let id = core.pair(code.link(), screen.clone()).await.expect("paired");
+    wait("the machine", || screen.connected()).await;
+    let name = screen.card().machine.name;
+    assert!(!name.is_empty());
+
+    // Settings and the list of phones.
+    core.rename_machine(id.clone(), "Attic".into()).await.expect("renamed");
+    wait("the new name", || screen.card().machine.name == "Attic").await;
+    let phones = core.phones(id.clone()).await.expect("phones");
+    assert_eq!(phones.len(), 1);
+    assert_eq!(phones[0].name, "Riley's iPhone");
+    assert!(phones[0].this);
+    let home = machine.home.to_string_lossy().into_owned();
+    core.folders(id.clone(), String::new()).await.expect("folders");
+
+    // A session, and its terminal.
+    let session = core.start(id.clone(), None, Some(home), false).await.expect("started");
+    machine.sessions.push(session.clone());
+    wait("the session", || screen.card().sessions.iter().any(|s| s.id == session)).await;
+    let size = TermSize { cols: 80, rows: 24 };
+    let terminal = core.terminal(id.clone(), session.clone(), size, screen.clone());
+    terminal.type_in(b"echo Mark-a$((1+1))\n".to_vec());
+    wait("the output", || screen.drawn("Mark-a2")).await;
+
+    // A shell takes no messages, and the person hears it.
+    let _talk = core.watch_conversation(id.clone(), session.clone(), screen.clone());
+    let front = screen.card().sessions[0].front;
+    core.say(id.clone(), session.clone(), front, "hello".into(), Vec::new(), When::Queue);
+    wait("the refusal", || {
+        screen.sending.lock().unwrap().first().is_some_and(|s| s.failed.is_some())
+    })
+    .await;
+
+    // Nobody asked anything.
+    let allow = Answer::Allow { always: None };
+    let unknown = core.answer(id.clone(), "none".into(), allow).await;
+    assert!(matches!(unknown, Err(Trouble::Refused { why: Why::Gone, .. })), "{unknown:?}");
+
+    // kr restarts, for an update say. The session lives on and the phone comes back to it.
+    machine.restart();
+    terminal.type_in(b"echo Mark-b$((1+1))\n".to_vec());
+    wait("the output after the restart", || screen.drawn("Mark-b2")).await;
+    wait("the machine again", || screen.connected()).await;
+
+    // Files, both ways.
+    let bytes: Vec<u8> = (0..2_000_000).map(|i| (i % 251) as u8).collect();
+    let photo = format!("{folder}/photo.bin");
+    std::fs::write(&photo, &bytes).expect("written");
+    let file = core
+        .upload(id.clone(), session.clone(), photo, "photo.bin".into(), screen.clone())
+        .await
+        .expect("uploaded");
+    assert!(std::fs::read(&file.file.path).expect("on the machine") == bytes);
+    let here = core
+        .download(id.clone(), file.file.path.clone(), screen.clone())
+        .await
+        .expect("downloaded");
+    assert!(std::fs::read(here).expect("on the phone") == bytes);
+    std::fs::remove_file(&file.file.path).expect("removed");
+    let uploads = std::path::Path::new(&file.file.path).parent().expect("a folder");
+    let _ = std::fs::remove_dir(uploads);
+
+    // A web server on the machine.
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = server.local_addr().expect("bound").port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = server.accept().await {
+            tokio::spawn(async move {
+                let mut buf = [0; 4];
+                while socket.read_exact(&mut buf).await.is_ok() {
+                    if socket.write_all(&buf).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let web = core.open_web_app(id.clone(), port).await.expect("opened");
+    let local: u16 = web.url().trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.expect("listens");
+    tcp.write_all(b"ping").await.expect("sent");
+    let mut answer = [0; 4];
+    tcp.read_exact(&mut answer).await.expect("came back");
+    assert_eq!(&answer, b"ping");
+
+    // The session ends.
+    core.close(id.clone(), session.clone()).await.expect("closed");
+    wait("the session to go", || screen.card().sessions.iter().all(|s| s.id != session)).await;
+    machine.sessions.retain(|s| s != &session);
+
+    // Removing the phone at the computer says so on the phone, and it can forget the computer.
+    machine.remove(&phones[0].id);
+    wait("the removal", || screen.card().link == MachineLink::Removed).await;
+    core.remove_machine(id).await.expect("removed");
+    assert!(core.machines().is_empty());
+}
