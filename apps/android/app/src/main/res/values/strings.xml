@@ -299,7 +299,8 @@
     <string name="your_aliases">Your aliases</string>
     <string name="commands">Commands</string>
     <string name="search">Find a command</string>
-    <string name="no_curl">No curl?</string>
+    <string name="no_curl">No curl? Use wget</string>
+    <string name="use_curl">Use curl instead</string>
     <string name="account">Account</string>
     <string name="account_why">Sign in with the same address on your computer and this phone, and your computers show up here by themselves. Nothing gets in until you compare numbers.</string>
     <string name="add">Add</string>

@@ -4,6 +4,11 @@
 
 package to.kala.reach.ui.first
 
+import to.kala.reach.design.TouchTarget
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Box
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
@@ -25,7 +30,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -134,11 +138,18 @@ private fun Step(number: Int, text: String) {
 }
 
 /** The line that installs KalaReach, for either kind of computer, with copy and share. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InstallLine() {
     val p = kala
     var windows by rememberSaveable { mutableIntStateOf(0) }
-    val command = if (windows == 1) Brand.INSTALL_WINDOWS else Brand.INSTALL_UNIX
+    // Some Linux computers come without curl.
+    var wget by rememberSaveable { mutableStateOf(false) }
+    val command = when {
+        windows == 1 -> Brand.INSTALL_WINDOWS
+        wget -> Brand.INSTALL_WGET
+        else -> Brand.INSTALL_UNIX
+    }
     val context = LocalContext.current
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -148,21 +159,21 @@ private fun InstallLine() {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
             listOf(R.string.mac_or_linux, R.string.windows).forEachIndexed { i, name ->
                 val on = windows == i
-                Text(
-                    stringResource(name),
-                    Modifier
-                        .selectable(on, role = Role.Tab) { windows = i }
-                        .heightIn(min = 40.dp)
-                        .padding(top = 10.dp)
-                        .drawBehind {
+                Box(
+                    Modifier.selectable(on, role = Role.Tab) { windows = i; copied = false }.heightIn(min = TouchTarget),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(name),
+                        Modifier.drawBehind {
                             if (on) drawLine(p.sageText, Offset(0f, size.height + 4.dp.toPx()), Offset(size.width, size.height + 4.dp.toPx()), 2.dp.toPx())
                         },
-                    style = Type.footnoteStrong,
-                    color = if (on) p.ink else p.inkThird,
-                )
+                        style = Type.footnoteStrong,
+                        color = if (on) p.ink else p.inkThird,
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(Space.xs))
         CodeBlock(Modifier.fillMaxWidth(), scroll = false) {
             // Never broken before "| sh": the address starts its own line.
             val cut = command.indexOf("https://")
@@ -178,21 +189,9 @@ private fun InstallLine() {
                 }
             }
         }
-        Text(stringResource(R.string.one_line), Modifier.padding(top = Space.xxs), style = Type.caption, color = p.inkThird)
-        // Some Linux computers come without curl.
-        if (windows == 0) {
-            Text(stringResource(R.string.no_curl), Modifier.padding(top = Space.xs), style = Type.footnoteStrong, color = p.inkSecond)
-            SelectionContainer {
-                BasicText(
-                    Brand.INSTALL_WGET,
-                    style = Type.mono.copy(color = p.inkSecond),
-                    // A second line, where large text leaves no room on one.
-                    maxLines = 2,
-                    autoSize = TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 12.sp),
-                )
-            }
-        }
-        Row {
+        Spacer(Modifier.height(Space.s))
+        // Moved left by the button's padding, so that the share sign lines up with the block.
+        Row(Modifier.offset(x = -Space.xs)) {
             TextAction(stringResource(R.string.send_to_computer), { share(context, command) }, icon = Icons.Rounded.Share)
             Spacer(Modifier.width(Space.s))
             TextAction(
@@ -207,6 +206,16 @@ private fun InstallLine() {
                 },
                 icon = Icons.Rounded.ContentCopy,
             )
+        }
+        FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.xxs)) {
+            Text(stringResource(R.string.one_line), style = Type.caption, color = p.inkThird)
+            if (windows == 0) {
+                TextAction(
+                    stringResource(if (wget) R.string.use_curl else R.string.no_curl),
+                    { wget = !wget; copied = false },
+                    style = Type.caption,
+                )
+            }
         }
     }
 }
