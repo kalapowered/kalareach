@@ -5,6 +5,7 @@ import SwiftUI
 struct RootView: View {
     @Bindable var model: AppModel
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorScheme) private var scheme
     @State private var needsYou = NeedsYouPresenter()
 
     var body: some View {
@@ -30,11 +31,17 @@ struct RootView: View {
             NotificationsOffer().tint(Color.sageText)
         }
         .onOpenURL { model.open(url: $0) }
+        // A program that asks a session for its colours is told what the person looks at.
+        .onChange(of: scheme, initial: true) { _, scheme in model.core.appearance(dark: scheme == .dark) }
         .onChange(of: waiting, initial: true) { _, _ in showAsks() }
         .onChange(of: phase) { old, phase in
             // Opening the app brings up what waits, like a bank asking to confirm a payment.
             if old == .background { model.bringBackAll() }
-            if phase == .active { showAsks() }
+            if phase == .active {
+                // The system turns the scheme over and back while it pictures the app for its switcher.
+                model.core.appearance(dark: scheme == .dark)
+                showAsks()
+            }
         }
         .onChange(of: model.pairing) { _, _ in showAsks() }
         .onChange(of: model.justPaired) { _, _ in showAsks() }
