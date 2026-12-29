@@ -10,8 +10,15 @@ pub fn asks(sequence: &[u8]) -> bool {
     let sequence = as_read(sequence);
     match sequence.get(1) {
         Some(b'[') => Control::of(&sequence).is_some_and(|control| control_asks(&control)),
-        // Colour and clipboard queries.
-        Some(b']') => parts(&sequence).skip(1).any(|part| part == b"?"),
+        // Colour and clipboard queries, and what a terminal can do.
+        Some(b']') => {
+            let body = &sequence[2..];
+            let digits = body.iter().take_while(|byte| byte.is_ascii_digit()).count();
+            let (number, rest) = body.split_at(digits);
+            let rest = rest.strip_prefix(b";").unwrap_or(rest);
+            parts(&sequence).skip(1).any(|part| part == b"?")
+                || number == b"1337" && rest.starts_with(b"Capabilities")
+        }
         // Capability and setting queries, and graphics queries.
         Some(b'P') => {
             let after = &sequence[2..];
@@ -19,7 +26,11 @@ pub fn asks(sequence: &[u8]) -> bool {
             let query = &after[at.unwrap_or(after.len())..];
             query.starts_with(b"+q") || query.starts_with(b"$q")
         }
-        Some(b'_') => sequence.windows(4).any(|part| part == b"a=q," || part == b"a=q;"),
+        // A graphics header that goes on for too long is answered with an error.
+        Some(b'_') => {
+            let header = sequence.iter().position(|&byte| byte == b';').unwrap_or(sequence.len());
+            header > 4096 || sequence.windows(4).any(|part| part == b"a=q," || part == b"a=q;")
+        }
         Some(b'Z') => true,
         _ => false,
     }
@@ -111,6 +122,8 @@ mod tests {
             "\x1b]52;c;?\x07",
             "\x1bP+q544e\x1b\\",
             "\x1bZ",
+            "\x1b]1337;Capabilities\x07",
+            "\x1b]1337Capabilities\x07",
             "\x1b[\r18t",
             "\x1b[6\x00n",
             "\x1b\x00[6n",
