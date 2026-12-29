@@ -188,11 +188,11 @@ final class ConversationStore {
         !uploading && (!typed(in: session).isEmpty || files.contains { goes($0, to: session) })
     }
 
-    /// An agent and nano take files that the text doesn't name. Anything else would lose them, so
-    /// those stay in the bar.
+    /// The computer says whether a file that the text doesn't name gets there, as to an agent or
+    /// nano. Anything else would lose it, so those stay in the bar.
     private func takesUnnamed(_ session: Session?) -> Bool {
         guard let session else { return false }
-        return session.takesFiles || session.isAgent || session.app == "nano"
+        return session.takesFiles || session.isAgent
     }
 
     private func goes(_ file: PendingFile, to session: Session?) -> Bool {

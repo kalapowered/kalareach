@@ -267,7 +267,7 @@ class ConversationStore(
 
     /** An agent and nano take files that the text doesn't name. Anything else would lose them. */
     private val takesUnnamed: Boolean
-        get() = session?.let { it.takesFiles || it.isAgent || it.app == "nano" } == true
+        get() = session?.let { it.takesFiles || it.isAgent } == true
 
     /** Whether a file goes with the message. One that doesn't stays in the bar. */
     private fun goes(file: PendingFile) =
