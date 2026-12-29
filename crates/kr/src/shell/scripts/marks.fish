@@ -28,11 +28,18 @@ if not set -q __kr_marks
             alias
             return
         end
-        set -l files $__fish_data_dir/functions/*.fish $__fish_vendor_functionsdirs/*.fish
         set -l names (functions -n | string split ', ')
+        # Printing a function that is still in its file reads the file, which holds up the
+        # prompt. Of those, only what `alias --save` wrote is wanted.
+        set -l skip (status list-files functions 2>/dev/null | string match -r '[^/]+(?=\.fish$)')
+        set -l files $fish_function_path/*.fish
         if test -n "$files"
-            set -l shipped (string escape --style=regex -- (path basename -E $files))
-            set names (string match -v -r -- '^(?:'(string join '|' -- $shipped)')$' $names)
+            set -l other (command grep -L -e "--description 'alias " $files 2>/dev/null)
+            test -n "$other"; and set -a skip (path basename -E $other)
+        end
+        if test -n "$skip"
+            set skip (string escape --style=regex -- $skip)
+            set names (string match -v -r -- '^(?:'(string join '|' -- $skip)')$' $names)
         end
         test -n "$names"; and functions -- $names
     end
