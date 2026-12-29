@@ -216,7 +216,7 @@ async fn a_dead_pass_is_forgotten() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn only_an_agents_long_turn_is_worth_a_push_when_it_ends() {
+async fn an_agents_turn_is_worth_a_push_when_it_ends() {
     let mut test = Test::new(&["p1"]).await;
     let mut seen = Seen::default();
     let working = |since| SessionState::Working { since };
@@ -224,12 +224,14 @@ async fn only_an_agents_long_turn_is_worth_a_push_when_it_ends() {
     let turn = |kind, since, at| {
         [session(kind, working(since)), session(kind, finished(at)), session(kind, finished(at))]
     };
+    // Nobody typed at the machine lately, so a short turn counts too.
     for state in turn(SessionKind::Agent, 1_000, 20_000) {
         test.pusher.changed(&mut seen, state);
     }
     for state in turn(SessionKind::Shell, 1_000, 90_000) {
         test.pusher.changed(&mut seen, state);
     }
+    assert_eq!(test.next().await.note.what, NoteWhat::Finished);
     test.quiet().await;
     let asked = SessionState::NeedsYou { since: 20_000 };
     for state in [working(1_000), asked, working(1_000), finished(90_000), finished(90_000)] {

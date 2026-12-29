@@ -28,7 +28,9 @@ use tokio::time::{Instant, sleep};
 const AT_DESK: Duration = Duration::from_secs(30);
 /// How long they get before the phones hear of it.
 const DESK_WAIT: Duration = Duration::from_secs(10);
-/// An agent's turn that took longer than this is worth a push when it ends.
+/// Somebody who typed at the machine within this long may well see a short turn end there.
+const WATCHING: Duration = Duration::from_secs(120);
+/// An agent's turn that took longer than this is worth a push when it ends, even then.
 const LONG_TURN: Duration = Duration::from_secs(30);
 /// While an ask is open: who has stopped looking, or has only now given a pass.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
@@ -187,10 +189,10 @@ impl<O: Out> Pusher<O> {
                 seen.working.entry(session.id).or_insert(since);
             }
             SessionState::Finished { at, failed } => {
-                let long = seen.working.remove(&session.id).is_some_and(|since| {
-                    u128::from(at.saturating_sub(since)) > LONG_TURN.as_millis()
-                });
-                if long && session.kind == SessionKind::Agent {
+                let Some(since) = seen.working.remove(&session.id) else { return };
+                let long = u128::from(at.saturating_sub(since)) > LONG_TURN.as_millis();
+                let watched = !long && self.typed_within(&session.id, WATCHING);
+                if !watched && session.kind == SessionKind::Agent {
                     tokio::spawn(self.clone().finished(session, at, failed));
                 }
             }
@@ -203,9 +205,13 @@ impl<O: Out> Pusher<O> {
     }
 
     fn at_desk(&self, session: &str) -> bool {
+        self.typed_within(session, AT_DESK)
+    }
+
+    fn typed_within(&self, session: &str, time: Duration) -> bool {
         self.hub
             .desk(session)
-            .is_some_and(|desk| u128::from(now().saturating_sub(desk.typed)) < AT_DESK.as_millis())
+            .is_some_and(|desk| u128::from(now().saturating_sub(desk.typed)) < time.as_millis())
     }
 
     /// The pairing ids of the phones that can be pushed to.
