@@ -135,7 +135,7 @@ fn from_key(key: &str) -> String {
 pub fn expand(folder: &str) -> PathBuf {
     match folder.strip_prefix('~') {
         Some("") => paths::home(),
-        Some(rest) if rest.starts_with('/') => paths::home().join(&rest[1..]),
+        Some(rest) if rest.starts_with(std::path::is_separator) => paths::home().join(&rest[1..]),
         _ => PathBuf::from(folder),
     }
 }

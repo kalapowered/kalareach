@@ -84,7 +84,7 @@ pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str
 
 /// Recent folders, or the ones that begin with what was typed.
 fn folders(recent: Vec<String>, like: &str) -> Vec<String> {
-    if !like.starts_with(['/', '~']) {
+    if !like.starts_with('~') && !std::path::Path::new(like).has_root() {
         let like = like.to_lowercase();
         return recent
             .into_iter()
@@ -93,7 +93,7 @@ fn folders(recent: Vec<String>, like: &str) -> Vec<String> {
             .collect();
     }
     let typed = start::expand(like).to_string_lossy().into_owned();
-    let (parent, part) = match typed.rfind('/') {
+    let (parent, part) = match typed.rfind(std::path::is_separator) {
         _ if like == "~" => (typed.clone(), String::new()),
         Some(at) => (typed[..=at].to_owned(), typed[at + 1..].to_owned()),
         None => return Vec::new(),
