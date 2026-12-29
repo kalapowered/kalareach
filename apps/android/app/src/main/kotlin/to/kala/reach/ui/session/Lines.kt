@@ -5,6 +5,8 @@
 
 package to.kala.reach.ui.session
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.tween
@@ -84,9 +86,10 @@ private fun Turning(words: String, modifier: Modifier) {
     Row(
         modifier.semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Space.xs),
+        // On the grid of the tool rows above it: the mark where their sign is, the words under theirs.
+        horizontalArrangement = Arrangement.spacedBy(Space.s),
     ) {
-        SignalMark(Signal.Working, null)
+        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) { SignalMark(Signal.Working, null) }
         Text(words, style = Type.secondary, color = kala.inkSecond)
     }
 }

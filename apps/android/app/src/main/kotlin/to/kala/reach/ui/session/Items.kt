@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
@@ -339,6 +338,8 @@ private fun ToolRow(
     content: (@Composable () -> Unit)?,
     /** The detail stands under the title, as a command under what it is for. */
     under: Boolean = false,
+    /** It is being done now: the mark that turns stands where the sign was. */
+    running: Boolean = false,
 ) {
     val p = kala
     var open by rememberSaveable { mutableStateOf(false) }
@@ -352,7 +353,10 @@ private fun ToolRow(
                 .heightIn(min = 32.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(icon, null, Modifier.size(18.dp), tint = p.inkThird)
+            Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+                if (running) SignalMark(Signal.Working, stringResource(R.string.running_now))
+                else Icon(icon, null, Modifier.size(18.dp), tint = p.inkThird)
+            }
             Spacer(Modifier.width(Space.s))
             // A long title gives way to the mark after it, which would otherwise be squeezed to nothing
             // and wrap letter by letter.
@@ -425,15 +429,37 @@ private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
 
 @Composable
 private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: RunAsk?) {
+    val running = ran.state == RunState.RUNNING && asked == null
     ToolRow(
         // "Ran npm test" has said "npm test": the title gets the room.
-        Icons.Outlined.PlayCircle, ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
-        trailing = { if (asked != null) AskMark(asked) else RunMark(ran.state, ran.exit, ran.took) },
+        toolSign(ran.title, ran.detail), ran.title, ran.detail.takeIf { !" ${ran.title} ".contains(" $it ") },
+        running = running,
+        trailing = { if (asked != null) AskMark(asked) else if (!running) RunMark(ran.state, ran.exit, ran.took) },
         content = if (ran.output.isBlank() && !ran.more) null else {
             { Output(store, item.id, ran.output, ran.more) }
         },
         under = true,
     )
+}
+
+/** The sign of what was done, as on the iPhone. */
+private fun toolSign(title: String, detail: String): ImageVector {
+    val parts = title.split(' ', limit = 2)
+    val known = when (parts.first().lowercase()) {
+        "read", "opened", "open" -> Icons.Outlined.Description
+        "edited", "edit", "wrote", "write", "created", "update", "updated" -> Icons.Outlined.Edit
+        "searched", "search", "grep", "glob", "found", "look" -> Icons.Outlined.Search
+        "fetched", "fetch", "browsed" -> Icons.Outlined.Language
+        "ran", "run", "bash" -> Icons.Outlined.Terminal
+        "asked" -> Icons.AutoMirrored.Outlined.HelpOutline
+        else -> null
+    }
+    // "Read Checkout.tsx": then the detail is empty, or says which file or folder.
+    val isPath = ' ' !in detail && (detail.startsWith("/") || detail.drop(1).startsWith(":\\"))
+    val namesAThing = parts.size == 2 && known != null && (detail.isEmpty() || detail.endsWith(parts[1]) || isPath)
+    // A command, whatever its sentence begins with. "server: tool" is not one.
+    return if (detail.isNotEmpty() && !namesAThing && !parts.first().endsWith(":")) Icons.Outlined.Terminal
+    else known ?: Icons.Outlined.CheckCircle
 }
 
 /** A command and what it printed. */
