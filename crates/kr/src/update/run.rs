@@ -4,14 +4,12 @@
 //! look is `kr update --quiet` in a process of its own, so it gets through also when whoever asked
 //! for it doesn't live long.
 //!
-//! The main process holds a lock on `run/update.pid` with its number in it, so others can ask it to
-//! look, or to move to a newer version, with SIGHUP.
+//! The main process holds a lock and has its number in `run/update.pid`, so others can ask it to
+//! look, or to move to a newer version: with SIGHUP, or on Windows with a named event.
 
 use super::{VERSION, state, versions};
 use crate::paths;
 use std::fs::File;
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const EVERY: u64 = 6 * 60 * 60;
@@ -32,6 +30,8 @@ pub async fn follow(updating: impl Fn(bool) + Sync) {
     // Before anybody can know the number: an early SIGHUP must not end the process.
     #[cfg(unix)]
     let mut asked = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
+    #[cfg(windows)]
+    let mut asked = crate::system::asked("look").ok();
     let _announced = announce();
     let spread = chance() % SPREAD;
     loop {
@@ -43,7 +43,6 @@ pub async fn follow(updating: impl Fn(bool) + Sync) {
         if state::since(state.checked) >= EVERY + spread && state::since(state.tried) >= AGAIN {
             look();
         }
-        #[cfg(unix)]
         if let Some(asked) = &mut asked {
             tokio::select! {
                 _ = tokio::time::sleep(TICK) => {}
@@ -65,13 +64,20 @@ pub fn look() {
     if !versions::running_installed() || state::since(state::load().tried) < 60 {
         return;
     }
-    let mut look = Command::new(paths::bin());
+    look_by_itself();
+}
+
+/// `kr update --quiet` off this terminal: closing the window neither ends it nor makes the terminal
+/// ask about it.
+#[cfg(unix)]
+fn look_by_itself() {
+    use std::process::Stdio;
+    let mut look = std::process::Command::new(paths::bin());
     look.args(["update", "--quiet"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     look.env_remove("KR_SESSION").env_remove("KR_TTY");
-    #[cfg(unix)]
     // SAFETY: setsid, fork and _exit are safe to call between fork and exec.
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut look, || {
@@ -90,6 +96,15 @@ pub fn look() {
     }
 }
 
+#[cfg(windows)]
+fn look_by_itself() {
+    use kr_hold::windows::spawn::{Console, Stdio, detached};
+    let env: Vec<_> = std::env::vars_os().filter(|(name, _)| name != "KR_SESSION").collect();
+    let args = ["update".as_ref(), "--quiet".as_ref()];
+    // Without the handles of this process, or whoever reads what `kr` says would wait for it.
+    let _ = detached(&paths::bin(), &args, &env, &paths::root(), Stdio::default(), Console::Hidden);
+}
+
 /// Replaces this process by the installed `kr main`. It returns only if that failed.
 pub fn restart() -> std::io::Error {
     #[cfg(unix)]
@@ -98,7 +113,11 @@ pub fn restart() -> std::io::Error {
         std::process::Command::new(paths::bin()).arg("main").exec()
     }
     #[cfg(windows)]
-    std::io::ErrorKind::Unsupported.into()
+    match crate::system::replace_main() {
+        // The new one waits until we are gone.
+        Ok(()) => std::process::exit(0),
+        Err(error) => error,
+    }
 }
 
 /// A person ran `kr`, or opened a window: looks if nobody has for a while. It never waits.
@@ -119,7 +138,7 @@ pub fn ask(main: u32) {
     #[cfg(unix)]
     signal(main, libc::SIGHUP);
     #[cfg(windows)]
-    let _ = main;
+    crate::system::ask(main, "look");
 }
 
 /// Ends the main process, for uninstalling where no service does it.
@@ -127,7 +146,7 @@ pub fn end(main: u32) {
     #[cfg(unix)]
     signal(main, libc::SIGTERM);
     #[cfg(windows)]
-    let _ = main;
+    crate::system::ask(main, "stop");
 }
 
 #[cfg(unix)]
@@ -136,34 +155,29 @@ fn signal(process: u32, signal: libc::c_int) {
     unsafe { libc::kill(process as libc::pid_t, signal) };
 }
 
-fn pid_file() -> std::io::Result<File> {
+/// Windows lets nobody else read a file that is locked, so there the number is beside the lock.
+const LOCK: &str = if cfg!(windows) { "update.running" } else { "update.pid" };
+
+fn lock_file() -> std::io::Result<File> {
     std::fs::create_dir_all(paths::run())?;
-    File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(paths::run().join("update.pid"))
+    File::options().create(true).truncate(false).write(true).open(paths::run().join(LOCK))
 }
 
 fn announce() -> Option<File> {
-    let mut file = pid_file().ok()?;
+    let lock = lock_file().ok()?;
     // Somebody who is looking at it lets go in a moment. There is only one main process.
-    file.lock().ok()?;
-    file.set_len(0).ok()?;
-    write!(file, "{}", std::process::id()).ok()?;
-    Some(file)
+    lock.lock().ok()?;
+    std::fs::write(paths::run().join("update.pid"), std::process::id().to_string()).ok()?;
+    Some(lock)
 }
 
 /// The number of the main process, if one runs.
 pub fn main_process() -> Option<u32> {
-    let mut file = pid_file().ok()?;
     // Shared, so that two who look at once don't take each other for the main process.
-    if file.try_lock_shared().is_ok() {
+    if lock_file().ok()?.try_lock_shared().is_ok() {
         return None;
     }
-    let mut number = String::new();
-    file.read_to_string(&mut number).ok()?;
+    let number = std::fs::read_to_string(paths::run().join("update.pid")).ok()?;
     number.trim().parse().ok()
 }
 

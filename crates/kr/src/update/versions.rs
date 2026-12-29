@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! `versions/<version>/kr`, and `bin/kr`, which starts one of them.
+//! `versions/<version>/kr`, and `bin/kr`, which starts one of them: a symlink to it, or on Windows a
+//! second name of the same file.
 //!
 //! Every process that runs from a version holds a shared lock in its folder, so an old version is
 //! deleted only when nothing runs from it any more: no holder, no window.
@@ -12,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const PROGRAM: &str = if cfg!(windows) { "kr.exe" } else { "kr" };
+pub const PROGRAM: &str = if cfg!(windows) { "kr.exe" } else { "kr" };
 const IN_USE: &str = ".running";
 
 pub fn folder(version: &str) -> PathBuf {
@@ -27,13 +28,28 @@ pub fn program(version: &str) -> PathBuf {
 pub fn running_installed() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let Ok(exe) = exe.canonicalize() else { return false };
-    paths::versions().canonicalize().is_ok_and(|versions| exe.starts_with(versions))
+    let inside =
+        |folder: PathBuf| folder.canonicalize().is_ok_and(|folder| exe.starts_with(folder));
+    // Windows says the name that the program was started by, which may be the one in `bin`.
+    inside(paths::versions())
+        || cfg!(windows) && paths::bin().parent().is_some_and(|bin| inside(bin.into()))
 }
 
 /// The version that `bin/kr` starts.
+#[cfg(unix)]
 pub fn installed() -> Option<String> {
     let target = std::fs::read_link(paths::bin()).ok()?;
     Some(target.parent()?.file_name()?.to_str()?.to_owned())
+}
+
+#[cfg(windows)]
+pub fn installed() -> Option<String> {
+    let bin = paths::bin();
+    let versions = std::fs::read_dir(paths::versions()).ok()?;
+    versions
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .find(|version| crate::system::same_file(&bin, &program(version)))
 }
 
 /// Points `bin/kr` to a version in one step, so it is never missing.
@@ -46,21 +62,22 @@ pub fn point_to(version: &str) -> io::Result<()> {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    link(&Path::new("../versions").join(version).join(PROGRAM), &new)?;
+    link(version, &new)?;
     std::fs::rename(&new, &bin)?;
     sync_folder(folder);
     Ok(())
 }
 
 #[cfg(unix)]
-fn link(to: &Path, at: &Path) -> io::Result<()> {
-    std::os::unix::fs::symlink(to, at)
+fn link(version: &str, at: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(Path::new("../versions").join(version).join(PROGRAM), at)
 }
 
-// Windows has no link that everybody may make. Its half of the updater is still to come.
+/// A symlink needs rights that people don't have. A second name doesn't, and renaming it over a
+/// program that runs works too.
 #[cfg(windows)]
-fn link(_to: &Path, _at: &Path) -> io::Result<()> {
-    Err(io::ErrorKind::Unsupported.into())
+fn link(version: &str, at: &Path) -> io::Result<()> {
+    std::fs::hard_link(program(version), at)
 }
 
 /// Copies a program in as a version. It appears whole or not at all.
@@ -70,7 +87,8 @@ pub fn add(version: &str, from: &Path) -> io::Result<()> {
     let new = folder.join(".kr.new");
     std::fs::copy(from, &new)?;
     make_runnable(&new)?;
-    File::open(&new)?.sync_all()?;
+    // Windows only writes out what was opened for writing.
+    File::options().write(true).open(&new)?.sync_all()?;
     std::fs::rename(&new, program(version))?;
     sync_folder(&folder);
     Ok(())

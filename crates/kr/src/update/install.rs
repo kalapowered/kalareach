@@ -92,7 +92,7 @@ async fn take(
     std::fs::create_dir_all(&beside).map_err(fetch::disk)?;
     let ready = async {
         fetch::program(client, file, &beside).await?;
-        let tested = selftest(&beside.join("kr"), version).await;
+        let tested = selftest(&beside.join(versions::PROGRAM), version).await;
         if tested.is_err() {
             let failed = state::Failed { version: version.to_owned(), at: state::now() };
             state::change(|state| state.failed = Some(failed))?;
@@ -145,6 +145,9 @@ async fn selftest(program: &Path, version: &str) -> anyhow::Result<()> {
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn().context("The new version doesn't run on this computer.")?;
+    // Everything that it starts ends with this, because a group can't be ended on Windows.
+    #[cfg(windows)]
+    let _job = child.raw_handle().map(crate::system::end_with_us).transpose()?;
     let Ok(status) = tokio::time::timeout(SELFTEST, child.wait()).await else {
         // What it started goes with it.
         #[cfg(unix)]

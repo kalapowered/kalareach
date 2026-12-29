@@ -62,7 +62,7 @@ pub async fn program(client: &reqwest::Client, file: &File, folder: &Path) -> an
         save(response, file, &packed).await
     };
     tokio::time::timeout(LONGEST, download).await.context("The download took too long.")??;
-    unpack(&packed, &folder.join("kr"), file.unpacked)?;
+    unpack(&packed, &folder.join(super::versions::PROGRAM), file.unpacked)?;
     std::fs::remove_file(packed)?;
     Ok(())
 }
