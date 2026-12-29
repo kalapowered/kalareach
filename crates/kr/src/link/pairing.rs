@@ -159,15 +159,15 @@ async fn codes(link: &Link, news: mpsc::Sender<PairNews>) {
     let number = pairing.number.fetch_add(1, Ordering::Relaxed) + 1;
     let mut troubled = false;
     loop {
-        // A phone finds this computer through the relay, so no code before it is there.
-        let endpoint = tokio::select! {
-            endpoint = online(link) => endpoint,
+        // A phone finds this computer through the relay, so no code before it is there. The
+        // endpoint is not held on to: one that gives way to a new one has to go.
+        let intro = tokio::select! {
+            endpoint = online(link) => endpoint.map(|endpoint| Intro::new(&endpoint)),
             () = news.closed() => return,
         };
-        let Some(endpoint) = endpoint else { return };
+        let Some(intro) = intro else { return };
         let offer = Arc::new(Offer::new(link.inner.key.public()));
         let label = offer.code().label().to_owned();
-        let intro = Intro::new(&endpoint);
         match intro.announce(&link.inner.key, &label, LIVES).await {
             Ok(()) => troubled = false,
             Err(error) => {

@@ -99,9 +99,9 @@ pub async fn keep(link: Link) {
         for connection in link.inner.phones.connections() {
             connection.close(closed::RESTARTING.into(), b"");
         }
-        // Closing can take longer than the new one should wait for, and finishes by itself.
-        let closing = tokio::spawn(async move { endpoint.close().await });
-        let _ = timeout(Duration::from_secs(1), closing).await;
+        // Given a second and then dropped, which stops it at once: an old endpoint that lived on
+        // would connect to the relay again and take the new one's place there.
+        let _ = timeout(Duration::from_secs(1), endpoint.close()).await;
     }
 }
 
