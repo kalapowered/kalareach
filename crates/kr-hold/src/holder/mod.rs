@@ -56,6 +56,10 @@ pub trait Pty: Send + Sync {
     fn unread(&self) -> usize;
     /// Returns once what was just written is there for `unread` to count, where that takes a moment.
     fn arrived(&self) {}
+    /// Lets a moment pass while `program` reads. It may end meanwhile.
+    fn wait(&self, _program: u32) {
+        thread::sleep(Duration::from_micros(200));
+    }
     /// Throws those away.
     fn drop_unread(&self);
     /// No process but the shell has this terminal, and the shell is still a shell.
@@ -407,11 +411,14 @@ impl Holder {
             // In this order: a program that reads no more never does again.
             let unread = self.pty.unread();
             if !self.pty.takes(only.program) || since.elapsed() > READS {
-                self.pty.drop_unread();
+                // Before the first write, what is there is the person's and stays.
+                if rest.len() < bytes.len() {
+                    self.pty.drop_unread();
+                }
                 break false;
             }
             if unread > 0 {
-                thread::sleep(Duration::from_micros(200));
+                self.pty.wait(only.program);
             } else if rest.is_empty() {
                 break true;
             } else {

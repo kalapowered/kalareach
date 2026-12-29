@@ -38,7 +38,8 @@ const QUIET: Duration = Duration::from_millis(50);
 /// What closing a session gives its programs before they are ended.
 const GRACE: Duration = Duration::from_secs(3);
 /// How long the console host may take to make keys of what was written to it, before we count them.
-const ARRIVES: Duration = Duration::from_millis(20);
+/// Nothing says when it has, and a quick program takes them before we see any.
+const ARRIVES: Duration = Duration::from_millis(50);
 
 pub fn run() -> ExitCode {
     console::keep_running();
@@ -149,14 +150,26 @@ impl holder::Pty for System {
     // Windows has no group in front, so this goes by who uses the console and who started whom.
     fn takes(&self, program: u32) -> bool {
         // SAFETY: no pointers.
-        let process = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) });
+        let Ok(process) = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) }) else {
+            return false;
+        };
+        // SAFETY: a handle that lives through the call.
+        let runs = || unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT };
         // First and quickly, whether it still runs: what it left has to be gone before a shell
-        // behind it reads.
-        let runs = process.is_ok_and(|process| {
-            // SAFETY: a handle that lives through the call.
-            unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT }
-        });
-        runs && console::reads(self.shell, program)
+        // behind it reads. And again, as it may have ended while we looked who is in front.
+        runs() && console::reads(self.shell, program) && runs()
+    }
+
+    // Thrown away here and now: the shell that waited for this program reads as soon as it ends.
+    fn wait(&self, program: u32) {
+        // SAFETY: no pointers.
+        let Ok(process) = owned(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, program) }) else {
+            return;
+        };
+        // SAFETY: a handle that lives through the call.
+        if unsafe { WaitForSingleObject(process.as_raw_handle(), 1) } == WAIT_OBJECT_0 {
+            console::flush(self.shell);
+        }
     }
 
     fn unread(&self) -> usize {

@@ -26,16 +26,27 @@ use windows_sys::Win32::System::Threading::{
 /// A process can use one console at a time, so one look at a time.
 static LOOKING: Mutex<()> = Mutex::new(());
 
+unsafe extern "system" fn stay(_event: u32) -> i32 {
+    1
+}
+
 /// Nothing that happens to a console that we look at ends us, and Ctrl-C works for what we start: a
 /// process group of its own, which a holder has, turns it off for its children.
 pub fn keep_running() {
-    unsafe extern "system" fn stay(_event: u32) -> i32 {
-        1
-    }
     // SAFETY: the first call turns Ctrl-C back on, the second adds a handler that only returns.
     unsafe {
         SetConsoleCtrlHandler(None, 0);
         SetConsoleCtrlHandler(Some(stay), 1);
+    }
+}
+
+/// Leaves the console that this process has and takes the one that `member` uses. Windows forgets
+/// the handlers whenever that changes, so ours goes in again: a Ctrl-C there mustn't end us.
+fn attach(member: u32) -> bool {
+    // SAFETY: no pointers, and a handler that only returns.
+    unsafe {
+        FreeConsole();
+        AttachConsole(member) != 0 && SetConsoleCtrlHandler(Some(stay), 1) != 0
     }
 }
 
@@ -57,12 +68,8 @@ pub fn mine() -> Vec<u32> {
 /// that has no console of its own.
 pub fn users(member: u32) -> Option<Vec<u32>> {
     let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
-    // SAFETY: no pointers.
-    unsafe {
-        FreeConsole();
-        if AttachConsole(member) == 0 {
-            return None;
-        }
+    if !attach(member) {
+        return None;
     }
     let mut list = mine();
     // SAFETY: no pointers.
@@ -77,12 +84,11 @@ pub fn users(member: u32) -> Option<Vec<u32>> {
 fn input<T>(member: u32, look: impl FnOnce(HANDLE) -> T) -> Option<T> {
     let _one = LOOKING.lock().unwrap_or_else(PoisonError::into_inner);
     let name: Vec<u16> = "CONIN$\0".encode_utf16().collect();
+    if !attach(member) {
+        return None;
+    }
     // SAFETY: a name that ends in zero, and a handle that is closed before the console is left.
     unsafe {
-        FreeConsole();
-        if AttachConsole(member) == 0 {
-            return None;
-        }
         let both = GENERIC_READ | GENERIC_WRITE;
         let shared = FILE_SHARE_READ | FILE_SHARE_WRITE;
         let none = std::ptr::null_mut();
@@ -165,9 +171,11 @@ pub fn started(process: u32) -> u64 {
     }
 }
 
-/// The process in front of the shell's console: the newest of those that were not started by
-/// another one of them, or the shell when it is alone. Git Bash's programs have no starter that
-/// is still there, which makes them such ones too.
+/// The process in front of the shell's console. A shell waits for the program that it runs, so
+/// that is the newest one that the shell started itself. A program that lost whoever started it,
+/// such as a server that a coding agent left running, doesn't come before it. Where the shell
+/// started none that is there (Git Bash's programs have no starter that is still there), it is the
+/// newest of those that no other one of them started, and the shell when it is alone.
 pub fn front(shell: u32) -> u32 {
     let Some(users) = users(shell) else { return shell };
     front_of(shell, &users, &processes())
@@ -175,21 +183,24 @@ pub fn front(shell: u32) -> u32 {
 
 fn front_of(shell: u32, users: &[u32], all: &HashMap<u32, (u32, String)>) -> u32 {
     let others: HashSet<u32> = users.iter().copied().filter(|&process| process != shell).collect();
-    others
-        .iter()
-        .filter(|process| all.get(process).is_none_or(|(parent, _)| !others.contains(parent)))
-        .max_by_key(|&&process| started(process))
-        .copied()
+    let born = started(shell);
+    let newest = |these: Vec<u32>| these.into_iter().max_by_key(|&process| started(process));
+    let by = |process: &u32| all.get(process).map(|&(parent, _)| parent);
+    let own = others.iter().filter(|&process| by(process) == Some(shell)).copied();
+    newest(own.filter(|&process| started(process) >= born).collect())
+        .or_else(|| {
+            let roots = others
+                .iter()
+                .filter(|&process| by(process).is_none_or(|parent| !others.contains(&parent)));
+            newest(roots.copied().collect())
+        })
         .unwrap_or(shell)
 }
 
-/// Whether `program` uses the shell's console and is what is in front there, or was started by it,
-/// as a coding agent that a script runs is.
+/// Whether `program` is what is in front on the shell's console, or was started by it, as a coding
+/// agent that a script runs is.
 pub fn reads(shell: u32, program: u32) -> bool {
     let Some(users) = users(shell) else { return false };
-    if !users.contains(&program) {
-        return false;
-    }
     let all = processes();
     let front = front_of(shell, &users, &all);
     let mut at = program;
@@ -197,6 +208,10 @@ pub fn reads(shell: u32, program: u32) -> bool {
     for _ in 0..64 {
         if at == front {
             return true;
+        }
+        // The shell reads again once nothing is before it.
+        if at == shell {
+            return false;
         }
         let Some(&(parent, _)) = all.get(&at) else { return false };
         // An older number that was used again is not what started it.

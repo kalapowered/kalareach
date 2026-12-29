@@ -226,7 +226,9 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
     let session = Session::new();
     assert_eq!(session.start(), "ok");
     let mut screen = Screen::attach(&session, "one");
-    let mut main = Conn::connect(&session.socket, "main", false).unwrap();
+    // Longer than the holder waits for a program to read.
+    let longer = Duration::from_secs(10);
+    let mut main = Conn::connect_within(&session.socket, "main", false, longer).unwrap();
     let front = |what: &str| session.wait_for(what, |info| info.front != info.shell).front;
     let back = |what: &str| session.wait_for(what, |info| info.front == info.shell && info.alone);
 
@@ -252,9 +254,11 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
     let error = main.type_to(front("ping in front"), b"echo LEA^KED\r").unwrap_err();
     assert_eq!(error.to_string(), "gone");
     back("ping at its end");
-    screen.type_in("echo done\r");
-    screen.until("done");
-    assert!(!screen.text().contains("LEAKED"), "{}", screen.text());
+    // A sum, because the line that is typed shows before anything ran.
+    screen.type_in("set /a 40*1000+7\r");
+    screen.until("40007");
+    // Not even the start of the line: what a program reads is shown.
+    assert!(!screen.text().contains("LEA"), "{}", screen.text());
 
     // One that runs behind another still runs, but it isn't the one that reads.
     screen.type_in("start /b ping -n 100 127.0.0.1 >nul\r");
@@ -264,7 +268,7 @@ fn what_a_program_leaves_unread_never_reaches_the_shell() {
     let error = main.type_to(behind, b"a word astray\r").unwrap_err();
     assert_eq!(error.to_string(), "gone");
     screen.type_in("\x1a\r");
-    screen.type_in("echo after\r");
-    screen.until("after");
+    screen.type_in("set /a 50*1000+9\r");
+    screen.until("50009");
     assert!(!screen.text().contains("astray"), "{}", screen.text());
 }
