@@ -100,9 +100,13 @@ fn choices(question: &Question) -> Option<Vec<NoteChoice>> {
     }
     let mut names: Vec<NoteChoice> = Vec::new();
     for choice in &question.choices {
-        let name = clip(&one_line(&choice.name), CHOICE);
-        // Two buttons that read the same can't be told apart.
-        if names.iter().any(|other| other.name == name) {
+        let name = one_line(&choice.name);
+        // A name that a button would cut, or show as something else, is read in the app. So are two
+        // that read the same, which a button can't tell apart.
+        if name.chars().count() > CHOICE
+            || choice.name.chars().any(hides)
+            || names.iter().any(|other| other.name == name)
+        {
             return None;
         }
         names.push(NoteChoice { id: choice.id.clone(), name });
@@ -364,7 +368,7 @@ mod tests {
         let mut long = question(4, false, true);
         long.text = "Which of these should the service keep its data in? ".repeat(10);
         for (n, choice) in long.choices.iter_mut().enumerate() {
-            choice.name = format!("{n} {}", "a long name of a choice ".repeat(4));
+            choice.name = format!("{n} {}", "é".repeat(CHOICE - 2));
         }
         let mut note = ask(&machine(), &waiting(AskWhat::Question { questions: vec![long] }));
         note.sent = u64::MAX;
@@ -373,5 +377,18 @@ mod tests {
         let NoteWhat::Question { choices, free: true, .. } = sent.what else { panic!("{sent:?}") };
         assert_eq!(choices.len(), 4);
         assert!(choices.iter().all(|choice| choice.name.chars().count() == CHOICE));
+    }
+
+    #[test]
+    fn a_choice_that_a_button_would_cut_has_no_buttons() {
+        let asks = |name: &str| {
+            let mut asked = question(2, false, false);
+            asked.choices[1].name = name.into();
+            ask(&machine(), &waiting(AskWhat::Question { questions: vec![asked] })).what
+        };
+        let needs_you = NoteWhat::NeedsYou { ask: "ask-1".into() };
+        assert!(matches!(asks(&"x".repeat(CHOICE)), NoteWhat::Question { .. }));
+        assert_eq!(asks(&"x".repeat(CHOICE + 1)), needs_you);
+        assert_eq!(asks("Keep\u{202e}it"), needs_you);
     }
 }
