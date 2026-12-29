@@ -2,7 +2,7 @@
 
 import Network
 import SwiftUI
-import UserNotifications
+@preconcurrency import UserNotifications
 
 @MainActor
 enum Launch {
@@ -34,7 +34,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         #endif
         FirstStart.wipeIfNew()
         do {
-            launch = .ready(AppModel(core: try Core(setup: Self.setup(), keep: KeychainStore())))
+            let core = try Core(setup: Self.setup(), keep: KeychainStore())
+            PushHooks.started(core: core)
+            launch = .ready(AppModel(core: core))
         } catch {
             launch = .failed(Trouble.words(error))
         }
@@ -66,38 +68,45 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         guard case .ready(let model) = launch else { return }
         PushHooks.registered(token: token, core: model.core)
     }
+
+    /// A quiet push from a machine.
+    func application(
+        _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    ) async -> UIBackgroundFetchResult {
+        await PushHooks.arrived(userInfo)
+    }
 }
 
-extension AppDelegate: UNUserNotificationCenterDelegate {
-    nonisolated func userNotificationCenter(
+extension AppDelegate: @preconcurrency UNUserNotificationCenterDelegate {
+    // On the main actor: the system wants its completion handlers called there.
+    func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
-        let machine = info["machine"] as? String
-        let session = info["session"] as? String
-        let visible = await MainActor.run {
-            guard case .ready(let model) = launch, let machine, let session else { return false }
-            return model.onScreen == SessionRef(machine: machine, session: session)
+        // What is on screen needs no banner over it. What became of a button always does.
+        if info["outcome"] == nil, case .ready(let model) = launch,
+           let machine = info["machine"] as? String, let session = info["session"] as? String,
+           model.onScreen == SessionRef(machine: machine, session: session) {
+            return []
         }
-        // What is on screen needs no banner over it.
-        return visible ? [] : [.banner, .list, .sound]
+        return [.banner, .list, .sound]
     }
 
-    nonisolated func userNotificationCenter(
+    func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
-        let info = response.notification.request.content.userInfo
-        let machine = info["machine"] as? String
-        let session = info["session"] as? String
-        let ask = info["ask"] as? String
-        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else {
+        guard [UNNotificationDefaultActionIdentifier, PushCategories.open].contains(response.actionIdentifier) else {
             await PushHooks.handle(response)
             return
         }
-        await MainActor.run {
-            guard case .ready(let model) = launch else { return }
-            if let ask { model.bringBack(ask) }
-            if let machine, let session { model.open(SessionRef(machine: machine, session: session)) }
+        let info = response.notification.request.content.userInfo
+        guard case .ready(let model) = launch, let machine = info["machine"] as? String else { return }
+        if let ask = info["ask"] as? String { model.bringBack(ask) }
+        if let session = info["session"] as? String, !session.isEmpty {
+            model.open(SessionRef(machine: machine, session: session))
+        } else {
+            // A new phone: the machine's page lists them.
+            model.path = [.machine(machine)]
         }
     }
 }

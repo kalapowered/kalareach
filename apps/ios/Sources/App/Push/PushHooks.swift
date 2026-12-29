@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Where notifications meet the app: the phone's push token, and the buttons on a notification.
+// Where notifications meet the app: the phone's push token, the buttons on a notification, and the
+// quiet push that takes a notification away.
 
-import Foundation
-import UserNotifications
+import UIKit
+@preconcurrency import UserNotifications
 
 @MainActor
 enum PushHooks {
+    /// For the one button that needs the whole core.
+    private static var core: (any CoreProtocol)?
+
+    static func started(core: any CoreProtocol) {
+        self.core = core
+    }
+
     /// The system gave this phone a push token. The core registers it and gives every machine its
     /// own pass to push to it.
     static func registered(token: Data, core: any CoreProtocol) {
@@ -16,6 +24,109 @@ enum PushHooks {
         Task { try? await core.setPushToken(token: .apns(token: hex, sandbox: sandbox, topic: topic)) }
     }
 
-    /// A button of a notification, pressed while the app was away.
-    nonisolated static func handle(_ response: UNNotificationResponse) async {}
+    /// A button of a notification, pressed while the app was away. It returns when the machine has
+    /// said yes or no, and the notification says which.
+    static func handle(_ response: UNNotificationResponse) async {
+        guard response.actionIdentifier != UNNotificationDismissActionIdentifier else { return }
+        let background = UIApplication.shared.beginBackgroundTask(withName: "answer")
+        await press(response)
+        UIApplication.shared.endBackgroundTask(background)
+    }
+
+    private static func press(_ response: UNNotificationResponse) async {
+        let request = response.notification.request
+        let shown = request.content
+        // What a button does comes from the sealed note, and only if the notification shows that note:
+        // whoever delivers a push could put other words over it.
+        guard let sealed = shown.userInfo["kr"] as? String,
+              let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
+              shown.title == opened.note.title, shown.body == opened.note.body, shown.subtitle.isEmpty,
+              shown.categoryIdentifier == PushCategories.identifier(for: opened.note.what)
+        else {
+            await say("That didn't work. Open the app to try again.", on: request, failed: true)
+            return
+        }
+        let note = opened.note
+        do {
+            if response.actionIdentifier == PushCategories.remove, case .paired(let phone, let name) = note.what {
+                guard let core else { throw Trouble.Here(text: "Open the app to remove it.") }
+                try await core.removePhone(machine: note.machine, phone: phone)
+                await say("Removed \(name)", on: request, failed: false)
+                return
+            }
+            guard let (answer, words) = answer(to: response, note: note) else {
+                await say("That didn't work. Open the app to try again.", on: request, failed: true)
+                return
+            }
+            // The system gives a button about twenty seconds, and saying what happened needs some of it.
+            try await answerFromPush(note: note, answer: answer, seconds: 15, keep: KeychainStore())
+            await say(words, on: request, failed: false)
+        } catch Trouble.Refused(_, let text), Trouble.NotPaired(let text) {
+            // The machine said no, mostly because somebody else was faster. Its words say who.
+            await say(text, on: request, failed: false)
+        } catch {
+            await say("That didn't reach \(opened.machine). Open the app to try again.", on: request, failed: true)
+        }
+    }
+
+    private static func answer(to response: UNNotificationResponse, note: Note) -> (Answer, String)? {
+        let action = response.actionIdentifier
+        switch note.what {
+        case .permission:
+            if action == PushCategories.allow { return (.allow(always: nil), "Allowed") }
+            if action == PushCategories.deny { return (.deny(say: nil), "Denied") }
+        case .question(_, let question, let choices, let free):
+            if action == PushCategories.reply, free,
+               let typed = (response as? UNTextInputNotificationResponse)?.userText, !typed.isEmpty {
+                return (.replies(replies: [QuestionReply(question: question, choices: [], text: typed)]), typed)
+            }
+            if action.hasPrefix(PushCategories.choicePrefix),
+               let index = Int(action.dropFirst(PushCategories.choicePrefix.count)), choices.indices.contains(index) {
+                let choice = choices[index]
+                return (.replies(replies: [QuestionReply(question: question, choices: [choice.id], text: nil)]),
+                        choice.name)
+            }
+        default:
+            break
+        }
+        return nil
+    }
+
+    /// Shows the outcome in place of the question.
+    private static func say(_ words: String, on request: UNNotificationRequest, failed: Bool) async {
+        let content = UNMutableNotificationContent()
+        content.title = request.content.title
+        content.body = words
+        content.threadIdentifier = request.content.threadIdentifier
+        var info: [AnyHashable: Any] = ["outcome": true]
+        info["machine"] = request.content.userInfo["machine"]
+        info["session"] = request.content.userInfo["session"]
+        // A tap on a failed answer brings the question back.
+        if failed { info["ask"] = request.content.userInfo["ask"] }
+        content.userInfo = info
+        content.interruptionLevel = failed ? .timeSensitive : .passive
+        content.sound = failed ? .default : nil
+        try? await UNUserNotificationCenter.current()
+            .add(UNNotificationRequest(identifier: request.identifier, content: content, trigger: nil))
+    }
+
+    /// A quiet push: the question was answered somewhere else, so its notification goes. What became of
+    /// a button stays.
+    static func arrived(_ userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
+        guard let sealed = userInfo["kr"] as? String,
+              let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
+              case .over(let ask) = opened.note.what
+        else { return .noData }
+        let center = UNUserNotificationCenter.current()
+        let over = await center.deliveredNotifications().filter {
+            let info = $0.request.content.userInfo
+            return info["outcome"] == nil
+                && ($0.request.identifier == ask
+                    || info["ask"] as? String == ask && info["machine"] as? String == opened.note.machine)
+        }
+        center.removeDeliveredNotifications(withIdentifiers: over.map(\.request.identifier))
+        // Removing takes a moment, and the app may be put to sleep when this returns. Asking again waits.
+        _ = await center.deliveredNotifications()
+        return .newData
+    }
 }
