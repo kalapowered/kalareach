@@ -59,8 +59,12 @@ impl Gnome {
         let shown = Command::new("loginctl")
             .args(["show-user", &me, "--property=Display", "--value"])
             .output();
-        let login = shown.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
-        let login = login.unwrap_or_default();
+        // A question that gets no answer changes nothing.
+        let Ok(shown) = shown else { return };
+        if !shown.status.success() {
+            return;
+        }
+        let login = String::from_utf8_lossy(&shown.stdout).trim().to_owned();
         let holds = self.tool.as_mut().is_some_and(|tool| matches!(tool.try_wait(), Ok(None)));
         if holds && login == self.login {
             return;
