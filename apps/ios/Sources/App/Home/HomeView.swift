@@ -82,8 +82,8 @@ private struct HomeBar: View {
 
             if model.hasMachines, model.tab == .machines {
                 Button {
-                    let only = model.machines.count == 1 ? model.machines.first?.machine.id : nil
-                    model.newSession = NewSessionRequest(machine: only)
+                    let there = model.machines.filter { !$0.gone }
+                    model.newSession = NewSessionRequest(machine: there.count == 1 ? there.first?.machine.id : nil)
                 } label: {
                     HStack(spacing: Space.xs) {
                         Image(systemName: "plus")

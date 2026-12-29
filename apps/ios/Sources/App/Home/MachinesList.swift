@@ -221,12 +221,17 @@ private struct MachineHeader: View {
 
             switch card.link {
             case .connected, .connecting, .away:
-                RoundButton(symbol: "plus", label: "Start something on \(card.machine.name)", tint: .sageText, size: 34) {
-                    model.newSession = NewSessionRequest(machine: card.machine.id)
+                // With one machine "New session" does the same.
+                if model.machines.filter({ !$0.gone }).count > 1 {
+                    RoundButton(
+                        symbol: "plus", label: "Start something on \(card.machine.name)", tint: .sageText, size: 34
+                    ) {
+                        model.newSession = NewSessionRequest(machine: card.machine.id)
+                    }
+                    .disabled(away)
+                    .opacity(away ? 0.35 : 1)
+                    .accessibilityIdentifier("add-\(card.machine.name)")
                 }
-                .disabled(away)
-                .opacity(away ? 0.35 : 1)
-                .accessibilityIdentifier("add-\(card.machine.name)")
             case .removed:
                 Button("Pair again") { model.pairing = PairingRequest(start: .camera) }
                     .buttonStyle(CapsuleStyle(kind: .quiet, height: 44, wide: false))
