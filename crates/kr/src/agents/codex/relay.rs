@@ -655,6 +655,17 @@ fn others(user: &Value, added: &Map<String, Value>) -> BTreeSet<String> {
     others
 }
 
+/// Whether the person has turned a feature on themselves.
+fn has_features(user: &Value, added: &Map<String, Value>) -> bool {
+    let on = |value: &Value| *value == true || value["enabled"] == true;
+    let any = |table: Option<&Value>| {
+        table.and_then(Value::as_object).is_some_and(|all| all.values().any(on))
+    };
+    any(user.get("features"))
+        || any(added.get("features"))
+        || added.iter().any(|(key, value)| key.starts_with("features.") && on(value))
+}
+
 /// Adds what the server can't get from its command line when a conversation opens: our
 /// instruction, the question tool, and the other ways of asking switched off. `read` is what the
 /// server says of the configuration for that folder.
@@ -666,6 +677,12 @@ fn adjust(params: &mut Value, read: &Value) {
         _ => Map::new(),
     };
     if user["features"][QUESTIONS].is_null() {
+        // Codex warns at the desk that the question tool isn't finished. Where only ours is on,
+        // there is nothing of the person's to warn about.
+        let quiet = user.is_object() && user["suppress_unstable_features_warning"].is_null();
+        if quiet && !has_features(user, &config) {
+            set(&mut config, &["suppress_unstable_features_warning"], true.into());
+        }
         set(&mut config, &["features", QUESTIONS], true.into());
     }
     let mut instruction = INSTRUCTION.to_owned();
@@ -737,6 +754,14 @@ mod tests {
         );
         let said = params["developerInstructions"].as_str().unwrap();
         assert!(said.starts_with("Be brief.\n\nKalaReach") && said.contains("pushary tools"));
+
+        // With nothing of theirs turned on, Codex says nothing of ours that isn't finished.
+        let mut params = json!({});
+        adjust(&mut params, &json!({ "config": {} }));
+        assert_eq!(params["config"]["suppress_unstable_features_warning"], true);
+        let mut params = json!({});
+        adjust(&mut params, &json!({ "config": { "features": { "x": true } } }));
+        assert_eq!(params["config"].get("suppress_unstable_features_warning"), None);
 
         // Their own choice about the question tool stays.
         let read =
