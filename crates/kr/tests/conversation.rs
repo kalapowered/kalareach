@@ -11,7 +11,9 @@
 mod machine;
 
 use kr_core::*;
-use kr_wire::{Item, RunState, ScreenText, Session, SessionKind, TermSize, What, When};
+use kr_wire::{
+    Item, RunState, ScreenText, Session, SessionKind, SessionState, TermSize, What, When,
+};
 use machine::{Machine, SOON};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -169,7 +171,7 @@ impl Shell {
         wait(title, || {
             self.items().into_iter().rev().find_map(|item| match item.what {
                 What::Ran { title: found, state, output, exit, more, .. }
-                    if found == title && state != RunState::Running =>
+                    if found == title && !matches!(state, RunState::Running | RunState::Open) =>
                 {
                     Some(Done { id: item.id, state, output: plain(&output), exit, more })
                 }
@@ -198,6 +200,18 @@ impl Shell {
         let before = self.now().front;
         self.say(line, Vec::new());
         wait("the program", || (self.now().front != before).then_some(())).await;
+    }
+
+    /// Until the command of this line shows as open and waiting, and the session as idle.
+    async fn open(&self, line: &str) {
+        wait(&format!("{line} open"), || {
+            let open = self.items().into_iter().rev().find_map(|item| match item.what {
+                What::Ran { title, state, .. } if title == line => Some(state == RunState::Open),
+                _ => None,
+            });
+            (open == Some(true) && self.now().state == SessionState::Idle).then_some(())
+        })
+        .await
     }
 
     async fn kind(&self, kind: SessionKind) {
@@ -433,6 +447,7 @@ async fn a_phone_follows_a_real_shell() {
     shell.start_program("python3 -q").await;
     shell.kind(SessionKind::Screen).await;
     shell.shows(">>>").await;
+    shell.open("python3 -q").await;
     shell.say("6*7", Vec::new());
     shell.shows("42").await;
     shell.button("screen/quit", None).await;
@@ -445,6 +460,7 @@ async fn a_phone_follows_a_real_shell() {
     shell.kind(SessionKind::Screen).await;
     let screen = shell.shows("second line").await;
     assert_eq!(screen.title, "notes.txt");
+    shell.open("nano notes.txt").await;
     let rows: Vec<String> = screen.rows.iter().map(|row| plain(row)).collect();
     assert_eq!(rows, ["first line", "second line"], "no title and key rows");
     shell.offers("nano/save").await;

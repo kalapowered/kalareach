@@ -123,6 +123,8 @@ pub enum RunState {
     Failed,
     /// Denied, or stopped by a person.
     Stopped,
+    /// It is open and waits for the person: an agent, an editor, a REPL, a shell over ssh.
+    Open,
     #[serde(other)]
     Unknown,
 }

@@ -446,6 +446,9 @@ impl Task {
         }
         self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
         self.marks(&marks);
+        if self.view.full_screen() || self.view.bracketed_paste() {
+            self.opened();
+        }
         let replies = self.view.replies();
         if !self.desk.window && !replies.is_empty() && end > self.old {
             self.cx.answer(&replies);
@@ -471,6 +474,25 @@ impl Task {
             self.startup_at = Some(now + PROMPT);
         }
         self.changed();
+    }
+
+    /// The program that the command runs took the keyboard: it waits for the person, and so does
+    /// the session.
+    fn opened(&mut self) {
+        let Some(command) = &mut self.command else { return };
+        if std::mem::replace(&mut command.interactive, true) {
+            return;
+        }
+        self.shell.open(&self.cx);
+        // An agent's own module says when it works.
+        if !self.is_agent() {
+            self.cx.hub.update(&self.cx.session, |live| {
+                if matches!(live.state, SessionState::Working { .. }) {
+                    live.state = SessionState::Idle;
+                    live.line.clear();
+                }
+            });
+        }
     }
 
     /// What the shell's marks say about the session.
@@ -747,8 +769,8 @@ impl Task {
         let known = self.program.as_ref().and_then(agents::apps::known);
         let waits_for_person =
             self.is_agent() || known.is_some() || (self.program.is_some() && self.full_screen);
-        if waits_for_person && let Some(command) = &mut self.command {
-            command.interactive = true;
+        if waits_for_person {
+            self.opened();
         }
         let marked = self.marked;
         let running = self.program.is_some();

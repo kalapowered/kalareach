@@ -195,6 +195,13 @@ impl Shell {
         }
     }
 
+    /// The program that runs took the keyboard, so its command waits for the person.
+    pub fn open(&mut self, cx: &Cx) {
+        if let Some(run) = &self.run {
+            run.open(cx, &self.links);
+        }
+    }
+
     /// A shell that has printed no mark says nothing about commands, so its screen shows.
     pub fn unmarked(&mut self, cx: &Cx, view: &View) {
         if !self.marked && self.live.is_none() {

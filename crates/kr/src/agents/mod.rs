@@ -65,6 +65,13 @@ impl Front {
         }
     }
 
+    /// The program in front of the shell took the keyboard.
+    pub fn open(&mut self, cx: &Cx) {
+        if let Front::Shell(shell) = self {
+            shell.open(cx);
+        }
+    }
+
     /// A shell without our marks shows its screen, once it has been quiet for a while.
     pub fn unmarked(&mut self, cx: &Cx, view: &View) {
         if let Front::Shell(shell) = self {

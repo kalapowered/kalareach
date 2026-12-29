@@ -121,12 +121,17 @@ impl Command {
                 (output, above || self.output.trimmed || end.len() < self.output.raw.len())
             }
         };
+        // A program that took the keyboard runs, but nobody waits for it: it waits.
+        let state = match self.state {
+            RunState::Running if self.interactive => RunState::Open,
+            state => state,
+        };
         cx.put(
             self.id.clone(),
             What::Ran {
                 title: self.title.clone(),
                 detail: String::new(),
-                state: self.state,
+                state,
                 output,
                 more,
                 exit: self.exit,
