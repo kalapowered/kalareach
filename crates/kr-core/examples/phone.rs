@@ -20,6 +20,7 @@
 //! phone <folder> watch <seconds>
 //! phone <folder> stay <seconds> machines|terminal <session>|items <session>|away
 //! phone <folder> drill <counting session> <session to type in> <seconds>
+//! phone <folder> follow <seconds>
 //! ```
 
 use kr_core::*;
@@ -265,16 +266,24 @@ async fn connected(seen: &Seen) -> Result<MachineCard, String> {
 
 fn sessions(card: &MachineCard) {
     for session in &card.sessions {
-        say(&json!({
-            "session": session.id,
-            "window": session.window,
-            "title": session.title,
-            "folder": session.folder,
-            "state": format!("{:?}", session.state),
-            "front": session.front,
-            "line": session.line,
-        }));
+        say(&told(session));
     }
+}
+
+/// What a phone's list of sessions has to go on.
+fn told(session: &Session) -> serde_json::Value {
+    json!({
+        "session": session.id,
+        "window": session.window,
+        "title": session.title,
+        "folder": session.folder,
+        "state": format!("{:?}", session.state),
+        "kind": format!("{:?}", session.kind),
+        "app": session.app,
+        "front": session.front,
+        "line": session.line,
+        "detail": session.detail,
+    })
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -516,6 +525,31 @@ async fn act(
                     say(&json!({ "at": now(), "connected": connected }));
                     last = Some(connected);
                 }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+        "follow" => {
+            // Every change of what the list of sessions says, with its time.
+            let seconds: u64 = arg(0)?.parse().map_err(|_| "seconds")?;
+            let until = Instant::now() + Duration::from_secs(seconds);
+            let mut last = std::collections::HashMap::new();
+            while Instant::now() < until {
+                let card = seen.cards.lock().unwrap().first().cloned();
+                let sessions = card.map(|card| card.sessions).unwrap_or_default();
+                let now = now() % 1_000_000;
+                for session in &sessions {
+                    let says = told(session).to_string();
+                    if last.insert(session.id.clone(), says.clone()).as_ref() != Some(&says) {
+                        println!("{now} {says}");
+                    }
+                }
+                last.retain(|id, _| {
+                    let here = sessions.iter().any(|session| session.id == *id);
+                    if !here {
+                        println!("{now} gone {id}");
+                    }
+                    here
+                });
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
