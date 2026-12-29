@@ -77,12 +77,13 @@ pub fn run(args: &[String]) -> ExitCode {
     traces::note_made(&missing);
     #[cfg(windows)]
     if std::env::var_os("KR_HOME").is_none()
-        && let Err(error) = super::windows::list_app()
+        && let Err(error) = super::windows::list_app(&installed)
     {
         println!("Couldn't list KalaReach under Settings > Apps: {error}");
     }
 
-    println!("KalaReach {installed} is installed in {}. Its command is kr.", shown(&paths::root()));
+    let folder = paths::program_root();
+    println!("KalaReach {installed} is installed in {}. Its command is kr.", shown(&folder));
     println!("To remove it: kr uninstall");
     note_search_path();
     start();

@@ -32,8 +32,10 @@ pub fn add_to_path() -> io::Result<bool> {
 }
 
 pub fn remove_from_path() -> io::Result<()> {
-    // Either place, as this runs when the folders are gone already.
-    let ours: Vec<String> = [Some(paths::root()), paths::windows_program_root()]
+    // Either place, as this runs when the folders are gone already. Another `KR_HOME` has only its
+    // own, and leaves the other where it is.
+    let real = std::env::var_os("KR_HOME").is_none();
+    let ours: Vec<String> = [Some(paths::root()), paths::windows_program_root().filter(|_| real)]
         .into_iter()
         .flatten()
         .map(|folder| folder.join("bin").display().to_string())
@@ -117,13 +119,13 @@ fn write_path(path: &str, kind: REG_VALUE_TYPE) -> io::Result<()> {
 const APP: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\KalaReach";
 
 /// Lists KalaReach under Settings > Apps, where Uninstall runs `kr uninstall`.
-pub fn list_app() -> io::Result<()> {
+pub fn list_app(version: &str) -> io::Result<()> {
     let program = paths::bin().display().to_string();
     let folder = paths::program_root().display().to_string();
     let size = std::fs::metadata(paths::bin()).map_or(0, |file| file.len() / 1024) as u32;
     let text = [
         ("DisplayName", kr_brand::NAME),
-        ("DisplayVersion", VERSION),
+        ("DisplayVersion", version),
         ("Publisher", kr_brand::COMPANY),
         ("DisplayIcon", &program),
         ("InstallLocation", &folder),
@@ -148,6 +150,10 @@ pub fn unlist_app() {
 
 /// After an update, Settings shows the version that runs.
 pub fn show_version() {
+    // A test copy, or a new version on trial in a home of its own, says nothing about the real one.
+    if std::env::var_os("KR_HOME").is_some() {
+        return;
+    }
     let (key, value) = (sys::wide(APP), sys::wide("DisplayVersion"));
     let mut units = [0u16; 64];
     let mut size = size_of_val(&units) as u32;
