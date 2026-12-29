@@ -1,0 +1,713 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Follows one `kr codex`: what its server says becomes the conversation, the state, the asks and
+//! the palette of the session.
+
+use super::link::{Down, Thread, Up};
+use super::palette::{self, Catalog};
+use super::shared::Shared;
+use super::waiting::{self, Answered, For, Waiting};
+use super::{asks, items};
+use crate::hub::Cx;
+use crate::hub::now;
+use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep, sleep_until, timeout};
+
+/// How often text that is being written reaches the phones.
+const FLUSH: Duration = Duration::from_millis(150);
+/// A screen that has no conversation by then is asking something of its own.
+const QUIET: Duration = Duration::from_secs(4);
+const HISTORY: u32 = 200;
+/// The most of a command's output that is kept.
+const OUTPUT: usize = 256 * 1024;
+const TERMINAL: &str = "terminal";
+const PLAN: &str = "plan";
+
+/// What the module's own tasks bring back.
+enum News {
+    History { thread: String, items: Vec<Value> },
+    Catalog(Catalog),
+    Link { port: u16, url: String, up: bool },
+}
+
+struct Follow {
+    cx: Cx,
+    shared: Arc<Shared>,
+    instance: String,
+    /// The conversation that is shown.
+    thread: Option<String>,
+    /// Another conversation was shown before, so the next one starts with a note.
+    switched: u32,
+    note: bool,
+    folder: String,
+    since: Option<u64>,
+    ended: SessionState,
+    state: Option<SessionState>,
+    /// What Codex said last, for the line of a finished turn.
+    words: String,
+    /// The plan that the turn made, if it made one.
+    plan: Option<String>,
+    limits: Value,
+    /// Items that are still going on.
+    going: HashMap<String, Value>,
+    dirty: HashSet<String>,
+    flush: Option<Instant>,
+    quiet: Option<Instant>,
+    /// The server's messages that wait until the history is in.
+    loading: Option<Vec<Value>>,
+    catalog: Catalog,
+    links: HashSet<u16>,
+    /// The asks that are open, by what they are for.
+    asks: HashMap<String, mpsc::UnboundedSender<Answered>>,
+    waiting: JoinSet<String>,
+    tasks: JoinSet<()>,
+    news: mpsc::UnboundedSender<News>,
+}
+
+pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
+    let (news, mut inbox) = mpsc::unbounded_channel();
+    let mut follow = Follow {
+        cx,
+        shared,
+        instance: String::new(),
+        thread: None,
+        switched: 0,
+        note: false,
+        folder: String::new(),
+        since: None,
+        ended: SessionState::Idle,
+        state: None,
+        words: String::new(),
+        plan: None,
+        limits: Value::Null,
+        going: HashMap::new(),
+        dirty: HashSet::new(),
+        flush: None,
+        quiet: None,
+        loading: None,
+        catalog: Catalog::default(),
+        links: HashSet::new(),
+        asks: HashMap::new(),
+        waiting: JoinSet::new(),
+        tasks: JoinSet::new(),
+        news,
+    };
+    // `kr codex` makes its socket before it starts anything, so this is short unless it is gone.
+    while let Some((read, mut write)) = connect(group).await {
+        let (out, mut outbox) = mpsc::channel::<Down>(64);
+        follow.shared.state().out = Some(out);
+        let writer = async move {
+            while let Some(down) = outbox.recv().await {
+                let Ok(mut line) = serde_json::to_string(&down) else { continue };
+                line.push('\n');
+                if write.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        };
+        let mut writing = JoinSet::new();
+        writing.spawn(writer);
+        let mut lines = BufReader::new(read).lines();
+        loop {
+            tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(line)) => follow.up(&line),
+                    _ => break,
+                },
+                Some(news) = inbox.recv() => follow.news(news),
+                () = at(follow.flush) => follow.flush(),
+                () = at(follow.quiet) => follow.ask_for_the_terminal(),
+                Some(Ok(key)) = follow.waiting.join_next() => {
+                    if follow.asks.get(&key).is_some_and(mpsc::UnboundedSender::is_closed) {
+                        follow.asks.remove(&key);
+                    }
+                }
+                Some(_) = follow.tasks.join_next() => {}
+            }
+        }
+        follow.shared.disconnected();
+        follow.loading = None;
+    }
+}
+
+async fn at(when: Option<Instant>) {
+    match when {
+        Some(when) => sleep_until(when).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn connect(
+    group: u32,
+) -> Option<(impl tokio::io::AsyncRead + Unpin, impl tokio::io::AsyncWrite + Unpin + Send + 'static)>
+{
+    let socket = super::link::socket(group);
+    let trying = async {
+        loop {
+            if let Some(stream) = super::open(&socket).await {
+                return stream;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), trying).await.ok()
+}
+
+impl Follow {
+    fn up(&mut self, line: &str) {
+        match serde_json::from_str::<Up>(line) {
+            Ok(Up::Hello { instance, thread, pending }) => {
+                self.instance = instance;
+                // Asks that ended while we were away have no request here any more.
+                let ids: HashSet<String> =
+                    pending.iter().map(|request| request["id"].to_string()).collect();
+                self.asks.retain(|key, _| ids.contains(key) || key.starts_with("q:"));
+                if thread.is_none() {
+                    self.quiet = Some(Instant::now() + QUIET);
+                }
+                self.open(thread, true);
+                for request in pending {
+                    self.later(request);
+                }
+                self.publish();
+            }
+            Ok(Up::Thread { thread }) => self.open(thread, false),
+            Ok(Up::Server { message }) => self.later(message),
+            Ok(Up::Answered { id, here, result }) => {
+                if let Some(ask) = self.asks.remove(&id.to_string()) {
+                    let _ = ask.send(Answered { here, result });
+                }
+            }
+            Ok(Up::Reply { message }) => self.shared.replied(message),
+            Ok(Up::Unknown) | Err(_) => {}
+        }
+    }
+
+    fn later(&mut self, message: Value) {
+        match &mut self.loading {
+            Some(held) => held.push(message),
+            None => self.server(message),
+        }
+    }
+
+    /// Another conversation is on the screen, or the same one after we were away.
+    fn open(&mut self, thread: Option<Thread>, again: bool) {
+        let Some(thread) = thread else {
+            if self.thread.take().is_some() {
+                self.switched += 1;
+            }
+            self.shared.state().thread = None;
+            self.since = None;
+            self.ended = SessionState::Idle;
+            self.publish();
+            return;
+        };
+        let new = self.thread.as_deref() != Some(&thread.id);
+        if new {
+            if self.thread.is_some() {
+                self.switched += 1;
+            }
+            self.note = self.switched > 0;
+            self.going.clear();
+            self.dirty.clear();
+            self.words.clear();
+            self.ended = SessionState::Idle;
+            self.plan = None;
+            self.asks.remove(PLAN);
+        }
+        let folder = thread.settings["cwd"].as_str().map(str::to_owned);
+        self.folder = folder.or_else(|| self.cx.info().map(|info| info.folder)).unwrap_or_default();
+        self.since = thread.turn.as_ref().map(|_| self.since.unwrap_or_else(now));
+        let id = thread.id.clone();
+        self.thread = Some(id.clone());
+        self.shared.state().thread = Some(thread);
+        self.quiet = None;
+        self.asks.remove(TERMINAL);
+        if new || again {
+            self.loading = Some(Vec::new());
+            self.load_history(id);
+            self.load_catalog();
+        }
+        self.publish();
+    }
+
+    fn load_history(&mut self, thread: String) {
+        let (shared, news) = (self.shared.clone(), self.news.clone());
+        self.tasks.spawn(async move {
+            let params = json!({ "threadId": thread, "limit": HISTORY, "sortDirection": "desc" });
+            let listing = shared.call("thread/items/list", params);
+            // A conversation that nothing was said in yet has no history to give.
+            let listed = timeout(Duration::from_secs(5), listing).await;
+            let mut items: Vec<Value> = match listed {
+                Ok(Ok(mut listed)) => listed["data"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .map(|entry| entry["item"].take())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            items.reverse();
+            let _ = news.send(News::History { thread, items });
+        });
+    }
+
+    fn load_catalog(&mut self) {
+        let (shared, news, folder) = (self.shared.clone(), self.news.clone(), self.folder.clone());
+        self.tasks.spawn(async move {
+            let data = |result: Result<Value, String>| match result {
+                Ok(mut result) => result["data"].as_array_mut().map(std::mem::take),
+                Err(_) => None,
+            };
+            let models = data(shared.call("model/list", json!({})).await).unwrap_or_default();
+            let skills = data(shared.call("skills/list", json!({ "cwds": [folder] })).await);
+            let skills = skills
+                .into_iter()
+                .flatten()
+                .filter_map(|mut entry| entry["skills"].as_array_mut().map(std::mem::take))
+                .flatten()
+                .filter(|skill| skill["enabled"] != false)
+                .filter(|skill| skill["scope"] == "user" || skill["scope"] == "repo")
+                .collect();
+            let params = json!({ "cwd": folder, "limit": 20 });
+            let threads = data(shared.call("thread/list", params).await).unwrap_or_default();
+            let _ = news.send(News::Catalog(Catalog { models, skills, threads }));
+        });
+    }
+
+    fn news(&mut self, news: News) {
+        match news {
+            News::History { thread, items } => {
+                if self.thread.as_deref() != Some(&thread) {
+                    return;
+                }
+                if std::mem::take(&mut self.note) {
+                    let name = self
+                        .shared
+                        .state()
+                        .thread
+                        .as_ref()
+                        .and_then(|thread| thread.settings["name"].as_str().map(str::to_owned));
+                    let text = match (items.is_empty(), name) {
+                        (true, _) => "New conversation".to_owned(),
+                        (false, Some(name)) => format!("Resumed: {name}"),
+                        (false, None) => "Resumed an earlier conversation".to_owned(),
+                    };
+                    let id = format!("switch-{}", self.switched);
+                    self.cx.put(id, What::Note { text, bad: false });
+                }
+                for item in &items {
+                    let done = item["status"] != "inProgress";
+                    self.show(item, done);
+                    if !done {
+                        self.keep_going(item.clone());
+                    }
+                }
+                for message in self.loading.take().into_iter().flatten() {
+                    self.server(message);
+                }
+                self.publish();
+            }
+            News::Catalog(catalog) => {
+                self.shared.state().skills.clone_from(&catalog.skills);
+                self.catalog = catalog;
+                self.publish();
+            }
+            News::Link { port, url, up } => {
+                let what = What::Link { url, port, title: String::new(), up };
+                self.cx.put(format!("link-{port}"), what);
+            }
+        }
+    }
+
+    fn server(&mut self, mut message: Value) {
+        let method = message["method"].as_str().unwrap_or_default().to_owned();
+        if let Some(id) = message.get("id").cloned() {
+            self.request(id, &method, &message["params"]);
+            return;
+        }
+        let params = message["params"].take();
+        match method.as_str() {
+            "serverRequest/resolved" => {
+                self.asks.remove(&params["requestId"].to_string());
+                return;
+            }
+            "account/rateLimits/updated" => {
+                self.limits = params["rateLimits"].clone();
+                return;
+            }
+            _ => {}
+        }
+        // Helpers and Codex's own side conversations have threads of their own.
+        if params["threadId"].as_str() != self.thread.as_deref() {
+            return;
+        }
+        match method.as_str() {
+            "turn/started" => {
+                self.since = Some(now());
+                self.ended = SessionState::Idle;
+                self.words.clear();
+                self.plan = None;
+                let turn = params["turn"]["id"].as_str().map(str::to_owned);
+                if let Some(thread) = &mut self.shared.state().thread {
+                    thread.turn = turn;
+                }
+                self.cx.line("Thinking");
+                self.publish();
+            }
+            "turn/completed" => self.finished(&params["turn"]),
+            "item/started" => {
+                let item = &params["item"];
+                self.doing(item);
+                self.show(item, false);
+                self.keep_going(item.clone());
+            }
+            "item/completed" => {
+                let item = &params["item"];
+                if let Some(id) = item["id"].as_str() {
+                    self.going.remove(id);
+                    self.dirty.remove(id);
+                }
+                self.show(item, true);
+                self.completed(item);
+            }
+            "item/agentMessage/delta" | "item/plan/delta" => self.grow(&params, "text"),
+            "item/commandExecution/outputDelta" => self.grow(&params, "aggregatedOutput"),
+            "turn/plan/updated" => self.plan(&params),
+            "thread/settings/updated" => {
+                if let (Some(thread), Some(new)) =
+                    (&mut self.shared.state().thread, params["threadSettings"].as_object())
+                {
+                    for (key, value) in new {
+                        thread.settings[key] = value.clone();
+                    }
+                }
+                self.publish();
+            }
+            "error" if params["willRetry"] == true => {
+                self.cx.line("Trying again");
+            }
+            _ => {}
+        }
+    }
+
+    fn keep_going(&mut self, item: Value) {
+        if let Some(id) = item["id"].as_str() {
+            self.going.insert(id.to_owned(), item);
+        }
+    }
+
+    /// One line about what it is doing now.
+    fn doing(&self, item: &Value) {
+        let line = match item["type"].as_str().unwrap_or_default() {
+            "commandExecution" => {
+                let line = item["command"].as_str().unwrap_or_default();
+                format!("Running {}", items::unwrapped(line))
+            }
+            "fileChange" => "Editing files".into(),
+            "agentMessage" => "Writing".into(),
+            "reasoning" => "Thinking".into(),
+            "webSearch" => "Searching the web".into(),
+            "mcpToolCall" => format!("Using {}", item["server"].as_str().unwrap_or_default()),
+            "contextCompaction" => "Summarising the conversation".into(),
+            _ => return,
+        };
+        self.cx.line(line);
+    }
+
+    fn show(&mut self, item: &Value, done: bool) {
+        // A message of ours keeps the id that it had while it waited in the queue.
+        let ours = item["clientId"].as_str().filter(|id| id.starts_with("kr-"));
+        for (id, what) in items::shown(item, done, &self.folder) {
+            let id = ours.map_or(id, str::to_owned);
+            if let What::Ran { more: true, .. } = what
+                && let Some(output) = item["aggregatedOutput"].as_str()
+            {
+                self.shared.keep_output(&id, output.to_owned());
+            }
+            self.cx.put(id, what);
+        }
+    }
+
+    fn completed(&mut self, item: &Value) {
+        match item["type"].as_str().unwrap_or_default() {
+            "agentMessage" => {
+                let text = item["text"].as_str().unwrap_or_default();
+                self.words = text.lines().next().unwrap_or_default().to_owned();
+                self.links(text);
+                if item["delivery"] == "async" {
+                    self.passing(item);
+                }
+            }
+            "commandExecution" => {
+                self.links(item["aggregatedOutput"].as_str().unwrap_or_default());
+            }
+            "userMessage" => {
+                self.answered_in_passing(item);
+                self.plan_answered(item);
+            }
+            "plan" => self.plan = item["text"].as_str().map(str::to_owned),
+            _ => {}
+        }
+    }
+
+    fn grow(&mut self, params: &Value, key: &str) {
+        let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) else {
+            return;
+        };
+        let Some(item) = self.going.get_mut(id) else { return };
+        let mut text = match item[key].take() {
+            Value::String(text) => text,
+            _ => String::new(),
+        };
+        text.push_str(delta);
+        if text.len() > OUTPUT {
+            let mut from = text.len() - OUTPUT / 2;
+            while !text.is_char_boundary(from) {
+                from += 1;
+            }
+            text.drain(..from);
+        }
+        item[key] = text.into();
+        self.dirty.insert(id.to_owned());
+        self.flush.get_or_insert_with(|| Instant::now() + FLUSH);
+    }
+
+    fn flush(&mut self) {
+        self.flush = None;
+        for id in std::mem::take(&mut self.dirty) {
+            if let Some(item) = self.going.get(&id).cloned() {
+                self.show(&item, false);
+                // A dev server prints its address and keeps running.
+                if let Some(output) = item["aggregatedOutput"].as_str() {
+                    self.links(output);
+                }
+            }
+        }
+    }
+
+    fn links(&mut self, text: &str) {
+        for (port, url) in items::links(text) {
+            if !self.links.insert(port) {
+                continue;
+            }
+            let news = self.news.clone();
+            self.tasks.spawn(async move {
+                let listens = tokio::net::TcpStream::connect(("127.0.0.1", port));
+                let up = matches!(timeout(Duration::from_millis(500), listens).await, Ok(Ok(_)));
+                let _ = news.send(News::Link { port, url, up });
+            });
+        }
+    }
+
+    fn plan(&mut self, params: &Value) {
+        let entries = params["plan"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|step| {
+                let state = match step["status"].as_str()? {
+                    "completed" => TodoState::Done,
+                    "inProgress" => TodoState::Doing,
+                    _ => TodoState::Open,
+                };
+                Some(TodoEntry { text: step["step"].as_str()?.to_owned(), state })
+            })
+            .collect();
+        let id = format!("todo-{}", params["turnId"].as_str().unwrap_or_default());
+        self.cx.put(id, What::Todo { entries });
+    }
+
+    fn finished(&mut self, turn: &Value) {
+        self.since = None;
+        if let Some(thread) = &mut self.shared.state().thread {
+            thread.turn = None;
+        }
+        self.flush();
+        self.going.clear();
+        match turn["status"].as_str().unwrap_or_default() {
+            "interrupted" => {
+                self.ended = SessionState::Idle;
+                self.cx.line("Stopped");
+            }
+            "failed" => {
+                self.ended = SessionState::Finished { at: now(), failed: true };
+                let error = &turn["error"];
+                let mut text = error["message"].as_str().unwrap_or("Codex stopped.").to_owned();
+                if error["codexErrorInfo"] == "usageLimitExceeded"
+                    && let Some(back) = back_in(&self.limits, now() / 1000)
+                {
+                    text = format!("Codex reached its usage limit. It is back in {back}.");
+                }
+                self.cx.line(text.clone());
+                let id = format!("failed-{}", turn["id"].as_str().unwrap_or_default());
+                self.cx.put(id, What::Note { text, bad: true });
+            }
+            _ => {
+                self.ended = SessionState::Finished { at: now(), failed: false };
+                self.cx.line(self.words.clone());
+                self.ask_about_the_plan();
+            }
+        }
+        self.load_catalog();
+        self.publish();
+    }
+
+    /// Codex's screen asks this by itself after a plan, with nothing from the server.
+    fn ask_about_the_plan(&mut self) {
+        let planning = self
+            .shared
+            .state()
+            .thread
+            .as_ref()
+            .is_some_and(|thread| thread.settings["collaborationMode"]["mode"] == "plan");
+        let Some(plan) = self.plan.take().filter(|_| planning) else { return };
+        let what = AskWhat::Permission {
+            title: "Implement this plan?".into(),
+            detail: plan.chars().take(4000).collect(),
+            why: None,
+            diff: None,
+            always: Vec::new(),
+        };
+        self.wait(PLAN.into(), format!("{PLAN}-{}", now()), what, For::Plan);
+    }
+
+    /// Somebody went on after a plan, at the desk or with words from a phone.
+    fn plan_answered(&mut self, item: &Value) {
+        let Some(ask) = self.asks.remove(PLAN) else { return };
+        if item["content"][0]["text"] == waiting::IMPLEMENT {
+            let _ = ask.send(Answered { here: true, result: json!({ "decision": "accept" }) });
+        }
+    }
+
+    fn request(&mut self, id: Value, method: &str, params: &Value) {
+        let key = id.to_string();
+        if self.asks.contains_key(&key) {
+            return;
+        }
+        let item = params["itemId"].as_str().and_then(|item| self.going.get(item));
+        let Some((what, kind)) = asks::ask(method, params, item) else { return };
+        let number = id.as_str().map_or_else(|| key.clone(), str::to_owned);
+        let wanted = For::Request { id, kind };
+        self.wait(key, number, what, wanted);
+    }
+
+    /// Questions that Codex asks while it goes on working.
+    fn passing(&mut self, item: &Value) {
+        let (Some(id), Some((what, titles))) = (item["id"].as_str(), waiting::passing(item)) else {
+            return;
+        };
+        let wanted = For::Passing { item: id.to_owned(), titles };
+        self.wait(format!("q:{id}"), id.to_owned(), what, wanted);
+    }
+
+    fn answered_in_passing(&mut self, item: &Value) {
+        let Some(text) = item["content"][0]["text"].as_str() else { return };
+        let keys: Vec<String> =
+            self.asks.keys().filter(|key| key.starts_with("q:")).cloned().collect();
+        for key in keys {
+            // The reply names the item in a string inside its JSON.
+            let id = &key[2..];
+            if text.starts_with("<send_user_message_question_reply>") && text.contains(id) {
+                let words = items::shown(item, true, &self.folder);
+                let words = match words.into_iter().next() {
+                    Some((_, What::Said { text, .. })) => text,
+                    _ => String::new(),
+                };
+                if let Some(ask) = self.asks.remove(&key) {
+                    let result = json!({ "answers": { "0": { "answers": [words] } } });
+                    let _ = ask.send(Answered { here: true, result });
+                }
+            }
+        }
+    }
+
+    fn ask_for_the_terminal(&mut self) {
+        self.quiet = None;
+        let what = AskWhat::InTerminal { text: "Codex is waiting for you in the terminal.".into() };
+        self.wait(TERMINAL.into(), format!("{TERMINAL}-{}", now()), what, For::Terminal);
+    }
+
+    fn wait(&mut self, key: String, number: String, what: AskWhat, wanted: For) {
+        let (title, detail) = match &what {
+            AskWhat::Permission { title, detail, .. } => (title.clone(), detail.clone()),
+            AskWhat::Question { questions } => (
+                "Codex has a question".to_owned(),
+                questions.first().map(|question| question.text.clone()).unwrap_or_default(),
+            ),
+            AskWhat::InTerminal { text } => (text.clone(), String::new()),
+            AskWhat::Unknown => return,
+        };
+        let (send, answered) = mpsc::unbounded_channel();
+        let waiting = Waiting {
+            cx: self.cx.clone(),
+            shared: self.shared.clone(),
+            ask: format!("codex-{}-{number}", self.instance),
+            title,
+            detail,
+            wanted,
+        };
+        self.asks.insert(key.clone(), send);
+        self.waiting.spawn(async move {
+            waiting.run(what, answered).await;
+            key
+        });
+    }
+
+    /// The state, whether "queue" makes sense, and the buttons.
+    fn publish(&mut self) {
+        // The hub lays "needs you" over this while an ask of ours is open.
+        let state = self.since.map_or(self.ended, |since| SessionState::Working { since });
+        // Only changes, so that "seen" on a phone is not taken back.
+        if self.state != Some(state) {
+            self.state = Some(state);
+            self.cx.state(state);
+        }
+        let working = self.since.is_some();
+        self.cx.can_queue(working);
+        let commands = match &self.shared.state().thread {
+            Some(thread) => {
+                palette::commands(&self.catalog, &thread.settings, &thread.id, working, now())
+            }
+            None => Vec::new(),
+        };
+        self.cx.commands(commands);
+    }
+}
+
+/// How long until a used-up limit starts again, in words.
+fn back_in(limits: &Value, now: u64) -> Option<String> {
+    let used_up = ["primary", "secondary"]
+        .iter()
+        .map(|window| &limits[*window])
+        .filter(|window| window["usedPercent"].as_f64().is_some_and(|used| used >= 100.0));
+    let resets = used_up.filter_map(|window| window["resetsAt"].as_u64()).max()?;
+    let minutes = resets.checked_sub(now)?.div_ceil(60);
+    Some(match minutes {
+        0..60 => format!("{minutes} minutes"),
+        60..1440 => format!("{} h {} min", minutes / 60, minutes % 60),
+        _ => format!("{} days", minutes.div_ceil(1440)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn says_when_a_limit_is_over() {
+        let limits = json!({
+            "primary": { "usedPercent": 100, "resetsAt": 8000 },
+            "secondary": { "usedPercent": 40, "resetsAt": 900_000 },
+        });
+        assert_eq!(back_in(&limits, 200).as_deref(), Some("2 h 10 min"));
+        assert_eq!(back_in(&json!({}), 200), None);
+    }
+}

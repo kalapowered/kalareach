@@ -13,11 +13,14 @@
 
 pub mod apps;
 pub mod claude;
+pub mod codex;
 mod screen;
 mod shell;
 mod typing;
+pub mod which;
 
 pub use claude::Claude;
+pub use codex::Codex;
 pub use screen::Screen;
 pub use shell::Shell;
 pub use typing::{file_name, quote, type_in, typed, with_files};
@@ -35,6 +38,7 @@ pub enum Front {
     Shell(Shell),
     Screen(Screen),
     Claude(Claude),
+    Codex(Codex),
 }
 
 macro_rules! each {
@@ -43,6 +47,7 @@ macro_rules! each {
             Front::Shell($module) => $do,
             Front::Screen($module) => $do,
             Front::Claude($module) => $do,
+            Front::Codex($module) => $do,
         }
     };
 }
@@ -60,6 +65,7 @@ impl Front {
             Front::Claude(claude) => return claude.say(text, files, when, done),
             Front::Shell(shell) => shell.say(cx, text, files, when).await,
             Front::Screen(screen) => screen.say(cx, text, files, when).await,
+            Front::Codex(codex) => codex.say(cx, text, files, when).await,
         };
         // Whoever asked may be gone, and that is fine.
         let _ = done.send(got);
@@ -109,6 +115,7 @@ impl Front {
             Front::Shell(shell) => shell.restore(cx, blob),
             Front::Screen(screen) => screen.restore(cx, blob),
             Front::Claude(claude) => claude.restore(blob),
+            Front::Codex(_) => {}
         }
     }
 
@@ -118,6 +125,8 @@ impl Front {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.shown(cx, view),
             Front::Claude(claude) => claude.shown(view),
+            // It publishes what it knows as soon as it has joined `kr codex`.
+            Front::Codex(_) => {}
         }
     }
 }
@@ -127,6 +136,9 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Fron
     let app = apps::known(program);
     if app.is_some_and(|app| app.id == "claude") {
         return Some(Front::Claude(Claude::new(cx, program)));
+    }
+    if let Some(group) = codex::ours(program) {
+        return Some(Front::Codex(Codex::new(cx, group)));
     }
     let shows = full_screen || app.is_some() || reads_itself(program);
     shows.then(|| Front::Screen(Screen::new(&program.name)))

@@ -15,7 +15,7 @@ mod list;
 #[cfg_attr(unix, path = "listen_unix.rs")]
 #[cfg_attr(windows, path = "listen_windows.rs")]
 mod listen;
-mod log;
+pub mod log;
 mod proto;
 mod run;
 mod serve;

@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! A small copy of `kr codex` that ends the screen if `kr codex` is killed. Without its server the
+//! screen would go on trying to reach it, in a terminal that the shell has taken back.
+
+use std::fs::File;
+use std::io::Write;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+/// The pipe to the copy. It acts when this closes while a screen is running.
+pub struct Watch(File);
+
+impl Watch {
+    /// Makes the copy. Call it only while this process has one thread. `undo` is what puts the
+    /// terminal right after a screen that was ended.
+    pub fn start(undo: &[u8]) -> Option<Self> {
+        let mut ends = [0; 2];
+        // SAFETY: room for the two descriptors that the call makes.
+        if unsafe { libc::pipe(ends.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: both are new, and each has one owner from here on.
+        let (read, write) =
+            unsafe { (OwnedFd::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
+        // The screen and the server must not hold the pipe open.
+        // SAFETY: a descriptor that we own.
+        if unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+            return None;
+        }
+        // SAFETY: with one thread, the copy is a whole process. It only reads, signals, writes and
+        // leaves.
+        match unsafe { libc::fork() } {
+            -1 => None,
+            0 => {
+                drop(write);
+                wait(read.as_raw_fd(), undo)
+            }
+            _ => Some(Self(write.into())),
+        }
+    }
+
+    /// The screen that runs now, or 0 when none does.
+    pub fn screen(&self, process: u32) {
+        let _ = (&self.0).write_all(&process.to_ne_bytes());
+    }
+}
+
+fn wait(pipe: libc::c_int, undo: &[u8]) -> ! {
+    // SAFETY: plain system calls on our own buffers, all of them safe after a fork.
+    unsafe {
+        // Keys and a closing terminal are `kr codex`'s to handle. This waits for it.
+        for signal in [libc::SIGINT, libc::SIGQUIT, libc::SIGHUP, libc::SIGTSTP] {
+            libc::signal(signal, libc::SIG_IGN);
+        }
+        let mut screen = 0;
+        let mut told = [0; 4];
+        while libc::read(pipe, told.as_mut_ptr().cast(), told.len()) == 4 {
+            screen = i32::from_ne_bytes(told);
+        }
+        if screen > 0 && libc::kill(screen, libc::SIGTERM) == 0 {
+            libc::sleep(1);
+            libc::write(1, undo.as_ptr().cast(), undo.len());
+        }
+        libc::_exit(0)
+    }
+}

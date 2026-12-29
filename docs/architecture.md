@@ -48,6 +48,7 @@ The phone follows a list of items per session (said, wrote, ran, edited, file, l
 
 - **A shell**: from the marks that our shell lines print around each command. An item starts only when a command starts. Prompts are never read, so a clock in a prompt adds nothing.
 - **An agent**: from its own hooks, API or transcript, never from the screen. Each agent is one Rust module. `kr` adds its hooks and one instruction when the agent starts inside a session, through the agent's own launch options, and never edits the person's settings.
+  `codex` in a session is `kr codex`, which runs a private app server and stands between it and the Codex screen. The main process joins over a local socket. If that can't start, plain Codex runs.
 - **Anything else** (nano, vim, a remote shell): a live copy of the text on screen with its cursor.
 
 The machine sends the palette for the program in front, and the app orders it by use and keeps the pins. What a phone sends names the program that it was meant for. If that program has ended, the machine refuses, so a sentence for Claude Code can never run as a command in the shell behind it.

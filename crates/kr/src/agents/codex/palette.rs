@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The buttons while Codex is in front.
+
+use crate::agents::{button, fill, numbered};
+use kr_wire::{Does, PaletteCommand, PickChoice};
+use serde_json::{Value, json};
+
+/// What there is to pick from, as the server listed it.
+#[derive(Default)]
+pub struct Catalog {
+    pub models: Vec<Value>,
+    pub skills: Vec<Value>,
+    pub threads: Vec<Value>,
+}
+
+/// The permission presets of Codex's own `/permissions`: id, name, approval policy, profile.
+const PERMISSIONS: [(&str, &str, &str, &str); 3] = [
+    ("read-only", "Read Only", "on-request", ":read-only"),
+    ("default", "Default", "on-request", ":workspace"),
+    ("full", "Full Access", "never", ":danger-full-access"),
+];
+
+pub fn commands(
+    catalog: &Catalog,
+    settings: &Value,
+    thread: &str,
+    working: bool,
+    now: u64,
+) -> Vec<PaletteCommand> {
+    let mut commands = Vec::new();
+    if working {
+        commands.push(button("codex/stop", "Stop", "Esc", "stop"));
+    } else {
+        commands.push(button("codex/new", "New conversation", "/new", "new"));
+        let threads: Vec<PickChoice> = catalog
+            .threads
+            .iter()
+            .filter(|listed| listed["id"] != thread)
+            .filter_map(|listed| conversation(listed, now))
+            .collect();
+        if !threads.is_empty() {
+            let resume = button("codex/resume", "Resume", "/resume", "history");
+            commands.push(picker(resume, threads, None));
+        }
+    }
+    let model = settings["model"].as_str();
+    let models: Vec<PickChoice> = catalog
+        .models
+        .iter()
+        .filter(|listed| listed["hidden"] != true)
+        .filter_map(|listed| {
+            let id = listed["model"].as_str()?;
+            let name = listed["displayName"].as_str().unwrap_or(id);
+            let detail = listed["description"].as_str().unwrap_or_default();
+            Some(choice(id, name, detail))
+        })
+        .collect();
+    if !models.is_empty() {
+        commands.push(picker(button("codex/model", "Model", "/model", "model"), models, model));
+    }
+    let efforts: Vec<PickChoice> = catalog
+        .models
+        .iter()
+        .find(|listed| listed["model"].as_str() == model)
+        .and_then(|listed| listed["supportedReasoningEfforts"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|effort| {
+            let id = effort["reasoningEffort"].as_str()?;
+            let detail = effort["description"].as_str().unwrap_or_default();
+            Some(choice(id, &capital(id), detail))
+        })
+        .collect();
+    if !efforts.is_empty() {
+        let effort = settings["effort"].as_str().or_else(|| settings["reasoningEffort"].as_str());
+        let button = button("codex/effort", "Reasoning effort", "/model", "effort");
+        commands.push(picker(button, efforts, effort));
+    }
+    let permissions = PERMISSIONS.iter().map(|(id, name, ..)| choice(id, name, "")).collect();
+    let allowed = button("codex/permissions", "Permissions", "/permissions", "permissions");
+    commands.push(picker(allowed, permissions, permission(settings)));
+    let modes = vec![choice("default", "Default", ""), choice("plan", "Plan", "")];
+    let mode = settings["collaborationMode"]["mode"].as_str().unwrap_or("default");
+    commands.push(picker(button("codex/plan", "Plan mode", "/plan", "plan"), modes, Some(mode)));
+    if !working {
+        commands.push(button("codex/compact", "Compact", "/compact", "compact"));
+        commands.push(button("codex/review", "Review changes", "/review", "review"));
+        for skill in &catalog.skills {
+            if let Some(name) = skill["name"].as_str() {
+                let id = format!("codex/skill/{name}");
+                let hint = format!("${name}");
+                commands.push(fill(&id, name, &hint, "skill", "What should it do?"));
+            }
+        }
+    }
+    numbered(commands)
+}
+
+/// A button that shows choices, with the one that holds now.
+fn picker(button: PaletteCommand, choices: Vec<PickChoice>, now: Option<&str>) -> PaletteCommand {
+    PaletteCommand { does: Does::Pick { choices, now: now.map(str::to_owned) }, ..button }
+}
+
+fn choice(id: &str, name: &str, detail: &str) -> PickChoice {
+    PickChoice { id: id.into(), name: name.into(), detail: detail.into() }
+}
+
+fn capital(word: &str) -> String {
+    let mut letters = word.chars();
+    letters.next().map_or_else(String::new, |first| first.to_uppercase().chain(letters).collect())
+}
+
+/// An earlier conversation as a choice: its name or first words, and how long ago.
+fn conversation(listed: &Value, now: u64) -> Option<PickChoice> {
+    let id = listed["id"].as_str()?;
+    let name = listed["name"].as_str().or_else(|| listed["preview"].as_str())?;
+    let name: String = name.lines().next()?.chars().take(80).collect();
+    let ago = (now / 1000).saturating_sub(listed["updatedAt"].as_u64()?);
+    let ago = match ago {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", ago / 60),
+        3600..86400 => format!("{} h ago", ago / 3600),
+        _ => format!("{} days ago", ago / 86400),
+    };
+    Some(choice(id, &name, &ago))
+}
+
+/// Which preset the settings are, if one of them.
+fn permission(settings: &Value) -> Option<&'static str> {
+    let policy = settings["approvalPolicy"].as_str()?;
+    let sandbox = settings["sandboxPolicy"]["type"]
+        .as_str()
+        .or_else(|| settings["sandbox"]["type"].as_str())?;
+    let profile = match sandbox {
+        "readOnly" => ":read-only",
+        "workspaceWrite" => ":workspace",
+        "dangerFullAccess" => ":danger-full-access",
+        _ => return None,
+    };
+    let found = PERMISSIONS.iter().find(|(.., asks, can)| *asks == policy && *can == profile);
+    found.map(|(id, ..)| *id)
+}
+
+/// The settings to send for a button that changes one.
+pub fn change(command: &str, value: &str, settings: &Value) -> Option<Value> {
+    Some(match command {
+        "model" => json!({ "model": value }),
+        "effort" => json!({ "effort": value }),
+        "permissions" => {
+            let (.., policy, profile) = PERMISSIONS.iter().find(|(id, ..)| *id == value)?;
+            json!({ "approvalPolicy": policy, "permissions": profile })
+        }
+        "plan" => {
+            let effort =
+                settings["effort"].as_str().or_else(|| settings["reasoningEffort"].as_str());
+            let chosen = json!({
+                "model": settings["model"].as_str()?,
+                "reasoning_effort": effort,
+                "developer_instructions": null,
+            });
+            json!({ "collaborationMode": { "mode": value, "settings": chosen } })
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shows_what_fits_the_moment() {
+        let catalog = Catalog {
+            models: vec![
+                json!({ "model": "m", "supportedReasoningEfforts": [{ "reasoningEffort": "low" }] }),
+            ],
+            skills: vec![json!({ "name": "release" })],
+            threads: vec![json!({ "id": "t", "preview": "Fix it", "updatedAt": 0 })],
+        };
+        let settings = json!({ "model": "m", "approvalPolicy": "never", "sandbox": { "type": "dangerFullAccess" } });
+        let ids = |working| {
+            let all = commands(&catalog, &settings, "other", working, 7_200_000);
+            all.into_iter().map(|command| command.id).collect::<Vec<_>>()
+        };
+        let waiting = [
+            "new",
+            "resume",
+            "model",
+            "effort",
+            "permissions",
+            "plan",
+            "compact",
+            "review",
+            "skill/release",
+        ];
+        assert_eq!(ids(false), waiting.map(|name| format!("codex/{name}")));
+        let working = ["stop", "model", "effort", "permissions", "plan"];
+        assert_eq!(ids(true), working.map(|name| format!("codex/{name}")));
+        assert_eq!(permission(&settings), Some("full"));
+    }
+}

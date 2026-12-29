@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! What a person does from a phone: says something, or taps a button.
+
+use super::link::{Down, Thread};
+use super::shared::Shared;
+use super::{items, palette};
+use crate::agents::{no, with_files};
+use crate::hub::Cx;
+use kr_wire::{Got, What, When, Why};
+use serde_json::{Value, json};
+
+const STARTING: &str = "Codex isn't ready yet. Look at the terminal.";
+
+fn conversation(shared: &Shared) -> Result<Thread, Got> {
+    shared.state().thread.clone().ok_or_else(|| no(Why::NotNow, STARTING))
+}
+
+fn got(result: Result<Value, String>) -> Got {
+    match result {
+        Ok(_) => Got::Done,
+        Err(why) => no(Why::Other, &why),
+    }
+}
+
+/// Text goes to Codex as if it were typed. While it works it waits in the queue, or interrupts.
+pub async fn say(cx: &Cx, shared: &Shared, text: &str, files: &[String], when: When) -> Got {
+    let text = text.trim_end();
+    if let Some(command) = slash(text) {
+        return match command {
+            "new" | "compact" | "review" => {
+                run(cx, shared, &format!("codex/{command}"), None).await
+            }
+            _ => no(Why::Unsupported, "Use the buttons for that, or type it in the terminal."),
+        };
+    }
+    let thread = match conversation(shared) {
+        Ok(thread) => thread,
+        Err(not_yet) => return not_yet,
+    };
+    let (input, shown) = input(text, files);
+    if input.is_empty() {
+        return no(Why::Other, "There is nothing to say.");
+    }
+    let files = shown.iter().map(|path| items::file(path)).collect();
+    send(cx, shared, thread, input, What::Said { text: text.to_owned(), files, queued: true }, when)
+        .await
+}
+
+/// Starts a turn with this, or queues it behind the one that runs, or interrupts that one.
+/// `waiting` is what the conversation shows while it is queued.
+async fn send(
+    cx: &Cx,
+    shared: &Shared,
+    thread: Thread,
+    input: Vec<Value>,
+    waiting: What,
+    when: When,
+) -> Got {
+    let id = shared.message_id();
+    if thread.turn.is_some() && when == When::Queue {
+        let params = json!({ "threadId": thread.id, "clientUserMessageId": id, "input": input });
+        let sent = shared.call("thread/queue/add", params).await;
+        if sent.is_ok() {
+            cx.put(id, waiting);
+        }
+        return got(sent);
+    }
+    if let Some(turn) = thread.turn {
+        let params = json!({ "threadId": thread.id, "turnId": turn });
+        // It may have finished in the meantime, and then there is nothing to interrupt.
+        let _ = shared.call("turn/interrupt", params).await;
+    }
+    let params = json!({ "threadId": thread.id, "clientUserMessageId": id, "input": input });
+    got(shared.call("turn/start", params).await)
+}
+
+/// The words and pictures for Codex, and the pictures' paths. A phone names each file in brackets
+/// where it belongs. Any other file than a picture goes in as its path there, as when it is dragged
+/// into the terminal.
+fn input(text: &str, files: &[String]) -> (Vec<Value>, Vec<String>) {
+    let (pictures, others): (Vec<String>, Vec<String>) =
+        files.iter().cloned().partition(|path| items::file(path).mime.starts_with("image/"));
+    let mut words = with_files(text, &others, str::to_owned);
+    for path in others {
+        if !words.contains(&path) {
+            if !words.is_empty() {
+                words.push('\n');
+            }
+            words.push_str(&path);
+        }
+    }
+    let pictured = pictures.iter().map(|path| json!({ "type": "localImage", "path": path }));
+    let mut input: Vec<Value> = pictured.collect();
+    if !words.is_empty() {
+        input.insert(0, json!({ "type": "text", "text": words }));
+    }
+    (input, pictures)
+}
+
+/// The command in "/compact" or "/review the last change", but not in a path like "/tmp/a".
+fn slash(text: &str) -> Option<&str> {
+    let word = text.strip_prefix('/')?.split_whitespace().next()?;
+    word.chars().all(|c| c.is_ascii_lowercase() || c == '-').then_some(word)
+}
+
+/// A button of the palette.
+pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -> Got {
+    let thread = match conversation(shared) {
+        Ok(thread) => thread,
+        Err(not_yet) => return not_yet,
+    };
+    let Some(command) = command.strip_prefix("codex/") else {
+        return no(Why::Unsupported, "Codex has no button like that.");
+    };
+    let id = thread.id.clone();
+    let busy = || no(Why::NotNow, "Codex is working. Stop it first.");
+    match command {
+        "stop" => match thread.turn {
+            Some(turn) => {
+                let params = json!({ "threadId": id, "turnId": turn });
+                got(shared.call("turn/interrupt", params).await)
+            }
+            None => Got::Done,
+        },
+        "new" | "resume" | "compact" | "review" if thread.turn.is_some() => busy(),
+        "new" => restart(shared, None).await,
+        "resume" => match value {
+            Some(other) => restart(shared, Some(other.to_owned())).await,
+            None => no(Why::Other, "Pick a conversation."),
+        },
+        "compact" => got(shared.call("thread/compact/start", json!({ "threadId": id })).await),
+        "review" => {
+            let target = json!({ "type": "uncommittedChanges" });
+            let params = json!({ "threadId": id, "target": target });
+            got(shared.call("review/start", params).await)
+        }
+        _ => {
+            if let Some(skill) = command.strip_prefix("skill/") {
+                return use_skill(cx, shared, &thread, skill, value.unwrap_or_default()).await;
+            }
+            let change = value.and_then(|value| palette::change(command, value, &thread.settings));
+            let Some(mut params) = change else {
+                return no(Why::Unsupported, "Codex has no button like that.");
+            };
+            params["threadId"] = id.into();
+            got(shared.call("thread/settings/update", params).await)
+        }
+    }
+}
+
+/// Codex's screen can only change conversation by starting again.
+async fn restart(shared: &Shared, resume: Option<String>) -> Got {
+    let out = shared.state().out.clone();
+    match out {
+        Some(out) if out.send(Down::Restart { resume }).await.is_ok() => Got::Done,
+        _ => no(Why::Gone, "Codex isn't reachable right now."),
+    }
+}
+
+async fn use_skill(cx: &Cx, shared: &Shared, thread: &Thread, name: &str, text: &str) -> Got {
+    let path = {
+        let state = shared.state();
+        let skill = state.skills.iter().find(|skill| skill["name"] == name);
+        skill.and_then(|skill| skill["path"].as_str().map(str::to_owned))
+    };
+    let Some(path) = path else {
+        return no(Why::NothingThere, "That skill isn't there any more.");
+    };
+    let mut input = vec![json!({ "type": "skill", "name": name, "path": path })];
+    if !text.trim().is_empty() {
+        input.push(json!({ "type": "text", "text": text }));
+    }
+    let waiting = What::Said { text: format!("${name} {text}"), files: Vec::new(), queued: true };
+    send(cx, shared, thread.clone(), input, waiting, When::Queue).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tells_a_command_from_a_path() {
+        assert_eq!(slash("/compact"), Some("compact"));
+        assert_eq!(slash("/review now"), Some("review"));
+        assert_eq!(slash("/tmp/a is broken"), None);
+        assert_eq!(slash("a /new"), None);
+    }
+
+    #[test]
+    fn attaches_pictures_and_names_other_files() {
+        let (input, pictures) = input("look", &["/x/a.png".into(), "/x/b.log".into()]);
+        assert_eq!(input[0], json!({ "type": "text", "text": "look\n/x/b.log" }));
+        assert_eq!(input[1], json!({ "type": "localImage", "path": "/x/a.png" }));
+        assert_eq!(pictures, ["/x/a.png"]);
+        let (named, _) = super::input("read [b.log] now", &["/x/b.log".into()]);
+        assert_eq!(named[0], json!({ "type": "text", "text": "read /x/b.log now" }));
+    }
+}

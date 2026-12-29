@@ -14,6 +14,7 @@ alacritty_terminal = { version = "0.26", default-features = false }
 anyhow = "1"
 data-encoding = "2"
 flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 kr-brand.workspace = true
 kr-hold.workspace = true
 kr-net = { workspace = true, features = ["portmapper"] }
@@ -32,6 +33,8 @@ webpki-roots = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+tokio-websockets = { version = "0.13", features = ["server", "sha1_smol"] }
+toml = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

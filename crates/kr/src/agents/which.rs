@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! The program that one of our shims stands in front of.
+
+use std::path::{Path, PathBuf};
+
+/// The first `name` on `PATH` that isn't ours.
+pub fn real_program(name: &str) -> Option<PathBuf> {
+    let shims = crate::paths::root().join("shims");
+    let shims = shims.canonicalize().unwrap_or(shims);
+    let us = std::env::current_exe().and_then(|exe| exe.canonicalize()).ok();
+    let ends: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ".bat"] } else { &[""] };
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|folder| folder.canonicalize().map_or(true, |folder| folder != shims))
+        .flat_map(|folder| ends.iter().map(move |end| folder.join(format!("{name}{end}"))))
+        .find(|path| runs(path) && !ours(path, us.as_deref()))
+}
+
+/// This program, or the `kr` of another installation: its shim would hand the call straight back.
+fn ours(path: &Path, us: Option<&Path>) -> bool {
+    path.canonicalize().is_ok_and(|real| {
+        us == Some(real.as_path()) || real.file_stem().is_some_and(|name| name == "kr")
+    })
+}
+
+#[cfg(unix)]
+fn runs(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(windows)]
+fn runs(path: &Path) -> bool {
+    path.is_file()
+}
