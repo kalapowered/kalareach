@@ -436,6 +436,7 @@ impl Task {
     async fn output(&mut self, offset: u64, bytes: &[u8]) {
         let end = offset + bytes.len() as u64;
         self.view.skip_to(offset);
+        self.view.dark(self.cx.hub.dark());
         let marks = self.view.output(bytes);
         // The shell needs the marks and the output also when a program is in front of it: the
         // command that started it may be all there is to show.

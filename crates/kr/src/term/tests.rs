@@ -385,7 +385,7 @@ fn questions_are_answered_only_once() {
     let mut view = View::new(SIZE, 0, "here");
     view.output(b"\x1b[5;7H\x1b[6n\x1b]11;?\x07\x1b[c");
     let replies = String::from_utf8(view.replies()).unwrap();
-    assert_eq!(replies, "\x1b[5;7R\x1b]11;rgb:1e1e/1e1e/1e1e\x07\x1b[?6c");
+    assert_eq!(replies, "\x1b[5;7R\x1b]11;rgb:fdfd/fdfd/fcfc\x07\x1b[?6c");
     let snapshot = view.snapshot();
     let mut resumed = View::restore(SIZE, view.offset(), &snapshot, "here");
     assert!(resumed.replies().is_empty());

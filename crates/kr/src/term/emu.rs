@@ -64,6 +64,8 @@ pub struct Emulator {
     events: Events,
     /// It gets nothing: what comes would be kept without end.
     muted: bool,
+    /// The screen that shows the session draws light text on a dark ground.
+    pub dark: bool,
     /// Lines of scrollback that it keeps for this many columns.
     history: fn(u16) -> usize,
 }
@@ -73,7 +75,7 @@ impl Emulator {
         let size = sane(size);
         let events = Events::default();
         let term = Term::new(config(history(size.cols)), &Dim(size), events.clone());
-        Emulator { term, parser: Processor::new(), events, muted: false, history }
+        Emulator { term, parser: Processor::new(), events, muted: false, dark: false, history }
     }
 
     pub fn feed(&mut self, bytes: &[u8]) {
@@ -113,7 +115,8 @@ impl Emulator {
             match event {
                 Event::PtyWrite(text) => out.extend(text.bytes()),
                 Event::ColorRequest(index, answer) => {
-                    let color = self.term.colors()[index].unwrap_or_else(|| default_color(index));
+                    let set = self.term.colors()[index];
+                    let color = set.unwrap_or_else(|| default_color(index, self.dark));
                     out.extend(answer(color).bytes());
                 }
                 Event::TextAreaSizeRequest(answer) => out.extend(answer(cell).bytes()),
@@ -147,8 +150,10 @@ fn config(history: usize) -> Config {
     Config { scrolling_history: history, ..Config::default() }
 }
 
-/// The colours that a program hears about when no screen can say its own: a dark one.
-fn default_color(index: usize) -> Rgb {
+/// The colours that a program hears about when no window is there to say its own: those that a
+/// phone draws its terminal with.
+fn default_color(index: usize, dark: bool) -> Rgb {
+    let (text, ground) = if dark { (0xe6eae7, 0x050d11) } else { (0x0e1b22, 0xfdfdfc) };
     const BASE: [u32; 16] = [
         0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
         0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
@@ -165,9 +170,8 @@ fn default_color(index: usize) -> Rgb {
             let grey = 8 + 10 * (index - 232) as u8;
             Rgb { r: grey, g: grey, b: grey }
         }
-        // Text and cursor are light, the background (257) is dark.
-        256 => rgb(0xd4d4d4),
-        257 => rgb(0x1e1e1e),
-        _ => rgb(0xd4d4d4),
+        // 256 is the text, 257 the ground, and the cursor and the rest are like the text.
+        257 => rgb(ground),
+        _ => rgb(text),
     }
 }

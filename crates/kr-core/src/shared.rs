@@ -67,6 +67,8 @@ pub(crate) struct Shared {
     pub active: watch::Sender<bool>,
     pub handle: Handle,
     pub push: Push,
+    /// Whether the app draws its terminal dark, once it has said.
+    dark: Mutex<Option<bool>>,
     model: Mutex<Model>,
     remotes: Mutex<HashMap<String, Remote>>,
     leaving: Mutex<Vec<(String, String)>>,
@@ -118,6 +120,7 @@ impl Shared {
         let model = Model::new(saved.machines, order, outbox.restored());
         let shared = Arc::new(Shared {
             push: Push::new(&folder),
+            dark: Mutex::default(),
             setup,
             folder,
             secrets,
@@ -456,6 +459,9 @@ impl Shared {
         });
         self.forget_files(machine, &live);
         self.name_machine(machine, &info.name);
+        if let Some(dark) = *lock(&self.dark) {
+            self.send_quietly(machine, Call::Appearance { dark });
+        }
         // A pairing whose last step got no answer turns out to have happened: it gets its pass.
         if confirmed {
             push::retry(self);
@@ -677,6 +683,14 @@ impl Shared {
     }
 
     /// Sends something that nobody waits for.
+    pub(crate) fn set_appearance(&self, dark: bool) {
+        *lock(&self.dark) = Some(dark);
+        let machines: Vec<String> = lock(&self.remotes).keys().cloned().collect();
+        for machine in machines {
+            self.send_quietly(&machine, Call::Appearance { dark });
+        }
+    }
+
     pub(crate) fn send_quietly(&self, machine: &str, call: Call) {
         let waiting = Waiting::within(call, Duration::from_secs(20), Done::Nothing);
         self.tell(machine, Tell::Call(waiting));

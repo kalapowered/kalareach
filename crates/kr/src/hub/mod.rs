@@ -64,6 +64,8 @@ pub struct Hub {
     list: Notify,
     /// The computer or the service stops. What is open now is what comes back.
     frozen: AtomicBool,
+    /// The phone that last said how it draws its terminal draws it dark.
+    dark: AtomicBool,
     /// One holder at a time is taken in.
     /// Whose turn it is to take a session in, for each one that somebody has asked about.
     attaching: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -237,6 +239,7 @@ impl Hub {
             link: OnceLock::new(),
             list: Notify::new(),
             frozen: AtomicBool::new(false),
+            dark: AtomicBool::new(false),
             attaching: Mutex::default(),
         })
     }
@@ -355,6 +358,14 @@ impl Hub {
 
     fn set_link(&self, link: Link) {
         let _ = self.link.set(link);
+    }
+
+    pub fn dark(&self) -> bool {
+        self.dark.load(Ordering::Relaxed)
+    }
+
+    fn set_dark(&self, dark: bool) {
+        self.dark.store(dark, Ordering::Relaxed);
     }
 
     pub fn link(&self) -> Option<&Link> {

@@ -277,6 +277,12 @@ impl Core {
         }
     }
 
+    /// How the app draws its terminal now. Call it at the start and when it changes, so that a
+    /// program that asks a session for its colours is told what the person looks at.
+    pub fn appearance(&self, dark: bool) {
+        self.shared.set_appearance(dark);
+    }
+
     /// The person has seen that this program can be started here now.
     pub fn app_seen(&self, machine: String, app: String) {
         self.shared.update(|model| {

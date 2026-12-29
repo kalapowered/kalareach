@@ -203,6 +203,11 @@ pub enum Call {
         app: String,
     },
     Ping,
+    /// How the phone draws its terminal, so that a program that asks for the colours is told what
+    /// the person looks at.
+    Appearance {
+        dark: bool,
+    },
     #[serde(other)]
     Unknown,
 }

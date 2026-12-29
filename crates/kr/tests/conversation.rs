@@ -105,6 +105,18 @@ async fn wait<T>(what: &str, mut until: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+const GROUND: &str = r#"
+import os, termios, tty
+before = termios.tcgetattr(0)
+tty.setraw(0)
+os.write(1, b"\x1b]11;?\x07")
+answer = b""
+while not answer.endswith(b"\x07"):
+    answer += os.read(0, 1)
+termios.tcsetattr(0, termios.TCSADRAIN, before)
+print(answer[5:-1].decode())
+"#;
+
 struct Shell {
     core: Arc<Core>,
     phone: Arc<Phone>,
@@ -332,6 +344,15 @@ async fn a_phone_follows_a_real_shell() {
     assert!(done.more && done.output.trim_end().ends_with("\n3000"), "{done:?}");
     let all = talk.output(done.id).await.expect("all of it");
     assert!(plain(&all).starts_with("1\n2\n3\n"), "{}", &all[..40]);
+
+    // A program that asks for the ground colour is told what the phone draws: light until it says.
+    std::fs::write(work.join("ground.py"), GROUND).unwrap();
+    let asked = shell.run("python3 ground.py").await;
+    assert_eq!(asked.output.trim(), "rgb:fdfd/fdfd/fcfc");
+    shell.core.appearance(true);
+    // Another line, so that the first run's item isn't taken for this one.
+    let asked = shell.run("python3 ground.py dark").await;
+    assert_eq!(asked.output.trim(), "rgb:0505/0d0d/1111");
 
     // What is written while a command runs goes to it. A password is never kept.
     let line = "sh -c 'printf \"Name? \"; read name; echo \"got $name\"'";

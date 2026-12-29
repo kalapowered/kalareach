@@ -394,6 +394,11 @@ impl View {
         }
     }
 
+    /// Which colours the next answers name: those of a dark screen or of a light one.
+    pub fn dark(&mut self, dark: bool) {
+        self.emulator.dark = dark;
+    }
+
     /// What to type back for the queries in the last output (cursor position, colours, device).
     /// The session's task sends it only when no window is there to answer.
     pub fn replies(&mut self) -> Vec<u8> {

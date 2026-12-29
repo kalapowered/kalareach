@@ -63,6 +63,10 @@ pub(super) async fn call(hub: &Arc<Hub>, who: &Who, call: Call, key: Option<&str
             Got::Done
         }
         Call::Ping => Got::Done,
+        Call::Appearance { dark } => {
+            hub.set_dark(dark);
+            Got::Done
+        }
         // `link` follows conversations for its own phone and never passes these on.
         Call::Follow { .. } | Call::Unfollow { .. } => Got::Done,
         call @ (Call::Phones
