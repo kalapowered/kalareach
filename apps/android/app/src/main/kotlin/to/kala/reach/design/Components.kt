@@ -113,6 +113,8 @@ fun KalaButton(
     busy: Boolean = false,
     // What the button runs, in small below its words.
     note: String? = null,
+    // It opens a list: the sign that says so, after its words.
+    after: ImageVector? = null,
 ) {
     val p = kala
     val (ground, ink) = when (kind) {
@@ -145,6 +147,10 @@ fun KalaButton(
                 Text(text, style = style, color = ink, textAlign = TextAlign.Center)
                 Text(note, style = Type.monoSmall, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+        }
+        if (after != null) {
+            Spacer(Modifier.width(4.dp))
+            Icon(after, null, Modifier.size(18.dp), tint = p.inkThird)
         }
     }
 }

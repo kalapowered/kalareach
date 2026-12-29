@@ -5,6 +5,9 @@
 
 package to.kala.reach.ui.session
 
+import uniffi.kr_wire.Does
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.Icons
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -279,6 +282,7 @@ private fun Empty(session: Session, commands: Commands) {
                                     kind = ButtonKind.Quiet, height = 52.dp, style = Type.secondaryStrong,
                                     enabled = commands.sending == null, busy = commands.sending == command.id,
                                     note = command.hint.takeIf { command.alias },
+                                    after = Icons.Rounded.KeyboardArrowDown.takeIf { command.does is Does.Pick },
                                 )
                             }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
