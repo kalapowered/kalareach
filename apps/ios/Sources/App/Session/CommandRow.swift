@@ -28,6 +28,8 @@ struct CommandRow: View {
                         .chip(fill: Color.fillStrong)
                 }
                 .buttonStyle(PressStyle())
+                .disabled(commands.stopping)
+                .opacity(commands.stopping ? 0.4 : 1)
                 .padding(.leading, Space.s)
                 .accessibilityIdentifier("stop")
             }

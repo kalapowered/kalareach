@@ -85,8 +85,17 @@ final class Commands {
         if tap == taps { onItsWay = nil }
     }
 
+    /// Stop was just tapped: a second tap would send the key again.
+    private(set) var stopping = false
+
     func stop() {
-        guard let session = model.session(ref) else { return }
+        guard !stopping, let session = model.session(ref) else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        stopping = true
+        Task {
+            try? await Task.sleep(for: .seconds(1))
+            stopping = false
+        }
         model.interrupt(ref)
         model.core.press(
             machine: ref.machine, session: ref.session, front: session.front,
