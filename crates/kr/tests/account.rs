@@ -1067,3 +1067,37 @@ async fn a_phone_removed_on_the_account_is_cut_off_and_cannot_undo_it() {
     new.core.remove_machine(computer.id.clone()).await.expect("removed");
     wait("the computer to forget the phone", || phones(&machine) == 0).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_computer_that_could_not_save_a_removal_does_not_say_that_it_has_looked() {
+    use std::os::unix::fs::PermissionsExt;
+    const WHO: &str = "noor@example.com";
+    let machine = Machine::start();
+    sign_in_machine(&machine, WHO);
+    let lost = Phone::new(&machine, "lost", "Noor's iPhone", Arc::default());
+    lost.sign_in_as(WHO).await;
+    let computer = lost.account().devices.iter().find(|d| d.computer).expect("it").clone();
+    add(&lost, &machine, &computer.id).await;
+    wait("the computer to connect", || lost.connected()).await;
+    let new = Phone::new(&machine, "new", "Noor's Pixel", Arc::default());
+    new.sign_in_as(WHO).await;
+    let at_it = [computer.name.as_str()];
+    gets_into("the lost phone on the computer", &new, &lost.id(), &at_it).await;
+
+    // The list there can't be written, deleted or made again, as on a disk that went read-only.
+    let root = machine.home.join(".kalareach");
+    let list = root.join("phones.json");
+    let mode = |path: &std::path::Path, bits| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap()
+    };
+    mode(&list, 0o400);
+    mode(&root, 0o500);
+    new.core.remove_device(lost.id()).await.expect("removed");
+    wait("the lost phone to be cut off", || !lost.connected()).await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(!new.account().waiting.is_empty(), "the computer was taken at its word");
+
+    mode(&root, 0o700);
+    mode(&list, 0o600);
+    wait("the computer to have it on its disk", || new.account().waiting.is_empty()).await;
+}

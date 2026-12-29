@@ -17,7 +17,7 @@ use kr_wire::{Hello, Phone, Removal, closed};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Seek, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -25,7 +25,7 @@ use tokio::sync::{broadcast, watch};
 
 /// The list's file is filled up with blanks by at least this much, so that a removal can be
 /// written over it where it lies when the disk is full.
-const SPARE: usize = 4096;
+const SPARE: usize = 16 * 1024;
 /// Signed removals that are kept, to tell phones.
 const MOST_REMOVALS: usize = 100;
 /// The most keys that are barred before the account can add none that this computer never let in:
@@ -119,8 +119,7 @@ pub struct Cut {
     pub names: Vec<String>,
     /// Why the phone would be back after a restart.
     pub failed: Option<io::Error>,
-    /// The phone stays: a person paired it here after the removal was made, as far as this
-    /// computer's clock can tell.
+    /// The phone that a removal brought by a phone names is still on the list.
     pub kept: bool,
 }
 
@@ -172,7 +171,7 @@ impl Phones {
             let mut file = File::create(&new)?;
             system::make_private(&new)?;
             let mut json = serde_json::to_vec_pretty(saved)?;
-            json.resize((json.len() + SPARE).next_multiple_of(SPARE), b' ');
+            json.resize((json.len() + SPARE).next_multiple_of(4096), b' ');
             file.write_all(&json)?;
             file.sync_all()?;
             system::replace(&new, &self.file)
@@ -207,7 +206,14 @@ impl Phones {
             return Err(io::ErrorKind::StorageFull.into());
         }
         json.resize(room, b' ');
-        file.write_all(&json)?;
+        // Nothing reads it as a list until all of it is there, also when the power goes: half
+        // old and half new could read as a list that nobody wrote.
+        file.write_all(b"\0")?;
+        file.sync_all()?;
+        file.write_all(&json[1..])?;
+        file.sync_all()?;
+        file.rewind()?;
+        file.write_all(&json[..1])?;
         file.sync_all()?;
         self.unsaved.store(false, Ordering::Relaxed);
         Ok(())
@@ -323,9 +329,9 @@ impl Phones {
 
     /// Acts on a signed removal that a phone brought, which the caller has checked. Nothing if
     /// its signer no longer counts here. One that names pairings here is as one that the account
-    /// lists. One that names none does nothing if it was acted on before, or if it is older than
-    /// a pairing that a person made here with its key. A grant doesn't outrank a removal: it may
-    /// have come late.
+    /// lists. One that names none does nothing if it was acted on before, or if it seems older
+    /// than a pairing that a person made here with its key. A grant doesn't outrank a removal: it
+    /// may have come late.
     pub fn apply(&self, removal: &Removal, me: &str) -> Option<Cut> {
         let mut state = self.state();
         if !signer_counts(&state.saved, removal, me) {
@@ -333,18 +339,19 @@ impl Phones {
         }
         let doors = removal.at.iter().flatten().filter(|door| door.computer == me);
         let here: Vec<&str> = doors.map(|door| door.pairing.as_str()).collect();
-        if !here.is_empty() {
-            return Some(self.cut_from(&mut state, removal, &here));
-        }
+        let mine = |entry: &Entry| entry.key == removal.removed;
+        let mut cut = if !here.is_empty() {
+            self.cut_from(&mut state, removal, &here)
         // Each phone that passes a removal on signs it again, so the signer doesn't tell two apart.
-        if state.saved.removals.iter().any(|done| same(done, removal)) {
-            return Some(self.again(&state));
-        }
-        let mut phones = state.saved.phones.iter();
-        if phones.any(|entry| entry.key == removal.removed && since(entry, removal)) {
-            return Some(Cut { kept: true, ..Cut::default() });
-        }
-        Some(self.take_for(&mut state, removal, |entry| entry.key == removal.removed))
+        } else if state.saved.removals.iter().any(|done| same(done, removal)) {
+            self.again(&state)
+        } else if state.saved.phones.iter().any(|entry| mine(entry) && since(entry, removal)) {
+            Cut::default()
+        } else {
+            self.take_for(&mut state, removal, mine)
+        };
+        cut.kept = state.saved.phones.iter().any(mine);
+        Some(cut)
     }
 
     /// Nothing more to take off, unless the disk didn't take what was done then.

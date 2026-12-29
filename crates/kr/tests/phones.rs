@@ -193,7 +193,7 @@ async fn a_removal_that_seems_older_than_the_pairing_is_not_called_done() {
     let late = removal(&stays, &lost, now, true);
     let lost = Phone::pair(lost.endpoint, &machine).await;
     let got = control.call(Some("2"), late).await;
-    assert!(matches!(got, Got::Done), "{got:?}");
+    assert!(matches!(got, Got::No { .. }), "{got:?}");
     assert!(matches!(lost.control().await.call(None, Call::Ping).await, Got::Done));
 
     // Where the removal names the pairing that is in, no clock is asked.
@@ -478,8 +478,8 @@ async fn files_go_both_ways_and_localhost_is_forwarded() {
     .expect("the upload is being written");
     machine.restart();
     assert!(!folder.join("half.txt").exists(), "half a file stayed");
-    // Uploads stay after the test otherwise.
-    std::fs::remove_dir_all(&folder).unwrap();
+    // Uploads stay after the test otherwise. An uninstall in another run may have taken them.
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 async fn read_all(mut from: RecvStream, into: &mut Vec<u8>) {

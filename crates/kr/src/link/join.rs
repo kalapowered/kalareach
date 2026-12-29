@@ -54,12 +54,13 @@ async fn look(link: &Link, mut stream: Stream, account: &str) {
         return stream.refuse(JoinRefused::NotWaiting).await;
     }
     match link.look_now().await {
-        // Taken off the account meanwhile: it has acted on what came with that.
-        Ok(()) | Err(AccountError::SignedOut) => {
+        // Taken off the account meanwhile: it has acted on what came with that. Not so for one
+        // that the disk didn't take, which a restart would undo.
+        Ok(()) | Err(AccountError::SignedOut) if !link.unsaved() => {
             let _ = stream.send(&Join::Looked).await;
             stream.finish().await;
         }
-        Err(_) => stream.refuse(JoinRefused::Other).await,
+        _ => stream.refuse(JoinRefused::Other).await,
     }
 }
 
