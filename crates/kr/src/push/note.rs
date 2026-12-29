@@ -61,7 +61,9 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
                     let unseen = ask.changed.ends_with(change::UNSHOWN) || loses(diff);
                     partly |=
                         shows == Shows::Nothing || ask.see_first && (shows != Shows::All || unseen);
-                    cut_ok = !ask.see_first && !partly;
+                    // One that is shown whole here may not be whole on a phone with larger text,
+                    // and nothing there would say so: the phone then wants all of it.
+                    cut_ok = !ask.see_first && !partly && shows == Shows::Start;
                     body
                 }
                 // Anything else is allowed only where all of it is on the screen, and one that has
@@ -609,7 +611,7 @@ mod tests {
         let body = "Wants to change a file: tides/web/index.html\n2 lines added, 1 removed\n\
                     -  <li>low</li>\n+  <li>high</li>\n+  <li>low</li>";
         assert_eq!(note.body, body);
-        assert_eq!((note.what, note.cut_ok), (allowed(), true));
+        assert_eq!((note.what, note.cut_ok), (allowed(), false));
     }
 
     #[cfg(unix)]
