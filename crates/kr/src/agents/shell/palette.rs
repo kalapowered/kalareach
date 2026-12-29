@@ -56,3 +56,9 @@ pub fn running() -> Vec<PaletteCommand> {
         button("shell/no", "n", "n", ""),
     ])
 }
+
+/// While a command asks for a password, where Enter, y and n would be words for it. An app that has
+/// its own button to stop leaves this one out.
+pub fn asking() -> Vec<PaletteCommand> {
+    agents::numbered(vec![button("shell/stop", "Stop", "^C", "stop")])
+}

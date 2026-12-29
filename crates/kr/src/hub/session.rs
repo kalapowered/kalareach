@@ -1284,7 +1284,10 @@ impl Task {
         // Words for the conversation are kept there, and these might be the password: an app from
         // before the password line sends it this way, and so does one that hasn't heard of the
         // question yet. It may not have been noticed here either, so the terminal is asked.
+        // Stop types no words.
+        let stop = matches!(&act, Act::Run { command, .. } if command == "shell/stop");
         if matches!(act, Act::Say { .. } | Act::Run { .. })
+            && !stop
             && (self.question.open().is_some()
                 || self.asker().await.is_some_and(|asker| asker.prompt.is_some()))
         {

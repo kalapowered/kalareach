@@ -630,6 +630,9 @@ async fn a_phone_follows_a_real_shell() {
                 read b; stty echo; echo; echo ${#a}-${#b}'";
     shell.start_program(line).await;
     let first = shell.asks(line).await;
+    // Enter, y and n would be words for the password, so they are not offered.
+    let offered: Vec<String> = shell.now().commands.into_iter().map(|command| command.id).collect();
+    assert_eq!(offered, ["shell/stop"]);
     shell.password(first, "sekret-9").await.expect("typed");
     let second =
         wait("the next question", || shell.now().password.filter(|asked| *asked != first)).await;
@@ -677,6 +680,16 @@ async fn a_phone_follows_a_real_shell() {
     let done = shell.done(line).await;
     shell.back().await;
     assert!(done.output.contains("got 1") && !done.output.contains("sekret"), "{done:?}");
+
+    // Stop is what a password question still offers, and it stops the program that asks.
+    let line = "python3 -c 'import getpass; getpass.getpass(\"Code: \")'";
+    shell.start_program(line).await;
+    shell.asks(line).await;
+    shell.button("shell/stop", None).await;
+    let done = shell.done(line).await;
+    shell.back().await;
+    assert_eq!(done.state, RunState::Stopped, "{done:?}");
+    wait("no question", || shell.now().password.is_none().then_some(())).await;
 
     // With a star for each letter, as `sudo` does on some systems.
     std::fs::write(work.join("sudo"), STARS).unwrap();

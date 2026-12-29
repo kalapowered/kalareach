@@ -227,6 +227,10 @@ impl Run {
         }
     }
 
+    pub fn asking(&self) -> bool {
+        self.command().asks
+    }
+
     pub fn add(&self, bytes: &[u8], cols: u16) {
         let mut command = self.command();
         if command.over {

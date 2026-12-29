@@ -275,6 +275,7 @@ impl Shell {
     pub fn asks(&mut self, cx: &Cx, asks: bool) {
         if let Some(run) = &self.run {
             run.asks(cx, &self.links, asks);
+            cx.commands(self.palette(cx));
         }
     }
 
@@ -385,8 +386,8 @@ impl Shell {
     fn palette(&self, cx: &Cx) -> Vec<PaletteCommand> {
         if self.live.is_some() {
             agents::numbered(screen::keys_palette())
-        } else if self.run.is_some() {
-            palette::running()
+        } else if let Some(run) = &self.run {
+            if run.asking() { palette::asking() } else { palette::running() }
         } else {
             let folders = (&self.folders, self.folder.as_str());
             palette::prompt(&cx.apps(), self.aliases_now(), &self.history, folders)
@@ -424,12 +425,15 @@ impl Shell {
     pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
         match (command, value) {
             // They answer what a command asks, and the prompt asks nothing.
-            ("shell/enter" | "shell/yes" | "shell/no", _) if self.run.is_none() && self.marked => {
+            ("shell/enter" | "shell/yes" | "shell/no" | "shell/stop", _)
+                if self.run.is_none() && self.marked =>
+            {
                 agents::no(Why::NotNow, "That command has ended.")
             }
             ("shell/enter", _) => agents::type_in(cx, b"\r").await,
             ("shell/yes", _) => agents::type_in(cx, b"y\r").await,
             ("shell/no", _) => agents::type_in(cx, b"n\r").await,
+            ("shell/stop", _) => agents::type_in(cx, b"\x03").await,
             ("shell/clear", _) if self.run.is_none() => agents::type_in(cx, b"\x0c").await,
             ("shell/history", Some(line)) => self.submit(cx, line).await,
             ("shell/folder", Some(folder)) => self.submit(cx, &self.go(folder)).await,
