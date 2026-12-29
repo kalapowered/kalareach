@@ -8,7 +8,8 @@
 #
 # <commit> is origin/main by default. --dry-run builds, signs, notarises and checks, and publishes
 # nothing. A published version is never replaced. The version is the one in Cargo.toml with the
-# number of commits as its last part.
+# number of commits as its last part. Run again for the same commit, it uses the programs that it
+# finished building before, because what comes after the build can fail on its own.
 #
 # Settings are in $KR_RELEASE_CONFIG (default ~/.config/kalareach-release.env), a bash file with:
 #   WORK                  folder for what comes out
@@ -172,42 +173,53 @@ git -C "$repo" show "$commit:brand/src/lib.rs" | grep -q "\"$(public_key)\"" ||
 [ -n "$dry_run" ] || not_out_yet
 
 out=$WORK/$version
-rm -rf "${out:?}"
+# The programs as they came out of the build, before anything signed them, with their sums under a
+# line that says what they were built from.
+built=$out/built
+from="$commit ${windows:-${WINDOWS_HOST:-without Windows}}"
+reuse=''
+if [ "$(head -n 1 "$built/sums" 2>/dev/null)" = "$from" ] &&
+    (cd "$built" && tail -n +2 sums | shasum -a 256 -c --status); then
+    reuse=1
+fi
+[ -n "$reuse" ] || rm -rf "${built:?}"
+rm -rf "${out:?}/bin" "${out:?}/dl" "${out:?}/windows"
 mkdir -p "$out/dl/$version" "$out/bin" "$WORK/src"
 say "kr $version from ${commit:0:12}"
 
-# The source as it was committed, so nothing of this checkout gets in.
-rm -rf "${WORK:?}/src"
-mkdir -p "$WORK/src"
-# Files get the time of now: cargo takes one that is older than its last build for unchanged, and
-# the time of the commit can well be older than that.
-git -C "$repo" archive "$commit" | tar -xm -C "$WORK/src"
-cargo_home=${CARGO_HOME:-$HOME/.cargo}
+build() {
+    # The source as it was committed, so nothing of this checkout gets in.
+    rm -rf "${WORK:?}/src"
+    mkdir -p "$WORK/src"
+    # Files get the time of now: cargo takes one that is older than its last build for unchanged, and
+    # the time of the commit can well be older than that.
+    git -C "$repo" archive "$commit" | tar -xm -C "$WORK/src"
+    cargo_home=${CARGO_HOME:-$HOME/.cargo}
 
-say "Building for macOS"
-target=${RELEASE_TARGET:-$WORK/target}
-(
-    cd "$WORK/src"
-    export KR_VERSION=$version MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$target
-    # Folders of this computer don't belong in the program.
-    remap="--remap-path-prefix=$WORK/src=/kr --remap-path-prefix=$target=/target"
-    # With the rust-src component, the standard library's paths are the local ones.
-    remap="$remap --remap-path-prefix=$(rustc --print sysroot)=/rust"
-    export RUSTFLAGS="$remap --remap-path-prefix=$cargo_home=/cargo"
-    export CFLAGS="-ffile-prefix-map=$WORK/src=/kr -ffile-prefix-map=$cargo_home=/cargo"
-    ${BUILD_WRAPPER:-} cargo build --release --locked -p kr \
-        --target aarch64-apple-darwin --target x86_64-apple-darwin
-)
-cp "$target/aarch64-apple-darwin/release/kr" "$out/bin/macos-aarch64"
-cp "$target/x86_64-apple-darwin/release/kr" "$out/bin/macos-x86_64"
+    say "Building for macOS"
+    target=${RELEASE_TARGET:-$WORK/target}
+    (
+        cd "$WORK/src"
+        export KR_VERSION=$version MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_TARGET_DIR=$target
+        # Folders of this computer don't belong in the program.
+        remap="--remap-path-prefix=$WORK/src=/kr --remap-path-prefix=$target=/target"
+        # With the rust-src component, the standard library's paths are the local ones.
+        remap="$remap --remap-path-prefix=$(rustc --print sysroot)=/rust"
+        export RUSTFLAGS="$remap --remap-path-prefix=$cargo_home=/cargo"
+        export CFLAGS="-ffile-prefix-map=$WORK/src=/kr -ffile-prefix-map=$cargo_home=/cargo"
+        ${BUILD_WRAPPER:-} cargo build --release --locked -p kr \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+    )
+    cp "$target/aarch64-apple-darwin/release/kr" "$out/bin/macos-aarch64"
+    cp "$target/x86_64-apple-darwin/release/kr" "$out/bin/macos-x86_64"
 
-say "Building for Linux"
-# The settings are of this computer, so they are filled in here.
-# shellcheck disable=SC2029,SC2087
-git -C "$repo" archive "$commit" |
-    ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/src' && mkdir -p '$BUILD_DIR/src' && tar -xm -C '$BUILD_DIR/src'"
-# shellcheck disable=SC2087
-ssh "$BUILD_HOST" bash -s <<EOF
+    say "Building for Linux"
+    # The settings are of this computer, so they are filled in here.
+    # shellcheck disable=SC2029,SC2087
+    git -C "$repo" archive "$commit" |
+        ssh "$BUILD_HOST" "rm -rf '${BUILD_DIR:?}/src' && mkdir -p '$BUILD_DIR/src' && tar -xm -C '$BUILD_DIR/src'"
+    # shellcheck disable=SC2087
+    ssh "$BUILD_HOST" bash -s <<EOF
 set -euo pipefail
 ${BUILD_SETUP:-}
 cd '$BUILD_DIR/src'
@@ -218,13 +230,21 @@ export RUSTFLAGS="\$remap --remap-path-prefix=\${CARGO_HOME:-\$HOME/.cargo}=/car
 export CFLAGS="-ffile-prefix-map=$BUILD_DIR/src=/kr -ffile-prefix-map=\${CARGO_HOME:-\$HOME/.cargo}=/cargo"
 cargo zigbuild --release --locked -p kr --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl
 EOF
-scp -q "$BUILD_HOST:$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr" "$out/bin/linux-x86_64"
-scp -q "$BUILD_HOST:$BUILD_DIR/target/aarch64-unknown-linux-musl/release/kr" "$out/bin/linux-aarch64"
-if [ -z "$windows" ] && [ -n "${WINDOWS_HOST:-}" ]; then
-    say "Building for Windows"
-    windows=$out/windows
-    export WINDOWS_HOST WINDOWS_DIR WINDOWS_SETUP WINDOWS_PAUSE
-    "$repo/release/windows-host.sh" "$commit" "$version" "$windows"
+    scp -q "$BUILD_HOST:$BUILD_DIR/target/x86_64-unknown-linux-musl/release/kr" "$out/bin/linux-x86_64"
+    scp -q "$BUILD_HOST:$BUILD_DIR/target/aarch64-unknown-linux-musl/release/kr" "$out/bin/linux-aarch64"
+    if [ -z "$windows" ] && [ -n "${WINDOWS_HOST:-}" ]; then
+        say "Building for Windows"
+        windows=$out/windows
+        export WINDOWS_HOST WINDOWS_DIR WINDOWS_SETUP WINDOWS_PAUSE
+        "$repo/release/windows-host.sh" "$commit" "$version" "$windows"
+    fi
+}
+
+if [ -n "$reuse" ]; then
+    say "Using the programs that were built for this commit before"
+    cp "$built"/*-* "$out/bin/"
+else
+    build
 fi
 if [ -n "$windows" ]; then
     cp "$windows/kr.exe" "$out/bin/windows-x86_64"
@@ -238,8 +258,13 @@ for program in "$out"/bin/*; do
     found=$(strings -a "$program" | grep -E "/Users/|/Volumes/|/home/|\\\\Users\\\\|$BUILD_DIR" || true)
     [ -z "$found" ] || die "$(basename "$program") has a build folder in it: $(head -3 <<<"$found")"
 done
+if [ -z "$reuse" ]; then
+    mkdir -p "$built"
+    cp "$out"/bin/*-* "$built/"
+    { echo "$from" && (cd "$built" && shasum -a 256 ./*-*); } >"$built/sums"
+fi
 
-if [ -n "$windows" ]; then
+if [ -e "$out/bin/windows-x86_64" ]; then
     if [ -n "${WINDOWS_SIGN_REPO:-}" ]; then
         say "Signing for Windows"
         export WINDOWS_HOST WINDOWS_DIR WINDOWS_PAUSE WINDOWS_SIGN_REPO BUCKET WRANGLER
