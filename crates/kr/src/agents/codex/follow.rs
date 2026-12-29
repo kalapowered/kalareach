@@ -49,6 +49,8 @@ struct Follow {
     thread: Option<String>,
     /// Another conversation was shown before, so the next one starts with a note.
     switched: bool,
+    /// A review runs. Its reviewer works in a turn of its own inside the conversation's.
+    reviewing: bool,
     note: bool,
     folder: String,
     since: Option<u64>,
@@ -83,6 +85,7 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         instance: String::new(),
         thread: None,
         switched: false,
+        reviewing: false,
         note: false,
         folder: String::new(),
         since: None,
@@ -222,6 +225,7 @@ impl Follow {
                 self.switched = true;
             }
             self.note = self.switched;
+            self.reviewing = false;
             self.going.clear();
             self.dirty.clear();
             self.words.clear();
@@ -364,27 +368,21 @@ impl Follow {
             return;
         }
         match method.as_str() {
-            "turn/started" => {
-                self.since = Some(now());
-                self.ended = SessionState::Idle;
-                self.words.clear();
-                self.plan = None;
-                let turn = params["turn"]["id"].as_str().map(str::to_owned);
-                if let Some(thread) = &mut self.shared.state().thread {
-                    thread.turn = turn;
-                }
-                self.cx.line("Thinking");
-                self.publish();
-            }
+            "turn/started" if !self.reviewing => self.started(&params["turn"]["id"]),
             "turn/completed" => {
                 // The end of a turn may come after the next one has started.
                 let now = self.shared.state().thread.as_ref().and_then(|t| t.turn.clone());
                 if now.is_none_or(|now| params["turn"]["id"] == now.as_str()) {
+                    self.reviewing = false;
                     self.finished(&params["turn"]);
                 }
             }
             "item/started" => {
                 let item = &params["item"];
+                // A review's turn is announced by its first item only.
+                if item["type"] == "enteredReviewMode" {
+                    self.started(&params["turnId"]);
+                }
                 self.doing(item);
                 self.show(item, false);
                 self.keep_going(item.clone());
@@ -418,6 +416,18 @@ impl Follow {
         }
     }
 
+    fn started(&mut self, turn: &Value) {
+        self.since = Some(now());
+        self.ended = SessionState::Idle;
+        self.words.clear();
+        self.plan = None;
+        if let Some(thread) = &mut self.shared.state().thread {
+            thread.turn = turn.as_str().map(str::to_owned);
+        }
+        self.cx.line("Thinking");
+        self.publish();
+    }
+
     fn keep_going(&mut self, item: Value) {
         if let Some(id) = item["id"].as_str() {
             self.going.insert(id.to_owned(), item);
@@ -443,6 +453,13 @@ impl Follow {
     }
 
     fn show(&mut self, item: &Value, done: bool) {
+        match item["type"].as_str() {
+            Some("enteredReviewMode") => self.reviewing = true,
+            Some("exitedReviewMode") => self.reviewing = false,
+            // What the reviewer was told to do, which the person didn't say.
+            Some("userMessage") if self.reviewing => return,
+            _ => {}
+        }
         // A message of ours keeps the id that it had while it waited in the queue.
         let ours = item["clientId"].as_str().filter(|id| id.starts_with("kr-"));
         if let Some(id) = ours {
@@ -730,9 +747,18 @@ async fn history(shared: &Shared, thread: &str) -> Vec<Value> {
         // An older conversation keeps its items another way.
         let params = json!({ "threadId": thread, "includeTurns": true });
         if let Ok(mut read) = shared.call("thread/read", params).await {
-            let turns = read["thread"]["turns"].as_array_mut().into_iter().flatten();
-            let each = turns.filter_map(|turn| turn["items"].as_array_mut().map(std::mem::take));
-            items = each.flatten().collect();
+            let turns = read["thread"]["turns"].as_array_mut().map(std::mem::take);
+            let mut turns = turns.unwrap_or_default();
+            // Kept turn by turn, the reviewer's own comes before the review that it is part of.
+            for next in 1..turns.len() {
+                if turns[next]["items"][0]["type"] == "enteredReviewMode"
+                    && let Some(own) = turns[next - 1]["items"].as_array_mut()
+                {
+                    own.retain(|item| item["type"] != "userMessage");
+                }
+            }
+            let each = turns.iter_mut().filter_map(|turn| turn["items"].as_array_mut());
+            items = each.flat_map(std::mem::take).collect();
             items.drain(..items.len().saturating_sub(HISTORY));
         }
     }

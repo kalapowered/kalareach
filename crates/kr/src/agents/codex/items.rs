@@ -86,7 +86,6 @@ pub fn shown(item: &Value, done: bool, folder: &str) -> Vec<(String, What)> {
         "enteredReviewMode" => {
             Some(What::Note { text: format!("Review: {}", text("review")), bad: false })
         }
-        "exitedReviewMode" => Some(What::Wrote { text: text("review"), writing: false }),
         _ => None,
     };
     what.map(|what| (id.to_owned(), what)).into_iter().collect()

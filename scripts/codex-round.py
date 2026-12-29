@@ -69,6 +69,10 @@ approval_policy = "on-request"
 sandbox_mode = "workspace-write"
 check_for_update_on_startup = false
 
+# Off unless it is asked for.
+[tools.update_plan]
+enabled = true
+
 [projects."{work}"]
 trust_level = "trusted"
 
@@ -79,6 +83,13 @@ args = ["-c", "touch {asking_tool_ran}; cat >/dev/null"]
 """
     with open(os.path.join(codex_home, "config.toml"), "w") as file:
         file.write(config)
+    skill = os.path.join(codex_home, "skills", "kr-fruit")
+    os.makedirs(skill)
+    with open(os.path.join(skill, "SKILL.md"), "w") as file:
+        file.write(
+            "---\nname: kr-fruit\ndescription: Names the fruit of the day.\n---\n"
+            "Reply with exactly one word: DURIAN\n"
+        )
     os.makedirs(os.path.join(codex_home, "rules"))
     with open(os.path.join(codex_home, "rules", "default.rules"), "w") as file:
         file.write('prefix_rule(pattern=["touch"], decision="prompt")\n')
@@ -405,6 +416,94 @@ def long_output(r):
     r.idle()
 
 
+def pickers(r):
+    """Model, effort and permissions, chosen on the phone, show what holds now."""
+
+    def now(command, value):
+        wait(f"{command} to be {value}", lambda: r.button(command)["does"].get("now") == value, 30)
+
+    model = r.button("codex/model")["does"]
+    other = next(c["id"] for c in model["choices"] if c["id"] != model["now"])
+    r.press("codex/model", other)
+    now("codex/model", other)
+    r.press("codex/model", model["now"])
+    now("codex/model", model["now"])
+    r.press("codex/effort", "medium")
+    now("codex/effort", "medium")
+    r.press("codex/effort", "low")
+    now("codex/effort", "low")
+
+    r.press("codex/permissions", "read-only")
+    now("codex/permissions", "read-only")
+    r.say("Write HI into ro.txt with a shell command. If I say no, just stop.")
+    ask = r.asked()
+    r.answer(ask, {"is": "deny"})
+    r.settle()
+    assert not r.there("ro.txt")
+    r.press("codex/permissions", "default")
+    now("codex/permissions", "default")
+
+
+def skill(r):
+    before = len(r.items())
+    r.press("codex/skill/kr-fruit", "Go.")
+    r.wrote("DURIAN", before)
+    r.idle()
+    assert r.find("said", lambda i: i["text"].startswith("$kr-fruit") and not i["queued"], before)
+
+
+def todos_and_a_web_app(r):
+    before = len(r.items())
+    r.say(
+        "Use your update_plan tool to make a to-do list with the steps 'look' and 'finish', mark "
+        "both done, then reply with exactly one word: LISTED"
+    )
+    r.wrote("LISTED", before)
+    todo = r.find("todo", after=before)
+    assert todo and len(todo["entries"]) == 2, ("no to-do list", todo)
+    r.idle()
+    server = f"python3 -m http.server 8765 --bind 127.0.0.1 --directory {work}"
+    r.say(f"Run `{server}` and leave it running in the background. Then reply: STARTED")
+
+    def link():
+        for ask in r.main.status()["asks"]:
+            r.main.call(do="answer", ask=ask["id"], answer={"is": "allow"})
+        return r.find("link", lambda i: i["port"] == 8765 and i["up"])
+
+    wait("the web app", link, 90)
+    r.settle()
+
+
+def helpers(r):
+    """What a helper says stays with the helper."""
+    before = len(r.items())
+    r.say(
+        "Start one sub-agent and have it reply with the word KIWIFRUIT. Wait for it, then reply "
+        "with exactly one word: HELPED"
+    )
+    r.wrote("HELPED", before, 180)
+    r.idle()
+    new = r.items()[before:]
+    print("    helper items:", [i["title"] for i in new if i["is"] == "ran"])
+    assert not any(i["is"] == "wrote" and i["text"].strip() == "KIWIFRUIT" for i in new), new
+    assert len([i for i in new if i["is"] == "said"]) == 1, new
+
+
+def compact_and_review(r):
+    before = len(r.items())
+    r.press("codex/compact")
+    wait("the note", lambda: r.find("note", lambda i: "summarised" in i["text"], before), 120)
+    r.idle()
+    before = len(r.items())
+    r.press("codex/review")
+    wait("the review to start", lambda: r.find("note", lambda i: "Review" in i["text"], before), 60)
+    wait("what it found", lambda: r.find("wrote", after=before), 240)
+    r.idle(60)
+    new = r.items()[before:]
+    assert not [i for i in new if i["is"] == "said"], new
+    assert len([i for i in new if i["is"] == "wrote"]) == 1, new
+
+
 def restart_while_asked(r):
     """The main process goes away while Codex waits, and Codex doesn't notice."""
     ask = r.touch("e.txt")
@@ -630,7 +729,8 @@ def gone(processes):
 
 STEPS = [
     talk, phone_allows, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
-    send_now, attach, edit, long_output, restart_while_asked, new_and_resume, quit, resume_last,
+    send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
+    compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
     trust, other_asking_tools, chosen_permissions, plain, script, started_from_phone, server_dies,
     killed,
 ]

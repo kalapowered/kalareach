@@ -10,7 +10,7 @@
 use super::link::{Down, Thread, Up};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{UnixListener, UnixStream};
@@ -27,7 +27,9 @@ const QUESTIONS: &str = "default_mode_request_user_input";
 const INSTRUCTION: &str = "KalaReach shows your questions and approval requests to the person, \
 also on their phone. Whenever you need an answer or a decision from them, ask with your \
 request_user_input tool and not in your reply: give the choices that you see, and they can always \
-answer in their own words. Don't use other tools to ask them or to notify them.";
+answer in their own words. Codex's approval requests for commands and edits reach them by \
+themselves, so don't ask for that permission with the tool. Don't use other tools to ask them or \
+to notify them.";
 
 /// A main process that falls this far behind is let go. It joins again and catches up.
 const BEHIND: usize = 8192;
@@ -106,6 +108,8 @@ struct Relay {
     others: Vec<Thread>,
     /// The question tool is on because we turned it on.
     our_questions: bool,
+    /// Conversations with a review going.
+    reviews: HashSet<String>,
     /// The turn that runs in each conversation. A screen that opens one again is not told.
     turns: HashMap<String, String>,
     /// The server's requests that nobody has answered, by id.
@@ -156,6 +160,7 @@ pub async fn run(setup: Setup) {
         thread: None,
         others: Vec::new(),
         our_questions: false,
+        reviews: HashSet::new(),
         turns: HashMap::new(),
         pending: BTreeMap::new(),
         answered: Vec::new(),
@@ -489,7 +494,21 @@ impl Relay {
             return;
         }
         let id = params["threadId"].as_str();
-        let turn = params["turn"]["id"].as_str();
+        let mut method = method;
+        let mut turn = params["turn"]["id"].as_str();
+        // A review's turn is announced by its first item only, and the reviewer's turn inside it
+        // is not one of the conversation's.
+        match (method, id) {
+            ("item/started", Some(id)) if params["item"]["type"] == "enteredReviewMode" => {
+                self.reviews.insert(id.to_owned());
+                (method, turn) = ("turn/started", params["turnId"].as_str());
+            }
+            ("turn/started", Some(id)) if self.reviews.contains(id) => return,
+            ("turn/completed", Some(id)) => {
+                self.reviews.remove(id);
+            }
+            _ => {}
+        }
         match (method, id, turn) {
             ("turn/started", Some(id), Some(turn)) => {
                 self.turns.insert(id.to_owned(), turn.to_owned());
