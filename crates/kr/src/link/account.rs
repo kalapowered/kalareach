@@ -3,10 +3,9 @@
 //! This computer's sign-in, and what it takes from our server while signed in: the removals that
 //! phones signed. Nobody gets in on what the server says; `docs/accounts.md` has the rules.
 
-use super::{Link, phones};
+use super::Link;
 use crate::hub::now;
 use crate::system;
-use kr_net::iroh::EndpointId;
 use kr_net::{AccountError, Accounts, CLOCKS, SignedIn, removal_is_signed};
 use kr_wire::{Removal, closed};
 use serde::{Deserialize, Serialize};

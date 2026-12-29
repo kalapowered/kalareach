@@ -26,7 +26,6 @@ pub use show::{can_show, get_the_app, show_pairing};
 use crate::agents::no;
 use crate::hub::{Hub, Who};
 use crate::paths;
-use kr_net::AccountError;
 use kr_net::iroh::{Endpoint, SecretKey};
 use kr_wire::push::PushPass;
 use kr_wire::{Call, Got, Phone, Why, closed};
