@@ -592,6 +592,26 @@ def trust(r):
     keys(f"cd '{work}' && clear", "Enter")
 
 
+def made_files(r):
+    """What Codex makes with a command is there to open: a picture, a PDF, a web page."""
+    asked = [
+        ("chart.png", "Draw a bar chart of 3, 1 and 4 with Python's standard library alone and save "
+         "it as chart.png in this folder."),
+        ("hello.pdf", "Make a one-page PDF that says hello, as hello.pdf in this folder, with a "
+         "command and no other tool."),
+        ("page.html", "Make a small web page about pears as page.html in this folder, with one shell "
+         "command and no other tool."),
+    ]
+    for name, words in asked:
+        before = len(r.items())
+        r.say(words)
+        r.idle(180)
+        file = wait(f"{name} to open", lambda: r.find("file", lambda i: i["file"]["name"] == name, before), 30)
+        assert os.path.getsize(file["file"]["path"]) == file["file"]["size"] > 0, file
+        named = [i for i in r.items()[before:] if i["is"] == "file" and i["file"]["name"] == name]
+        assert len(named) == 1, named
+
+
 def plain(r):
     """With a flag that we can't stand in for, it is just Codex."""
     keys(f"clear && codex --add-dir '{other}'", "Enter")
@@ -776,7 +796,7 @@ STEPS = [
     talk, phone_allows, phone_denies, desk_allows, desk_denies, question, plan, queue, stop,
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    trust, other_asking_tools, chosen_permissions, used_up_limit, plain, script, started_from_phone, server_dies,
+    made_files, trust, other_asking_tools, chosen_permissions, used_up_limit, plain, script, started_from_phone, server_dies,
     killed,
 ]
 
