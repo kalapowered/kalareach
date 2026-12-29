@@ -23,7 +23,8 @@ pub struct Awake {
 
 /// The caller looks with `on_battery_now` whether that is wanted: the request holds on battery too.
 pub fn keep_awake(_on_battery: bool) -> Option<Awake> {
-    let mut reason = sys::wide("KalaReach keeps this computer awake so that your phone can reach it");
+    let mut reason =
+        sys::wide("KalaReach keeps this computer awake so that your phone can reach it");
     let context = REASON_CONTEXT {
         Version: POWER_REQUEST_CONTEXT_VERSION,
         Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
