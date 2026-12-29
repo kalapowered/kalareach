@@ -223,7 +223,8 @@ impl Window {
 /// The person's own prompt, in no session.
 fn plain(window: &mut Window) {
     window.expect("PS> ");
-    window.line("echo out=$KR_SESSION.");
+    // Quoted for fish, which drops a whole word with an unset variable in it.
+    window.line("echo \"out=$KR_SESSION.\"");
     window.expect("out=.");
     window.line("exit");
     window.closed();
@@ -316,18 +317,22 @@ fn check(shell: &str) {
     }
 
     a_window_for_a_phone(&home, shell);
+    without_kr(&home, shell);
+}
 
-    // With `kr` gone, stuck or broken, the folder of a session is a folder too.
+/// `kr` gone, stuck or broken: the window keeps its own shell, also in the folder of a session.
+/// `kr` is as it was afterwards.
+fn without_kr(home: &Home, shell: &str) {
     let folder = home.0.join(".kalareach/run/open/abc234");
     fs::create_dir_all(&folder).unwrap();
     let kr = fs::read_link(home.kr()).unwrap();
     fs::remove_file(home.kr()).unwrap();
-    plain(&mut Window::open(&home, shell));
-    plain(&mut Window::at(&home, shell, &["-i"], &folder));
+    plain(&mut Window::open(home, shell));
+    plain(&mut Window::at(home, shell, &["-i"], &folder));
 
     script(&home.kr(), "exec sleep 30");
     let began = Instant::now();
-    let mut window = Window::open(&home, shell);
+    let mut window = Window::open(home, shell);
     window.expect(DID_NOT);
     assert!(began.elapsed() < Duration::from_secs(10), "{shell}");
     plain(&mut window);
@@ -335,22 +340,22 @@ fn check(shell: &str) {
     // Half an answer is none.
     script(&home.kr(), "printf abc; exec sleep 30");
     let began = Instant::now();
-    let mut window = Window::open(&home, shell);
+    let mut window = Window::open(home, shell);
     window.expect(DID_NOT);
     assert!(began.elapsed() < Duration::from_secs(10), "{shell}");
     plain(&mut window);
 
     script(&home.kr(), "kill -9 $$");
-    let mut window = Window::open(&home, shell);
+    let mut window = Window::open(home, shell);
     window.expect(DID_NOT);
     plain(&mut window);
-    let mut window = Window::at(&home, shell, &["-i"], &folder);
+    let mut window = Window::at(home, shell, &["-i"], &folder);
     window.expect(DID_NOT);
     plain(&mut window);
 
     script(&home.kr(), "exec sleep 30");
     let began = Instant::now();
-    let mut window = Window::at(&home, shell, &["-i"], &folder);
+    let mut window = Window::at(home, shell, &["-i"], &folder);
     window.expect(DID_NOT);
     assert!(began.elapsed() < Duration::from_secs(10), "{shell}");
     plain(&mut window);
@@ -369,7 +374,7 @@ fn a_new_window_joins_or_keeps_its_prompt() {
 }
 
 #[test]
-fn fish_gives_an_agent_no_pushary_either() {
+fn fish_gives_no_pushary_and_keeps_its_prompt_without_kr() {
     let shell = "/usr/bin/fish";
     if !Path::new(shell).exists() {
         return;
@@ -383,4 +388,5 @@ fn fish_gives_an_agent_no_pushary_either() {
     no_pushary_by_path(&home, &mut window, shell);
     window.line("exit");
     window.closed();
+    without_kr(&home, shell);
 }
