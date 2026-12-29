@@ -53,9 +53,16 @@ def prepare():
         os.makedirs(folder, mode=0o700, exist_ok=True)
     shutil.copy2(args.kr, kr)
     os.symlink("../bin/kr", os.path.join(kr_home, "shims", "codex"))
+    # An update offer that somebody takes must reach nothing of this machine's.
+    refuse = os.path.join(base, "no-updates")
+    os.makedirs(refuse)
+    for name in ("npm", "pnpm", "bun", "brew"):
+        with open(os.path.join(refuse, name), "w") as file:
+            file.write("#!/bin/sh\necho 'The round updates nothing.' >&2\nexit 1\n")
+        os.chmod(os.path.join(refuse, name), 0o755)
     for name in (".zshrc", ".bashrc"):
         with open(os.path.join(home, name), "w") as file:
-            file.write('export PATH="$HOME/.kalareach/shims:$PATH"\nPS1="ready> "\n')
+            file.write(f'export PATH="{refuse}:$HOME/.kalareach/shims:$PATH"\nPS1="ready> "\n')
     for folder in (work, other):
         subprocess.run(["git", "init", "-q", folder], check=True)
 
@@ -98,12 +105,13 @@ args = ["-c", "touch {asking_tool_ran}; cat >/dev/null"]
     with open(os.path.join(codex_home, "rules", "default.rules"), "w") as file:
         file.write('prefix_rule(pattern=["touch"], decision="prompt")\n')
 
-    path = os.pathsep.join([os.path.dirname(real), "/usr/local/bin", "/usr/bin", "/bin"])
+    path = os.pathsep.join([refuse, os.path.dirname(real), "/usr/local/bin", "/usr/bin", "/bin"])
     return {
         "HOME": home,
         "KR_HOME": kr_home,
         "CODEX_HOME": codex_home,
         "PATH": path,
+        "npm_config_prefix": os.path.join(base, "npm"),
         "TERM": "xterm-256color",
         "LANG": "en_US.UTF-8",
     }
