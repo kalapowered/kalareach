@@ -68,6 +68,15 @@ struct WebAppView: View {
         return "\(url?.host() ?? "localhost"):\(port)\(path == "/" ? "" : path)"
     }
 
+    /// The path with what follows it, as it was printed.
+    private var pathAsPrinted: String {
+        let url = URL(string: address)
+        var path = url?.path(percentEncoded: true) ?? "/"
+        if let query = url?.query(percentEncoded: true) { path += "?\(query)" }
+        if let fragment = url?.fragment(percentEncoded: true) { path += "#\(fragment)" }
+        return path
+    }
+
     private func open() async {
         failure = nil
         do {
@@ -75,11 +84,13 @@ struct WebAppView: View {
             // The screen can have gone while this waited: then nothing keeps the port open.
             guard !Task.isCancelled else { return app.stop() }
             self.app = app
-            guard let local = URL(string: app.url(path: URL(string: address)?.path() ?? "/")) else {
+            guard let local = URL(string: app.url(path: pathAsPrinted)) else {
                 failure = "That didn't work."
                 return
             }
-            let page = WebPage(navigationDecider: StayOnTheApp(home: local))
+            var configuration = WebPage.Configuration()
+            configuration.websiteDataStore = WebStores.store(of: machine)
+            let page = WebPage(configuration: configuration, navigationDecider: StayOnTheApp(home: local))
             _ = page.load(URLRequest(url: local))
             self.page = page
         } catch {
@@ -96,10 +107,11 @@ private struct StayOnTheApp: WebPage.NavigationDeciding {
     ) async -> WKNavigationActionPolicy {
         // What a page embeds in itself is its own business.
         guard action.target?.isMainFrame != false, let url = action.request.url,
-              url.scheme == "http" || url.scheme == "https",
-              url.host() != home.host() || url.port != home.port
+              !["about", "blob", "data"].contains(url.scheme),
+              !["http", "https"].contains(url.scheme) || url.host() != home.host() || url.port != home.port
         else { return .allow }
-        await UIApplication.shared.open(url)
+        // Only a tap leaves the app: a page must not open the browser or another app by itself.
+        if action.navigationType == .linkActivated, url.opensOutside { await UIApplication.shared.open(url) }
         return .cancel
     }
 }

@@ -151,7 +151,10 @@ struct MachineView: View {
             isPresented: $removing, titleVisibility: .visible
         ) {
             Button("Remove \(card.machine.name)", role: .destructive) {
-                model.attempt { try await model.core.removeMachine(machine: machine) }
+                model.attempt {
+                    try await model.core.removeMachine(machine: machine)
+                    await WebStores.keep(only: model.core.machines().map(\.machine.id))
+                }
             }
         }
         .confirmationDialog(

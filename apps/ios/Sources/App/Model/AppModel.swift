@@ -79,6 +79,8 @@ final class AppModel {
     init(core: any CoreProtocol) {
         self.core = core
         machines = core.machines()
+        let known = machines.map(\.machine.id)
+        Task { await WebStores.keep(only: known) }
         watch = core.watchMachines(listener: MachinesRelay(
             { [weak self] cards in
                 self?.machines = cards
