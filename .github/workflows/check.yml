@@ -69,7 +69,7 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast --test '*'
 
   # The iPhone app is built here, on the Intel Mac, which GitHub has to give at once. `iphone` builds
-  # it on an Apple silicon Mac and starts it, apart from this gate, because that one is often late.
+  # it on an Apple silicon Mac and starts it, for a release.
   iphone-build:
     runs-on: macos-26-intel
     timeout-minutes: 30

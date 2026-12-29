@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
-# What the README's badge shows: green when the newest finished `check` and the newest finished
-# `iphone` on main both are. GitHub's own badge says "failing" for a run that only made way for a
-# newer push.
+# What the README's badge shows: green when the newest finished `check` on main is. GitHub's own
+# badge says "failing" for a run that only made way for a newer push.
 name: checks
 
 on:
   workflow_run:
-    workflows: [check, iphone]
+    workflows: [check]
     branches: [main]
     types: [completed]
 
