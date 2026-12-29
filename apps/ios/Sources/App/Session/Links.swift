@@ -9,7 +9,7 @@ extension URL {
     /// The port of an address that means the computer itself.
     var computerPort: UInt16? {
         guard scheme == "http" || scheme == "https",
-              ["localhost", "127.0.0.1", "0.0.0.0", "::1"].contains(host()?.lowercased() ?? "")
+              ["localhost", "127.0.0.1", "0.0.0.0", "::1", "::"].contains(host()?.lowercased() ?? "")
         else { return nil }
         return UInt16(exactly: port ?? (scheme == "https" ? 443 : 80))
     }
@@ -21,7 +21,7 @@ extension URL {
 enum Links {
     /// An address of the computer as programs print it, with or without "http://".
     private nonisolated(unsafe) static let local =
-        /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):[0-9]{2,5}(?:\/[^\s"'`<>()\[\]]*)?/
+        /(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]):[0-9]{2,5}(?:[\/?#][^\s"'`<>()\[\]]*)?/
 
     /// Makes those addresses in agent text tappable, also in code within a line. Code blocks stay as
     /// they are.

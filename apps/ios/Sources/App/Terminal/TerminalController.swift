@@ -40,6 +40,7 @@ final class TerminalController {
         self.delegate = delegate
         view.terminalDelegate = delegate
         view.pasting = { [weak self] in self?.paste() }
+        view.tapped = { [weak self] url in if url.opensOutside { self?.open(url) } }
         view.inputAccessoryView = nil
         view.keyboardAppearance = .default
         view.allowMouseReporting = true
@@ -212,8 +213,40 @@ final class TerminalController {
     }
 }
 
-/// The system's own Paste goes the same way as the key row's.
-final class PhoneTerminalView: TerminalView {
+/// The system's own Paste goes the same way as the key row's. A tap on an address opens it: SwiftTerm
+/// only does so for an address a program marked as a link, or one a pointer rests on.
+final class PhoneTerminalView: TerminalView, UIGestureRecognizerDelegate {
     var pasting: () -> Void = {}
+    var tapped: (URL) -> Void = { _ in }
     override func paste(_ sender: Any?) { pasting() }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let tap = UITapGestureRecognizer(target: self, action: #selector(address))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        addGestureRecognizer(tap)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func address(_ tap: UITapGestureRecognizer) {
+        let terminal = getTerminal()
+        let all = getOptimalFrameSize().size
+        guard all.width > 0, all.height > 0 else { return }
+        let point = tap.location(in: self)
+        let cell = Position(
+            col: Int(point.x / (all.width / CGFloat(terminal.cols))),
+            row: Int(point.y / (all.height / CGFloat(terminal.rows))))
+        // Marked links are SwiftTerm's own to open.
+        guard let found = terminal.link(at: .buffer(cell), mode: .explicitAndImplicit),
+              found != terminal.link(at: .buffer(cell), mode: .explicitOnly),
+              let url = URL(string: found.contains("://") ? found : "http://\(found)")
+        else { return }
+        tapped(url)
+    }
+
+    func gestureRecognizer(
+        _ gesture: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool { true }
 }

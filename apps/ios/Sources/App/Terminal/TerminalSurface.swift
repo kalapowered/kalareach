@@ -54,7 +54,8 @@ struct TerminalSurface: UIViewRepresentable {
                 sessionSize = size
                 setNeedsLayout()
                 layoutIfNeeded()
-                controller.view.layoutIfNeeded()
+                // Not the parameter: the controller keeps this closure, and would keep itself by it.
+                self.controller.view.layoutIfNeeded()
             }
             registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Container, _) in self.colours() }
         }
