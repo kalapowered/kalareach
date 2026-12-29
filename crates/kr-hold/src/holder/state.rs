@@ -253,6 +253,12 @@ impl State {
             && at == ring.next()
             && !conn.ended_sent
         {
+            // A change of size after the last byte of output has no other chance to be said.
+            let size = ring.size_at(at);
+            if conn.size_sent != Some(size) {
+                conn.size_sent = Some(size);
+                out.extend(proto::size(size));
+            }
             conn.ended_sent = true;
             out.extend(proto::json(proto::ENDED, ended));
         }
