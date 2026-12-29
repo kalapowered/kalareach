@@ -33,19 +33,24 @@ fn pass_on(args: &[String]) -> Option<()> {
     let session = std::env::var("KR_SESSION").ok()?;
     let mut event = String::new();
     std::io::stdin().take(MOST).read_to_string(&mut event).ok()?;
-    let event: Value = serde_json::from_str(&event).ok()?;
-    let (wait, then) = match agent.as_str() {
-        "claude" => match claude::before_hook(&event) {
-            Step::Ignore => return Some(()),
-            Step::Answer(value) => return print(&value),
-            Step::Pass { wait, then } => (wait, then),
-        },
-        _ => (true, None),
+    let mut event: Value = serde_json::from_str(&event).ok()?;
+    let step = match agent.as_str() {
+        "claude" => claude::before_hook(&mut event),
+        _ => Step::Pass { wait: true, then: None },
     };
+    if matches!(step, Step::Ignore) {
+        return Some(());
+    }
+    // Without a main process, the agent goes on as if KalaReach weren't there.
+    let mut main = Main::connect().ok()?;
     let id = system::random::<16>().iter().map(|byte| format!("{byte:02x}")).collect();
     let question = ToMain::Hook { agent, session, id, event };
-
-    let mut main = Main::connect().ok()?;
+    let (wait, then) = match step {
+        Step::Ignore => return Some(()),
+        Step::Answer(value) => return print(&value),
+        Step::Tell => return main.send(&question).ok(),
+        Step::Pass { wait, then } => (wait, then),
+    };
     if !wait {
         // It waits for the word back, so that what hooks tell arrives in their order.
         main.wait_for(Some(QUICK)).ok()?;

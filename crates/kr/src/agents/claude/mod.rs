@@ -3,18 +3,27 @@
 //! Claude Code, through its own hooks and transcript.
 //!
 //! A session's environment names a plugin folder of ours ([`prepare`] writes it), so every Claude
-//! Code that is started there runs `kr hook claude`. A task per Claude Code (`follow`) turns those
-//! hooks and the transcript into the conversation, the state and the asks. What a phone writes is
-//! typed into the terminal.
+//! Code that is started there runs `kr hook claude`. A task per Claude Code process (`follow`)
+//! turns those hooks and the transcript into the conversation, the state and the asks. What a
+//! phone writes is typed into the terminal.
 
 mod ask;
+mod asking;
+mod catalog;
+mod drive;
 mod follow;
 mod hook;
+mod links;
+mod live;
+mod palette;
+mod past;
 mod plugin;
 mod say;
+mod screen;
 mod text;
 mod tools;
 mod transcript;
+mod watch;
 
 pub use hook::{Step, before as before_hook};
 pub use plugin::prepare;
@@ -25,33 +34,79 @@ use crate::system::Program;
 use crate::term::{Marked, View};
 use follow::{Follow, Kept, Msg};
 use kr_wire::{Got, When, Why};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
-pub struct Claude {
+/// The rows of the screen as they are now, for the follower to look at.
+#[derive(Clone, Default)]
+pub struct Screen(Arc<Mutex<Vec<String>>>);
+
+impl Screen {
+    fn rows(&self) -> Vec<String> {
+        lock(&self.0).clone()
+    }
+
+    fn set(&self, rows: Vec<String>) {
+        *lock(&self.0) = rows;
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct Follower {
     mail: mpsc::UnboundedSender<Msg>,
     kept: Arc<Mutex<Kept>>,
+    screen: Screen,
+}
+
+/// The followers by session and process. One goes on while its Claude Code is suspended or behind
+/// another program, so that `fg` finds everything as it was.
+static RUNNING: Mutex<Vec<(String, u32, Arc<Follower>)>> = Mutex::new(Vec::new());
+
+pub struct Claude {
+    follower: Arc<Follower>,
 }
 
 impl Claude {
-    pub fn new(cx: &Cx) -> Claude {
+    pub fn new(cx: &Cx, program: &Program) -> Claude {
+        let mut running = lock(&RUNNING);
+        running.retain(|(.., follower)| !follower.mail.is_closed());
+        let same = |(session, pid, _): &&(String, u32, Arc<Follower>)| {
+            session == cx.session() && *pid == program.pid
+        };
+        if let Some((.., follower)) = running.iter().find(same) {
+            return Claude { follower: Arc::clone(follower) };
+        }
         let (mail, inbox) = mpsc::unbounded_channel();
         let kept = Arc::<Mutex<Kept>>::default();
-        let follow = Follow::new(cx.clone(), mail.downgrade(), Arc::clone(&kept));
+        let screen = Screen::default();
+        let follow = Follow::new(
+            cx.clone(),
+            mail.downgrade(),
+            Arc::clone(&kept),
+            screen.clone(),
+            program.clone(),
+        );
         tokio::spawn(follow.run(inbox));
-        Claude { mail, kept }
+        let follower = Arc::new(Follower { mail, kept, screen });
+        running.push((cx.session().to_owned(), program.pid, Arc::clone(&follower)));
+        Claude { follower }
     }
 
-    pub fn output(&mut self, _cx: &Cx, _view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {}
+    pub fn output(&mut self, _cx: &Cx, view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {
+        self.follower.screen.set(view.text_rows());
+    }
 
     pub async fn say(&mut self, _cx: &Cx, text: &str, files: &[String], when: When) -> Got {
         let (text, files) = (text.to_owned(), files.to_vec());
         self.request(|done| Msg::Say { text, files, when, done }).await
     }
 
-    pub async fn run(&mut self, _cx: &Cx, command: &str, _value: Option<&str>) -> Got {
-        let command = command.to_owned();
-        self.request(|done| Msg::Run { command, done }).await
+    pub async fn run(&mut self, _cx: &Cx, command: &str, value: Option<&str>) -> Got {
+        let (command, value) = (command.to_owned(), value.map(str::to_owned));
+        self.request(|done| Msg::Run { command, value, done }).await
     }
 
     pub async fn full_output(&mut self, _cx: &Cx, item: &str) -> Got {
@@ -60,30 +115,33 @@ impl Claude {
     }
 
     pub async fn hook(&mut self, _cx: &Cx, hook: Hook) {
-        let _ = self.mail.send(Msg::Hook(hook));
+        let _ = self.follower.mail.send(Msg::Hook(hook));
     }
 
     pub fn stash(&self) -> Option<Vec<u8>> {
-        let kept = self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        serde_json::to_vec(&*kept).ok()
+        serde_json::to_vec(&*lock(&self.follower.kept)).ok()
     }
 
     pub fn restore(&mut self, blob: &[u8]) {
-        let _ = self.mail.send(Msg::Restore(blob.to_vec()));
+        let _ = self.follower.mail.send(Msg::Restore(blob.to_vec()));
     }
 
-    pub fn shown(&mut self) {
-        let _ = self.mail.send(Msg::Shown);
+    pub fn shown(&mut self, view: &View) {
+        self.follower.screen.set(view.text_rows());
+        let _ = self.follower.mail.send(Msg::Shown);
     }
 
     async fn request(&self, message: impl FnOnce(oneshot::Sender<Got>) -> Msg) -> Got {
         let (done, got) = oneshot::channel();
-        let gone = || no(Why::Gone, "Claude Code isn't there any more.");
-        if self.mail.send(message(done)).is_err() {
+        if self.follower.mail.send(message(done)).is_err() {
             return gone();
         }
         got.await.unwrap_or_else(|_| gone())
     }
+}
+
+fn gone() -> Got {
+    no(Why::Gone, "Claude Code isn't there any more.")
 }
 
 /// A `claude` that prints something and leaves, such as `claude -p` in a script. Nobody talks to

@@ -12,7 +12,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use tokio::sync::mpsc;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LocalFree, WAIT_TIMEOUT};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -36,7 +36,8 @@ use windows_sys::Win32::System::SystemInformation::{
 use windows_sys::Win32::System::Threading::{
     CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, INFINITE, OpenEventW, OpenProcess,
     OpenProcessToken, PROCESS_BASIC_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_VM_READ, QueryFullProcessImageNameW, SetEvent, WaitForSingleObject,
+    PROCESS_SYNCHRONIZE, PROCESS_VM_READ, QueryFullProcessImageNameW, SetEvent,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::CommandLineToArgvW;
 
@@ -88,6 +89,15 @@ fn exe(pid: u32) -> Option<PathBuf> {
         QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut length)
     };
     (got != 0).then(|| PathBuf::from(OsString::from_wide(&path[..length as usize])))
+}
+
+/// Whether a process still runs.
+pub fn alive(pid: u32) -> bool {
+    const ACCESS: u32 = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+    // SAFETY: no pointers.
+    let Some(process) = owned(unsafe { OpenProcess(ACCESS, 0, pid) }) else { return false };
+    // SAFETY: the handle is ours.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT }
 }
 
 /// The folder that a process is in. PowerShell keeps its own and doesn't change this one, so it

@@ -2,7 +2,7 @@
 
 //! The conversation of one session: items by id, in order, each with a revision.
 
-use kr_wire::{Event, Item};
+use kr_wire::{Event, Item, What};
 use serde::{Deserialize, Serialize};
 
 /// Older items are dropped. An agent's transcript still has them.
@@ -90,6 +90,16 @@ impl Talk {
             older: fresh && self.items.len() > items.len(),
             items,
         }
+    }
+
+    /// The text and id of each message whose id starts so.
+    pub fn written(&self, id_start: &str) -> impl Iterator<Item = (String, String)> {
+        self.items.iter().filter_map(move |item| match &item.what {
+            What::Wrote { text, .. } if item.id.starts_with(id_start) => {
+                Some((text.clone(), item.id.clone()))
+            }
+            _ => None,
+        })
     }
 
     /// Items before a place, the nearest `limit` of them, and whether there are more.

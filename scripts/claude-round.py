@@ -36,6 +36,11 @@ class Round:
             os.makedirs(folder)
         open(os.path.join(zsh, ".zshrc"), "w").write("PS1='$ '\n")
         subprocess.run(["git", "init", "-q", self.folder], check=True)
+        commands = os.path.join(self.folder, ".claude", "commands")
+        os.makedirs(commands)
+        open(os.path.join(commands, "magic.md"), "w").write(
+            "---\ndescription: Say the magic word\n---\nReply with exactly the word ABRACADABRA.\n")
+        open(os.path.join(self.folder, "Makefile"), "w").write(f"claude:\n\t@{COMMAND}\n")
         user = os.path.expanduser("~")
         keep = ("HOME", "USER", "LOGNAME", "SHELL", "LANG")
         self.env = {name: os.environ[name] for name in keep if name in os.environ}
@@ -159,21 +164,50 @@ class Round:
     def exists(self, name):
         return os.path.exists(os.path.join(self.folder, name))
 
-    def claude(self, more=""):
+    def claude(self, more="", line=None):
         """Types the command in the shell, as the person would."""
-        self.desk(*(COMMAND + more), "enter")
+        self.desk(*(line or COMMAND + more), "enter")
         self.wait("Claude Code in front", lambda: self.info().get("app") == "claude", 30)
         end = time.time() + 20
         while time.time() < end:
             if "trustthisfolder" in "".join(self.screen().split()):
-                time.sleep(0.5)
+                asked = self.wait("the trust ask", self.asks, 10)[0]
+                check(asked["what"]["is"] == "in_terminal", asked)
                 self.desk("down")
                 self.desk("enter")
+                self.wait("the trust ask to go", lambda: not self.asks(), 10)
                 break
-            if self.info().get("commands"):
+            if self.commands():
                 break
             time.sleep(0.3)
-        self.wait("Claude Code to be ready", lambda: self.info().get("commands"), 30)
+        self.wait("Claude Code to be ready", self.commands, 30)
+        time.sleep(1)
+
+    def commands(self):
+        return {one["id"]: one for one in self.info().get("commands", [])}
+
+    def run(self, command, value=None):
+        got = self.call(do="run", session=self.session, front=self.info()["front"],
+                        command=command, value=value)
+        check(got["got"] == "done", f"{command} {value}: {got}")
+
+    def now(self, picker):
+        return self.wait(picker, lambda: self.commands().get(picker), 30)["does"].get("now")
+
+    def footer(self):
+        return "".join(self.screen().split()[-30:])
+
+    def quit_claude_with_work(self):
+        self.say("/exit")
+        asked = self.wait("the question about the work", self.asks, 20)[0]
+        check(asked["what"]["is"] == "in_terminal", asked)
+        self.desk("enter")
+        self.wait("shell", lambda: self.info().get("app") == "shell", 20)
+        time.sleep(1)
+
+    def quit_claude(self):
+        self.say("/exit")
+        self.wait("shell", lambda: self.info().get("app") == "shell", 20)
         time.sleep(1)
 
 
@@ -378,6 +412,116 @@ def resume(r):
     check(after[: len(before)] == before, "the same items in the same order")
 
 
+def stream(r):
+    mark = r.place()
+    r.say("Write three short paragraphs about the sea. Start the first with the word Tides.")
+    live = lambda: [i for i in r.items() if i["place"] > mark and i["what"]["is"] == "wrote"]
+    first = r.wait("text while it is written", live, 30)[0]
+    check(first["id"].startswith("live:"), first["id"])
+    r.finished()
+    time.sleep(1)
+    whole = live()
+    check(len(whole) == 1 and not whole[0]["what"].get("writing"), f"one finished item: {whole}")
+
+
+def pickers(r):
+    have = r.wait("the model list", lambda: "claude/model" in r.commands() and r.commands(), 30)
+    for wanted in ("claude/new", "claude/mode", "claude/effort", "claude/compact",
+                   "claude/cmd/magic"):
+        check(wanted in have, f"{wanted} in {sorted(have)}")
+    r.run("claude/mode", "plan")
+    check("planmodeon" in r.footer(), r.footer())
+    r.run("claude/mode", "default")
+    check("manualmodeon" in r.footer(), r.footer())
+    r.run("claude/model", "sonnet")
+    check(r.now("claude/model") == "sonnet", r.now("claude/model"))
+    r.run("claude/effort", "low")
+    check(r.now("claude/effort") == "low", r.now("claude/effort"))
+    r.run("claude/model", "haiku")
+    check(r.now("claude/model") == "haiku", r.now("claude/model"))
+
+
+def own_command(r):
+    mark = r.place()
+    r.run("claude/cmd/magic")
+    r.wait("reply", lambda: "ABRACADABRA" in r.said_by_claude(mark), 60)
+    r.finished()
+
+
+def new_and_back(r):
+    r.run("claude/new")
+    r.wait("the note", lambda: any(i["what"].get("text") == "New conversation." for i in r.items()), 20)
+    mark = r.place()
+    r.say("Reply with the word FRESH.")
+    r.wait("reply", lambda: "FRESH" in r.said_by_claude(mark))
+    r.finished()
+    past = r.wait("the list", lambda: r.commands().get("claude/resume"), 20)["does"]["choices"]
+    before = [item["id"] for item in r.items()]
+    r.run("claude/resume", past[0]["id"])
+    time.sleep(4)
+    after = [item["id"] for item in r.items()]
+    check(len(after) == len(set(after)), "no item twice")
+    check(after[: len(before)] == before, "what was there stays where it was")
+
+
+def web_app(r):
+    ask = r.ask_for("Start `python3 -m http.server 8799` with Bash in the background, "
+                    "then reply done.")
+    r.answer(ask, **{"is": "allow"})
+    link = lambda: [i["what"] for i in r.items() if i["what"]["is"] == "link"]
+    r.wait("the link", lambda: link() and link()[-1]["up"], 30)
+    check(link()[-1]["port"] == 8799, link())
+    r.finished()
+    r.quit_claude_with_work()
+    r.wait("the link to go", lambda: not link()[-1]["up"], 15)
+    r.claude(" --continue")
+
+
+def suspend(r):
+    r.desk("ctrl+z")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 15)
+    time.sleep(1)
+    r.desk(*"fg", "enter")
+    r.wait("Claude Code again", lambda: r.info().get("app") == "claude", 15)
+    r.wait("its buttons", r.commands, 15)
+    mark = r.place()
+    r.say("Reply with the word AWAKE.")
+    r.wait("reply", lambda: "AWAKE" in r.said_by_claude(mark))
+    r.finished()
+
+
+def print_mode(r):
+    r.quit_claude()
+    mark = r.place()
+    r.desk(*"claude -p 'Reply with the word QUIET.' --model haiku --strict-mcp-config", "enter")
+    r.wait("the command to run", lambda: r.state() == "working", 15)
+    check(r.info().get("app") != "claude", "a printing claude is a command like any other")
+    r.wait("its end", lambda: r.state() != "working", 60)
+    check(not [i for i in r.items() if i["place"] > mark and i["what"]["is"] in ("said", "wrote")],
+          "no conversation items from it")
+
+
+def from_make(r):
+    r.claude(line="make claude")
+    mark = r.place()
+    r.say("Reply with the word BUILT.")
+    r.wait("reply", lambda: "BUILT" in r.said_by_claude(mark))
+    r.finished()
+    r.quit_claude()
+
+
+def hooks_off(r):
+    r.desk(*(COMMAND + " --safe-mode"), "enter")
+    note = lambda: any("can't follow" in i["what"].get("text", "") for i in r.items())
+    r.wait("the note that it can't follow", note, 45)
+    check(not r.commands(), "no buttons for a Claude Code that isn't connected")
+    r.desk("ctrl+c")
+    r.desk("ctrl+c")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    time.sleep(1)
+    r.claude(" --continue")
+
+
 def quit(r):
     r.say("/exit")
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
@@ -387,7 +531,8 @@ def quit(r):
 
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, talk, allow, deny, deny_say, desk_yes, desk_no, question, interrupt, queue,
-         attach, restart, plan, resume, quit]
+         attach, restart, plan, resume, stream, pickers, own_command, new_and_back, web_app,
+         suspend, print_mode, from_make, hooks_off, quit]
 
 
 def main():

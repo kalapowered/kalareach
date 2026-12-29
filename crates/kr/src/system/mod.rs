@@ -32,11 +32,11 @@ pub use service::replace_main;
 pub use service::{ensure_main, install_service, remove_service};
 pub use terminal::{can_open_windows, forget_window, open_window, remember_terminal};
 #[cfg(unix)]
-pub use unix::{folder_of, login_shell, make_private, program, random, replace};
+pub use unix::{alive, folder_of, login_shell, make_private, program, random, replace};
 #[cfg(windows)]
 pub use windows::{
-    ask, asked, end_with_us, environment, folder_of, login_shell, make_private, parent_shell,
-    program, random, replace, same_file,
+    alive, ask, asked, end_with_us, environment, folder_of, login_shell, make_private,
+    parent_shell, program, random, replace, same_file,
 };
 
 use kr_wire::Os;

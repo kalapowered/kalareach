@@ -470,6 +470,12 @@ impl Hub {
         self.send(event);
     }
 
+    fn written(&self, session: &str, id_start: &str) -> Vec<(String, String)> {
+        let state = self.state();
+        let talk = state.sessions.get(session).map(|live| &live.talk);
+        talk.into_iter().flat_map(|talk| talk.written(id_start)).collect()
+    }
+
     fn kind(&self, session: &str, kind: SessionKind) {
         self.update(session, |live| {
             live.info.kind = kind;

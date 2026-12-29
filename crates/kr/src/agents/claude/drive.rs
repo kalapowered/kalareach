@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Changes the mode, the model or the effort by the keys that a person would press, and looks at
+//! the screen after each. The model and effort pickers can change one session only; `/model name`
+//! would change the person's saved choice.
+
+use super::{Screen, say, screen};
+use crate::hub::Cx;
+use std::time::Duration;
+use tokio::time::{Instant, sleep};
+
+const SHIFT_TAB: &[u8] = b"\x1b[Z";
+const UP: &[u8] = b"\x1b[A";
+const DOWN: &[u8] = b"\x1b[B";
+const RIGHT: &[u8] = b"\x1b[C";
+const LEFT: &[u8] = b"\x1b[D";
+const ESC: &[u8] = b"\x1b";
+/// How long the screen may take to show what a key did.
+const DRAW: Duration = Duration::from_secs(3);
+
+/// Looks until the screen says something, and gives that.
+async fn seen<T>(screen: &Screen, look: impl Fn(&[String]) -> Option<T>) -> Option<T> {
+    let end = Instant::now() + DRAW;
+    loop {
+        if let Some(found) = look(&screen.rows()) {
+            return Some(found);
+        }
+        if Instant::now() > end {
+            return None;
+        }
+        sleep(Duration::from_millis(40)).await;
+    }
+}
+
+async fn press(cx: &Cx, key: &[u8]) -> Option<()> {
+    cx.type_in(key).await.ok()?;
+    // One key at a time, or Claude Code takes them for a paste.
+    sleep(Duration::from_millis(30)).await;
+    Some(())
+}
+
+/// Goes round the modes until the footer shows the one that is wanted.
+pub async fn mode(cx: &Cx, screen: &Screen, want: &str) -> Option<()> {
+    let mut now = seen(screen, screen::mode).await?;
+    for _ in 0..screen::MODES.len() {
+        if now == want {
+            return Some(());
+        }
+        press(cx, SHIFT_TAB).await?;
+        now = seen(screen, |rows| screen::mode(rows).filter(|mode| *mode != now)).await?;
+    }
+    None
+}
+
+/// Opens a picker by its command.
+async fn open(cx: &Cx, command: &str, draft: bool) -> Option<()> {
+    say::message(cx, command, &[], draft, false).await.ok()
+}
+
+/// Picks the model with this name, for this session.
+pub async fn model(cx: &Cx, screen: &Screen, name: &str, draft: bool) -> Option<()> {
+    open(cx, "/model", draft).await?;
+    let (names, at) = seen(screen, screen::models).await?;
+    let Some(want) = names.iter().position(|row| row == name) else {
+        press(cx, ESC).await?;
+        return None;
+    };
+    let key = if want > at { DOWN } else { UP };
+    for _ in 0..want.abs_diff(at) {
+        press(cx, key).await?;
+    }
+    let there = seen(screen, |rows| screen::models(rows).filter(|(_, at)| *at == want)).await;
+    press(cx, if there.is_some() { b"s" } else { ESC }).await?;
+    there.map(|_| ())
+}
+
+/// Picks the effort, for this session.
+pub async fn effort(cx: &Cx, screen: &Screen, level: &str, draft: bool) -> Option<()> {
+    let want = screen::EFFORTS.iter().position(|one| *one == level)?;
+    open(cx, "/effort", draft).await?;
+    let at = seen(screen, screen::effort).await?;
+    let key = if want > at { RIGHT } else { LEFT };
+    for _ in 0..want.abs_diff(at) {
+        press(cx, key).await?;
+    }
+    let there = seen(screen, |rows| screen::effort(rows).filter(|at| *at == want)).await;
+    press(cx, if there.is_some() { b"s" } else { ESC }).await?;
+    there.map(|_| ())
+}

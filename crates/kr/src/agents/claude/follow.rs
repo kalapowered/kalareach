@@ -1,34 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! The task that follows one Claude Code: its hooks, its transcript and what it waits for.
+//! The task that follows one Claude Code process for as long as it runs: its hooks and its
+//! transcript, and from them the conversation and the state.
 
+use super::asking::Open;
+use super::catalog::{self, Catalog};
+use super::links::Links;
+use super::live::Live;
 use super::text::{end_of, short};
 use super::transcript::{Entry, Reading};
-use super::{ask, say, tools};
+use super::watch::Shown;
+use super::{Screen, past, say, screen, tools};
 use crate::agents::no;
-use crate::hub::{AskTicket, Cx, Hook, HookReply, Reply, now};
-use kr_wire::{Does, Got, PaletteCommand, SessionState, What, When, Why};
+use crate::hub::{Cx, Hook, now};
+use crate::system::{self, Program};
+use kr_wire::{Got, PickChoice, SessionState, What, When, Why};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{MissedTickBehavior, interval};
 
-/// How often it looks for new lines in the transcript.
+/// How often it looks for new lines in the transcript, and every how many of those at the rest.
 const LOOK: Duration = Duration::from_millis(150);
+const WATCH: u32 = 4;
 /// How much of the end of a long transcript is read when it is opened.
 const TAIL: u64 = 4 * 1024 * 1024;
 /// How many items of an earlier conversation are shown.
 const HISTORY: usize = 400;
 /// The most of one run's output that a phone gets.
 const OUTPUT: usize = 512 * 1024;
-/// A question of a subagent isn't held back if somebody typed at the desk this recently.
-const AT_DESK: u64 = 120_000;
 
 pub enum Msg {
     Hook(Hook),
@@ -38,8 +44,11 @@ pub enum Msg {
         when: When,
         done: oneshot::Sender<Got>,
     },
+    /// A picker was used, and it worked.
+    Changed(Changed),
     Run {
         command: String,
+        value: Option<String>,
         done: oneshot::Sender<Got>,
     },
     Output {
@@ -54,6 +63,16 @@ pub enum Msg {
         ask: String,
         reply: Option<String>,
     },
+    Catalog(Catalog),
+    /// The ports below Claude Code, before a command and at any time.
+    PortsBefore(BTreeSet<u16>),
+    Ports(BTreeSet<u16>),
+}
+
+pub enum Changed {
+    Mode(String),
+    Model { full: String, name: String },
+    Effort(String),
 }
 
 /// What a follower of a later main process needs.
@@ -65,92 +84,137 @@ pub struct Kept {
     read: u64,
     /// When a message was last submitted.
     submitted: u64,
-}
-
-/// An ask that waits.
-struct Open {
-    /// The tool call that it is about, if it is known.
-    call: Option<String>,
-    tool: String,
-    input: Value,
-    /// The subagent that asks, or nothing for Claude Code itself.
-    agent: Option<String>,
-    item: String,
-    title: String,
-    detail: String,
-    /// Tells its task that it was decided without us, with what was decided if that is known.
-    settle: Option<oneshot::Sender<Option<String>>>,
+    owner: Option<u32>,
+    model: String,
+    effort: String,
+    mode: String,
+    bypass: bool,
 }
 
 pub struct Follow {
-    cx: Cx,
-    me: mpsc::WeakUnboundedSender<Msg>,
+    pub(super) cx: Cx,
+    pub(super) me: mpsc::WeakUnboundedSender<Msg>,
+    pub(super) screen: Screen,
+    pub(super) program: Program,
     kept: Arc<Mutex<Kept>>,
+    pub(super) born: Instant,
+    /// The process whose hooks count. A Claude Code that runs below this one is another matter.
+    owner: Option<u32>,
     path: Option<PathBuf>,
     read: u64,
-    reading: Reading,
+    pub(super) reading: Reading,
     /// Where the whole output of a run is in the transcript.
     outputs: BTreeMap<String, u64>,
     /// Tool calls of hooks, for the ones that aren't in this transcript: subagent, name, input, id.
-    calls: Vec<(Option<String>, String, Value, String)>,
-    open: BTreeMap<String, Open>,
+    pub(super) calls: Vec<(Option<String>, String, Value, String)>,
+    live: Live,
+    pub(super) asks: BTreeMap<String, Open>,
+    pub(super) dialog: Option<Shown>,
+    /// Conversation has said that no hook came.
+    pub(super) silent: bool,
     /// A hook has arrived, so this Claude Code is connected.
-    connected: bool,
-    working: Option<u64>,
+    pub(super) connected: bool,
+    pub(super) working: Option<u64>,
     submitted: u64,
+    pub(super) model: String,
+    pub(super) effort: String,
+    pub(super) mode: String,
+    pub(super) bypass: bool,
+    pub(super) catalog: Catalog,
+    asked_catalog: bool,
+    pub(super) past: Vec<PickChoice>,
+    pub(super) links: Links,
+    /// Held while something is typed, so that two things never mix.
+    pub(super) keyboard: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Follow {
-    pub fn new(cx: Cx, me: mpsc::WeakUnboundedSender<Msg>, kept: Arc<Mutex<Kept>>) -> Follow {
+    pub fn new(
+        cx: Cx,
+        me: mpsc::WeakUnboundedSender<Msg>,
+        kept: Arc<Mutex<Kept>>,
+        screen: Screen,
+        program: Program,
+    ) -> Follow {
         Follow {
             cx,
             me,
+            screen,
+            program,
             kept,
+            born: Instant::now(),
+            owner: None,
             path: None,
             read: 0,
             reading: Reading::default(),
             outputs: BTreeMap::new(),
             calls: Vec::new(),
-            open: BTreeMap::new(),
+            live: Live::default(),
+            asks: BTreeMap::new(),
+            dialog: None,
+            silent: false,
             connected: false,
             working: None,
             submitted: 0,
+            model: String::new(),
+            effort: String::new(),
+            mode: String::new(),
+            bypass: false,
+            catalog: Catalog::default(),
+            asked_catalog: false,
+            past: Vec::new(),
+            links: Links::default(),
+            keyboard: Arc::default(),
         }
     }
 
     pub async fn run(mut self, mut mail: mpsc::UnboundedReceiver<Msg>) {
         let mut look = interval(LOOK);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut looks = 0_u32;
         loop {
             tokio::select! {
                 message = mail.recv() => match message {
-                    Some(message) => self.message(message).await,
+                    Some(message) => self.message(message),
                     None => break,
                 },
-                _ = look.tick() => self.follow(),
+                _ = look.tick() => {
+                    self.follow();
+                    looks = looks.wrapping_add(1);
+                    if looks.is_multiple_of(WATCH) && !self.watch() {
+                        break;
+                    }
+                }
             }
         }
     }
 
-    async fn message(&mut self, message: Msg) {
+    /// The session's task waits while a message is handled, and it is what reads the screen. So
+    /// nothing here waits: what takes time runs in a task of its own.
+    fn message(&mut self, message: Msg) {
         match message {
             Msg::Hook(hook) => self.hook(hook),
             Msg::Say { text, files, when, done } => {
-                let _ = done.send(self.say(&text, &files, when).await);
+                let _ = done.send(self.say(text, files, when));
             }
-            Msg::Run { command, done } => {
-                let _ = done.send(self.command(&command).await);
+            Msg::Changed(changed) => self.changed(changed),
+            Msg::Run { command, value, done } => {
+                let _ = done.send(self.command(&command, value.as_deref()));
             }
             Msg::Output { item, done } => {
                 let _ = done.send(self.output(&item));
             }
             Msg::Restore(blob) => self.restore(&blob),
             Msg::Shown => self.palette(),
-            Msg::AskOver { ask, reply } => {
-                if let Some(open) = self.open.remove(&ask) {
-                    let reply = Some(reply.unwrap_or_else(|| "Not answered".to_owned()));
-                    let Open { item, title, detail, .. } = open;
-                    self.cx.put(item, What::Asked { ask, title, detail, reply });
+            Msg::AskOver { ask, reply } => self.ask_over(ask, reply),
+            Msg::Catalog(catalog) => {
+                self.catalog = catalog;
+                self.palette();
+            }
+            Msg::PortsBefore(ports) => self.links.before(ports),
+            Msg::Ports(ports) => {
+                for (id, what) in self.links.found(&ports) {
+                    self.cx.put(id, what);
                 }
             }
         }
@@ -159,15 +223,33 @@ impl Follow {
     fn hook(&mut self, hook: Hook) {
         let Hook { id, event, reply, .. } = hook;
         let name = event["hook_event_name"].as_str().unwrap_or_default();
+        if let Some(pid) = event["kr_pid"].as_str().and_then(|pid| pid.parse().ok()) {
+            match self.owner {
+                // One that runs below ours. Dropping the reply leaves it alone.
+                Some(owner) if owner != pid && system::alive(owner) => return,
+                _ => self.owner = Some(pid),
+            }
+        }
         let agent = event["agent_id"].as_str().map(str::to_owned);
         if !self.connected {
             self.connected = true;
+            if self.silent {
+                let text = "Claude Code is connected.".to_owned();
+                self.cx.put("claude:connected", What::Note { text, bad: false });
+            }
             self.palette();
         }
-        if agent.is_none()
-            && let Some(path) = event["transcript_path"].as_str()
+        if !self.asked_catalog
+            && let Some(folder) = event["cwd"].as_str()
         {
-            self.open_transcript(Path::new(path), event["source"].as_str());
+            self.asked_catalog = true;
+            self.ask_catalog(PathBuf::from(folder));
+        }
+        if agent.is_none() {
+            if let Some(path) = event["transcript_path"].as_str() {
+                self.open_transcript(Path::new(path), event["source"].as_str());
+            }
+            self.settings(&event);
         }
         // What the transcript says up to now comes before what this hook says.
         self.follow();
@@ -181,7 +263,13 @@ impl Follow {
             // Also for a message that waits its turn, so an open ask stays.
             "UserPromptSubmit" => {
                 self.submitted = now();
+                self.live.new_turn();
                 self.work();
+            }
+            "MessageDisplay" if agent.is_none() => {
+                if let Some((id, what)) = self.live.piece(&event) {
+                    self.cx.put(id, what);
+                }
             }
             "PreToolUse" => {
                 let call = event["tool_use_id"].as_str().unwrap_or_default().to_owned();
@@ -197,6 +285,9 @@ impl Follow {
                 if self.working.is_some() && !tools::hidden(tool) {
                     self.cx.line(tools::title(tool, &event["tool_input"]).0);
                 }
+                if tool == "Bash" && self.links.command_starts() {
+                    self.look_at_ports(Msg::PortsBefore);
+                }
             }
             "PostToolUse" | "PostToolUseFailure" => {
                 let how = match tool {
@@ -206,30 +297,58 @@ impl Follow {
                 };
                 let call = event["tool_use_id"].as_str().unwrap_or_default();
                 self.settle_call(call, tool, &event["tool_input"], &how);
+                if tool == "Bash" {
+                    let command = event["tool_input"]["command"].as_str().unwrap_or_default();
+                    self.links.command_ran(command);
+                }
             }
             "PermissionRequest" => self.ask(id, &event, reply),
-            "Stop" => {
-                self.settle_of(&None, None);
-                self.rest(SessionState::Finished { at: now(), failed: false });
-            }
+            "Stop" => self.turn_over(SessionState::Finished { at: now(), failed: false }),
             "StopFailure" => {
-                self.settle_of(&None, None);
-                self.rest(SessionState::Finished { at: now(), failed: true });
+                self.turn_over(SessionState::Finished { at: now(), failed: true });
                 let message = event["last_assistant_message"].as_str().unwrap_or_default();
                 self.cx.line(short(message, 120));
             }
-            "SubagentStop" => self.settle_of(&agent, None),
-            "Interrupt" => {
-                self.settle_of(&None, None);
-                self.rest(SessionState::Idle);
-            }
+            "Interrupt" => self.turn_over(SessionState::Idle),
+            "SubagentStop" => self.settle_of(&agent),
             "SessionEnd" => {
                 self.settle_all();
-                self.rest(SessionState::Idle);
+                self.turn_over(SessionState::Idle);
             }
             _ => {}
         }
         self.keep();
+    }
+
+    /// The model, effort and permission mode, which hooks carry.
+    fn settings(&mut self, event: &Value) {
+        let mut changed = false;
+        let news = [
+            (event["model"].as_str(), &mut self.model),
+            (event["effort"]["level"].as_str(), &mut self.effort),
+            (event["permission_mode"].as_str(), &mut self.mode),
+        ];
+        for (new, old) in news {
+            if let Some(new) = new.filter(|new| !new.is_empty() && new != old) {
+                new.clone_into(old);
+                changed = true;
+            }
+        }
+        self.bypass |= self.mode == "bypassPermissions";
+        if changed {
+            self.palette();
+        }
+    }
+
+    fn ask_catalog(&self, folder: PathBuf) {
+        let (me, program) = (self.me.clone(), self.program.clone());
+        tokio::spawn(async move {
+            if let Some(catalog) = catalog::fetch(program, &folder).await
+                && let Some(me) = me.upgrade()
+            {
+                let _ = me.send(Msg::Catalog(catalog));
+            }
+        });
     }
 
     fn work(&mut self) {
@@ -243,61 +362,60 @@ impl Follow {
         }
     }
 
+    fn turn_over(&mut self, state: SessionState) {
+        self.settle_of(&None);
+        for (id, what) in self.live.stop() {
+            self.cx.put(id, what);
+        }
+        self.rest(state);
+    }
+
     fn rest(&mut self, state: SessionState) {
         self.working = None;
         self.cx.state(state);
         self.cx.line("");
         self.cx.can_queue(false);
+        self.past = self.path.as_deref().map(past::conversations).unwrap_or_default();
         self.palette();
     }
 
-    fn palette(&self) {
-        let button = |id: &str, name: &str, hint: &str, order: u32| PaletteCommand {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            hint: hint.to_owned(),
-            icon: String::new(),
-            does: Does::Run,
-            order,
-        };
-        if !self.connected {
-            return;
-        }
-        self.cx.commands(match self.working {
-            Some(_) => vec![button("claude/stop", "Stop", "Esc", 0)],
-            None => vec![
-                button("claude/new", "New conversation", "/clear", 0),
-                button("claude/compact", "Summarise", "/compact", 1),
-            ],
-        });
-    }
-
-    async fn say(&mut self, text: &str, files: &[String], when: When) -> Got {
+    /// Something is half typed at the desk, as far as the keys tell.
+    pub(super) fn draft(&self) -> bool {
         let desk = self.cx.desk();
-        let draft = desk.window && desk.typed > self.submitted;
-        let now_too = when == When::Now && self.working.is_some();
-        match say::message(&self.cx, text, files, draft, now_too).await {
-            Ok(()) => {
-                self.submitted = now();
-                Got::Done
-            }
-            Err(_) => no(Why::Gone, "This session has ended."),
-        }
+        desk.window && desk.typed > self.submitted
     }
 
-    async fn command(&mut self, command: &str) -> Got {
-        let typed = match command {
-            "claude/stop" => {
-                return match self.cx.type_in(b"\x1b").await {
-                    Ok(()) => Got::Done,
-                    Err(_) => no(Why::Gone, "This session has ended."),
-                };
-            }
-            "claude/new" => "/clear",
-            "claude/compact" => "/compact",
-            _ => return no(Why::Unsupported, "This version of kr can't do that yet."),
+    /// Why nothing should be typed now. Text and Enter would answer a dialog: at the question
+    /// about the folder's trust, that closes Claude Code and the message is gone.
+    fn not_ready(&self) -> Option<Got> {
+        let rows = self.screen.rows();
+        let dialog = screen::dialog(&rows).is_some_and(|dialog| dialog.later || !self.connected);
+        let text = if dialog {
+            "Claude Code asks something in Terminal. Answer that first."
+        } else if !self.asks.is_empty() {
+            "Claude Code waits for your answer first."
+        } else if !self.connected && screen::mode(&rows).is_none() {
+            "Claude Code isn't ready yet."
+        } else {
+            return None;
         };
-        self.say(typed, &[], When::Queue).await
+        Some(no(Why::NotNow, text))
+    }
+
+    pub(super) fn say(&mut self, text: String, files: Vec<String>, when: When) -> Got {
+        if let Some(not) = self.not_ready() {
+            return not;
+        }
+        let now_too = when == When::Now && self.working.is_some();
+        let draft = self.draft();
+        self.submitted = now();
+        let (cx, keyboard) = (self.cx.clone(), Arc::clone(&self.keyboard));
+        tokio::spawn(async move {
+            let _turn = keyboard.lock().await;
+            // It fails only when the session has ended, and then nobody waits for it.
+            let _ = say::message(&cx, &text, &files, draft, now_too).await;
+        });
+        Got::Done
     }
 
     /// Follows the transcript that the hooks name now.
@@ -340,8 +458,18 @@ impl Follow {
                 }
             }
         }
+        // Messages that were shown while they were written keep the id that they got then.
+        let mut streamed: BTreeMap<String, VecDeque<String>> = BTreeMap::new();
+        for (text, id) in self.cx.written("live:") {
+            streamed.entry(text).or_default().push_back(id);
+        }
         let old = entries.len().saturating_sub(HISTORY);
-        for entry in entries.into_iter().skip(old) {
+        for mut entry in entries.into_iter().skip(old) {
+            if let What::Wrote { text, .. } = &entry.what
+                && let Some(id) = streamed.get_mut(text).and_then(VecDeque::pop_front)
+            {
+                entry.id = id;
+            }
             self.put(entry);
         }
         self.reading.started.clear();
@@ -351,29 +479,25 @@ impl Follow {
     }
 
     /// The new lines of the transcript.
-    fn follow(&mut self) {
+    pub(super) fn follow(&mut self) {
         let Some(path) = &self.path else { return };
         let (lines, end) = lines(path, self.read);
         if end == self.read {
             return;
         }
         for (place, line) in lines {
-            for entry in self.reading.line(place, &line) {
+            for mut entry in self.reading.line(place, &line) {
+                if let What::Wrote { text, .. } = &entry.what
+                    && let Some(id) = self.live.taken(text)
+                {
+                    entry.id = id;
+                }
                 self.put(entry);
             }
         }
         self.read = end;
-        // A tool that runs was allowed, so nobody waits for an answer about it any more.
-        for call in std::mem::take(&mut self.reading.started) {
-            for open in self.open.values_mut() {
-                if open.call.as_deref() == Some(call.as_str())
-                    && !matches!(open.tool.as_str(), "AskUserQuestion" | "ExitPlanMode")
-                    && let Some(settle) = open.settle.take()
-                {
-                    let _ = settle.send(Some("Allowed".to_owned()));
-                }
-            }
-        }
+        let started = std::mem::take(&mut self.reading.started);
+        self.settle_started(&started);
         self.keep();
     }
 
@@ -386,8 +510,16 @@ impl Follow {
     }
 
     fn keep(&self) {
-        let kept =
-            Kept { transcript: self.path.clone(), read: self.read, submitted: self.submitted };
+        let kept = Kept {
+            transcript: self.path.clone(),
+            read: self.read,
+            submitted: self.submitted,
+            owner: self.owner,
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            mode: self.mode.clone(),
+            bypass: self.bypass,
+        };
         *self.kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = kept;
     }
 
@@ -395,91 +527,15 @@ impl Follow {
         let Ok(kept) = serde_json::from_slice::<Kept>(blob) else { return };
         self.connected = kept.transcript.is_some();
         self.submitted = kept.submitted;
+        self.owner = kept.owner;
+        self.model = kept.model;
+        self.effort = kept.effort;
+        self.mode = kept.mode;
+        self.bypass = kept.bypass;
         if let Some(path) = kept.transcript {
             self.load(path, kept.read);
-        }
-    }
-
-    fn ask(&mut self, id: String, event: &Value, hook: HookReply) {
-        let tool = event["tool_name"].as_str().unwrap_or_default().to_owned();
-        let input = event["tool_input"].clone();
-        let suggestions = event["permission_suggestions"].clone();
-        let agent = event["agent_id"].as_str().map(str::to_owned);
-        // While a subagent in the background waits for us, the desk shows no dialog. Somebody who
-        // is there gets it at once.
-        let desk = self.cx.desk();
-        if agent.is_some() && desk.window && now().saturating_sub(desk.typed) < AT_DESK {
-            return;
-        }
-        let call = match &agent {
-            None => self.reading.open_call(&tool, &input),
-            Some(_) => None,
-        };
-        let call = call.or_else(|| {
-            let mut calls = self.calls.iter().rev();
-            let found =
-                calls.find(|(of, name, with, _)| *of == agent && *name == tool && *with == input);
-            found.map(|(.., call)| call.clone())
-        });
-        let what = ask::what(&tool, &input, &suggestions);
-        let (title, detail) = ask::headline(&what);
-        // A question and its answer are one line of the conversation: the tool's own.
-        let item = match &call {
-            Some(call) if tool == "AskUserQuestion" => {
-                self.reading.asked(call, &id);
-                call.clone()
-            }
-            // Allowing a run is about that run's row, and a phone shows the two as one.
-            Some(call) => format!("{call}/ask"),
-            None => format!("ask:{id}"),
-        };
-        let (asked, headline) = (id.clone(), (title.clone(), detail.clone()));
-        let what_said =
-            What::Asked { ask: asked, title: headline.0, detail: headline.1, reply: None };
-        self.cx.put(item.clone(), what_said);
-        let ticket = self.cx.ask(id.clone(), "Claude Code", what);
-        let (settle, settled) = oneshot::channel();
-        let open = Open {
-            call,
-            tool: tool.clone(),
-            input: input.clone(),
-            agent,
-            item,
-            title,
-            detail,
-            settle: Some(settle),
-        };
-        self.open.insert(id.clone(), open);
-        let asking = Asking { tool, input, suggestions };
-        tokio::spawn(wait(ticket, hook, settled, asking, id, self.me.clone()));
-    }
-
-    fn settle_call(&mut self, call: &str, tool: &str, input: &Value, how: &str) {
-        for open in self.open.values_mut() {
-            let same =
-                open.call.as_deref() == Some(call) || (open.tool == tool && open.input == *input);
-            if same && let Some(settle) = open.settle.take() {
-                let _ = settle.send(Some(how.to_owned()));
-            }
-        }
-    }
-
-    /// The asks of Claude Code itself, or of one subagent, are stale.
-    fn settle_of(&mut self, agent: &Option<String>, how: Option<&str>) {
-        for open in self.open.values_mut() {
-            if open.agent == *agent
-                && let Some(settle) = open.settle.take()
-            {
-                let _ = settle.send(how.map(str::to_owned));
-            }
-        }
-    }
-
-    fn settle_all(&mut self) {
-        for open in self.open.values_mut() {
-            if let Some(settle) = open.settle.take() {
-                let _ = settle.send(None);
-            }
+            self.past = self.path.as_deref().map(past::conversations).unwrap_or_default();
+            self.palette();
         }
     }
 
@@ -523,62 +579,4 @@ fn lines(path: &Path, from: u64) -> (Vec<(u64, String)>, u64) {
         place += line.len() as u64;
     }
     (lines, place)
-}
-
-/// What a waiting ask was about.
-struct Asking {
-    tool: String,
-    input: Value,
-    suggestions: Value,
-}
-
-/// Waits for whoever decides first: a phone, or somebody at the desk.
-async fn wait(
-    mut ticket: AskTicket,
-    mut hook: HookReply,
-    settled: oneshot::Receiver<Option<String>>,
-    asking: Asking,
-    id: String,
-    me: mpsc::WeakUnboundedSender<Msg>,
-) {
-    enum End {
-        Phone(Option<Reply>),
-        HookGone,
-        Settled(Option<String>),
-    }
-    let end = tokio::select! {
-        reply = ticket.reply() => End::Phone(reply),
-        () = hook.gone() => End::HookGone,
-        how = settled => End::Settled(how.ok().flatten()),
-    };
-    let reply = match end {
-        End::Phone(Some(reply)) => {
-            let Asking { tool, input, suggestions } = &asking;
-            match ask::output(&reply.answer, tool, input, suggestions) {
-                Some(output) => {
-                    let words = ask::in_words(&reply.answer);
-                    if hook.send(output).await {
-                        reply.taken();
-                        Some(words)
-                    } else {
-                        None
-                    }
-                }
-                None => None,
-            }
-        }
-        End::Phone(None) | End::Settled(None) => None,
-        // Claude Code ends the hook when the person says no, or presses Esc.
-        End::HookGone => {
-            ticket.answered_here("Denied");
-            Some("Denied at the computer".to_owned())
-        }
-        End::Settled(Some(how)) => {
-            ticket.answered_here(how.clone());
-            Some(how)
-        }
-    };
-    if let Some(me) = me.upgrade() {
-        let _ = me.send(Msg::AskOver { ask: id, reply });
-    }
 }

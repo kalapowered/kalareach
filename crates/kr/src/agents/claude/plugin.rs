@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-const EVENTS: [&str; 11] = [
+const EVENTS: [&str; 13] = [
     "SessionStart",
     "SessionEnd",
     "UserPromptSubmit",
@@ -21,6 +21,8 @@ const EVENTS: [&str; 11] = [
     "StopFailure",
     "SubagentStop",
     "Interrupt",
+    "MessageDisplay",
+    "PostModelSwitch",
 ];
 /// Seconds that Claude Code waits for a hook. A permission waits for a person.
 const QUICK: u32 = 5;

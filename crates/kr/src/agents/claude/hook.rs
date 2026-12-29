@@ -18,17 +18,24 @@ const ELSEWHERE: [&str; 1] = ["mcp__pushary__"];
 pub enum Step {
     /// Not a Claude Code that a person talks to, so nothing happens.
     Ignore,
-    /// Print this, and tell nobody.
+    /// Print this, if kr is there, and tell nobody.
     Answer(Value),
+    /// Tell the main process and don't wait for it, because Claude Code draws nothing until this
+    /// hook has ended.
+    Tell,
     /// Tell the main process. `wait`: a person decides, however long that takes. `then`: print
     /// this afterwards.
     Pass { wait: bool, then: Option<Value> },
 }
 
-pub fn before(event: &Value) -> Step {
+pub fn before(event: &mut Value) -> Step {
     // "cli" is the program that a person talks to. `claude -p` and the SDKs say something else.
     if std::env::var_os("CLAUDE_CODE_ENTRYPOINT").is_some_and(|how| how != "cli") {
         return Step::Ignore;
+    }
+    // Which Claude Code this is, to tell one from another that runs below it.
+    if let Ok(pid) = std::env::var("CLAUDE_PID") {
+        event["kr_pid"] = pid.into();
     }
     let tool = event["tool_name"].as_str().unwrap_or_default();
     match event["hook_event_name"].as_str() {
@@ -48,6 +55,7 @@ pub fn before(event: &Value) -> Step {
             Step::Pass { wait: false, then: Some(context) }
         }
         Some("PermissionRequest") => Step::Pass { wait: true, then: None },
+        Some("MessageDisplay") => Step::Tell,
         _ => Step::Pass { wait: false, then: None },
     }
 }

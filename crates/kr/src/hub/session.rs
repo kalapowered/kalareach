@@ -139,6 +139,11 @@ impl Cx {
         self.hub.put(&self.session, Item { id: id.into(), rev: 0, place: 0, at, what });
     }
 
+    /// The text and id of each message of the conversation whose id starts so.
+    pub fn written(&self, id_start: &str) -> Vec<(String, String)> {
+        self.hub.written(&self.session, id_start)
+    }
+
     /// Who is at the desk, and when they last typed there.
     pub fn desk(&self) -> Desk {
         self.hub.desk(&self.session).unwrap_or_default()

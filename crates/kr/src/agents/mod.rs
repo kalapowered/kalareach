@@ -110,7 +110,7 @@ impl Front {
         match self {
             Front::Shell(shell) => shell.shown(cx, view),
             Front::Screen(screen) => screen.shown(cx, view),
-            Front::Claude(claude) => claude.shown(),
+            Front::Claude(claude) => claude.shown(view),
         }
     }
 }
@@ -119,7 +119,7 @@ impl Front {
 pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Front> {
     let app = apps::known(program);
     if app.is_some_and(|app| app.id == "claude") {
-        return Some(Front::Claude(Claude::new(cx)));
+        return Some(Front::Claude(Claude::new(cx, program)));
     }
     let shows = full_screen || app.is_some() || reads_itself(program);
     shows.then(|| Front::Screen(Screen::new(&program.name)))

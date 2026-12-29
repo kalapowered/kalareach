@@ -32,6 +32,11 @@ pub fn program(front: u32) -> Option<Program> {
     first
 }
 
+/// True while the process runs or is suspended.
+pub fn alive(pid: u32) -> bool {
+    os::exe(pid).is_some()
+}
+
 /// The folder that a process is in.
 pub fn folder_of(pid: u32) -> Option<PathBuf> {
     os::cwd(pid)
