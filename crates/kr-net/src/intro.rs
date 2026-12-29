@@ -173,7 +173,7 @@ impl Intro {
 }
 
 /// What a signature covers: the request, when it was made, and every byte of its body.
-pub(crate) fn signed_text(method: &str, path: &str, time: u64, body: &[u8]) -> String {
+pub fn signed_text(method: &str, path: &str, time: u64, body: &[u8]) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, body);
     format!("kalareach-api-1\n{method}\n{path}\n{time}\n{}", HEXLOWER.encode(digest.as_ref()))
 }

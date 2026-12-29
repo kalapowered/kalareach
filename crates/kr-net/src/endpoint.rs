@@ -45,6 +45,11 @@ pub fn relay() -> RelayUrl {
         .expect("the relay's address is built in")
 }
 
+/// Where our server's API is.
+pub fn api() -> String {
+    test_value("KR_TEST_API").unwrap_or_else(|| kr_brand::API.to_owned())
+}
+
 /// How to reach a machine: its key and our relay. iroh finds a direct path from there.
 pub fn address(machine: EndpointId) -> EndpointAddr {
     EndpointAddr::new(machine).with_relay_url(relay())
