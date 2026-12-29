@@ -55,13 +55,17 @@ fn detach() -> io::Result<()> {
     std::env::set_current_dir("/")
 }
 
-/// Whatever the starter had open stays with the starter.
+/// Whatever the starter had open stays with the starter. What this process opened itself closes on
+/// exec and stays, such as the mark that its version of `kr` is in use.
 fn close_what_we_were_handed() {
-    // SAFETY: called before this process opens anything, so no descriptor here is owned.
+    // SAFETY: a descriptor without that flag came through exec, and nothing here owns it.
     unsafe {
         let most = libc::sysconf(libc::_SC_OPEN_MAX).clamp(256, 8192) as RawFd;
         for fd in 3..most {
-            libc::close(fd);
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::close(fd);
+            }
         }
     }
 }
