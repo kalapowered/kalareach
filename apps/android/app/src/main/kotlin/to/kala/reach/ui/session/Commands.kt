@@ -104,6 +104,9 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
     /** Commands that start a program, shown as big buttons in an empty shell. */
     val starts get() = shown.map { it.command }.filter { it.starting }
 
+    /** Whether a shell alias runs a coding agent: the machine says so beside what it can start. */
+    fun startsAgent(command: String) = model.card(ref.machine)?.apps?.any { it.id == command && it.agent } == true
+
     fun run(command: PaletteCommand, value: String? = null) {
         if (sending != null) return
         val shown = model.session(ref)?.front ?: model.conversation(ref).session?.front
@@ -166,7 +169,7 @@ class Commands(private val model: AppModel, val ref: SessionRef) {
 /** A Start button, or a shell alias that starts an agent. */
 private val PaletteCommand.starting get() = start || id.startsWith("start/")
 
-private val PaletteCommand.alias get() = id.startsWith("alias/")
+internal val PaletteCommand.alias get() = id.startsWith("alias/")
 
 /** A skill of an app, "codex/skill/notes". */
 private val PaletteCommand.skill get() = id.split('/').getOrNull(1) == "skill"

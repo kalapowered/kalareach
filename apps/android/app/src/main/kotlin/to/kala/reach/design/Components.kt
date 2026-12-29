@@ -111,6 +111,8 @@ fun KalaButton(
     height: Dp = 54.dp,
     style: TextStyle = Type.bodyStrong,
     busy: Boolean = false,
+    // What the button runs, in small below its words.
+    note: String? = null,
 ) {
     val p = kala
     val (ground, ink) = when (kind) {
@@ -136,7 +138,14 @@ fun KalaButton(
             Icon(icon, null, Modifier.size(20.dp), tint = ink)
             Spacer(Modifier.width(Space.xs))
         }
-        Text(text, style = style, color = ink, textAlign = TextAlign.Center)
+        if (note == null) {
+            Text(text, style = style, color = ink, textAlign = TextAlign.Center)
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(text, style = style, color = ink, textAlign = TextAlign.Center)
+                Text(note, style = Type.monoSmall, color = p.inkThird, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 

@@ -272,10 +272,13 @@ private fun Empty(session: Session, commands: Commands) {
                         Row(horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
                             for (command in pair) {
                                 KalaButton(
-                                    command.name, { tap(command, null) },
+                                    if (command.alias && commands.startsAgent(command.id))
+                                        stringResource(R.string.start_named, command.name) else command.name,
+                                    { tap(command, null) },
                                     Modifier.weight(1f).heightIn(min = 52.dp).testTag("start-${command.id}"),
                                     kind = ButtonKind.Quiet, height = 52.dp, style = Type.secondaryStrong,
                                     enabled = commands.sending == null, busy = commands.sending == command.id,
+                                    note = command.hint.takeIf { command.alias },
                                 )
                             }
                             if (pair.size == 1) Spacer(Modifier.weight(1f))
