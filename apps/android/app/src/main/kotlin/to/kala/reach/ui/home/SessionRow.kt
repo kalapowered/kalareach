@@ -23,7 +23,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -76,8 +75,7 @@ fun SessionRow(
             .clickable(role = Role.Button, onClick = onClick)
             .heightIn(min = 64.dp)
             .padding(end = Space.s)
-            .testTag("session-${session.id}")
-            .alpha(if (faded) 0.6f else 1f),
+            .testTag("session-${session.id}"),
         verticalAlignment = if (oneLine) Alignment.CenterVertically else Alignment.Top,
     ) {
         Box(Modifier.width(Space.rowText + 8.dp).padding(top = if (oneLine) 0.dp else 12.dp), contentAlignment = Alignment.TopCenter) {
@@ -98,8 +96,9 @@ fun SessionRow(
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         Words.name(res, session),
-                        style = Type.bodyStrong, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
+                        // Quieter while away, and still easy to read; the moon says why.
+                        style = Type.bodyStrong, color = if (faded) p.inkSecond else p.ink,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
                     )
                     Spacer(Modifier.width(Space.xs))
                     Text(
