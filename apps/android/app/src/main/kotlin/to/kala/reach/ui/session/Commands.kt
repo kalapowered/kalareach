@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.PushPin
@@ -55,6 +56,7 @@ import to.kala.reach.design.SectionLabel
 import to.kala.reach.design.Space
 import to.kala.reach.design.TextAction
 import to.kala.reach.design.Type
+import to.kala.reach.design.fadeEnd
 import to.kala.reach.design.kala
 import to.kala.reach.model.AppModel
 import to.kala.reach.model.SessionRef
@@ -133,7 +135,8 @@ fun CommandRow(commands: Commands, working: Boolean, openAll: () -> Unit) {
         if (working) {
             Chip(stringResource(R.string.stop), commands::stop, Modifier.padding(end = 6.dp).testTag("stop"), icon = Icons.Rounded.Stop, tinted = true)
         }
-        LazyRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val across = rememberLazyListState()
+        LazyRow(Modifier.weight(1f).fadeEnd(across), across, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(chips, key = { it.id }) { command ->
                 Chip(command.name, { commands.run(command) }, Modifier.testTag("command-${command.id}"))
             }

@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import org.connectbot.terminal.VTermKey
 import to.kala.reach.R
+import to.kala.reach.design.fadeEnd
 import to.kala.reach.design.Type
 import to.kala.reach.design.kala
 import to.kala.reach.design.pressable
@@ -139,7 +140,8 @@ fun KeyRow(
         key(bits, code)
     }
     Row(Modifier.fillMaxWidth().background(p.fill).padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        val across = rememberScrollState()
+        Row(Modifier.weight(1f).fadeEnd(across).horizontalScroll(across), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Key("esc", { special(VTermKey.ESCAPE) })
             Key("tab", { special(VTermKey.TAB) })
             // Shift+Tab changes Claude Code's mode and Enter answers a dialog, with no keyboard up.
