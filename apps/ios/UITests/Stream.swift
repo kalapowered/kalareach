@@ -52,8 +52,13 @@ final class StreamedReply: XCTestCase {
         XCTAssertEqual(text.frame.minY, kept, accuracy: 1, "the words that arrived moved the page")
         XCTAssertTrue(end.exists, "no way back to the end")
 
-        // The end reached by hand counts as the end.
-        for _ in 0..<4 where end.exists { app.swipeUp(velocity: .fast) }
+        // The end reached by hand counts as the end. The keyboard is up, so the swipes stay above it.
+        let low = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        for _ in 0..<8 where end.exists {
+            low.press(forDuration: 0.02, thenDragTo: high, withVelocity: .fast, thenHoldForDuration: 0)
+            Thread.sleep(forTimeInterval: 0.6)
+        }
         XCTAssertTrue(end.waitForNonExistence(timeout: 5), "the end by hand does not count")
         let there = text.frame.minY
         XCTAssertTrue(arrives(text, 500), "the reply stopped")

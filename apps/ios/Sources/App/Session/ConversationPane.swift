@@ -286,9 +286,9 @@ private struct ItemList: View {
             if new == .idle { reached(context.geometry.below) }
         }
         .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { old, new in
-            // The page went up and nothing else changed: VoiceOver, the status bar, a key or the glide
-            // after a flick moved it.
-            if new.contentOffset.y < old.contentOffset.y, new.contentSize == old.contentSize,
+            // The page went up, no finger or glide moves it and nothing else changed: VoiceOver, the status
+            // bar or a key did. A bounce at the end is a glide, so it never counts.
+            if !hand.scrolling, new.contentOffset.y < old.contentOffset.y, new.contentSize == old.contentSize,
                new.contentInsets == old.contentInsets, new.containerSize == old.containerSize, new.below >= 1 {
                 stop()
             }

@@ -66,7 +66,9 @@ struct ScrollHandProbe: UIViewRepresentable {
                 // scroll up while nothing is under the screen.
                 if pan.velocity(in: scroll).y > 0, scroll.below > 0 { up() }
             case .ended, .cancelled:
-                lifted(scroll.below)
+                // Let go while the finger moves down the screen, from the end or above it, is a flick
+                // up: the page glides on, and may not have left the end yet.
+                if pan.velocity(in: scroll).y > 0, scroll.below > -1 { up() } else { lifted(scroll.below) }
             default:
                 break
             }
