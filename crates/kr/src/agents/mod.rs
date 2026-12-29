@@ -175,7 +175,14 @@ pub fn for_program(cx: &Cx, program: &Program, full_screen: bool) -> Option<Fron
         return Some(Front::OpenCode(OpenCode::new(cx, group)));
     }
     let shows = full_screen || app.is_some() || reads_itself(program);
-    shows.then(|| Front::Screen(Screen::new(&program.name)))
+    // Windows has no Conversation for Codex yet. It says so instead of showing an empty one.
+    let note = match app {
+        Some(app) if cfg!(windows) && app.id == "codex" => {
+            "Codex has no Conversation on Windows yet. This is its screen."
+        }
+        _ => "",
+    };
+    shows.then(|| Front::Screen(Screen::new(&program.name).saying(note)))
 }
 
 /// A program that reads what the person types in its own way, without taking the whole screen:

@@ -9,7 +9,7 @@ pub mod text;
 use crate::agents::{self, button, quote, typed};
 use crate::hub::Cx;
 use crate::term::{Mark, Marked, View, key_bytes};
-use kr_wire::{Got, PaletteCommand, SessionKind, Spot, When, Why};
+use kr_wire::{Got, PaletteCommand, ScreenText, SessionKind, Spot, When, Why};
 
 /// In these, what the person writes is text of a file, so it isn't followed by Enter.
 const EDITORS: &[&str] = &["vim", "nvim", "vi", "hx", "helix", "micro", "emacs"];
@@ -26,6 +26,8 @@ pub struct Screen {
     paste: bool,
     /// A shell with our marks runs inside it, so the commands show and not the screen.
     shell: bool,
+    /// Said under the screen, for a program that has no view of its own here.
+    note: &'static str,
 }
 
 impl Screen {
@@ -38,7 +40,13 @@ impl Screen {
             app_cursor: false,
             paste: false,
             shell: false,
+            note: "",
         }
+    }
+
+    pub fn saying(mut self, note: &'static str) -> Screen {
+        self.note = note;
+        self
     }
 
     pub fn output(&mut self, cx: &Cx, view: &View, _at: u64, _bytes: &[u8], marks: &[Marked]) {
@@ -72,7 +80,7 @@ impl Screen {
             }
             None => {
                 self.nano = None;
-                text::of(view)
+                ScreenText { status: self.note.into(), ..text::of(view) }
             }
         };
         self.sender.send(cx, screen);
