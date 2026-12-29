@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-//! Keeping the main process running: launchd on macOS, the user's systemd on Linux, and where there
-//! is neither, `kr` starts it itself.
+//! Keeping the main process running: launchd on macOS, the user's systemd on Linux, a scheduled
+//! task on Windows, and where there is none of these, `kr` starts it itself.
 
+#[cfg(windows)]
+use super::task;
 use crate::paths;
 use anyhow::{Context, bail};
 use std::path::PathBuf;
@@ -16,7 +18,9 @@ pub fn install_service() -> anyhow::Result<()> {
     } else if cfg!(target_os = "linux") {
         install_systemd()
     } else {
-        bail!("not built yet")
+        #[cfg(windows)]
+        task::install()?;
+        ensure_main()
     }
 }
 
@@ -30,7 +34,9 @@ pub fn remove_service() -> anyhow::Result<()> {
         let _ = quiet(Command::new("systemctl").args(["--user", "daemon-reload"]));
         Ok(())
     } else {
-        bail!("not built yet")
+        #[cfg(windows)]
+        task::remove()?;
+        Ok(())
     }
 }
 
@@ -48,7 +54,11 @@ pub fn ensure_main() -> anyhow::Result<()> {
         } else if cfg!(target_os = "linux") {
             unit().exists() && quiet(Command::new("systemctl").args(["--user", "start", UNIT]))
         } else {
-            false
+            #[cfg(windows)]
+            let started = task::run();
+            #[cfg(not(windows))]
+            let started = false;
+            started
         };
     // The system checks a program that it has not run before, which takes seconds. A copy of our
     // own that started meanwhile would keep the service's one from ever running.
@@ -79,8 +89,8 @@ fn wait(for_at_most: Duration) -> bool {
 fn answers() -> bool {
     #[cfg(unix)]
     return std::os::unix::net::UnixStream::connect(paths::main_socket()).is_ok();
-    #[cfg(not(unix))]
-    false
+    #[cfg(windows)]
+    kr_hold::windows::pipe::Stream::connect(&paths::main_socket()).is_ok()
 }
 
 /// The main process on its own, so that it outlives the terminal that started it.
@@ -103,12 +113,31 @@ fn detach() -> std::io::Result<()> {
     command.spawn().map(drop)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 fn detach() -> std::io::Result<()> {
-    Err(std::io::Error::other("not built yet"))
+    start_main(&paths::this_kr(), &["main"])
 }
 
-fn quiet(command: &mut Command) -> bool {
+/// Starts the installed `kr main`, which waits for this one to leave. Windows has no way for a
+/// process to become another program.
+#[cfg(windows)]
+pub fn replace_main() -> std::io::Result<()> {
+    start_main(&paths::bin(), &["main", "--replace"])
+}
+
+#[cfg(windows)]
+fn start_main(kr: &std::path::Path, args: &[&str]) -> std::io::Result<()> {
+    use kr_hold::windows::spawn::{Console, Stdio, detached};
+    std::fs::create_dir_all(paths::root())?;
+    let log = std::fs::File::options().create(true).append(true).open(paths::log())?;
+    let env: Vec<_> =
+        std::env::vars_os().filter(|(name, _)| !name.eq_ignore_ascii_case("KR_SESSION")).collect();
+    let stdio = Stdio { input: None, output: Some(&log), errors: Some(&log) };
+    let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+    detached(kr, &args, &env, &paths::root(), stdio, Console::Hidden).map(drop)
+}
+
+pub(super) fn quiet(command: &mut Command) -> bool {
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     command.status().is_ok_and(|status| status.success())
 }

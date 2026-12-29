@@ -2,7 +2,9 @@
 
 //! What differs between macOS, Linux and Windows.
 
+#[cfg_attr(windows, path = "awake_windows.rs")]
 mod awake;
+#[cfg(unix)]
 mod env;
 mod folders;
 #[cfg(target_os = "linux")]
@@ -11,21 +13,31 @@ mod linux;
 mod mac;
 mod names;
 mod service;
+#[cfg(windows)]
+mod task;
 mod terminal;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+use windows::owned;
 
 pub use awake::{Awake, keep_awake};
+#[cfg(unix)]
 pub use env::environment;
 pub use folders::{aside, ask_for_folders, why_no_folder};
+#[cfg(windows)]
+pub use service::replace_main;
 pub use service::{ensure_main, install_service, remove_service};
 pub use terminal::{can_open_windows, forget_window, open_window, remember_terminal};
 #[cfg(unix)]
 pub use unix::{folder_of, login_shell, make_private, program, random, replace};
 #[cfg(windows)]
-pub use windows::{folder_of, login_shell, make_private, program, random, replace};
+pub use windows::{
+    ask, asked, end_with_us, environment, folder_of, login_shell, make_private, program, random,
+    replace, same_file,
+};
 
 use kr_wire::Os;
 use std::path::PathBuf;

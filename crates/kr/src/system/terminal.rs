@@ -51,7 +51,11 @@ pub fn can_open_windows() -> bool {
     } else if cfg!(target_os = "linux") {
         !display().is_empty()
     } else {
-        false
+        #[cfg(windows)]
+        let at_a_screen = in_a_logon_session();
+        #[cfg(not(windows))]
+        let at_a_screen = false;
+        at_a_screen
     }
 }
 
@@ -65,8 +69,47 @@ pub fn open_window(session: &str, folder: &Path) -> anyhow::Result<()> {
     } else if cfg!(target_os = "linux") {
         open_linux(&kr, &args)
     } else {
-        bail!("not built yet")
+        #[cfg(windows)]
+        open_windows(&kr, &args)?;
+        Ok(())
     }
+}
+
+/// Services and logins over SSH run in session 0, which has no screen.
+#[cfg(windows)]
+fn in_a_logon_session() -> bool {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let mut session = 0;
+    // SAFETY: a pointer to the number that the call fills in.
+    let got = unsafe { ProcessIdToSessionId(std::process::id(), &mut session) };
+    got != 0 && session != 0
+}
+
+/// A window of Windows Terminal, or else a console window of its own.
+#[cfg(windows)]
+fn open_windows(kr: &Path, args: &[&str]) -> anyhow::Result<()> {
+    if !in_a_logon_session() {
+        bail!("nobody is logged in at a screen");
+    }
+    let env = environment();
+    let terminal = std::env::var_os("LOCALAPPDATA")
+        .map(|folder| PathBuf::from(folder).join(r"Microsoft\WindowsApps\wt.exe"));
+    // The file there is a link of a kind that only starting it follows.
+    if let Some(wt) = terminal.filter(|file| file.symlink_metadata().is_ok()) {
+        // Windows Terminal reads ";" as the end of one command and the start of another.
+        let plain = |word: &str| word.replace(';', "\\;");
+        let mut command = Command::new(wt);
+        command.args(["-w", "new", "new-tab"]).arg(plain(&kr.to_string_lossy()));
+        command.args(args.iter().map(|arg| plain(arg)));
+        command.env_clear().envs(env.iter().cloned());
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if command.spawn().is_ok() {
+            return Ok(());
+        }
+    }
+    let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+    kr_hold::windows::spawn::new_window(kr, &args, &env, &paths::home())?;
+    Ok(())
 }
 
 fn open_mac(kr: &Path, args: &[&str], session: &str) -> anyhow::Result<()> {

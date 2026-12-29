@@ -23,9 +23,10 @@ const PACKAGES: &[(&str, &str)] = &[
 pub fn name(path: &Path, args: &[String]) -> String {
     let first = args.first().map(String::as_str).unwrap_or_default();
     // A login shell starts its name with "-". The Python of macOS frameworks calls itself "Python".
-    let first = base(first.trim_start_matches('-'));
+    let first = plain(base(first.trim_start_matches('-')));
     let first = if first == "Python" { "python3" } else { first };
     let exe = path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default();
+    let exe = plain(&exe);
     if let Some(known) = package(path.to_string_lossy().as_ref()) {
         return known.to_owned();
     }
@@ -41,7 +42,7 @@ pub fn name(path: &Path, args: &[String]) -> String {
             .unwrap_or(script);
         return stem.to_owned();
     }
-    if first.is_empty() { exe.into_owned() } else { first.to_owned() }
+    if first.is_empty() { exe.to_owned() } else { first.to_owned() }
 }
 
 /// The first argument that isn't an option, unless the program is given on the command line.
@@ -53,7 +54,17 @@ fn script(args: &[String]) -> Option<&String> {
 }
 
 fn package(path: &str) -> Option<&'static str> {
+    let path = path.replace('\\', "/");
     PACKAGES.iter().find(|(part, _)| path.contains(part)).map(|(_, name)| *name)
+}
+
+/// A program's name without the ending that Windows gives it.
+fn plain(name: &str) -> &str {
+    let end = name.len().saturating_sub(4);
+    match name.get(end..) {
+        Some(ending) if ending.eq_ignore_ascii_case(".exe") => &name[..end],
+        _ => name,
+    }
 }
 
 fn base(path: &str) -> &str {
@@ -81,6 +92,13 @@ mod tests {
             ("/usr/bin/python3", &["python3", "-c", "import time"], "python3"),
             ("/opt/x/Python.app/Contents/MacOS/Python", &["/opt/x/MacOS/Python", "-q"], "python3"),
             ("/usr/bin/nano", &["nano", "notes.md"], "nano"),
+            (r"C:\Users\u\.local\bin\claude.exe", &["claude"], "claude"),
+            (
+                r"C:\Program Files\nodejs\node.exe",
+                &[r"C:\Program Files\nodejs\node.exe", r"C:\n\@openai\codex\bin\codex.js"],
+                "codex",
+            ),
+            (r"C:\Windows\System32\PING.EXE", &["ping", "-t"], "ping"),
         ];
         for (path, args, expected) in cases {
             let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
