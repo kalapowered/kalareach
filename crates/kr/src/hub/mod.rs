@@ -311,9 +311,13 @@ impl Hub {
     /// A phone shows this session now, so it stays and needs no push about it.
     pub fn looking(self: &Arc<Self>, session: &str, phone: &str) -> Looking {
         crate::agents::apps::look_again();
-        self.live(session, |live| {
+        self.update(session, |live| {
             live.lookers.push(phone.to_owned());
             live.restored = false;
+            // What finished has been looked at now.
+            if matches!(live.state, SessionState::Finished { .. }) {
+                live.state = SessionState::Idle;
+            }
             live.wake.notify_one();
         });
         Looking { hub: self.clone(), session: session.to_owned(), phone: phone.to_owned() }

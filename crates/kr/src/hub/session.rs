@@ -571,8 +571,10 @@ impl Task {
                             self.number += 1;
                             self.describe();
                         }
-                        let failed = exit.is_some_and(|exit| exit != 0);
-                        self.command_ended(&command, failed);
+                        // Ctrl-C is the person stopping it, which isn't it going wrong.
+                        let stopped = *exit == Some(130);
+                        let failed = !stopped && exit.is_some_and(|exit| exit != 0);
+                        self.command_ended(&command, failed, stopped);
                         if failed {
                             self.explain_folders(command.line, true);
                         }
@@ -638,17 +640,19 @@ impl Task {
         });
     }
 
-    fn command_ended(&mut self, command: &Running, failed: bool) {
+    fn command_ended(&mut self, command: &Running, failed: bool, stopped: bool) {
         let quiet = command.interactive || self.view.full_screen();
         let long = command.since.elapsed() >= FINISHED;
         let line = match (quiet, failed, long) {
             (false, true, _) => format!("{} failed", short(&command.line)),
+            (false, false, true) if stopped => format!("{} stopped", short(&command.line)),
             (false, false, true) => format!("{} finished", short(&command.line)),
             _ => String::new(),
         };
         let at = now();
         self.cx.hub.update(&self.cx.session, |live| {
-            live.state = if long && !quiet {
+            // Who has it open on a phone sees it end, and whoever stopped it knows that it did.
+            live.state = if long && !quiet && !stopped && live.lookers.is_empty() {
                 SessionState::Finished { at, failed }
             } else {
                 SessionState::Idle
