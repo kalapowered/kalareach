@@ -81,7 +81,7 @@ pub fn form(form: &Value) -> (AskWhat, Wanted) {
     let mut keys = Vec::new();
     let terminal = || {
         let text = "OpenCode is asking something that only the terminal can answer.".to_owned();
-        (AskWhat::InTerminal { text }, Wanted::Terminal)
+        (AskWhat::in_terminal(text), Wanted::Terminal)
     };
     for field in form["fields"].as_array().into_iter().flatten() {
         let (Some(key), Some(kind)) = (field["key"].as_str(), field["type"].as_str()) else {

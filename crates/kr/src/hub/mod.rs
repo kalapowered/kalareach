@@ -29,7 +29,7 @@ mod talk;
 #[path = "watch_windows.rs"]
 mod watch;
 
-pub use asks::{AskTicket, Reply};
+pub use asks::{AskTicket, Reply, Tap};
 pub use proto::{FromMain, Listed, Status, Staying, ToMain};
 pub use run::main;
 pub use session::{Cx, Done, Hook, HookReply, Mail, now};
@@ -154,7 +154,7 @@ fn waits_for(ask: &Ask) -> String {
             let first = questions.first().map(|question| question.text.as_str());
             format!("Asks you: {}", first.unwrap_or_default())
         }
-        AskWhat::InTerminal { text } => text.clone(),
+        AskWhat::InTerminal { text, .. } => text.clone(),
         AskWhat::Unknown => "Waits for you".to_owned(),
     }
 }

@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Something in a program's terminal waits for a key, and no hook or interface of it says what. A
+//! phone gets that piece of the screen as it is, and can press keys on it. Nothing on it is read as
+//! an answer, and no key is typed that a person didn't press.
+
+use super::no;
+use crate::hub::{AskTicket, Cx, Tap};
+use crate::system;
+use crate::term::key_bytes;
+use kr_wire::{AskWhat, Got, Why};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
+
+/// How long something has to wait before a phone hears of it: a program draws a screen in pieces.
+const WAITS: Duration = Duration::from_millis(1200);
+/// The most rows that a phone gets.
+const ROWS: usize = 40;
+
+#[derive(Default)]
+pub struct TerminalCard {
+    since: Option<Instant>,
+    up: Option<Up>,
+}
+
+struct Up {
+    ticket: AskTicket,
+    taps: mpsc::UnboundedReceiver<Tap>,
+    headline: String,
+    /// Which picture of the screen the phone has.
+    seen: u64,
+    /// The last key on it was a phone's.
+    tapped: bool,
+}
+
+impl TerminalCard {
+    pub fn up(&self) -> bool {
+        self.up.is_some()
+    }
+
+    /// Call it on every look at the screen. `waits`: what to call it, while something on the screen
+    /// waits for a key that nothing else explains. Once it is `None` again, it was answered.
+    pub fn look(
+        &mut self,
+        cx: &Cx,
+        rows: &[String],
+        app_cursor: bool,
+        app_name: &str,
+        waits: Option<&str>,
+    ) {
+        let Some(headline) = waits else {
+            self.since = None;
+            if let Some(up) = self.up.take() {
+                let by = if up.tapped { "a phone" } else { "Terminal" };
+                up.ticket.answered_here(format!("Answered in {by}"));
+            }
+            return;
+        };
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let rows = piece(rows);
+        let seen = picture(&rows);
+        let shown = |rows: Vec<String>| AskWhat::InTerminal {
+            text: headline.to_owned(),
+            keys: keys(&rows),
+            rows,
+            seen,
+        };
+        match &mut self.up {
+            None if since.elapsed() >= WAITS && !rows.is_empty() => {
+                let random = system::random::<16>();
+                let id: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
+                let mut ticket = cx.ask(id, app_name, shown(rows));
+                let taps = ticket.taps();
+                let headline = headline.to_owned();
+                self.up = Some(Up { ticket, taps, headline, seen, tapped: false });
+            }
+            None => {}
+            Some(up) => {
+                if up.seen != seen || up.headline != headline {
+                    up.seen = seen;
+                    headline.clone_into(&mut up.headline);
+                    up.ticket.show(shown(rows));
+                }
+                while let Ok(tap) = up.taps.try_recv() {
+                    match key_bytes(&tap.key, app_cursor) {
+                        _ if tap.seen != seen => {
+                            let text = "The screen changed. Look again.";
+                            let _ = tap.done.send(no(Why::NotNow, text));
+                        }
+                        None => {
+                            let _ = tap.done.send(no(Why::Unsupported, "That isn't a key."));
+                        }
+                        Some(bytes) => {
+                            up.tapped = true;
+                            let cx = cx.clone();
+                            tokio::spawn(async move {
+                                let got = match cx.type_in(&bytes).await {
+                                    Ok(()) => Got::Done,
+                                    Err(_) => no(Why::Gone, "This session has ended."),
+                                };
+                                let _ = tap.done.send(got);
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes it off the phone without an answer: the program is gone, or something else tells the
+    /// phone what waits.
+    pub fn withdraw(&mut self) {
+        self.since = None;
+        self.up = None;
+    }
+}
+
+/// What stands at the bottom of the screen: what is below the last rule that runs across it, if
+/// there is enough there, and else its last rows.
+fn piece(rows: &[String]) -> Vec<String> {
+    let end = rows.iter().rposition(|row| !row.trim().is_empty()).map_or(0, |at| at + 1);
+    let rows = &rows[..end];
+    let rule = |row: &String| {
+        let row = row.trim();
+        row.chars().count() >= 40 && row.chars().all(|c| matches!(c, '─' | '▔' | '━' | '═'))
+    };
+    let below = rows.iter().rposition(rule).map(|at| at + 1).filter(|at| rows.len() - at >= 3);
+    let from = below.unwrap_or(0).max(rows.len().saturating_sub(ROWS));
+    let rows = rows[from..].iter().map(|row| row.trim_end().to_owned());
+    rows.skip_while(String::is_empty).collect()
+}
+
+/// The same for two screens that differ only in what moves by itself: counts and spinners.
+fn picture(rows: &[String]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for row in rows {
+        let still = row.chars().map(|c| match c {
+            '0'..='9' => '0',
+            '✻' | '✽' | '✶' | '✳' | '✢' | '·' | '⠂' | '⠐' => '*',
+            '\u{2800}'..='\u{28ff}' => '*',
+            c => c,
+        });
+        still.collect::<String>().hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The keys to offer: the ones that every dialog takes, and what the screen names.
+fn keys(rows: &[String]) -> Vec<String> {
+    let mut keys: Vec<String> =
+        ["up", "down", "left", "right", "enter", "esc"].map(str::to_owned).to_vec();
+    let text: Vec<char> = rows.join("\n").to_lowercase().chars().collect();
+    let digits = (0..text.len()).filter(|&at| {
+        let starts = at == 0 || " \n❯›([".contains(text[at - 1]);
+        let marked = text.get(at + 1).is_some_and(|c| ".):]".contains(*c));
+        let ends = text.get(at + 2).is_none_or(|c| c.is_whitespace());
+        starts && marked && ends && text[at].is_ascii_digit()
+    });
+    let mut digits: Vec<String> = digits.map(|at| text[at].to_string()).collect();
+    digits.sort();
+    digits.dedup();
+    keys.append(&mut digits);
+    let text: String = text.into_iter().collect();
+    for (words, more) in [("y/n", &["y", "n"][..]), ("tab ", &["tab"]), ("space to", &["space"])] {
+        if text.contains(words) {
+            keys.extend(more.iter().map(|key| (*key).to_owned()));
+        }
+    }
+    keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows(text: &str) -> Vec<String> {
+        text.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn takes_the_dialog_below_the_rule_and_its_keys() {
+        let rule = "─".repeat(60);
+        let screen = rows(&format!(
+            "● an earlier reply, version 2.1.358\n{rule}\n Do you want to go on? (y/n)\n\
+             ❯ 1. Yes\n   2. No\n Enter to confirm · Tab to amend\n\n\n"
+        ));
+        let piece = piece(&screen);
+        assert_eq!(piece[0], " Do you want to go on? (y/n)");
+        assert_eq!(piece.len(), 4);
+        let keys = keys(&piece);
+        assert_eq!(
+            keys,
+            ["up", "down", "left", "right", "enter", "esc", "1", "2", "y", "n", "tab"]
+        );
+    }
+
+    #[test]
+    fn counts_and_spinners_don_t_make_another_picture() {
+        let one = rows("✻ Waiting 12s\n❯ 1. Yes");
+        let same = rows("✽ Waiting 13s\n❯ 1. Yes");
+        let moved = rows("✻ Waiting 12s\n  1. Yes\n❯ 2. No");
+        assert_eq!(picture(&one), picture(&same));
+        assert_ne!(picture(&one), picture(&moved));
+    }
+}

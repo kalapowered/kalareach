@@ -77,7 +77,7 @@ struct SessionRow: View {
                 Text(detail).font(Type.monoNote).foregroundStyle(.ink).lineLimit(1)
             case .question(let questions):
                 second(questions.first?.text ?? "Has a question")
-            case .inTerminal(let text):
+            case .inTerminal(let text, _, _, _):
                 second(text)
             case .unknown:
                 second("Waiting for you")

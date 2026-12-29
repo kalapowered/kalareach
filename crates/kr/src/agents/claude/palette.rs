@@ -101,6 +101,8 @@ impl Follow {
             Some(why)
         } else if command == "claude/stop" {
             None
+        } else if self.card.up() {
+            Some("Claude Code waits for a key in the terminal. Answer that first.")
         } else if !self.asks.is_empty() {
             Some("Claude Code waits for your answer first.")
         } else if self.working.is_some() && command != "claude/mode" {

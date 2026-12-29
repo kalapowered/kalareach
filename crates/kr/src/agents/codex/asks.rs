@@ -61,7 +61,7 @@ pub fn ask(
             if let Some(question) = asked.iter().find(approval) {
                 let wanted = question["question"].as_str().unwrap_or_default();
                 let text = format!("Answer in the terminal: {wanted}");
-                return Some((AskWhat::InTerminal { text }, Kind::Terminal));
+                return Some((AskWhat::in_terminal(text), Kind::Terminal));
             }
             let questions: Vec<Question> = asked.iter().filter_map(question).collect();
             let secret = questions.iter().filter(|question| question.secret);
@@ -92,8 +92,8 @@ fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat,
         Some(root) => format!("Write anywhere in {root}"),
         // Nobody can say yes to what we can't show.
         None if paths.is_empty() => {
-            let text = "Answer in the terminal: Codex wants to change files.".into();
-            return (AskWhat::InTerminal { text }, Kind::Terminal);
+            let text = "Answer in the terminal: Codex wants to change files.";
+            return (AskWhat::in_terminal(text), Kind::Terminal);
         }
         None => paths.join("\n"),
     };
@@ -245,7 +245,7 @@ fn elicitation(params: &Value) -> (AskWhat, Kind) {
     // A form with nothing to fill in is a yes or no.
     if params["mode"] == "url" || fields.is_some_and(|fields| !fields.is_empty()) {
         let text = format!("Answer in the terminal: {message}");
-        return (AskWhat::InTerminal { text }, Kind::Terminal);
+        return (AskWhat::in_terminal(text), Kind::Terminal);
     }
     let remember: Vec<String> = match &meta["persist"] {
         Value::String(one) => vec![one.clone()],
@@ -296,7 +296,7 @@ pub fn reply(kind: &Kind, answer: &Answer) -> Option<(Value, Option<String>)> {
         Answer::Replies { replies } => {
             return matches!(kind, Kind::Questions { .. }).then(|| (answers(replies), None));
         }
-        Answer::Unknown => return None,
+        Answer::Key { .. } | Answer::Unknown => return None,
     };
     let result = match kind {
         // "decline" lets Codex carry on with its turn, whatever it listed.

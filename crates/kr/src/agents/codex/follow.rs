@@ -759,7 +759,7 @@ impl Follow {
 
     fn ask_for_the_terminal(&mut self) {
         self.quiet = None;
-        let what = AskWhat::InTerminal { text: "Codex is waiting for you in the terminal.".into() };
+        let what = AskWhat::in_terminal("Codex is waiting for you in the terminal.");
         self.wait(TERMINAL.into(), format!("{TERMINAL}-{}", now()), what, For::Terminal);
     }
 
@@ -770,7 +770,7 @@ impl Follow {
                 "Codex has a question".to_owned(),
                 questions.first().map(|question| question.text.clone()).unwrap_or_default(),
             ),
-            AskWhat::InTerminal { text } => (text.clone(), String::new()),
+            AskWhat::InTerminal { text, .. } => (text.clone(), String::new()),
             AskWhat::Unknown => return,
         };
         let (send, answered) = mpsc::unbounded_channel();

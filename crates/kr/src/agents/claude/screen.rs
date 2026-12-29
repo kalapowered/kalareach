@@ -3,61 +3,66 @@
 //! What only Claude Code's screen says: the dialogs that have no hook, the permission mode, and
 //! the pickers for the model and the effort. A version that draws them otherwise is left alone.
 
-/// A dialog that no hook reports, told by words that are on it.
+/// A dialog that no hook reports and that we know, told by words that are on it: it gets a better
+/// sentence than the rest.
 pub struct Dialog {
     words: &'static [&'static str],
     /// What it ends with, on one of the last two rows that are drawn. A dialog that has been
     /// answered may stay on the screen, with more below it.
     end: &'static str,
-    /// It can also come up once Claude Code is running.
-    pub later: bool,
     /// The question whether to trust the folder, which a phone can answer.
     pub trust: bool,
     pub text: &'static str,
 }
 
-const DIALOGS: [Dialog; 6] = [
+const DIALOGS: [Dialog; 8] = [
     Dialog {
         words: &["trustthisfolder"],
         end: "entertoconfirm",
-        later: false,
         trust: true,
         text: "Claude Code asks whether you trust this folder.",
     },
     Dialog {
         words: &["selectloginmethod", "claudeaccountwithsubscription"],
         end: "3rd-partyplatform",
-        later: true,
         trust: false,
         text: "Claude Code asks you to sign in.",
     },
     Dialog {
         words: &["choosethetextstyle"],
         end: "entertocontinue",
-        later: false,
         trust: false,
         text: "Claude Code wants to be set up first.",
     },
     Dialog {
         words: &["newmcpserverfoundin"],
         end: "entertoconfirm",
-        later: false,
         trust: false,
         text: "Claude Code asks about the tool servers of this folder.",
     },
     Dialog {
         words: &["bypasspermissionsmode", "youacceptallresponsibility"],
         end: "entertoconfirm",
-        later: false,
         trust: false,
         text: "Claude Code asks before it runs without permissions.",
     },
     Dialog {
         words: &["backgroundworkisrunning", "exitandstoptasks"],
         end: "entertoconfirm",
-        later: true,
         trust: false,
         text: "Claude Code asks what to do with the work that still runs.",
+    },
+    Dialog {
+        words: &["autocompactnowdefaultsto"],
+        end: "",
+        trust: false,
+        text: "Claude Code asks when it should summarise a long conversation.",
+    },
+    Dialog {
+        words: &["resumefromsummary", "resumefullsession"],
+        end: "",
+        trust: false,
+        text: "Claude Code asks how to resume a long conversation.",
     },
 ];
 
@@ -96,6 +101,16 @@ fn box_of(rows: &[String]) -> Option<(usize, usize)> {
 pub fn prompt(rows: &[String]) -> Option<String> {
     let (top, bottom) = box_of(rows)?;
     Some(packed(&rows[top + 1..bottom])).filter(|held| held.starts_with('❯'))
+}
+
+/// True while the line that takes what a person types is on the screen, with its footer or
+/// between its two rules. Without it, Claude Code waits for something else.
+pub fn input(rows: &[String]) -> bool {
+    mode(rows).is_some()
+        || !list(rows)
+            && box_of(rows).is_some_and(|(top, bottom)| {
+                packed(&rows[top + 1..bottom]).starts_with(['❯', '!', '#'])
+            })
 }
 
 /// The name in the rule above the prompt, "──── my work ─", which Claude Code puts there once a

@@ -13,7 +13,7 @@ use kr_wire::{Answer, Ask, AskOver, AskWhat, Event, Got, Why};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::time::timeout;
 
 /// The most of a command or a change that an ask carries: what a person can still look through.
@@ -51,6 +51,15 @@ impl Reply {
     }
 }
 
+/// One key that a phone pressed on what an ask shows.
+pub struct Tap {
+    pub key: String,
+    /// The picture of the screen that the phone had when it pressed.
+    pub seen: u64,
+    /// Where to say what became of it.
+    pub done: oneshot::Sender<Got>,
+}
+
 /// Which phone gave which answer. A phone that lost the reply sends the same again.
 type From = Option<(String, Answer)>;
 
@@ -60,6 +69,8 @@ struct Open {
     to: Option<oneshot::Sender<Reply>>,
     /// Whose answer is on its way.
     from: From,
+    /// Where the keys go, if the ask takes any.
+    taps: Option<mpsc::UnboundedSender<Tap>>,
 }
 
 /// How an ask ended, for an answer that comes too late.
@@ -108,6 +119,20 @@ impl AskTicket {
         reply
     }
 
+    /// The keys that phones press on this ask. It stays open through them.
+    pub fn taps(&mut self) -> mpsc::UnboundedReceiver<Tap> {
+        let (send, receive) = mpsc::unbounded_channel();
+        if let Some(open) = self.hub.state().asks.open.get_mut(&self.id) {
+            open.taps = Some(send);
+        }
+        receive
+    }
+
+    /// Shows something else under the same number.
+    pub fn show(&self, what: AskWhat) {
+        self.hub.ask_shows(&self.id, what);
+    }
+
     /// The person answered in the program itself.
     pub fn answered_here(self, reply: impl Into<String>) {
         self.hub.ask_over(&self.id, AskOver::Answered { by: None, reply: reply.into() }, None);
@@ -153,12 +178,40 @@ impl Hub {
             // Stamped under the lock that `open_asks` reads under: what a list leaves out is never
             // older than the list.
             ask.since = now();
-            let open = Open { ask: ask.clone(), to: Some(send), from: None };
+            let open = Open { ask: ask.clone(), to: Some(send), from: None, taps: None };
             state.asks.open.insert(id.clone(), open);
         }
         self.send(Event::Ask { ask });
         self.update(&session, |_| {});
         AskTicket { hub: self.clone(), id, reply: Some(receive) }
+    }
+
+    fn ask_shows(&self, id: &str, mut what: AskWhat) {
+        let partly_shown = bound(&mut what);
+        let mut state = self.state();
+        let Some(open) = state.asks.open.get_mut(id) else { return };
+        open.ask.what = what;
+        open.ask.partly_shown = partly_shown;
+        let ask = open.ask.clone();
+        let session = ask.session.clone();
+        self.send(Event::Ask { ask });
+        drop(state);
+        self.update(&session, |_| {});
+    }
+
+    /// Passes a key on to whoever shows the screen, and says what they did with it.
+    async fn tap(&self, id: &str, key: String, seen: u64) -> Got {
+        let taps = match self.state().asks.open.get(id) {
+            Some(open) => open.taps.clone(),
+            None => return self.too_late(id, &None),
+        };
+        let Some(taps) = taps else {
+            return no(Why::Unsupported, "This can't be answered with a key.");
+        };
+        let (done, got) = oneshot::channel();
+        let _ = taps.send(Tap { key, seen, done });
+        let got = timeout(TAKE, got).await.ok().and_then(Result::ok);
+        got.unwrap_or_else(|| no(Why::Gone, "It doesn't wait for an answer any more."))
     }
 
     /// Whoever asked is done with it. If an answer is on its way to them, `answer` says how it
@@ -183,6 +236,9 @@ impl Hub {
     }
 
     pub(super) async fn answer(&self, who: &Who, id: &str, answer: Answer) -> Got {
+        if let Answer::Key { key, seen } = answer {
+            return self.tap(id, key, seen).await;
+        }
         let (by, from) = match who {
             Who::Phone { id, name } => (Some(name.clone()), Some((id.clone(), answer.clone()))),
             Who::Here => (None, None),
@@ -267,7 +323,7 @@ fn in_words(answer: &Answer) -> String {
             .cloned()
             .collect::<Vec<_>>()
             .join(", "),
-        Answer::Unknown => String::new(),
+        Answer::Key { .. } | Answer::Unknown => String::new(),
     }
 }
 

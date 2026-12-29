@@ -87,7 +87,7 @@ fn wanted(answer: &Answer) -> Option<bool> {
             "no" => Some(false),
             _ => None,
         },
-        Answer::Unknown => None,
+        Answer::Key { .. } | Answer::Unknown => None,
     }
 }
 

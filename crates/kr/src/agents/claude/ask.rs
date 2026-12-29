@@ -65,7 +65,7 @@ pub fn headline(what: &AskWhat) -> (String, String) {
             let first = questions.first().map(|question| question.text.as_str());
             (short(first.unwrap_or_default(), 120), String::new())
         }
-        AskWhat::InTerminal { text } => (text.clone(), String::new()),
+        AskWhat::InTerminal { text, .. } => (text.clone(), String::new()),
         AskWhat::Unknown => (String::new(), String::new()),
     }
 }
@@ -178,7 +178,7 @@ pub fn output(answer: &Answer, tool: &str, input: &Value, suggestions: &Value) -
             updated["answers"] = Value::Object(answers);
             json!({ "behavior": "allow", "updatedInput": updated })
         }
-        Answer::Unknown => return None,
+        Answer::Key { .. } | Answer::Unknown => return None,
     };
     Some(json!(
         { "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }
@@ -196,6 +196,6 @@ pub fn in_words(answer: &Answer) -> String {
             let said = replies.iter().flat_map(|reply| reply.choices.iter().chain(&reply.text));
             said.cloned().collect::<Vec<_>>().join(", ")
         }
-        Answer::Unknown => String::new(),
+        Answer::Key { .. } | Answer::Unknown => String::new(),
     }
 }

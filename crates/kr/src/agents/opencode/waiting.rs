@@ -43,7 +43,7 @@ impl Waiting {
                 "OpenCode has a question".to_owned(),
                 questions.first().map(|question| question.text.clone()).unwrap_or_default(),
             ),
-            AskWhat::InTerminal { text } => (text.clone(), String::new()),
+            AskWhat::InTerminal { text, .. } => (text.clone(), String::new()),
             AskWhat::Unknown => return,
         };
         let show = |reply: Option<String>| {

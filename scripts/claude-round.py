@@ -537,8 +537,8 @@ def compact(r):
     r.wait("the note", note, 120)
     r.finished()
     check([item["id"] for item in r.items()][: len(before)] == before, "the conversation stays")
-    check(not [i for i in r.items() if i["place"] > mark and i["what"]["is"] == "said"],
-          "Claude Code's summary is not something the person said")
+    said = [i["what"] for i in r.items() if i["place"] > mark and i["what"]["is"] == "said"]
+    check(not said, f"Claude Code's summary is not something the person said: {said}")
 
 
 def no_main(r):
@@ -835,11 +835,18 @@ def left_arrow(r):
 
     r.say(run("listed"))
     r.desk("left")
-    ask = r.wait("an ask while the list is shown", r.asks, 90)[0]
+    # The list itself waits for a key, so it has a card until the permission is there.
+    permission = lambda: [a for a in r.asks() if a["what"]["is"] == "permission"]
+    ask = r.wait("an ask while the list is shown", permission, 90)[0]
     r.wait("the list", shows("describeataskforanewsession"), 60)
-    asked_and_run("listed", ask)
+    mark = r.place()
+    r.answer(ask, **{"is": "allow"})
+    r.wait("reply", lambda: "LISTED" in r.said_by_claude(mark), 90)
+    check(r.exists("listed.txt"), "listed.txt")
     r.desk("enter")
     r.wait("the conversation again", shows("manualmodeon"), 30)
+    # The list's card goes with the list, and the turn has ended behind it.
+    r.finished()
     other = [i["what"]["text"] for i in r.items() if i["what"]["is"] == "note"
              and "Another conversation" in i["what"]["text"]]
     check(not other, other)
@@ -876,6 +883,142 @@ def left_arrow(r):
     r.claude()
 
 
+def dialogs(r):
+    """Whatever waits for a key and no hook tells reaches the phone as it stands on the screen, takes
+    the phone's keys, and goes once it is answered, at either end."""
+
+    def card(words, seconds=15):
+        def found():
+            for ask in r.asks():
+                if ask["what"]["is"] == "in_terminal" and ask["what"].get("rows"):
+                    shown = "".join("".join(ask["what"]["rows"]).split()).lower()
+                    if words in shown:
+                        return ask
+        try:
+            ask = r.wait(f"a card with {words!r}", found, seconds)
+        except Failed as why:
+            raise Failed(f"{why}; asks: {json.dumps([a['what'] for a in r.asks()])[:1500]}")
+        check(r.state() == "needs_you", f"needs you, not {r.state()}")
+        return ask
+
+    def tap(ask, key, seen=None):
+        seen = ask["what"]["seen"] if seen is None else seen
+        return r.answer(ask, **{"is": "key", "key": key, "seen": seen})
+
+    def gone():
+        r.wait("no card", lambda: not r.asks(), 15)
+
+    def leave():
+        """Presses Esc on the card until the dialog is gone: some take it twice."""
+        for _ in range(3):
+            asks = r.asks()
+            if not asks:
+                return
+            was = asks[0]["what"]["seen"]
+            got = tap(asks[0], "esc")
+            check(got["got"] == "done" or "changed" in got["failure"]["text"], got)
+            end = time.time() + 5
+            while time.time() < end and [a for a in r.asks() if a["what"]["seen"] == was]:
+                time.sleep(0.2)
+        gone()
+
+    def quiet(seconds):
+        end = time.time() + seconds
+        while time.time() < end:
+            check(not [a for a in r.asks() if a["what"]["is"] == "in_terminal"],
+                  f"a card out of nothing: {r.asks()}")
+            time.sleep(0.2)
+
+    # Nothing of this while Claude Code works.
+    r.say("Write the numbers from 1 to 60, one a line, then the word ENOUGH.")
+    quiet(8)
+    r.finished()
+
+    # A picker that the person opened: it shows within two seconds, and a phone can leave it.
+    r.desk(*"/config", "enter")
+    began = time.time()
+    ask = card("thinkingmode")
+    check(time.time() - began < 4, f"told after {time.time() - began:.1f}s")
+    got = tap(ask, "down", seen=ask["what"]["seen"] + 1)
+    check(got["got"] == "no" and "changed" in got["failure"]["text"], got)
+    got = r.try_say("Not into the dialog.")
+    check(got["got"] == "no" and "waits for a key" in got["failure"]["text"], got)
+    leave()
+
+    r.desk(*"/model", "enter")
+    ask = card("selectmodel")
+    r.desk("esc")
+    gone()
+
+    r.desk(*"/effort", "enter")
+    card("effort")
+    leave()
+
+    # The list of earlier conversations, which --resume opens with.
+    r.quit_claude()
+    r.desk(*COMMAND, " ", *"--resume", "enter")
+    card("resume", 20)
+    leave()
+    r.wait("shell or Claude Code", lambda: r.info().get("app") == "shell" or r.ready(), 20)
+    if r.info().get("app") == "claude":
+        r.quit_claude()
+    r.claude()
+
+    # Claude Code's own question on the way out, with work still running.
+    r.say("Run this with Bash with run_in_background set to true: sleep 300 . Then say STARTED.")
+    r.wait("the answer", lambda: "STARTED" in r.said_by_claude(), 60)
+    r.finished()
+    r.desk(*"/exit", "enter")
+    ask = card("backgroundworkisrunning")
+    check(tap(ask, "esc")["got"] == "done", "esc")
+    gone()
+    r.desk(*"/exit", "enter")
+    card("backgroundworkisrunning")
+    r.desk("enter")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    gone()
+    time.sleep(1)
+
+    # The servers that a project brings are asked about before Claude Code starts.
+    folder = r.new_folder("servers")
+    with open(os.path.join(folder, ".mcp.json"), "w") as file:
+        args = ["-c", "import time; time.sleep(600)"]
+        json.dump({"mcpServers": {"mine": {"command": sys.executable, "args": args}}}, file)
+    r.desk(*BASE.replace(' --mcp-config "$ROUND_MCP" --strict-mcp-config', ""), "enter")
+    trust = r.wait("the trust ask", r.asks, 20)[0]
+    r.trust(trust, "yes")
+    ask = card("newmcpserver")
+    check(tap(ask, "esc")["got"] == "done", "esc")
+    r.wait("Claude Code to be ready", r.ready, 30)
+    gone()
+    r.quit_claude()
+
+    # The warning before it runs without permissions.
+    r.desk(*f"cd '{r.folder}'", "enter")
+    time.sleep(1)
+    r.desk(*f"{BASE} --dangerously-skip-permissions --setting-sources project,local", "enter")
+    ask = card("bypasspermissionsmode", 20)
+    check(tap(ask, "enter")["got"] == "done", "no, exit")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    gone()
+    time.sleep(1)
+
+    # A Claude Code that was never set up or signed in: each screen on the way, one after another.
+    fresh = os.path.join(r.scratch, "fresh-config")
+    r.desk(*f"CLAUDE_CONFIG_DIR={fresh} env -u ANTHROPIC_AUTH_TOKEN claude", "enter")
+    ask = card("textstyle", 20)
+    check(tap(ask, "enter")["got"] == "done", "the theme")
+    r.wait("the next screen", lambda: any(a["what"].get("seen") != ask["what"]["seen"]
+                                          for a in r.asks()), 15)
+    card("login", 20)
+    r.desk("ctrl+c")
+    r.desk("ctrl+c")
+    r.wait("shell", lambda: r.info().get("app") == "shell", 20)
+    gone()
+    time.sleep(1)
+    r.claude()
+
+
 def quit(r):
     r.say("/exit")
     r.wait("shell", lambda: r.info().get("app") == "shell", 20)
@@ -886,7 +1029,8 @@ def quit(r):
 # `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
 STEPS = [start, trust, not_trusted, home_folder, talk, allow, deny, deny_say, desk_yes, desk_no,
          question, edits, no_main, interrupt, queue, queue_after, no_pushary, attach, restart, plan, resume, stream, pickers, compact,
-         own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, quit]
+         own_command, new_and_back, web_app, suspend, print_mode, from_make, hooks_off, left_arrow, dialogs,
+         quit]
 
 
 def main():
@@ -896,11 +1040,27 @@ def main():
     wanted = sys.argv[2:]
     failed = []
     print(f"scratch folder: {r.scratch}")
+    # A card of the screen outside the steps that bring up dialogs is a false alarm: say which.
+    step_now, cards = [""], set()
+
+    def watch_cards():
+        while True:
+            time.sleep(0.3)
+            try:
+                for ask in r.asks() if r.session else []:
+                    if ask["what"]["is"] == "in_terminal" and step_now[0] != "dialogs":
+                        shown = " / ".join(row.strip() for row in ask["what"]["rows"][-3:])
+                        cards.add((step_now[0], ask["what"]["text"], shown[:200]))
+            except (OSError, TypeError, KeyError):
+                pass
+
+    threading.Thread(target=watch_cards, daemon=True).start()
     try:
         for step in STEPS:
             if wanted and step is not start and step.__name__ not in wanted:
                 continue
             began = time.time()
+            step_now[0] = step.__name__
             try:
                 step(r)
                 print(f"ok    {step.__name__} ({time.time() - began:.0f}s)", flush=True)
@@ -919,6 +1079,8 @@ def main():
             r.call(do="close", session=r.session)
         if r.main and r.main.poll() is None:
             r.stop_main()
+    for card in sorted(cards):
+        print("card ", *card)
     print("all good" if not failed else f"failed: {', '.join(failed)}")
     sys.exit(1 if failed else 0)
 

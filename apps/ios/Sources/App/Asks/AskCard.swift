@@ -56,7 +56,7 @@ struct AskCard: View {
                 QuestionAnswer(
                     open: open, questions: questions, answering: answering,
                     limit: roomy ? .infinity : screenHeight == .compact ? 100 : 280)
-            case .inTerminal(let text):
+            case .inTerminal(let text, _, _, _):
                 headline(text)
                 Text("\(open.ask.appName) can only be answered in the terminal.")
                     .font(Type.second)

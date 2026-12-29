@@ -5,40 +5,15 @@
 
 use super::follow::{Follow, Msg};
 use super::{links, screen, trust};
-use crate::hub::AskTicket;
 use crate::system;
-use kr_wire::{AskWhat, What};
+use kr_wire::What;
 use std::time::Duration;
-use tokio::sync::oneshot;
 
 /// How long without a single hook before Conversation says that it can't follow.
 const SILENT: Duration = Duration::from_secs(20);
-
-/// A dialog that no hook reports, while it is on the screen.
-pub struct Shown {
-    text: &'static str,
-    ask: Waiting,
-}
-
-enum Waiting {
-    /// Only the terminal can answer it.
-    Terminal(AskTicket),
-    /// A phone can answer it too.
-    Phone(oneshot::Sender<()>),
-}
-
-impl Shown {
-    /// It is off the screen, and `how` says why.
-    fn over(self, how: &str) {
-        match self.ask {
-            Waiting::Terminal(ticket) => ticket.answered_here(how),
-            Waiting::Phone(settle) => {
-                // Its task has ended if a phone answered it.
-                let _ = settle.send(());
-            }
-        }
-    }
-}
+/// A Claude Code that hasn't asked for pastes after this long shows something else than its own
+/// screens, and that may wait for a key too.
+const SLOW: Duration = Duration::from_secs(5);
 
 impl Follow {
     /// Returns false once Claude Code is gone.
@@ -51,9 +26,8 @@ impl Follow {
             for (id, what) in self.links.found(&Default::default()) {
                 self.cx.put(id, what);
             }
-            if let Some(shown) = self.dialog.take() {
-                shown.over("Claude Code was closed");
-            }
+            self.card.withdraw();
+            self.trust = None;
             return false;
         }
         let rows = self.screen.rows();
@@ -72,35 +46,56 @@ impl Follow {
         true
     }
 
+    /// The question about a new folder comes before Claude Code starts, and a phone can answer it.
     fn watch_dialog(&mut self, rows: &[String]) {
-        let connected = self.connected.is_some();
-        let found = screen::dialog(rows).filter(|dialog| dialog.later || !connected);
-        match (found, &self.dialog) {
-            (Some(dialog), shown) if shown.as_ref().is_none_or(|old| old.text != dialog.text) => {
-                if let Some(old) = self.dialog.take() {
-                    old.over("Answered in Terminal");
+        let asks =
+            self.connected.is_none() && screen::dialog(rows).is_some_and(|dialog| dialog.trust);
+        match (asks, self.trust.take()) {
+            (true, None) => {
+                let id = system::random::<16>().iter().map(|b| format!("{b:02x}")).collect();
+                let settle = trust::ask(&self.cx, &self.screen, self.program.pid, id);
+                self.trust = Some(settle);
+            }
+            (true, shown) => self.trust = shown,
+            // Its task has ended if a phone answered it.
+            (false, Some(settle)) => {
+                let _ = settle.send(());
+            }
+            (false, None) => {
+                if self.connected.is_none() && !self.silent && self.born.elapsed() > SILENT {
+                    self.silent = true;
+                    let text = "Conversation can't follow this Claude Code. It works in Terminal.";
+                    let note = What::Note { text: text.to_owned(), bad: true };
+                    self.cx.put("claude:connected", note);
                 }
-                let id: String =
-                    system::random::<16>().iter().map(|b| format!("{b:02x}")).collect();
-                let ask = if dialog.trust {
-                    Waiting::Phone(trust::ask(&self.cx, &self.screen, self.program.pid, id))
-                } else {
-                    let what = AskWhat::InTerminal { text: dialog.text.to_owned() };
-                    Waiting::Terminal(self.cx.ask(id, "Claude Code", what))
-                };
-                self.dialog = Some(Shown { text: dialog.text, ask });
             }
-            (None, Some(_)) => {
-                if let Some(shown) = self.dialog.take() {
-                    shown.over("Answered in Terminal");
-                }
-            }
-            (None, None) if !connected && !self.silent && self.born.elapsed() > SILENT => {
-                self.silent = true;
-                let text = "Conversation can't follow this Claude Code. It works in Terminal.";
-                self.cx.put("claude:connected", What::Note { text: text.to_owned(), bad: true });
-            }
-            _ => {}
+        }
+    }
+
+    /// Puts whatever waits for a key on the phone, if no hook and no ask of ours says what it is.
+    pub(super) fn look_for_dialog(&mut self) {
+        // While we type, for a message or a picker, what is on the screen is our doing.
+        let Ok(_free) = self.keyboard.try_lock() else { return };
+        if !self.asks.is_empty() || self.trust.is_some() {
+            self.card.withdraw();
+            return;
+        }
+        let rows = self.screen.rows();
+        let waits = self.waits(&rows);
+        self.card.look(&self.cx, &rows, self.screen.app_cursor(), "Claude Code", waits);
+    }
+
+    /// What to call it, if something on the screen waits for a key.
+    fn waits(&self, rows: &[String]) -> Option<&'static str> {
+        // Only what the person would see: a suspended one has left the terminal to the shell.
+        let app = self.cx.info().and_then(|info| info.app);
+        let started = self.screen.paste() || self.born.elapsed() > SLOW;
+        if app.as_deref() != Some("claude") || !started || screen::input(rows) {
+            None
+        } else if screen::list(rows) {
+            Some("Claude Code shows its list of conversations.")
+        } else {
+            Some(screen::dialog(rows).map_or("Claude Code waits for you.", |dialog| dialog.text))
         }
     }
 

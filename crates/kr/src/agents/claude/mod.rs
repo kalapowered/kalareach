@@ -42,17 +42,34 @@ use kr_wire::{Got, When, Why};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::{mpsc, oneshot};
 
-/// The rows of the screen as they are now, for the follower to look at.
+/// The screen as it is now, for the follower to look at.
 #[derive(Clone, Default)]
-pub struct Screen(Arc<Mutex<Vec<String>>>);
+pub struct Screen(Arc<Mutex<Seen>>);
+
+#[derive(Default)]
+struct Seen {
+    rows: Vec<String>,
+    /// How the program wants its keys: the arrows, and pastes.
+    app_cursor: bool,
+    paste: bool,
+}
 
 impl Screen {
     fn rows(&self) -> Vec<String> {
-        lock(&self.0).clone()
+        lock(&self.0).rows.clone()
     }
 
-    fn set(&self, rows: Vec<String>) {
-        *lock(&self.0) = rows;
+    fn app_cursor(&self) -> bool {
+        lock(&self.0).app_cursor
+    }
+
+    fn paste(&self) -> bool {
+        lock(&self.0).paste
+    }
+
+    fn set(&self, view: &View) {
+        let (rows, app_cursor) = (view.text_rows(), view.app_cursor());
+        *lock(&self.0) = Seen { rows, app_cursor, paste: view.bracketed_paste() };
     }
 }
 
@@ -101,7 +118,7 @@ impl Claude {
     }
 
     pub fn output(&mut self, _cx: &Cx, view: &View, _at: u64, _bytes: &[u8], _marks: &[Marked]) {
-        self.follower.screen.set(view.text_rows());
+        self.follower.screen.set(view);
     }
 
     /// The follower answers once the message is typed, or says why it wasn't.
@@ -140,7 +157,7 @@ impl Claude {
     }
 
     pub fn shown(&mut self, view: &View) {
-        self.follower.screen.set(view.text_rows());
+        self.follower.screen.set(view);
         let _ = self.follower.mail.send(Msg::Shown);
     }
 

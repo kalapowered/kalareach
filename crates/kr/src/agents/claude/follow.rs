@@ -10,9 +10,9 @@ use super::live::Live;
 use super::moved::Moved;
 use super::text::{end_of, short};
 use super::transcript::{Entry, Reading};
-use super::watch::Shown;
 use super::{Screen, past, say, screen, tools};
 use crate::agents::no;
+use crate::agents::terminal_card::TerminalCard;
 use crate::hold;
 use crate::hub::{Cx, Done, Hook, now};
 use crate::system::{self, Program};
@@ -39,8 +39,6 @@ const HISTORY: usize = 400;
 const OUTPUT: usize = 512 * 1024;
 /// How long a message waits for Claude Code to connect before it fails.
 const NOT_READY: Duration = Duration::from_secs(20);
-/// How long after connecting a prompt that shows no footer is taken to be there.
-const SETTLE: Duration = Duration::from_secs(2);
 
 pub enum Msg {
     Hook(Hook),
@@ -130,7 +128,10 @@ pub struct Follow {
     pub(super) calls: Vec<(Option<String>, String, Value, String)>,
     live: Live,
     pub(super) asks: BTreeMap<String, Open>,
-    pub(super) dialog: Option<Shown>,
+    /// Says to the question about the folder's trust that it was answered at the terminal.
+    pub(super) trust: Option<oneshot::Sender<()>>,
+    /// Whatever else waits for a key and that nothing tells.
+    pub(super) card: TerminalCard,
     /// Conversation has said that no hook came.
     pub(super) silent: bool,
     /// Since when a hook has arrived, so that this Claude Code is connected.
@@ -174,7 +175,8 @@ impl Follow {
             calls: Vec::new(),
             live: Live::default(),
             asks: BTreeMap::new(),
-            dialog: None,
+            trust: None,
+            card: TerminalCard::default(),
             silent: false,
             connected: None,
             waiting: Vec::new(),
@@ -204,6 +206,7 @@ impl Follow {
                 },
                 _ = look.tick() => {
                     self.follow();
+                    self.look_for_dialog();
                     self.deliver();
                     looks = looks.wrapping_add(1);
                     if looks.is_multiple_of(WATCH) && !self.watch() {
@@ -414,16 +417,12 @@ impl Follow {
     }
 
     /// Why a message can't be typed now, if something stands in its way. Text and Enter would
-    /// answer a dialog: at the question about the folder's trust, that closes Claude Code and the
-    /// message is gone.
+    /// answer a dialog.
     pub(super) fn held(&mut self) -> Option<&'static str> {
         if let Some(why) = self.elsewhere() {
-            return Some(why);
-        }
-        let rows = self.screen.rows();
-        let connected = self.connected.is_some();
-        if screen::dialog(&rows).is_some_and(|dialog| dialog.later || !connected) {
-            Some("Claude Code is asking something in the terminal. Answer that first.")
+            Some(why)
+        } else if self.card.up() {
+            Some("Claude Code waits for a key in the terminal. Answer that first.")
         } else if !self.asks.is_empty() {
             Some("Claude Code waits for your answer first.")
         } else {
@@ -431,29 +430,31 @@ impl Follow {
         }
     }
 
-    /// Types the messages that wait, once Claude Code can take them. Before it has connected, they
-    /// wait: it may still be starting, or ask something that only a person can answer.
+    /// Types the messages that wait, once Claude Code can take them: it has connected and its
+    /// input line is there. It may still be starting, or ask something that only a person can
+    /// answer.
     pub(super) fn deliver(&mut self) {
         if self.waiting.is_empty() {
             return;
         }
-        let held = self.held();
-        if let Some(since) = self.connected {
-            // The footer says that the prompt is there. One that we can't read gets a moment.
-            let ready = screen::mode(&self.screen.rows()).is_some() || since.elapsed() > SETTLE;
-            if let Some(why) = held {
+        let connected = self.connected.is_some();
+        let ready = screen::input(&self.screen.rows());
+        if connected {
+            if let Some(why) = self.held() {
                 for pending in std::mem::take(&mut self.waiting) {
                     let _ = pending.done.send(no(Why::NotNow, why));
                 }
-            } else if ready {
+                return;
+            }
+            if ready {
                 for pending in std::mem::take(&mut self.waiting) {
                     let done = Some(pending.done);
                     self.type_message(pending.text, pending.files, pending.when, done);
                 }
+                return;
             }
-            return;
         }
-        let text = if screen::mode(&self.screen.rows()).is_some() {
+        let text = if ready {
             "Conversation can't reach this Claude Code. Type in the terminal."
         } else {
             "Claude Code is asking something in the terminal. Answer it, then send this again."

@@ -44,12 +44,34 @@ pub enum AskWhat {
     Question {
         questions: Vec<Question>,
     },
-    /// A dialog that only the terminal can answer, for example "do you trust this folder?".
+    /// Something in the terminal waits for a key, and no hook or interface of the program says
+    /// what. A phone shows the piece of the screen as it is, and can press keys on it.
     InTerminal {
         text: String,
+        /// That piece of the screen, line by line. Empty if only the terminal can answer.
+        #[serde(default)]
+        #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+        rows: Vec<String>,
+        /// The keys to offer: "up", "down", "left", "right", "enter", "esc", "tab", "space", or one
+        /// character such as "1" or "y".
+        #[serde(default)]
+        #[cfg_attr(feature = "uniffi", uniffi(default = []))]
+        keys: Vec<String>,
+        /// Which picture of the screen `rows` is. A key goes with it, and is typed only while the
+        /// screen still shows that.
+        #[serde(default)]
+        #[cfg_attr(feature = "uniffi", uniffi(default = 0))]
+        seen: u64,
     },
     #[serde(other)]
     Unknown,
+}
+
+impl AskWhat {
+    /// One that only the terminal can answer.
+    pub fn in_terminal(text: impl Into<String>) -> AskWhat {
+        AskWhat::InTerminal { text: text.into(), rows: Vec::new(), keys: Vec::new(), seen: 0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,6 +118,11 @@ pub enum Answer {
     },
     Replies {
         replies: Vec<QuestionReply>,
+    },
+    /// One key on what an `InTerminal` ask shows. It doesn't end the ask.
+    Key {
+        key: String,
+        seen: u64,
     },
     #[serde(other)]
     Unknown,

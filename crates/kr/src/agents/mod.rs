@@ -20,6 +20,7 @@ pub mod made;
 pub mod opencode;
 mod screen;
 mod shell;
+mod terminal_card;
 mod typing;
 pub mod which;
 

@@ -42,7 +42,7 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
             }
             [] => ("Asks you something".to_owned(), needs_you()),
         },
-        AskWhat::InTerminal { text } => (one_line(text), needs_you()),
+        AskWhat::InTerminal { text, .. } => (one_line(text), needs_you()),
         AskWhat::Unknown => ("Waits for you".to_owned(), needs_you()),
     };
     // Nobody allows or answers what they can't read in full. `bytes` sees to what doesn't fit.
