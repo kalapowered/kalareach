@@ -4,6 +4,7 @@
 //! Both are safe to run twice.
 
 mod install;
+mod traces;
 mod uninstall;
 
 pub use install::run;

@@ -3,11 +3,11 @@
 //! `kr setup`: puts this program in `~/.kalareach`, starts it at login and now, and shows the code
 //! that a phone pairs with.
 
-use super::{interrupt, uninstall};
+use super::{interrupt, traces, uninstall};
 use crate::agents::apps::KNOWN;
 use crate::paths;
 use crate::shell;
-use crate::update::{VERSION, manifest, state, versions};
+use crate::update::{self, VERSION, manifest, state, versions};
 use anyhow::Context;
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -27,32 +27,54 @@ pub fn run(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     interrupt::hold();
-    let fresh = versions::installed().is_none();
-    let result = place(test).and_then(|installed| {
-        let shells = add_lines()?;
-        anyhow::ensure!(!interrupt::asked(), "Stopped.");
-        Ok((installed, shells))
-    });
-    let (installed, shells) = match result {
-        Ok(done) => done,
-        Err(error) => {
-            // Nothing half done stays behind. An installation that was there keeps running.
-            if fresh {
-                uninstall::remove_all();
+    let existed = paths::root().exists();
+    // Nothing of ours of any value, so a failure may take the folder away again.
+    let fresh = !paths::versions().is_dir() && !paths::machine_key().exists();
+    let undo = || {
+        if fresh {
+            uninstall::remove_all();
+            if !existed {
+                let _ = std::fs::remove_dir_all(paths::root());
             }
-            println!("KalaReach wasn't installed: {error:#}");
-            return ExitCode::FAILURE;
         }
     };
-    interrupt::release();
+    let lock = match versions::lock_updates() {
+        Ok(Some(lock)) => lock,
+        // Whoever has the lock is at work in the folder, so nothing is removed.
+        Ok(None) => return failed("KalaReach is updating. Try again in a minute."),
+        Err(error) => {
+            return failed(&format!("Couldn't write to {}: {error}.", shown(&paths::root())));
+        }
+    };
+    let installed = match place(test) {
+        Ok(installed) if !interrupt::asked() => installed,
+        result => {
+            // Nothing half done stays behind. An installation that was there keeps running.
+            undo();
+            return match result {
+                Ok(_) => failed("Stopped."),
+                Err(error) => failed(&format!("{error:#}")),
+            };
+        }
+    };
+    traces::note_folders();
+    let (joins, on_path) = add_lines();
+    drop(lock);
 
     println!("KalaReach {installed} is installed in {}.", shown(&paths::root()));
-    if shells.is_empty() {
-        println!("Start it in a terminal with: {} ", shown(&paths::bin()));
+    if !joins.is_empty() {
+        println!("New terminals ({}) show up on your phone.", joins.join(", "));
+    } else if on_path {
+        println!("Open a new terminal to use the kr command.");
     } else {
-        println!("New terminals ({}) show up on your phone.", shells.join(", "));
+        println!("Start it in a terminal with: {}", shown(&paths::bin()));
     }
     start();
+    if interrupt::asked() {
+        undo();
+        return failed("Stopped.");
+    }
+    interrupt::release();
     let found = programs();
     if !found.is_empty() {
         println!("Found {}.", found.join(", "));
@@ -62,40 +84,62 @@ pub fn run(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn failed(why: &str) -> ExitCode {
+    println!("KalaReach wasn't installed: {why}");
+    ExitCode::FAILURE
+}
+
 /// Copies this program in and points `bin/kr` to it. Returns the version that is installed now,
 /// which is a newer one if there was one.
 fn place(test: bool) -> anyhow::Result<String> {
-    let _lock =
-        versions::lock_updates()?.context("KalaReach is updating. Try again in a minute.")?;
     paths_are_private()?;
-    if let Some(installed) = versions::installed()
-        && manifest::is_newer(&installed, VERSION)
-        && versions::program(&installed).exists()
+    let before = versions::installed().filter(|installed| versions::program(installed).exists());
+    if let Some(installed) = &before
+        && manifest::is_newer(installed, VERSION)
     {
-        return Ok(installed);
+        return Ok(installed.clone());
     }
     let this = std::env::current_exe()?;
-    if this.canonicalize().ok() != versions::program(VERSION).canonicalize().ok() {
+    let program = std::fs::read(&this).context("Couldn't read the program.")?;
+    // The same program stays as it is: what runs from it starts new sessions with it.
+    if std::fs::read(versions::program(VERSION)).ok() != Some(program) {
         versions::add(VERSION, &this).context("Couldn't copy the program.")?;
     }
-    versions::point_to(VERSION).context("Couldn't set up the kr command.")?;
     state::change(|state| {
         state.test |= test;
-        state.trial = None;
         // Somebody installs it on purpose, so it gets another chance.
+        state.failed = None;
         state.bad.retain(|version| version != VERSION);
+        state.trial = state.trial.take().filter(|trial| trial.version == VERSION);
     })?;
+    // Over another version, the one that worked stays as the one to go back to.
+    if let Some(before) = before
+        && before != VERSION
+    {
+        update::put_on_trial(VERSION, &before)?;
+    }
+    versions::point_to(VERSION).context("Couldn't set up the kr command.")?;
     Ok(VERSION.to_owned())
 }
 
-/// Has every new terminal join, in each shell that the person has.
-fn add_lines() -> anyhow::Result<Vec<String>> {
-    let mut added = Vec::new();
+/// Has every new terminal join, in each shell that the person has. Returns the shells that join,
+/// and whether any has `kr` now.
+fn add_lines() -> (Vec<String>, bool) {
+    let mut joins = Vec::new();
+    let mut on_path = false;
     for shell in shell::shells() {
-        shell::add(shell).with_context(|| format!("Couldn't set up {shell}."))?;
-        added.push(shell.to_string());
+        match shell::add(shell) {
+            Ok(()) => {
+                on_path = true;
+                if shell.joins() {
+                    joins.push(shell.to_string());
+                }
+            }
+            // A start file that another tool keeps read-only is no reason to give up.
+            Err(error) => println!("Couldn't add kr to the {shell} start files: {error}"),
+        }
     }
-    Ok(added)
+    (joins, on_path)
 }
 
 fn paths_are_private() -> anyhow::Result<()> {
@@ -107,7 +151,15 @@ fn paths_are_private() -> anyhow::Result<()> {
 
 /// Starts it now and at every login. A failure isn't the end: the next `kr` starts it.
 fn start() {
+    let lingered = traces::lingers();
     let started = crate::system::install_service().and_then(|()| crate::system::ensure_main());
+    if !lingered && traces::lingers() {
+        traces::note_linger();
+    }
+    // One that was running already moves to the installed version.
+    if let Some(main) = update::main_process() {
+        update::ask(main);
+    }
     match started {
         Ok(()) => println!("It runs now and starts by itself when you log in."),
         Err(error) => println!("It isn't running yet: {error:#}"),
@@ -154,11 +206,16 @@ fn shown(path: &std::path::Path) -> String {
     }
 }
 
+/// `sudo` keeps the person's home folder, and what root made there would not be theirs.
 fn under_sudo() -> bool {
     #[cfg(unix)]
-    // SAFETY: a plain system call.
-    let root = unsafe { libc::geteuid() } == 0;
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: a plain system call.
+        let root = unsafe { libc::geteuid() } == 0;
+        let home = std::env::home_dir().and_then(|home| home.metadata().ok());
+        root && home.is_some_and(|home| home.uid() != 0)
+    }
     #[cfg(windows)]
-    let root = false;
-    root && std::env::var_os("SUDO_USER").is_some()
+    false
 }
