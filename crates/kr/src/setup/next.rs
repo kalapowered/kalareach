@@ -39,7 +39,9 @@ pub fn say(fresh: bool, added: &[Shell]) {
     match shell {
         Some(shell) if shell.joins() => {
             if fresh {
-                println!("New terminal windows show up on your phone by themselves.");
+                // On Windows only PowerShell joins: cmd has no start file that is safe to change.
+                let windows = if cfg!(windows) { "PowerShell" } else { "terminal" };
+                println!("New {windows} windows show up on your phone by themselves.");
             }
             if has_it {
                 println!();
