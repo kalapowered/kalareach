@@ -329,3 +329,58 @@ async fn every_phone_hears_that_a_used_code_was_brought() {
     assert_eq!(to[0].note.body, "Somebody tried a pairing code that was used already");
     test.quiet().await;
 }
+
+/// A screen of Claude Code's own that waits for a key.
+fn own_screen(id: &str) -> Ask {
+    let what = AskWhat::InTerminal {
+        text: "Claude Code waits for a key.".into(),
+        rows: vec!["  1. Default".into()],
+        keys: vec!["enter".into()],
+        seen: 1,
+    };
+    Ask { what, ..ask(id) }
+}
+
+/// Session "s1", with the last key at its desk this long ago.
+fn typed_ago(test: &Test, time: Duration) {
+    let info = session(SessionKind::Agent, SessionState::Idle);
+    let ago = u64::try_from(time.as_millis()).unwrap();
+    test.pusher.hub.typed_at_desk(info, now() - ago);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_opened_at_the_desk_is_pushed_only_once_it_is_left_there() {
+    let mut test = Test::new(&["p1"]).await;
+    typed_ago(&test, Duration::from_secs(1));
+    let _ticket = test.pusher.hub.ask(own_screen("a1"));
+    test.quiet().await;
+    typed_ago(&test, Duration::from_secs(100));
+    test.quiet().await;
+    typed_ago(&test, Duration::from_secs(121));
+    assert_eq!(test.next().await.pass, "pass of p1");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_comes_up_by_itself_is_pushed_like_any_ask() {
+    let mut test = Test::new(&["p1"]).await;
+    typed_ago(&test, Duration::from_secs(60));
+    let _ticket = test.pusher.hub.ask(own_screen("a1"));
+    assert!(test.next().await.loud);
+    // Also a question that came of a key is an ask like any other.
+    typed_ago(&test, Duration::from_secs(1));
+    let _other = test.pusher.hub.ask(ask("a2"));
+    assert!(test.next().await.loud);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_screen_that_a_phone_has_open_pushes_nobody() {
+    let mut test = Test::new(&["p1", "p2"]).await;
+    typed_ago(&test, Duration::from_secs(600));
+    let looking = test.pusher.hub.looking("s1", "p1");
+    let _ticket = test.pusher.hub.ask(own_screen("a1"));
+    test.quiet().await;
+    drop(looking);
+    let mut told = [test.next().await.pass, test.next().await.pass];
+    told.sort();
+    assert_eq!(told, ["pass of p1", "pass of p2"]);
+}

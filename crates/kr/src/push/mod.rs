@@ -2,6 +2,10 @@
 
 //! When to push what to which phone. `note` writes the words, `seal` closes them for one phone and
 //! `send` hands them to our server. A phone that looks at the session gets nothing.
+//!
+//! A screen of a program's own, such as its list of models, is often one that somebody opened to
+//! read it. It waits until the desk has been left alone, and needs no push while a phone has it in
+//! front of it.
 
 mod note;
 mod seal;
@@ -14,7 +18,7 @@ use crate::link::Tell;
 use crate::paths;
 use kr_net::IntroError;
 use kr_wire::push::{Note, NoteWhat};
-use kr_wire::{Ask, Event, Session, SessionKind, SessionState};
+use kr_wire::{Ask, AskWhat, Event, Session, SessionKind, SessionState};
 use send::{Out, Sealed};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -31,6 +35,9 @@ const AT_DESK: Duration = Duration::from_secs(30);
 const DESK_WAIT: Duration = Duration::from_secs(10);
 /// Somebody who typed at the machine within this long may well see a short turn end there.
 const WATCHING: Duration = Duration::from_secs(120);
+/// A screen of the program's own that came up this soon after a key at the desk was opened by the
+/// person there.
+const OPENED: Duration = Duration::from_secs(5);
 /// An agent's turn that took longer than this is worth a push when it ends, even then.
 const LONG_TURN: Duration = Duration::from_secs(30);
 /// While an ask is open: who has stopped looking, or has only now given a pass.
@@ -219,6 +226,13 @@ impl<O: Out> Pusher<O> {
             .is_some_and(|desk| u128::from(now().saturating_sub(desk.typed)) < time.as_millis())
     }
 
+    /// Whether it came up just after a key at the desk.
+    fn came_of_a_key(&self, ask: &Ask) -> bool {
+        self.hub.desk(&ask.session).is_some_and(|desk| {
+            u128::from(ask.since.saturating_sub(desk.typed)) < OPENED.as_millis()
+        })
+    }
+
     /// The pairing ids of the phones that can be pushed to.
     fn phones(&self) -> Vec<String> {
         self.out.phones().into_iter().map(|phone| phone.phone).collect()
@@ -228,7 +242,16 @@ impl<O: Out> Pusher<O> {
     async fn ask(self: Arc<Self>, ask: Ask, mut over: oneshot::Receiver<()>) {
         // The phones that have it, or are about to. After a restart some have it already.
         let mut told = self.rung(&ask.id);
-        if told.is_empty() && self.at_desk(&ask.session) {
+        let screen = matches!(ask.what, AskWhat::InTerminal { .. });
+        if told.is_empty() && screen && self.came_of_a_key(&ask) {
+            // They have it in front of them. The phones hear of it once they have left it there.
+            while self.typed_within(&ask.session, WATCHING) {
+                tokio::select! {
+                    () = sleep(LOOK_AGAIN) => {}
+                    _ = &mut over => return,
+                }
+            }
+        } else if told.is_empty() && self.at_desk(&ask.session) {
             tokio::select! {
                 () = sleep(DESK_WAIT) => {}
                 _ = &mut over => return,
@@ -238,8 +261,10 @@ impl<O: Out> Pusher<O> {
         let mut ringing = JoinSet::new();
         loop {
             let looking = self.hub.lookers(&ask.session);
+            // One phone that has such a screen in front of it is enough: the person is there.
+            let there = screen && !looking.is_empty();
             for phone in self.phones() {
-                if !looking.contains(&phone) && told.insert(phone.clone()) {
+                if !there && !looking.contains(&phone) && told.insert(phone.clone()) {
                     let push = self.clone().deliver(phone, shown.clone(), ask.id.clone(), ASK);
                     ringing.spawn(push);
                 }

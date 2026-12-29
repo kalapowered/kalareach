@@ -709,6 +709,32 @@ impl Hub {
         self.list.notify_one();
     }
 
+    /// For a test of what depends on the desk: a session that runs, and when somebody last typed
+    /// in its window.
+    #[cfg(test)]
+    pub fn typed_at_desk(&self, info: Session, typed: u64) {
+        if let Some(live) = self.state().sessions.get_mut(&info.id) {
+            live.desk.typed = typed;
+            return;
+        }
+        self.add(Live {
+            state: info.state,
+            line: info.line.clone(),
+            ran: String::new(),
+            talk: talk::Talk::new(String::new()),
+            screen: None,
+            mail: mpsc::channel(1).0,
+            wake: Arc::default(),
+            dirty: false,
+            lookers: Vec::new(),
+            desk: Desk { window: true, typed },
+            number: 0,
+            from_window: true,
+            restored: false,
+            info,
+        });
+    }
+
     fn attaching(&self, session: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut turns = self.attaching.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         turns.entry(session.to_owned()).or_default().clone()
