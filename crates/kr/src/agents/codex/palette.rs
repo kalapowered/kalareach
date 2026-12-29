@@ -128,6 +128,10 @@ fn conversation(listed: &Value, now: u64) -> Option<PickChoice> {
 
 /// Which preset the settings are, if one of them.
 fn permission(settings: &Value) -> Option<&'static str> {
+    // With a model that says yes and no, it is none of them.
+    if settings["approvalsReviewer"].as_str().is_some_and(|reviewer| reviewer != "user") {
+        return None;
+    }
     let policy = settings["approvalPolicy"].as_str()?;
     let sandbox = settings["sandboxPolicy"]["type"]
         .as_str()
@@ -149,7 +153,8 @@ pub fn change(command: &str, value: &str, settings: &Value) -> Option<Value> {
         "effort" => json!({ "effort": value }),
         "permissions" => {
             let (.., policy, profile) = PERMISSIONS.iter().find(|(id, ..)| *id == value)?;
-            json!({ "approvalPolicy": policy, "permissions": profile })
+            // As in Codex's own menu, the person decides and not a model.
+            json!({ "approvalPolicy": policy, "permissions": profile, "approvalsReviewer": "user" })
         }
         "plan" => {
             let effort =

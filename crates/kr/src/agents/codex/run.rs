@@ -11,7 +11,6 @@ use super::link;
 use super::relay::{self, Setup, Told};
 use super::watch::Watch;
 use crate::agents::which::real_program;
-use serde_json::{Map, Value};
 use std::ffi::{CString, OsString};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -19,8 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::UnixListener;
@@ -109,11 +107,10 @@ async fn stand_in(
     watch: Option<&Watch>,
 ) -> Result<ExitCode, &'static str> {
     let folder = std::env::current_dir().map_err(|_| "its folder is gone")?;
-    let profile = match &plan.profile {
-        // Codex says itself what is wrong with a profile that we can't read.
-        Some(name) => read_profile(name).ok_or("its profile can't be read")?,
-        None => Map::new(),
-    };
+    // With this setting Codex takes the folder that it is started in, and on a server that is
+    // given to it, it wants to be told which.
+    let current =
+        plan.resume_cwd.clone().or_else(configured_resume_cwd).as_deref() == Some("current");
     let no_socket = "a socket can't be made";
     let run = sockets.main.parent().ok_or(no_socket)?;
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run).map_err(|_| no_socket)?;
@@ -124,15 +121,14 @@ async fn stand_in(
         .ok_or("its app server didn't answer in two seconds")?;
 
     let (tell, told) = mpsc::unbounded_channel();
-    let seen = Arc::new(AtomicBool::new(false));
     let relay = tokio::spawn(relay::run(Setup {
         server_in,
         server_out,
         screen,
         main,
-        profile,
+        folder: folder.clone(),
+        keep_saved_folder: !plan.folder && !current,
         tell,
-        seen: seen.clone(),
     }));
 
     let broke = std::panic::take_hook();
@@ -141,7 +137,7 @@ async fn stand_in(
         broke(info);
     }));
     let ours = Ours { server: &mut server, socket: &sockets.screen, told, watch };
-    let ended = show(codex, &plan, &folder, ours).await;
+    let ended = show(codex, &plan, &folder, current, ours).await;
 
     // Its input closes with the relay, and the server ends what it runs and then itself.
     relay.abort();
@@ -153,12 +149,9 @@ async fn stand_in(
         unsafe { libc::killpg(group as libc::pid_t, libc::SIGKILL) };
     }
     match ended.ok_or("its screen didn't start")? {
-        // A screen that gave up before it reached us: an older Codex, or words that only the
-        // plain one takes.
-        Ended::Failed(_) if !seen.load(Ordering::Relaxed) => {
-            Err("its screen stopped before it reached the app server")
-        }
-        Ended::Failed(code) | Ended::Left(code) => Ok(ExitCode::from(code)),
+        // An older Codex, or words or settings that only the plain one takes. Nothing was said.
+        Ended::Failed => Err("its screen stopped before it opened a conversation"),
+        Ended::Left(code) => Ok(ExitCode::from(code)),
     }
 }
 
@@ -199,17 +192,14 @@ async fn start_server(codex: &Path, settings: &[OsString], folder: &Path) -> Opt
     Some((server, input, output))
 }
 
-/// `$CODEX_HOME/<name>.config.toml`.
-fn read_profile(name: &str) -> Option<Map<String, Value>> {
+/// `tui.resume_cwd` of the person's configuration.
+fn configured_resume_cwd() -> Option<String> {
     let home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(std::env::home_dir()?.join(".codex")))?;
-    let text = std::fs::read_to_string(home.join(format!("{name}.config.toml"))).ok()?;
-    let table: toml::Table = toml::from_str(&text).ok()?;
-    match serde_json::to_value(table).ok()? {
-        Value::Object(settings) => Some(settings),
-        _ => None,
-    }
+    let text = std::fs::read_to_string(home.join("config.toml")).ok()?;
+    let config: toml::Table = toml::from_str(&text).ok()?;
+    config.get("tui")?.get("resume_cwd")?.as_str().map(str::to_owned)
 }
 
 /// What the screen runs against.
@@ -222,15 +212,21 @@ struct Ours<'a> {
 
 /// How the screen ended.
 enum Ended {
-    /// The person left it, or their terminal or system ended it.
+    /// The person left it, their terminal or system ended it, or it broke in the middle.
     Left(u8),
-    /// It stopped by itself with an error.
-    Failed(u8),
+    /// It stopped with an error before it had opened a conversation.
+    Failed,
 }
 
 /// Runs the Codex screen until the person leaves it. Gives nothing if it couldn't be started at
 /// all.
-async fn show(codex: &Path, plan: &Plan, folder: &Path, ours: Ours<'_>) -> Option<Ended> {
+async fn show(
+    codex: &Path,
+    plan: &Plan,
+    folder: &Path,
+    current: bool,
+    ours: Ours<'_>,
+) -> Option<Ended> {
     let Ours { server, socket, mut told, watch } = ours;
     let mut remote = OsString::from("unix://");
     remote.push(socket);
@@ -240,19 +236,35 @@ async fn show(codex: &Path, plan: &Plan, folder: &Path, ours: Ours<'_>) -> Optio
     // Ctrl+C and Ctrl+\ are the screen's business while it runs.
     let mut interrupt = signal(SignalKind::interrupt()).ok()?;
     let mut quit = signal(SignalKind::quit()).ok()?;
+    let resume = |thread: &str| {
+        let mut words = plan.kept.clone();
+        words.extend(["resume".into(), thread.into()]);
+        words
+    };
     let mut words = plan.screen.clone();
     // Without `-C` the screen skips the question whether to trust the folder. An old conversation
     // keeps the folder that it was saved with, so none is given where it may be another.
-    let mut here = !plan.folder && !plan.elsewhere;
+    let mut here = !plan.folder && (current || !plan.elsewhere);
     // What `codex resume` can go on with.
     let mut conversation: Option<String> = None;
+    // A conversation has opened at some time, so the person's words may have been said.
+    let mut begun = false;
+    // Where to go back to if a screen that we started again doesn't get anywhere.
+    let mut back: Option<String> = None;
     loop {
         let mut command = Command::new(codex);
         command.arg("--remote").arg(&remote);
         if here {
             command.arg("-C").arg(folder);
         }
-        let mut screen = command.args(&words).spawn().ok()?;
+        let mut screen = match command.args(&words).spawn() {
+            Ok(screen) => screen,
+            Err(why) if begun => {
+                eprintln!("codex: it couldn't be started again ({why})");
+                return Some(Ended::Left(1));
+            }
+            Err(_) => return None,
+        };
         let running = |process| {
             SCREEN.store(process, Ordering::Relaxed);
             if let Some(watch) = watch {
@@ -262,6 +274,7 @@ async fn show(codex: &Path, plan: &Plan, folder: &Path, ours: Ours<'_>) -> Optio
         // The process that draws. `codex` may be a script that runs it as a child.
         let mut drawing = screen.id().unwrap_or_default();
         running(drawing);
+        let mut opened = false;
         let again = loop {
             tokio::select! {
                 status = screen.wait() => {
@@ -273,7 +286,13 @@ async fn show(codex: &Path, plan: &Plan, folder: &Path, ours: Ours<'_>) -> Optio
                         return Some(Ended::Left((128 + status.signal()?) as u8));
                     };
                     if code != 0 {
-                        return Some(Ended::Failed(code as u8));
+                        undo(saved.as_ref());
+                        if !opened && let Some(thread) = back.take() {
+                            words = resume(&thread);
+                            here = !plan.folder && current;
+                            break None;
+                        }
+                        return Some(if begun { Ended::Left(code as u8) } else { Ended::Failed });
                     }
                     if let Some(id) = &conversation {
                         // The screen's own last words name our socket, which is gone now.
@@ -282,12 +301,15 @@ async fn show(codex: &Path, plan: &Plan, folder: &Path, ours: Ours<'_>) -> Optio
                     return Some(Ended::Left(0));
                 }
                 Some(said) = told.recv() => match said {
-                    Told::Restart(resume) => break resume,
+                    Told::Restart(other) => break Some(other),
                     Told::Screen(process) => {
                         drawing = process;
                         running(process);
                     }
-                    Told::Conversation(id) => conversation = id,
+                    Told::Conversation(id) => {
+                        (opened, begun) = (true, true);
+                        conversation = id;
+                    }
                 },
                 status = server.wait() => {
                     // A screen without its server only tries to reach it again and again.
@@ -314,17 +336,16 @@ async fn show(codex: &Path, plan: &Plan, folder: &Path, ours: Ours<'_>) -> Optio
                 _ = quit.recv() => {}
             }
         };
+        // Nothing when the screen has already gone and the words for the next one are set.
+        let Some(other) = again else { continue };
         stop(&mut screen, drawing).await;
         running(0);
         undo(saved.as_ref());
-        here = again.is_none() && !plan.folder;
-        words = match again {
+        back = conversation.clone();
+        here = !plan.folder && (current || other.is_none());
+        words = match other {
             None => plan.options.clone(),
-            Some(thread) => {
-                let mut words = plan.kept.clone();
-                words.extend(["resume".into(), thread.into()]);
-                words
-            }
+            Some(thread) => resume(&thread),
         };
     }
 }

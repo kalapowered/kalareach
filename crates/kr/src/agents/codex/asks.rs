@@ -67,6 +67,15 @@ pub fn ask(
         }
         "item/tool/requestUserInput" => {
             let asked = params["questions"].as_array()?;
+            // A yes or no to a tool that comes as a question doesn't say what the tool would do.
+            let approval = |question: &&Value| {
+                question["id"].as_str().is_some_and(|id| id.starts_with("mcp_tool_call_approval"))
+            };
+            if let Some(question) = asked.iter().find(approval) {
+                let wanted = question["question"].as_str().unwrap_or_default();
+                let text = format!("Answer in the terminal: {wanted}");
+                return Some((AskWhat::InTerminal { text }, Kind::Terminal));
+            }
             let questions: Vec<Question> = asked.iter().filter_map(question).collect();
             let secret = questions.iter().filter(|question| question.secret);
             let secret = secret.map(|question| question.id.clone()).collect();
@@ -158,7 +167,8 @@ fn command(params: &Value, why: Option<String>, folder: &str) -> (AskWhat, Kind)
     let (title, mut detail) = match (network, params["kind"].as_str()) {
         (Some(host), _) => {
             let by = line.map(|line| format!("\n{line}")).unwrap_or_default();
-            ("Use the network", format!("{host}{by}"))
+            let how = params["networkApprovalContext"]["protocol"].as_str().unwrap_or_default();
+            ("Use the network", format!("{host} ({how}){by}"))
         }
         (None, Some("writeStdin")) => ("Send input to a running command", line.unwrap_or_default()),
         (None, _) => ("Run a command", line.unwrap_or_default()),
@@ -192,14 +202,31 @@ fn access(permissions: &Value) -> String {
             Some("write") => "Write to",
             _ => "No access to",
         };
-        let path = &entry["path"];
-        let path = path["path"].as_str().or_else(|| path["pattern"].as_str());
-        let line = format!("{verb} {}", path.unwrap_or("files of the system"));
+        let line = format!("{verb} {}", place(&entry["path"]));
         if !wanted.contains(&line) {
             wanted.push(line);
         }
     }
     if wanted.is_empty() { permissions.to_string() } else { wanted.join("\n") }
+}
+
+/// Which files an entry of extra access is about, in words that don't make one look like another.
+fn place(path: &Value) -> String {
+    if let Some(path) = path["path"].as_str() {
+        return path.to_owned();
+    }
+    if let Some(pattern) = path["pattern"].as_str() {
+        return format!("files that match {pattern}");
+    }
+    let special = &path["value"];
+    let below = special["subpath"].as_str().map(|below| format!("{below} in ")).unwrap_or_default();
+    match special["kind"].as_str() {
+        Some("root") => "every file on this computer".into(),
+        Some("project_roots") => format!("{below}the project's folders"),
+        Some("tmpdir") => "the folder for temporary files".into(),
+        Some("slash_tmp") => "/tmp".into(),
+        _ => path.to_string(),
+    }
 }
 
 fn question(question: &Value) -> Option<Question> {
@@ -329,25 +356,29 @@ fn answers(replies: &[QuestionReply]) -> Value {
     json!({ "answers": answers })
 }
 
-/// The message that answers questions which Codex asked in passing. Its screen writes it the same
-/// way, so that Codex knows which question each answer is for.
-pub fn passing_reply(item: &str, titles: &[String], replies: &[QuestionReply]) -> String {
-    let answers: Vec<Value> = replies
-        .iter()
-        .filter_map(|reply| {
-            let number: usize = reply.question.parse().ok()?;
-            let answer = reply.choices.iter().chain(&reply.text).cloned().collect::<Vec<_>>();
-            Some(json!({
-                "answer": answer.join(", "),
-                "question": titles.get(number)?,
-                "questionItemId": json!(["request_user_input_async", item, number]).to_string(),
-            }))
-        })
-        .collect();
-    format!(
-        "<send_user_message_question_reply>\n{}\n</send_user_message_question_reply>",
-        Value::Array(answers)
-    )
+/// The message that answers a question which Codex asked in passing. Its screen writes it the same
+/// way, so that Codex knows which question the answer is for.
+pub fn passing_reply(item: &str, number: usize, title: &str, answer: &str) -> String {
+    let answers = json!([{
+        "answer": answer,
+        "question": title,
+        "questionItemId": passing_id(item, number),
+    }]);
+    format!("<send_user_message_question_reply>\n{answers}\n</send_user_message_question_reply>")
+}
+
+pub fn passing_id(item: &str, number: usize) -> String {
+    json!(["request_user_input_async", item, number]).to_string()
+}
+
+/// Which questions a message of the person's answers, if it is such a reply.
+pub fn answered_ids(message: &str) -> Vec<String> {
+    let Some(replies) = message.strip_prefix("<send_user_message_question_reply>") else {
+        return Vec::new();
+    };
+    let replies = replies.trim().trim_end_matches("</send_user_message_question_reply>");
+    let replies: Vec<Value> = serde_json::from_str(replies.trim()).unwrap_or_default();
+    replies.iter().filter_map(|reply| reply["questionItemId"].as_str().map(str::to_owned)).collect()
 }
 
 /// What a reply says, in words. `secret` are the questions whose answers aren't to be shown.

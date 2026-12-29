@@ -205,6 +205,7 @@ impl Follow {
     /// Another conversation is on the screen, or the same one after we were away.
     fn open(&mut self, thread: Option<Thread>, again: bool) {
         let Some(thread) = thread else {
+            self.let_go_of_the_history();
             if self.thread.take().is_some() {
                 self.switched += 1;
             }
@@ -216,6 +217,7 @@ impl Follow {
         };
         let new = self.thread.as_deref() != Some(&thread.id);
         if new {
+            self.let_go_of_the_history();
             if self.thread.is_some() {
                 self.switched += 1;
             }
@@ -235,8 +237,11 @@ impl Follow {
         self.thread = Some(id.clone());
         {
             let mut state = self.shared.state();
+            if state.switching.as_ref().is_some_and(|(_, left)| *left != thread.id) {
+                state.switching = None;
+            }
             state.thread = Some(thread);
-            state.switching = None;
+            state.opened += 1;
         }
         self.quiet = None;
         self.asks.remove(TERMINAL);
@@ -246,6 +251,16 @@ impl Follow {
             self.load_catalog();
         }
         self.publish();
+    }
+
+    /// The history that was being read isn't wanted. What the server asked in the meantime is.
+    fn let_go_of_the_history(&mut self) {
+        for message in self.loading.take().into_iter().flatten() {
+            let resolved = message["method"] == "serverRequest/resolved";
+            if message.get("id").is_some() || resolved {
+                self.server(message);
+            }
+        }
     }
 
     fn load_history(&mut self, thread: String) {
@@ -274,7 +289,8 @@ impl Follow {
                 .filter(|skill| skill["enabled"] != false)
                 .filter(|skill| skill["scope"] == "user" || skill["scope"] == "repo")
                 .collect();
-            let params = json!({ "cwd": folder, "limit": 20 });
+            // As the screen's own list: not those of another account.
+            let params = json!({ "cwd": folder, "limit": 20, "currentAccountOnly": true });
             let threads = data(shared.call("thread/list", params).await).unwrap_or_default();
             let _ = news.send(News::Catalog(Catalog { models, skills, threads }));
         });
@@ -360,7 +376,13 @@ impl Follow {
                 self.cx.line("Thinking");
                 self.publish();
             }
-            "turn/completed" => self.finished(&params["turn"]),
+            "turn/completed" => {
+                // The end of a turn may come after the next one has started.
+                let now = self.shared.state().thread.as_ref().and_then(|t| t.turn.clone());
+                if now.is_none_or(|now| params["turn"]["id"] == now.as_str()) {
+                    self.finished(&params["turn"]);
+                }
+            }
             "item/started" => {
                 let item = &params["item"];
                 self.doing(item);
@@ -533,6 +555,8 @@ impl Follow {
         }
         self.flush();
         self.going.clear();
+        // Codex's screen lets go of the questions that it asked in passing, and so do we.
+        self.asks.retain(|key, _| !key.starts_with("q:"));
         match turn["status"].as_str().unwrap_or_default() {
             "interrupted" => {
                 self.ended = SessionState::Idle;
@@ -595,38 +619,36 @@ impl Follow {
             return;
         }
         let item = params["itemId"].as_str().and_then(|item| self.going.get(item));
-        let Some((what, kind)) = asks::ask(method, params, item, &self.folder) else { return };
+        // The folder that the ask is shown under. Any other one is named in the ask.
+        let folder = self.cx.info().map(|info| info.folder).unwrap_or_default();
+        let Some((what, kind)) = asks::ask(method, params, item, &folder) else { return };
         let number = id.as_str().map_or_else(|| key.clone(), str::to_owned);
-        let wanted = For::Request { id, kind };
-        self.wait(key, number, what, wanted);
+        let thread = params["threadId"].as_str().map(str::to_owned);
+        self.wait(key, number, what, For::Request { id, kind, thread });
     }
 
     /// Questions that Codex asks while it goes on working.
     fn passing(&mut self, item: &Value) {
-        let (Some(id), Some((what, titles))) = (item["id"].as_str(), waiting::passing(item)) else {
-            return;
-        };
-        let wanted = For::Passing { item: id.to_owned(), titles };
-        self.wait(format!("q:{id}"), id.to_owned(), what, wanted);
+        let Some(id) = item["id"].as_str() else { return };
+        for (number, title, what) in waiting::passing(item) {
+            let question = asks::passing_id(id, number);
+            let wanted = For::Passing { item: id.to_owned(), number, title };
+            self.wait(format!("q:{question}"), format!("{id}-{number}"), what, wanted);
+        }
     }
 
+    /// Questions that the person answered at the desk, or with words from a phone.
     fn answered_in_passing(&mut self, item: &Value) {
         let Some(text) = item["content"][0]["text"].as_str() else { return };
-        let keys: Vec<String> =
-            self.asks.keys().filter(|key| key.starts_with("q:")).cloned().collect();
-        for key in keys {
-            // The reply names the item in a string inside its JSON.
-            let id = &key[2..];
-            if text.starts_with("<send_user_message_question_reply>") && text.contains(id) {
-                let words = items::shown(item, true, &self.folder);
-                let words = match words.into_iter().next() {
-                    Some((_, What::Said { text, .. })) => text,
-                    _ => String::new(),
-                };
-                if let Some(ask) = self.asks.remove(&key) {
-                    let result = json!({ "answers": { "0": { "answers": [words] } } });
-                    let _ = ask.send(Answered { here: true, result });
-                }
+        let words = items::shown(item, true, &self.folder).into_iter().next();
+        let words = match words {
+            Some((_, What::Said { text, .. })) => text,
+            _ => return,
+        };
+        for question in asks::answered_ids(text) {
+            if let Some(ask) = self.asks.remove(&format!("q:{question}")) {
+                let result = json!({ "answers": { "0": { "answers": [words] } } });
+                let _ = ask.send(Answered { here: true, result });
             }
         }
     }

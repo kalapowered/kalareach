@@ -66,6 +66,12 @@ const VALUED: &[&str] = &[
 const NOT_OURS: &[&str] = &[
     "--remote",
     "--remote-auth-token-env",
+    // Codex refuses the two together, and it says what the person wants.
+    "--no-daemon",
+    // Our server can't be told of a profile, and Codex ranks its settings in a way that nothing
+    // we add on the way can.
+    "-p",
+    "--profile",
     "--add-dir",
     "--worktree",
     "--cloud",
@@ -98,7 +104,6 @@ const PERMISSION_KEYS: &[&str] = &[
     "default_permissions",
     "sandbox_mode",
     "sandbox_workspace_write",
-    "permissions",
     "network",
 ];
 
@@ -112,7 +117,8 @@ pub struct Plan {
     pub options: Vec<OsString>,
     /// Those of them that a screen which opens an old conversation can take.
     pub kept: Vec<OsString>,
-    pub profile: Option<String>,
+    /// `-c tui.resume_cwd=...`.
+    pub resume_cwd: Option<String>,
     /// They chose the folder.
     pub folder: bool,
     /// They open a conversation from another folder than this one, maybe: by its id, or from the
@@ -162,11 +168,6 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
         if NOT_OURS.contains(&name) {
             return None;
         }
-        if name == "--no-daemon" {
-            // Our server is not the shared one that this turns off, and Codex refuses the two
-            // together.
-            continue;
-        }
         if name == "-i" || name == "--image" {
             plan.screen.push(arg.clone());
             // One or more files follow.
@@ -193,15 +194,22 @@ pub fn plan(args: &[OsString]) -> Option<Plan> {
         let mut allows = PERMISSIONS.contains(&name);
         match name {
             "-c" | "--config" => {
-                let setting = value.as_deref().and_then(|value| value.to_str());
-                let key = setting.and_then(|setting| setting.split(['=', '.']).next());
-                allows = key.is_some_and(|key| PERMISSION_KEYS.contains(&key.trim()));
+                let setting = value.as_deref().and_then(|value| value.to_str()).unwrap_or_default();
+                let key = setting.split(['=', '.']).next().unwrap_or_default().trim();
+                // A permission profile that is defined here would hold on the server for every
+                // conversation that was saved with one of that name.
+                if key == "permissions" {
+                    return None;
+                }
+                allows = PERMISSION_KEYS.contains(&key);
+                if let Some(value) = setting.strip_prefix("tui.resume_cwd=") {
+                    plan.resume_cwd = Some(value.trim().trim_matches(['"', '\'']).to_owned());
+                }
                 plan.server.extend(words.iter().cloned());
             }
             "--enable" | "--disable" | "--strict-config" => {
                 plan.server.extend(words.iter().cloned());
             }
-            "-p" | "--profile" => plan.profile = value.and_then(|value| value.into_string().ok()),
             "-C" | "--cd" => plan.folder = true,
             "--last" => last = true,
             "--all" => all = true,
@@ -252,6 +260,10 @@ mod tests {
             "--remote unix://",
             "--add-dir ../x",
             "--worktree",
+            "--no-daemon",
+            "-p work",
+            "--profile=work fix it",
+            "-c permissions.dev.extends=x",
             "--version",
             "resume --help",
         ] {
@@ -261,15 +273,12 @@ mod tests {
 
     #[test]
     fn splits_what_the_server_needs() {
-        let plan =
-            of("-c a=1 --config=b=2 -cc=3 --enable x -m gpt --no-daemon -p work hello").unwrap();
+        let plan = of("-c a=1 --config=b=2 -cc=3 --enable x -m gpt hello").unwrap();
         assert_eq!(words(&plan.server), "-c a=1 --config=b=2 -cc=3 --enable x");
-        assert_eq!(
-            words(&plan.screen),
-            "-c a=1 --config=b=2 -cc=3 --enable x -m gpt -p work hello"
-        );
-        assert_eq!(plan.profile.as_deref(), Some("work"));
+        assert_eq!(words(&plan.screen), "-c a=1 --config=b=2 -cc=3 --enable x -m gpt hello");
         assert!(!plan.folder);
+        let plan = of("-c tui.resume_cwd=\"current\" resume abc").unwrap();
+        assert_eq!(plan.resume_cwd.as_deref(), Some("current"));
     }
 
     #[test]

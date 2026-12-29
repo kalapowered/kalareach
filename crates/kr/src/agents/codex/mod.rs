@@ -131,9 +131,14 @@ impl Codex {
         let (cx, with) = (cx.clone(), shared.clone());
         let talk = tokio::spawn(async move {
             while let Some(Say { text, files, when, done }) = said.recv().await {
-                with.settled().await;
+                let got = if with.settled().await {
+                    act::say(&cx, &with, &text, &files, when).await
+                } else {
+                    let why = "Codex didn't open the conversation. Look at the terminal.";
+                    crate::agents::no(Why::NotNow, why)
+                };
                 // Whoever asked may be gone, and that is fine.
-                let _ = done.send(act::say(&cx, &with, &text, &files, when).await);
+                let _ = done.send(got);
             }
         });
         Codex { shared, say, tasks: [follow, talk] }

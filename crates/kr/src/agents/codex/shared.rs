@@ -27,8 +27,11 @@ pub struct State {
     pub out: Option<mpsc::Sender<Down>>,
     /// The conversation on the screen.
     pub thread: Option<Thread>,
-    /// The screen was asked to open another one, at this time, and hasn't yet.
-    pub switching: Option<Instant>,
+    /// The screen was asked to leave a conversation for another one, when and which, and hasn't
+    /// yet.
+    pub switching: Option<(Instant, String)>,
+    /// How many times a screen has opened a conversation.
+    pub opened: u64,
     /// The person's skills, for their buttons.
     pub skills: Vec<Value>,
     /// Requests of ours that the server hasn't replied to.
@@ -38,6 +41,13 @@ pub struct State {
     outputs: VecDeque<(String, String)>,
     /// Messages of ours that Codex has taken up, newest last.
     taken: VecDeque<String>,
+}
+
+impl State {
+    /// Whether nothing should go to the conversation that is still here.
+    pub fn switching(&self) -> bool {
+        self.switching.as_ref().is_some_and(|(since, _)| since.elapsed() < SWITCH)
+    }
 }
 
 impl Shared {
@@ -69,17 +79,23 @@ impl Shared {
         }
     }
 
-    /// Whether the screen is on its way to another conversation, and nothing should go to the
-    /// one that is still here.
-    pub fn switching(&self) -> bool {
-        self.state().switching.is_some_and(|since| since.elapsed() < SWITCH)
-    }
-
-    /// Waits for the screen to get there.
-    pub async fn settled(&self) {
-        while self.switching() {
+    /// Waits while the screen is on its way to another conversation. False when it didn't get
+    /// there, and then what was meant for that one mustn't go to the one before.
+    pub async fn settled(&self) -> bool {
+        while self.state().switching() {
             sleep(Duration::from_millis(100)).await;
         }
+        self.state().switching.take().is_none()
+    }
+
+    /// Waits until a screen has opened a conversation again, after `before` of them.
+    pub async fn reopened(&self, before: u64) -> bool {
+        let opened = async {
+            while self.state().opened == before {
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(SWITCH, opened).await.is_ok()
     }
 
     /// An id for a message of ours that was never used before. It starts with "kr-".

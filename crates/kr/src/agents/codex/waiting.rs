@@ -19,8 +19,6 @@ use tokio::time::timeout;
 pub const IMPLEMENT: &str = "Implement the plan.";
 /// How long `kr codex` and the server have to take an answer.
 const TAKE: Duration = Duration::from_secs(5);
-/// How long a yes at the desk may take to arrive, once the screen that asked is gone.
-const DESK: Duration = Duration::from_millis(500);
 /// The most of an ask that stays in the conversation.
 const KEPT: usize = 2000;
 
@@ -30,8 +28,9 @@ enum Outcome {
     Taken(String),
     /// The desk was sooner, and this is what it said.
     Desk(Value),
-    /// `kr codex` hasn't taken it yet, so it may still arrive.
-    Late,
+    /// `kr codex` hasn't taken it yet, so it may still arrive. With it, what the person wants
+    /// Codex told as well.
+    Late(Option<String>),
     /// It can't be given.
     Lost,
 }
@@ -45,10 +44,11 @@ pub struct Answered {
 
 /// What an answer is for.
 pub enum For {
-    /// A request of the server's, with its id.
-    Request { id: Value, kind: Kind },
-    /// A question that Codex asked in passing and went on working.
-    Passing { item: String, titles: Vec<String> },
+    /// A request of the server's, with its id and the conversation that it is from.
+    Request { id: Value, kind: Kind, thread: Option<String> },
+    /// A question that Codex asked in passing and went on working: its message, and which of that
+    /// message's questions.
+    Passing { item: String, number: usize, title: String },
     /// Whether to carry out the plan that Codex made.
     Plan,
     /// Something in the terminal. There is nothing to answer from here.
@@ -100,11 +100,14 @@ impl Waiting {
                     self.show(Some(words.clone()));
                     ticket.answered_here(words);
                 }
-                Outcome::Late => {
+                Outcome::Late(say) => {
                     // The phones hear now that it wasn't taken. The conversation says what
                     // happens to it.
                     drop((reply, ticket));
                     let got = answered.recv().await;
+                    if let (Some(say), true) = (&say, got.as_ref().is_some_and(|got| !got.here)) {
+                        self.tell(say).await;
+                    }
                     let words = got.map(|got| self.words(&got.result));
                     self.show(Some(words.unwrap_or_else(|| "No answer needed".into())));
                 }
@@ -135,7 +138,7 @@ impl Waiting {
         answered: &mut mpsc::UnboundedReceiver<Answered>,
     ) -> Outcome {
         match &self.wanted {
-            For::Request { id, kind } => {
+            For::Request { id, kind, .. } => {
                 let Some((result, say)) = asks::reply(kind, answer) else { return Outcome::Lost };
                 let Some(out) = self.shared.state().out.clone() else { return Outcome::Lost };
                 let reply = Down::Answer { id: id.clone(), result: result.clone() };
@@ -146,36 +149,29 @@ impl Waiting {
                 match timeout(TAKE, answered.recv()).await {
                     Ok(Some(got)) if got.here => Outcome::Desk(got.result),
                     Ok(Some(_)) => {
-                        if let Some(say) = say
-                            && self.steer(&say).await.is_err()
-                        {
-                            let text = format!("Codex didn't get what you wrote: {say}");
-                            let what = What::Note { text, bad: true };
-                            self.cx.put(format!("{}-unsaid", self.ask), what);
+                        if let Some(say) = say {
+                            self.tell(&say).await;
                         }
                         Outcome::Taken(self.words(&result))
                     }
                     Ok(None) => Outcome::Lost,
-                    Err(_) => Outcome::Late,
+                    Err(_) => Outcome::Late(say),
                 }
             }
-            For::Passing { item, titles } => {
+            For::Passing { item, number, title } => {
                 let Answer::Replies { replies } = answer else { return Outcome::Lost };
-                let text = asks::passing_reply(item, titles, replies);
+                let words = replies.iter().flat_map(|r| r.choices.iter().chain(&r.text));
+                let words = words.cloned().collect::<Vec<_>>().join(", ");
+                let text = asks::passing_reply(item, *number, title, &words);
                 if self.steer(&text).await.is_err() {
                     return Outcome::Lost;
                 }
-                let words = replies.iter().flat_map(|r| r.choices.iter().chain(&r.text));
-                Outcome::Taken(words.cloned().collect::<Vec<_>>().join(", "))
+                Outcome::Taken(words)
             }
             For::Plan => match answer {
                 Answer::Allow { .. } => {
-                    self.close_the_screens_question().await;
-                    match timeout(DESK, answered.recv()).await {
-                        Ok(Some(got)) if got.here => return Outcome::Desk(got.result),
-                        // Another conversation is on the screen now.
-                        Ok(None) => return Outcome::Lost,
-                        _ => {}
+                    if let Err(outcome) = self.close_the_screens_question(answered).await {
+                        return outcome;
                     }
                     if self.leave_plan_mode().await.is_err() || self.steer(IMPLEMENT).await.is_err()
                     {
@@ -185,7 +181,9 @@ impl Waiting {
                 }
                 Answer::Deny { say } => {
                     if let Some(say) = say.as_deref().filter(|say| !say.trim().is_empty()) {
-                        self.close_the_screens_question().await;
+                        if let Err(outcome) = self.close_the_screens_question(answered).await {
+                            return outcome;
+                        }
                         if self.steer(say).await.is_err() {
                             return Outcome::Lost;
                         }
@@ -199,14 +197,27 @@ impl Waiting {
     }
 
     /// The screen still shows its own question about the plan, and an answer there would start the
-    /// work a second time. Starting the screen again is the way to take the question back.
-    async fn close_the_screens_question(&self) {
-        let (out, thread) = {
+    /// work a second time. Starting the screen again is the way to take the question back. Once
+    /// the new one has the conversation, whatever was answered at the old one has arrived.
+    async fn close_the_screens_question(
+        &self,
+        answered: &mut mpsc::UnboundedReceiver<Answered>,
+    ) -> Result<(), Outcome> {
+        let (out, thread, opened) = {
             let state = self.shared.state();
-            (state.out.clone(), state.thread.as_ref().map(|thread| thread.id.clone()))
+            let thread = state.thread.as_ref().map(|thread| thread.id.clone());
+            (state.out.clone(), thread, state.opened)
         };
-        if let (Some(out), Some(thread)) = (out, thread) {
-            let _ = out.send(Down::Restart { resume: Some(thread) }).await;
+        let (Some(out), Some(thread)) = (out, thread) else { return Err(Outcome::Lost) };
+        let restart = Down::Restart { resume: Some(thread) };
+        if out.send(restart).await.is_err() || !self.shared.reopened(opened).await {
+            return Err(Outcome::Lost);
+        }
+        match answered.try_recv() {
+            Ok(got) if got.here => Err(Outcome::Desk(got.result)),
+            // Another conversation is on the screen now.
+            Err(mpsc::error::TryRecvError::Disconnected) => Err(Outcome::Lost),
+            _ => Ok(()),
         }
     }
 
@@ -220,6 +231,28 @@ impl Waiting {
         let mut params = change;
         params["threadId"] = thread.into();
         self.shared.call("thread/settings/update", params).await.map(drop)
+    }
+
+    /// What a person wanted Codex told along with their no. It goes to the conversation that
+    /// asked, and the conversation shows it if it can't.
+    async fn tell(&self, text: &str) {
+        let asked = match &self.wanted {
+            For::Request { thread, .. } => thread.clone(),
+            _ => None,
+        };
+        let shown = self.shared.state().thread.as_ref().map(|thread| thread.id.clone());
+        let told = match asked.filter(|asked| shown.as_ref() != Some(asked)) {
+            Some(other) => {
+                let input = json!([{ "type": "text", "text": text }]);
+                let params = json!({ "threadId": other, "input": input });
+                self.shared.call("turn/start", params).await.map(drop)
+            }
+            None => self.steer(text).await,
+        };
+        if told.is_err() {
+            let text = format!("Codex didn't get what you wrote: {text}");
+            self.cx.put(format!("{}-unsaid", self.ask), What::Note { text, bad: true });
+        }
     }
 
     /// Says something to Codex, into the turn that runs or as a new one.
@@ -245,30 +278,30 @@ impl Waiting {
     }
 }
 
-/// The questions that Codex asked in passing, as an ask.
-pub fn passing(item: &Value) -> Option<(AskWhat, Vec<String>)> {
-    let asked = item["questions"].as_array()?;
-    let mut titles = Vec::new();
-    let mut questions = Vec::new();
-    for (number, question) in asked.iter().enumerate() {
-        let title = question["title"].as_str()?.to_owned();
-        let choices = question["options"].as_array().into_iter().flatten();
-        let choices = choices.filter_map(Value::as_str);
-        questions.push(Question {
-            id: number.to_string(),
-            text: title.clone(),
-            choices: choices
-                .map(|label| kr_wire::Choice {
-                    id: label.into(),
-                    name: label.into(),
-                    detail: String::new(),
-                })
-                .collect(),
-            many: false,
-            free: true,
-            secret: false,
-        });
-        titles.push(title);
-    }
-    (!questions.is_empty()).then_some((AskWhat::Question { questions }, titles))
+/// The questions that Codex asked in passing, each as an ask of its own, because the desk may
+/// answer one and leave the others. With each, its number and title.
+pub fn passing(item: &Value) -> Vec<(usize, String, AskWhat)> {
+    let asked = item["questions"].as_array().into_iter().flatten().enumerate();
+    asked
+        .filter_map(|(number, question)| {
+            let title = question["title"].as_str()?.to_owned();
+            let choices = question["options"].as_array().into_iter().flatten();
+            let choices = choices.filter_map(Value::as_str);
+            let question = Question {
+                id: number.to_string(),
+                text: title.clone(),
+                choices: choices
+                    .map(|label| kr_wire::Choice {
+                        id: label.into(),
+                        name: label.into(),
+                        detail: String::new(),
+                    })
+                    .collect(),
+                many: false,
+                free: true,
+                secret: false,
+            };
+            Some((number, title, AskWhat::Question { questions: vec![question] }))
+        })
+        .collect()
 }

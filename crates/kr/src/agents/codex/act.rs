@@ -14,7 +14,9 @@ use tokio::time::Instant;
 const STARTING: &str = "Codex isn't ready yet. Look at the terminal.";
 
 fn conversation(shared: &Shared) -> Result<Thread, Got> {
-    let thread = shared.state().thread.clone().filter(|_| !shared.switching());
+    // One lock for both: the lock isn't one that can be taken twice.
+    let state = shared.state();
+    let thread = state.thread.clone().filter(|_| !state.switching());
     thread.ok_or_else(|| no(Why::NotNow, STARTING))
 }
 
@@ -154,9 +156,13 @@ pub async fn run(cx: &Cx, shared: &Shared, command: &str, value: Option<&str>) -
 
 /// Codex's screen can only change conversation by starting again.
 async fn restart(shared: &Shared, resume: Option<String>) -> Got {
-    let out = shared.state().out.clone();
-    // What is said from now on is for the conversation that comes.
-    shared.state().switching = Some(Instant::now());
+    let out = {
+        let mut state = shared.state();
+        // What is said from now on is for the conversation that comes.
+        let left = state.thread.as_ref().map(|thread| thread.id.clone());
+        state.switching = left.map(|left| (Instant::now(), left));
+        state.out.clone()
+    };
     match out {
         Some(out) if out.send(Down::Restart { resume }).await.is_ok() => Got::Done,
         _ => no(Why::Gone, "Codex isn't reachable right now."),
