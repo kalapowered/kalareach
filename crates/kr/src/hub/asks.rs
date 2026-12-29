@@ -201,10 +201,9 @@ impl Hub {
 
     /// Passes a key on to whoever shows the screen, and says what they did with it.
     async fn tap(&self, id: &str, key: String, seen: u64) -> Got {
-        let taps = match self.state().asks.open.get(id) {
-            Some(open) => open.taps.clone(),
-            None => return self.too_late(id, &None),
-        };
+        // The lock is given up here: `too_late` takes it again.
+        let open = self.state().asks.open.get(id).map(|open| open.taps.clone());
+        let Some(taps) = open else { return self.too_late(id, &None) };
         let Some(taps) = taps else {
             return no(Why::Unsupported, "This can't be answered with a key.");
         };
@@ -395,6 +394,14 @@ mod tests {
 
     fn refused(got: &Got) -> bool {
         matches!(got, Got::No { failure } if failure.why == Why::AlreadyAnswered)
+    }
+
+    #[tokio::test]
+    async fn a_key_for_a_card_that_has_gone_is_answered() {
+        let hub = hub();
+        drop(ask(&hub));
+        let tap = Answer::Key { key: "enter".into(), seen: 0 };
+        assert!(matches!(hub.answer(&phone("1"), "a", tap).await, Got::No { .. }));
     }
 
     /// The asker is done with its ticket as soon as it has passed the answer on, before `answer`
