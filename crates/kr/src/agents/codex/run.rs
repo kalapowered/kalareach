@@ -12,6 +12,7 @@ use super::relay::{self, Setup, Told};
 use super::sock::Listener;
 use super::sys::{self, Stops, Terminal, Tree, Watch};
 use crate::agents::which::real_program;
+use crate::system;
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -58,6 +59,9 @@ pub fn launch(args: Vec<OsString>) -> ExitCode {
                     tracing::warn!("codex runs without KalaReach: {why}");
                 }
             }
+            // On Windows a read of a pipe that a slow server still holds would be waited for, and
+            // plain Codex with it.
+            runtime.shutdown_background();
         }
     }
     sys::plain(&codex, &args)
@@ -120,12 +124,14 @@ async fn stand_in(
     let ours = Ours { server: &mut server, socket: &sockets.screen, told, watch };
     let ended = show(codex, &plan, &folder, current, ours).await;
 
+    // One that ended before we asked it to has broken. On Windows its job still has what it ran.
+    let broke = cfg!(windows) && server.try_wait().is_ok_and(|status| status.is_some());
     // Its input closes with the relay, and the server ends what it runs and then itself.
     relay.abort();
     let _ = relay.await;
     match timeout(LEAVE, server.wait()).await {
-        Ok(_) => tree.leave(),
-        Err(_) => tree.end(),
+        Ok(_) if !broke => tree.leave(),
+        _ => tree.end(),
     }
     match ended.ok_or("its screen didn't start")? {
         // An older Codex, or words or settings that only the plain one takes. Nothing was said.
@@ -275,14 +281,21 @@ async fn show(
             }
         };
         // The process that draws. `codex` may be a script that runs it as a child.
-        let mut drawing = screen.id().unwrap_or_default();
+        let started = screen.id().unwrap_or_default();
+        let mut drawing = started;
         running(drawing);
         let mut opened = false;
         let again = loop {
             tokio::select! {
                 status = screen.wait() => {
                     running(0);
-                    tree.leave();
+                    // On Windows a screen whose script was ended alone would stay on the console,
+                    // beside the shell.
+                    if cfg!(windows) && drawing != started && system::alive(drawing) {
+                        tree.end();
+                    } else {
+                        tree.leave();
+                    }
                     let status = status.ok()?;
                     if let Some(code) = sys::killed_by(&status) {
                         // So it didn't put the terminal back itself.
