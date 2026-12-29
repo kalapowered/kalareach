@@ -20,18 +20,19 @@ const SCRIPTS: [(&str, &str); 3] = [
     ("marks.ps1", include_str!("scripts/marks.ps1")),
 ];
 
-/// Lets scripts that are on this computer run, unless an administrator has decided otherwise.
-/// Windows comes without that for PowerShell 5.1, and a profile would be an error in every window.
+/// Lets scripts that are on this computer run, where nobody has decided about that. Windows comes
+/// without it for PowerShell 5.1, and a profile would be an error in every window. A policy that
+/// somebody chose stays.
 const ALLOW: &str = "\
-$set = 'MachinePolicy', 'UserPolicy', 'CurrentUser', 'LocalMachine' |
-    ForEach-Object { Get-ExecutionPolicy -Scope $_ } |
-    Where-Object { $_ -ne 'Undefined' } | Select-Object -First 1
-if ($set -in 'RemoteSigned', 'Unrestricted', 'Bypass') { 'ok' }
-elseif ((Get-ExecutionPolicy -Scope MachinePolicy) -eq 'Undefined' -and
-    (Get-ExecutionPolicy -Scope UserPolicy) -eq 'Undefined') {
+function said($scope) { $now = Get-ExecutionPolicy -Scope $scope; if ($now -ne 'Undefined') { $now } }
+$set = @('MachinePolicy', 'UserPolicy', 'CurrentUser', 'LocalMachine' | ForEach-Object { said $_ })[0]
+if (-not $set) {
     Set-ExecutionPolicy RemoteSigned -Scope CurrentUser -Force -ErrorAction SilentlyContinue
-    'ok'
-}";
+    $set = said CurrentUser
+}
+if ($set -in 'RemoteSigned', 'Unrestricted', 'Bypass') { 'ok' }
+elseif ((said MachinePolicy) -or (said UserPolicy)) { 'administrator' }
+else { $set }";
 
 pub fn shells() -> Vec<Shell> {
     Shell::ALL.into_iter().filter(|&shell| program(shell).is_some()).collect()
@@ -99,13 +100,17 @@ fn allow_scripts(program: &Path) -> io::Result<()> {
         .env_remove("PSModulePath")
         .stdin(Stdio::null())
         .output()?;
-    if String::from_utf8_lossy(&said.stdout).trim() == "ok" {
-        return Ok(());
-    }
-    Err(io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "an administrator of this computer doesn't let PowerShell run scripts",
-    ))
+    let why = match String::from_utf8_lossy(&said.stdout).trim() {
+        "ok" => return Ok(()),
+        "administrator" => {
+            "an administrator of this computer doesn't let PowerShell run scripts".to_owned()
+        }
+        policy => format!(
+            "PowerShell doesn't run its scripts here (execution policy {policy}). To allow that: \
+             Set-ExecutionPolicy RemoteSigned -Scope CurrentUser, then kr setup"
+        ),
+    };
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, why))
 }
 
 /// The profile that a PowerShell in a console loads. Editors' own PowerShells load another one.
