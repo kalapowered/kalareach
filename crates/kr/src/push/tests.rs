@@ -152,6 +152,7 @@ fn session(kind: SessionKind, state: SessionState) -> Session {
         active: 0,
         commands: Vec::new(),
         can_queue: false,
+        detail: String::new(),
     }
 }
 

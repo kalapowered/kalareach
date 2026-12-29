@@ -17,6 +17,7 @@ mod list;
 mod listen;
 pub mod log;
 mod proto;
+mod ran;
 mod run;
 mod serve;
 mod session;
@@ -103,6 +104,8 @@ struct Live {
     /// What it does and says by itself. An open ask goes over this.
     state: SessionState,
     line: String,
+    /// What its shell ran last, as it may be shown.
+    ran: String,
     talk: talk::Talk,
     /// The text of a full-screen program.
     screen: Option<ScreenText>,
@@ -135,6 +138,10 @@ impl Live {
                 self.info.line.clone_from(&self.line);
             }
         }
+        let at_the_prompt = self.info.state == SessionState::Idle
+            && self.info.app.as_deref() == Some("shell")
+            && self.info.kind == SessionKind::Shell;
+        self.info.detail = if at_the_prompt { self.ran.clone() } else { String::new() };
     }
 }
 
@@ -564,6 +571,7 @@ impl Hub {
                 state: live.state,
                 line: live.line.clone(),
                 title: live.info.title.clone(),
+                ran: live.ran.clone(),
                 active: live.info.active,
                 number: live.number,
             }

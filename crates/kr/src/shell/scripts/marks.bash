@@ -34,8 +34,9 @@ __kr_read_history() {
   entry=${entry#"${entry%%[![:space:]]*}"}
   __kr_number=${entry%%[!0-9]*}
   entry=${entry#"$__kr_number"}
-  entry=${entry#\*}
-  __kr_line=${entry#"${entry%%[![:space:]]*}"}
+  # A star or a space, one more space, and the command as it was typed. Its own spaces in front
+  # stay: they say that it isn't to be shown.
+  __kr_line=${entry:2}
 }
 
 # The mark for a command that starts.

@@ -114,6 +114,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
                     left.kept.state,
                     left.kept.line,
                     left.kept.title,
+                    left.kept.ran,
                     left.kept.active,
                     left.kept.number,
                 )),
@@ -129,8 +130,9 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
     if lost {
         conversation = conversation.again(epoch());
     }
-    let (state, line, title, active, number) =
-        kept.unwrap_or((SessionState::Idle, String::new(), String::new(), now(), 0));
+    let (state, line, title, ran, active, number) = kept.unwrap_or_else(|| {
+        (SessionState::Idle, String::new(), String::new(), String::new(), now(), 0)
+    });
     let number = [pending.number, entry.as_ref().map_or(0, |entry| entry.number), number]
         .into_iter()
         .find(|number| *number != 0)
@@ -151,6 +153,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         active,
         commands: Vec::new(),
         can_queue: false,
+        detail: String::new(),
     };
     let (mail, letters) = mpsc::channel(64);
     let wake = Arc::new(Notify::new());
@@ -158,6 +161,7 @@ async fn take_in(hub: &Arc<Hub>, id: &str) -> bool {
         info: session,
         state,
         line,
+        ran,
         talk: conversation,
         screen: None,
         mail,

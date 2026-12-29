@@ -348,6 +348,24 @@ async fn a_phone_follows_a_real_shell() {
     );
     let done = shell.run("sh -c 'exit 3'").await;
     assert_eq!((done.state, done.exit), (RunState::Failed, Some(3)));
+    // At the prompt again it is told apart by that command, unless the person kept it to
+    // themselves or it holds a secret.
+    let ran = |want: &'static str| {
+        let shell = &shell;
+        wait(want, move || {
+            let now = shell.now();
+            (now.state == SessionState::Idle && now.detail == want).then_some(())
+        })
+    };
+    ran("sh -c 'exit 3'").await;
+    shell.say(" echo kept-to-myself", Vec::new());
+    shell.done("echo kept-to-myself").await;
+    shell.back().await;
+    ran("").await;
+    shell.run("echo shown").await;
+    ran("echo shown").await;
+    shell.run("true API_KEY=abc").await;
+    ran("").await;
 
     // Progress bars end as their last line.
     let done = shell.run("printf '10%%\\r50%%\\r100%%\\n'").await;

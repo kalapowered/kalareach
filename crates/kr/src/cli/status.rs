@@ -176,7 +176,11 @@ fn doing(session: &Session, now: u64) -> String {
         }
         SessionState::Idle if agent => "ready".to_owned(),
         SessionState::Idle if at_the_prompt(session) => {
-            format!("nothing running{}", for_long(session.active, 60_000))
+            let last = match clean(&session.detail) {
+                detail if detail.is_empty() => String::new(),
+                detail => format!(", last {detail}"),
+            };
+            format!("nothing running{}{last}", for_long(session.active, 60_000))
         }
         SessionState::Idle => "open".to_owned(),
         SessionState::Working { since } if agent => format!("working{}", for_long(since, 10_000)),
@@ -250,6 +254,7 @@ mod tests {
             active: NOW - 5_000,
             commands: Vec::new(),
             can_queue: false,
+            detail: String::new(),
         }
     }
 
@@ -293,7 +298,10 @@ mod tests {
                 },
                 Listed {
                     number: 3,
-                    session: session("shell", "zsh", "/Users/riley", SessionState::Idle, ""),
+                    session: Session {
+                        detail: "git status".to_owned(),
+                        ..session("shell", "zsh", "/Users/riley", SessionState::Idle, "")
+                    },
                 },
             ],
             asks: Vec::new(),
@@ -318,7 +326,7 @@ Somebody tried a pairing code that was used already, 5 min ago.
 Sessions
   1  Claude Code  ~/code/shop  needs you for 40 s: npm install
   2  cargo build  ~/code/kr    running for 3 min
-  3  Shell        ~            nothing running
+  3  Shell        ~            nothing running, last git status
 
 Answer on your phone, or type kr open 1.
 ";

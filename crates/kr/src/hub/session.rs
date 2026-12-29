@@ -3,7 +3,7 @@
 //! One task per session. It follows the holder's output, knows which program is in front, and owns
 //! the modules that turn that program into a conversation and a palette.
 
-use super::{AskTicket, Hub, stash};
+use super::{AskTicket, Hub, ran, stash};
 use crate::agents::aliases::Alias;
 use crate::agents::{self, Front, Shell};
 use crate::hold::{self, Client, Desk, News};
@@ -522,12 +522,13 @@ impl Task {
             match &marked.mark {
                 Mark::Started { line } => {
                     self.marked = true;
-                    let line = line.as_deref().unwrap_or_default();
-                    let line = line.lines().next().unwrap_or_default().trim().to_owned();
+                    let whole = line.as_deref().unwrap_or_default();
+                    let line = whole.lines().next().unwrap_or_default().trim().to_owned();
                     let since = now();
                     self.cx.hub.update(&self.cx.session, |live| {
                         live.state = SessionState::Working { since };
                         live.line.clone_from(&line);
+                        live.ran = ran::shown(whole);
                         live.info.active = since;
                         live.restored = false;
                     });
