@@ -59,8 +59,9 @@ struct ConversationPane: View {
             model.typing = typing
             acted += 1
         }
-        .onChange(of: store.sending.count) { acted += 1 }
-        .onChange(of: commands?.onItsWay) { acted += 1 }
+        // Only what the person does: a reply that comes later must not move the view from under them.
+        .onChange(of: store.sending.count) { old, new in if new > old { acted += 1 } }
+        .onChange(of: commands?.onItsWay) { _, sent in if sent != nil { acted += 1 } }
         .onChange(of: visible) { _, visible in if !visible { typing = false } }
     }
 

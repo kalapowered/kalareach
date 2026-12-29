@@ -48,6 +48,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -106,7 +107,14 @@ fun ScreenPane(
     // Counts what the person did that moves the cursor, after which the view follows again.
     var acted by remember { mutableIntStateOf(0) }
     val typing = WindowInsets.isImeVisible
-    LaunchedEffect(typing, store.sending.size, commands.sending, acted) { hand.scrolled = 0 }
+    // Only what the person does: a reply that comes later must not move the view from under them.
+    var said by remember { mutableIntStateOf(store.sending.size) }
+    LaunchedEffect(store.sending.size) {
+        if (store.sending.size > said) hand.scrolled = 0
+        said = store.sending.size
+    }
+    LaunchedEffect(commands.sending) { if (commands.sending != null) hand.scrolled = 0 }
+    LaunchedEffect(typing, acted) { hand.scrolled = 0 }
     fun press(key: String) {
         acted++
         model.core.press(store.ref.machine, store.ref.session, front, listOf(key))
@@ -236,8 +244,10 @@ private fun Rows(
         model.core.moveCursor(store.ref.machine, store.ref.session, front, cell.first.toUInt(), cell.second.toUInt())
     }
     val across = rememberScrollState()
-    // The cursor's line comes into view when it moves or the room changes.
-    LaunchedEffect(screen.cursor, height, acted) {
+    // The cursor's line comes into view when it moves or the room changes, also when lines above it
+    // wrap in another way.
+    var cursorTop by remember { mutableIntStateOf(0) }
+    LaunchedEffect(screen.cursor, height, acted, cursorTop) {
         // Once the lines are laid out.
         withFrameNanos {}
         val cursor = screen.cursor ?: return@LaunchedEffect
@@ -304,7 +314,8 @@ private fun Rows(
     ) {
         screen.rows.take(last + 1).forEachIndexed { row, raw ->
             val cursor = screen.cursor?.takeIf { it.row.toInt() == row }
-            Row(Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground)) {
+            val place = Modifier.onPlaced { if (cursor != null) cursorTop = it.positionInParent().y.toInt() }
+            Row(Modifier.fillMaxWidth().background(if (cursor != null) p.sageTint else p.ground).then(place)) {
                 Text(
                     "${row + 1}", Modifier.widthIn(min = 40.dp).padding(end = 8.dp), style = Type.monoSmall,
                     color = p.inkSecond, textAlign = TextAlign.End,
