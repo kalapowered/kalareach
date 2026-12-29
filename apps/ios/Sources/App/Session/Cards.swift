@@ -206,7 +206,9 @@ struct AskedItem: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(tint)
                     .frame(width: 18)
-                Text(title).font(Type.secondStrong).foregroundStyle(.ink).lineLimit(3)
+                // An answered question has no detail; a permission has what it was asked for.
+                Text(detail.isEmpty ? title : Words.wants(title, "Asked to"))
+                    .font(Type.secondStrong).foregroundStyle(.ink).lineLimit(3)
             }
             Group {
                 if !detail.isEmpty {

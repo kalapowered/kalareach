@@ -27,6 +27,13 @@ extension Date {
 }
 
 enum Words {
+    /// "Wants to run a command": what an agent asks to do, said as its asking and not as an order.
+    /// One that is a question already stays as it is.
+    static func wants(_ title: String, _ lead: String) -> String {
+        guard !title.hasSuffix("?"), let first = title.first else { return title }
+        return "\(lead) \(first.lowercased())\(title.dropFirst())"
+    }
+
     /// "40 s", "12 min", "3 h", "2 days".
     static func span(_ seconds: TimeInterval) -> String {
         let s = Int(max(0, seconds))

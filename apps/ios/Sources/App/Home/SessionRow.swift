@@ -73,7 +73,7 @@ struct SessionRow: View {
             let waited = Words.span(now.timeIntervalSince(ask.since.date))
             switch ask.what {
             case .permission(let title, let detail, _, _, _):
-                second("\(title), waiting \(waited)")
+                second("\(Words.wants(title, "Wants to")), waiting \(waited)")
                 Text(detail).font(Type.monoNote).foregroundStyle(.ink).lineLimit(1)
             case .question(let questions):
                 second(questions.first?.text ?? "Has a question")
