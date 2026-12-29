@@ -141,11 +141,11 @@ pub fn palette(state: State) -> Vec<PaletteCommand> {
                 button("nano/down", "Down", "↓", ""),
                 button("nano/left", "Left", "←", ""),
                 button("nano/right", "Right", "→", ""),
+                button("nano/word-left", "Word left", "^←", ""),
+                button("nano/word-right", "Word right", "^→", ""),
             ];
             if !state.pico {
                 all.insert(7, fill("nano/line", "Go to line", "^_", "", "Line number"));
-                all.push(button("nano/word-left", "Word left", "^←", ""));
-                all.push(button("nano/word-right", "Word right", "^→", ""));
             }
             all
         }

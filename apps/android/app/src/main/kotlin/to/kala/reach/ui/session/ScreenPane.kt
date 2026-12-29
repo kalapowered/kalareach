@@ -192,13 +192,10 @@ private fun Unsent(store: ConversationStore) {
     }
 }
 
-/**
- * What the arrows do, what a pull does while a file is being edited, and moving by words: these
- * stay in the list of commands.
- */
+/** What the arrows do, and what a pull does while a file is being edited: these stay in the list of commands. */
 private fun keyElsewhere(id: String, editing: Boolean): Boolean {
     val key = id.substringAfter('/')
-    return key in setOf("up", "down", "left", "right", "word-left", "word-right") ||
+    return key in setOf("up", "down", "left", "right") ||
         editing && key in setOf("page-up", "page-down")
 }
 
