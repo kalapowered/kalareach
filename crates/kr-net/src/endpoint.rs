@@ -9,7 +9,8 @@ use iroh::endpoint::{
     BindError, Connection, ConnectionError, QuicTransportConfig, VarInt, presets,
 };
 use iroh::{
-    Endpoint, EndpointAddr, EndpointId, RelayMode, RelayProtocolVersion, RelayUrl, SecretKey,
+    Endpoint, EndpointAddr, EndpointId, RelayConfig, RelayMap, RelayMode, RelayProtocolVersion,
+    RelayUrl, SecretKey,
 };
 
 /// What one stream takes before the reader has read it. iroh's own 1.25 MB would hold terminal
@@ -40,7 +41,7 @@ pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, Bind
     Endpoint::builder(presets::Minimal)
         .secret_key(key)
         .alpns(accept.iter().map(|alpn| alpn.to_vec()).collect())
-        .relay_mode(RelayMode::custom([relay()]))
+        .relay_mode(RelayMode::Custom(relays()))
         // The older handshake can be replayed by a hostile relay to push a device off another one.
         .min_relay_protocol_version(RelayProtocolVersion::V3)
         .dns_resolver(DnsResolver::custom(SystemResolver))
@@ -53,6 +54,16 @@ pub async fn endpoint(key: SecretKey, accept: &[&[u8]]) -> Result<Endpoint, Bind
 pub fn widen(connection: &Connection) {
     connection.set_receive_window(VarInt::from_u32(WINDOW));
     connection.set_max_concurrent_bi_streams(VarInt::from_u32(STREAMS));
+}
+
+/// Our relay, as an endpoint is told about it. The one that tests run can't say how this computer
+/// looks from outside, and asking it all the same holds up every start by three seconds.
+fn relays() -> RelayMap {
+    let mut config = RelayConfig::from(relay());
+    if test_value("KR_TEST_RELAY").is_some() {
+        config.quic = None;
+    }
+    config.into()
 }
 
 /// Our relay.
