@@ -85,6 +85,10 @@ struct Window {
 
 impl Window {
     fn open(home: &Home, shell: &str) -> Window {
+        Window::with(home, shell, &["-i"])
+    }
+
+    fn with(home: &Home, shell: &str, args: &[&str]) -> Window {
         let (mut master, mut slave) = (0, 0);
         let size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
         // SAFETY: fills in the two descriptors and reads the size.
@@ -97,7 +101,7 @@ impl Window {
         // SAFETY: sets a flag on a descriptor of our own.
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
         let mut command = home.command(shell, shell);
-        command.arg("-i");
+        command.args(args);
         command.stdin(slave.try_clone().unwrap()).stdout(slave.try_clone().unwrap()).stderr(slave);
         // SAFETY: both calls are allowed between fork and exec.
         unsafe {
@@ -174,6 +178,11 @@ fn check(shell: &str) {
     // The window ends as the shell in the session does, and nothing stays.
     window.line("exit 3");
     assert_eq!(window.closed().code(), Some(3), "{shell}");
+
+    // A terminal that is opened to run something runs it, in no session.
+    let mut window = Window::with(&home, shell, &["-ic", "echo ran=$KR_SESSION."]);
+    window.expect("ran=.");
+    assert_eq!(window.closed().code(), Some(0), "{shell}");
 
     let kr = fs::read_link(home.kr()).unwrap();
     fs::remove_file(home.kr()).unwrap();

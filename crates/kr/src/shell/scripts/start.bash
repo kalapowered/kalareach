@@ -7,7 +7,8 @@ if [ -x @ROOT@/bin/kr ]; then
     *:@ROOT@/bin:*) ;;
     *) PATH=@ROOT@/bin:$PATH ;;
   esac
-  if [[ $- == *i* && -t 0 && -t 1 ]]; then
+  # A shell that was given a command runs that, in the terminal it was opened in.
+  if [[ $- == *i* && -t 0 && -t 1 && -z ${BASH_EXECUTION_STRING-} ]]; then
     if [[ -n ${KR_SESSION-} && ${KR_TTY-} == "$(tty)" ]]; then
       . @ROOT@/shell/marks.bash
     else
