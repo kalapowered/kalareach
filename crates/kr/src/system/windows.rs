@@ -11,9 +11,18 @@ use std::io;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::ptr::null_mut;
 use tokio::sync::mpsc;
 use windows_sys::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, LocalFree, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GetLastError, LocalFree, NO_ERROR,
+    WAIT_TIMEOUT,
+};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
+    MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+};
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
@@ -99,6 +108,53 @@ pub fn alive(pid: u32) -> bool {
     let Some(process) = owned(unsafe { OpenProcess(ACCESS, 0, pid) }) else { return false };
     // SAFETY: the handle is ours.
     unsafe { WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT }
+}
+
+/// Every TCP port that is listened on, with the process that does it.
+pub fn listeners() -> Vec<(u32, u16)> {
+    // The port stands in the low half, in the order of the network.
+    let port = |word: u32| u16::from_be(word as u16);
+    let mut all = Vec::new();
+    if let Some(table) = listen_table(AF_INET) {
+        let table = table.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+        // SAFETY: the call wrote a count and that many rows.
+        let rows = unsafe {
+            let first = (&raw const (*table).table).cast::<MIB_TCPROW_OWNER_PID>();
+            std::slice::from_raw_parts(first, (*table).dwNumEntries as usize)
+        };
+        all.extend(rows.iter().map(|row| (row.dwOwningPid, port(row.dwLocalPort))));
+    }
+    if let Some(table) = listen_table(AF_INET6) {
+        let table = table.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>();
+        // SAFETY: the call wrote a count and that many rows.
+        let rows = unsafe {
+            let first = (&raw const (*table).table).cast::<MIB_TCP6ROW_OWNER_PID>();
+            std::slice::from_raw_parts(first, (*table).dwNumEntries as usize)
+        };
+        all.extend(rows.iter().map(|row| (row.dwOwningPid, port(row.dwLocalPort))));
+    }
+    all
+}
+
+/// The table of listening ports of one family of addresses, as words, which is how it is aligned.
+fn listen_table(family: u16) -> Option<Vec<u32>> {
+    let mut size = 0;
+    // It can grow between being measured and being read.
+    for _ in 0..4 {
+        let mut table = vec![0u32; (size as usize).div_ceil(4)];
+        let buffer = if table.is_empty() { null_mut() } else { table.as_mut_ptr().cast() };
+        // SAFETY: a buffer of the size that the call is told, or none and a size of nothing.
+        let code = unsafe {
+            let class = TCP_TABLE_OWNER_PID_LISTENER;
+            GetExtendedTcpTable(buffer, &mut size, 0, u32::from(family), class, 0)
+        };
+        match code {
+            NO_ERROR if !table.is_empty() => return Some(table),
+            ERROR_INSUFFICIENT_BUFFER => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The folder that a process is in. PowerShell keeps its own and doesn't change this one, so it

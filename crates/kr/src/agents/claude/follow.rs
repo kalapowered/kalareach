@@ -332,7 +332,7 @@ impl Follow {
                 if self.working.is_some() && !tools::hidden(tool) {
                     self.cx.line(tools::title(tool, &event["tool_input"]).0);
                 }
-                if tool == "Bash" && self.links.command_starts() {
+                if matches!(tool, "Bash" | "PowerShell") && self.links.command_starts() {
                     self.look_at_ports(Msg::PortsBefore);
                 }
             }
@@ -345,7 +345,7 @@ impl Follow {
                 };
                 let call = event["tool_use_id"].as_str().unwrap_or_default();
                 self.settle_call(call, &agent, tool, &event["tool_input"], &how);
-                if tool == "Bash" {
+                if matches!(tool, "Bash" | "PowerShell") {
                     self.links.command_ran();
                 }
             }

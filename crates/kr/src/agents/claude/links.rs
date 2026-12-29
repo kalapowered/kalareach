@@ -6,6 +6,7 @@
 use crate::system;
 use kr_wire::What;
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -103,48 +104,51 @@ pub fn listening(pid: u32) -> BTreeSet<u16> {
                 system::folder_of(of).is_some_and(|works| works.starts_with(folder))
             })
     };
-    let mut ports = BTreeSet::new();
-    if cfg!(target_os = "linux") {
-        // "LISTEN 0 511 127.0.0.1:8765 0.0.0.0:* users:(("python3",pid=12,fd=3))"
-        for line in output("ss", &["-ltnpH"]).lines() {
-            let mut pids = line.split("pid=").skip(1);
-            let found = pids.any(|rest| {
-                rest.split(',').next().and_then(|of| of.parse().ok()).is_some_and(ours)
-            });
-            if found {
-                ports.extend(line.split_whitespace().nth(3).and_then(port_of));
-            }
-        }
-    } else {
-        // One field a line: "p123" for a process, "n127.0.0.1:8765" for what it listens on.
-        let list = output("/usr/sbin/lsof", &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn"]);
-        let mut theirs = false;
-        for line in list.lines() {
-            if let Some(of) = line.strip_prefix('p') {
-                theirs = of.parse().ok().is_some_and(ours);
-            } else if let Some(address) = line.strip_prefix('n')
-                && theirs
-            {
-                ports.extend(port_of(address));
-            }
-        }
-    }
-    ports
+    listeners().into_iter().filter(|&(of, _)| ours(of)).map(|(_, port)| port).collect()
 }
 
+/// Every TCP port that is listened on, with the process that does it.
+#[cfg(target_os = "linux")]
+fn listeners() -> Vec<(u32, u16)> {
+    // "LISTEN 0 511 127.0.0.1:8765 0.0.0.0:* users:(("python3",pid=12,fd=3))"
+    let mut all = Vec::new();
+    for line in output("ss", &["-ltnpH"]).lines() {
+        let Some(port) = line.split_whitespace().nth(3).and_then(port_of) else { continue };
+        for rest in line.split("pid=").skip(1) {
+            all.extend(rest.split(',').next().and_then(|of| of.parse().ok()).map(|of| (of, port)));
+        }
+    }
+    all
+}
+
+#[cfg(target_os = "macos")]
+fn listeners() -> Vec<(u32, u16)> {
+    // One field a line: "p123" for a process, "n127.0.0.1:8765" for what it listens on.
+    let list = output("/usr/sbin/lsof", &["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fn"]);
+    let mut all = Vec::new();
+    let mut of = None;
+    for line in list.lines() {
+        if let Some(number) = line.strip_prefix('p') {
+            of = number.parse().ok();
+        } else if let Some(address) = line.strip_prefix('n') {
+            all.extend(of.zip(port_of(address)));
+        }
+    }
+    all
+}
+
+#[cfg(windows)]
+fn listeners() -> Vec<(u32, u16)> {
+    system::listeners()
+}
+
+#[cfg(unix)]
 fn port_of(address: &str) -> Option<u16> {
     address.rsplit_once(':')?.1.parse().ok()
 }
 
 fn below(pid: u32) -> BTreeSet<u32> {
-    let table = output("ps", &["-ax", "-o", "pid=,ppid="]);
-    let pairs: Vec<(u32, u32)> = table
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split_whitespace().map(str::parse);
-            Some((fields.next()?.ok()?, fields.next()?.ok()?))
-        })
-        .collect();
+    let pairs = parents();
     let mut found = BTreeSet::new();
     let mut parents = vec![pid];
     while let Some(parent) = parents.pop() {
@@ -157,6 +161,24 @@ fn below(pid: u32) -> BTreeSet<u32> {
     found
 }
 
+/// Every process with the one that started it.
+#[cfg(unix)]
+fn parents() -> Vec<(u32, u32)> {
+    output("ps", &["-ax", "-o", "pid=,ppid="])
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().map(str::parse);
+            Some((fields.next()?.ok()?, fields.next()?.ok()?))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn parents() -> Vec<(u32, u32)> {
+    kr_hold::windows::console::processes().into_iter().map(|(pid, (of, _))| (pid, of)).collect()
+}
+
+#[cfg(unix)]
 fn output(program: &str, args: &[&str]) -> String {
     let mut command = Command::new(program);
     command.args(args).stdin(Stdio::null()).stderr(Stdio::null());
