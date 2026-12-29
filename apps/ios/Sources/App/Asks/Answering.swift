@@ -34,7 +34,7 @@ extension AppModel {
             do {
                 try await core.answer(machine: open.machine.id, ask: open.ask.id, answer: answer)
                 answering[open.id]?.state = .done
-                try? await Task.sleep(for: .milliseconds(900))
+                try? await Task.sleep(for: .milliseconds(600))
                 withdrawn.insert(open.id)
                 answering[open.id] = nil
             } catch {

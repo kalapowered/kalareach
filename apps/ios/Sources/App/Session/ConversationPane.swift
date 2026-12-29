@@ -258,6 +258,13 @@ private struct ItemList: View {
                 asks[run] = .waiting
             }
         }
+        // What a card shows isn't said here as well: its lines come once it has gone.
+        let carded = Set(model.cards(for: store.ref).map(\.ask.id))
+        for item in store.items {
+            guard case .asked(let ask, _, _, _) = item.what, carded.contains(ask) else { continue }
+            merged.insert(item.id)
+            if let run = item.askedRun { merged.insert(run) }
+        }
         var previous = false
         return store.items.filter { !merged.contains($0.id) }.map { item in
             let tool = session?.kind != .shell && item.isToolLine
@@ -266,9 +273,11 @@ private struct ItemList: View {
         }
     }
 
-    /// An agent says it works, unless something waits: never both.
+    /// An agent says it works, unless something waits or a card still says "Allowed": never both.
     private var workingSince: UInt64? {
-        guard let session, session.isAgent, case .working(let since) = session.state else { return nil }
+        guard let session, session.isAgent, case .working(let since) = session.state,
+              model.cards(for: store.ref).isEmpty
+        else { return nil }
         return since
     }
 
