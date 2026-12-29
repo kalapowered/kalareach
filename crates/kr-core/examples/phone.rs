@@ -6,7 +6,13 @@
 //! ```text
 //! phone <folder> pair <code>
 //! phone <folder> list
-//! phone <folder> start [--window] [<folder to start in>]
+//! phone <folder> apps
+//! phone <folder> start [--window] [--app <id>] [<folder to start in>]
+//! phone <folder> commands <session>
+//! phone <folder> run <session> <command> [<value>]
+//! phone <folder> asks
+//! phone <folder> answer <ask> allow|deny [<what to tell it>]
+//! phone <folder> answer <ask> choose <choice>|write <text>
 //! phone <folder> say <session> <text> [<seconds>]
 //! phone <folder> type <session> <text> [<seconds>]
 //! phone <folder> items <session>
@@ -15,7 +21,7 @@
 //! ```
 
 use kr_core::*;
-use kr_wire::{Item, ScreenText, Session, TermSize, When};
+use kr_wire::{Answer, AskWhat, Item, QuestionReply, ScreenText, Session, TermSize, When};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -196,10 +202,75 @@ async fn act(
         }
         "start" => {
             let window = rest.first().is_some_and(|arg| arg == "--window");
-            let folder = rest.get(usize::from(window)).cloned();
+            let mut rest = &rest[usize::from(window)..];
+            let mut app = None;
+            if rest.first().is_some_and(|arg| arg == "--app") {
+                app = rest.get(1).cloned();
+                rest = &rest[2.min(rest.len())..];
+            }
+            let folder = rest.first().cloned();
             let asked = Instant::now();
-            let session = core.start(machine, None, folder, window).await.map_err(trouble)?;
+            let session = core.start(machine, app, folder, window).await.map_err(trouble)?;
             say(&json!({ "started": session, "ms": asked.elapsed().as_millis() as u64 }));
+        }
+        "apps" => {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            for app in connected(seen).await?.apps {
+                say(&serde_json::to_value(&app).map_err(|e| e.to_string())?);
+            }
+        }
+        "commands" => {
+            let session = arg(0)?;
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let card = connected(seen).await?;
+            let found = card.sessions.iter().find(|s| s.id == session).ok_or("no such session")?;
+            for command in &found.commands {
+                say(&serde_json::to_value(command).map_err(|e| e.to_string())?);
+            }
+        }
+        "run" => {
+            let (session, command) = (arg(0)?, arg(1)?);
+            let front = card
+                .sessions
+                .iter()
+                .find(|s| s.id == session)
+                .map(|s| s.front)
+                .ok_or("no such session")?;
+            let value = rest.get(2).cloned();
+            core.run(machine, session, front, command, value).await.map_err(trouble)?;
+            say(&json!({ "ran": true }));
+        }
+        "answer" => {
+            let ask = arg(0)?;
+            let answer = match arg(1)?.as_str() {
+                "allow" => Answer::Allow { always: None },
+                "deny" => Answer::Deny { say: rest.get(2).cloned() },
+                // To the first question of the ask, which is what most of them have.
+                how @ ("choose" | "write") => {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    let asks = connected(seen).await?.asks;
+                    let found = asks.iter().find(|one| one.id == ask).ok_or("no such ask")?;
+                    let AskWhat::Question { questions } = &found.what else {
+                        return Err("that is no question".into());
+                    };
+                    let question = questions.first().ok_or("no question")?.id.clone();
+                    let value = rest.get(2).cloned().ok_or("an argument is missing")?;
+                    let (choices, text) = match how {
+                        "choose" => (vec![value], None),
+                        _ => (Vec::new(), Some(value)),
+                    };
+                    Answer::Replies { replies: vec![QuestionReply { question, choices, text }] }
+                }
+                other => return Err(format!("{other} is no answer")),
+            };
+            core.answer(machine, ask, answer).await.map_err(trouble)?;
+            say(&json!({ "answered": true }));
+        }
+        "asks" => {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            for ask in connected(seen).await?.asks {
+                say(&serde_json::to_value(&ask).map_err(|e| e.to_string())?);
+            }
         }
         "close" => {
             core.close(machine, arg(0)?).await.map_err(trouble)?;
