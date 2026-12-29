@@ -90,7 +90,8 @@ class Mac:
         )
         if check and done.returncode != 0:
             raise RuntimeError(f"{command}: {done.stderr.decode().strip()}")
-        return done.stdout.decode()
+        # A file that is still being written can end in half a character.
+        return done.stdout.decode(errors="replace")
 
     def answers(self):
         try:
