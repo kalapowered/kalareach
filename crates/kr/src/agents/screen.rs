@@ -83,7 +83,7 @@ impl Screen {
             None => {
                 self.nano = None;
                 self.waiting = None;
-                text::of(view)
+                if system::is_pager(&self.program) { text::paged(view) } else { text::of(view) }
             }
         };
         self.sender.send(cx, screen);
@@ -276,6 +276,10 @@ impl Screen {
 
     /// Puts the cursor where the person tapped, with arrow keys.
     pub async fn move_cursor(&mut self, cx: &Cx, view: &View, to: Spot) -> Got {
+        // A pager's page has no cursor: a tap that hits no address does nothing.
+        if system::is_pager(&self.program) {
+            return Got::Done;
+        }
         if self.plugin().is_some_and(|plugin| !plugin.cursor) {
             return agents::no(Why::NotNow, "This program has no cursor to move.");
         }

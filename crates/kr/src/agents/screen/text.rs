@@ -21,6 +21,23 @@ pub fn of(view: &View) -> ScreenText {
     ScreenText { title: String::new(), rows, cursor, status: String::new() }
 }
 
+/// A pager talks on its last line. That goes under the page, and the page, which has no cursor to
+/// pull the view down, shows from its top.
+pub fn paged(view: &View) -> ScreenText {
+    let mut screen = of(view);
+    screen.cursor = None;
+    let row = usize::from(view.cursor().0);
+    if row + 1 == screen.rows.len() {
+        screen.rows.pop();
+        let line = view.text_rows().swap_remove(row);
+        // A lone colon only says that less waits.
+        if line.trim() != ":" {
+            screen.status = line.trim().to_owned();
+        }
+    }
+    screen
+}
+
 /// Sends screens, and always the last one. Once it is dropped, nothing more goes out.
 #[derive(Default)]
 pub struct Sender {
