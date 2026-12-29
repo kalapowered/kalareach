@@ -36,6 +36,8 @@ pub struct Reading {
     todo_id: String,
     /// Messages that wait until Claude takes them: item id and text.
     queued: Vec<(String, String)>,
+    /// The one that left the queue last. Its own record follows, and is the same item.
+    dequeued: Option<(String, String)>,
     /// The last message of the person, which an attached picture's record comes after.
     last: Option<(String, String, Vec<FileRef>)>,
     /// Tool calls that have begun to run, because somebody or a rule said yes.
@@ -136,8 +138,10 @@ impl Reading {
         if self.queued.iter().any(|(_, waiting)| *waiting == text) {
             return self.delivered(&text, at, out);
         }
-        self.last = Some((id.to_owned(), text.clone(), Vec::new()));
-        out.push(said(id, at, text, false));
+        let waited = self.dequeued.take_if(|(_, waiting)| *waiting == text);
+        let id = waited.map_or_else(|| id.to_owned(), |(id, _)| id);
+        self.last = Some((id.clone(), text.clone(), Vec::new()));
+        out.push(said(&id, at, text, false));
     }
 
     /// Claude Code names the file of an attached picture in a record of its own.
@@ -319,9 +323,12 @@ impl Reading {
                 out.push(said(&id, at, text.clone(), true));
                 self.queued.push((id, text));
             }
-            Some("dequeue" | "remove") if !self.queued.is_empty() => {
+            Some(operation @ ("dequeue" | "remove")) if !self.queued.is_empty() => {
                 let which = self.queued.iter().position(|(_, waiting)| waiting == text);
                 let (id, text) = self.queued.remove(which.unwrap_or(0));
+                if operation == "dequeue" {
+                    self.dequeued = Some((id.clone(), text.clone()));
+                }
                 out.push(said(&id, at, text, false));
             }
             Some("popAll") => {
@@ -384,4 +391,28 @@ fn as_written(text: &str) -> String {
         }
     }
     text.trim().to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The records of Claude Code 2.1.358 for a message that waited for the end of the answer.
+    #[test]
+    fn a_queued_message_is_one_item() {
+        let at = "2026-12-29T13:53:54.417Z";
+        let text = "Also say the word banana";
+        let records = [
+            json!({"type": "queue-operation", "operation": "enqueue", "content": text, "timestamp": at}),
+            json!({"type": "queue-operation", "operation": "dequeue", "timestamp": at}),
+            json!({"type": "user", "uuid": "u1", "promptSource": "queued", "message": {"content": text}}),
+        ];
+        let mut reading = Reading::default();
+        let entries: Vec<Entry> =
+            records.iter().flat_map(|record| reading.line(0, &record.to_string())).collect();
+        assert_eq!(entries.len(), 3);
+        assert!(entries.iter().all(|entry| entry.id == entries[0].id), "one id for all of them");
+        assert!(matches!(&entries[2].what, What::Said { queued: false, .. }));
+    }
 }
