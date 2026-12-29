@@ -225,6 +225,13 @@ fn open(path: &str) -> Result<(File, FileRef), Failure> {
     Ok((file, FileRef { path, name, size: found.len(), mime }))
 }
 
+/// How a phone sees a file of this computer. A file that is gone has no size.
+pub fn file_ref(path: &str) -> FileRef {
+    let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let size = std::fs::metadata(path).map_or(0, |found| found.len());
+    FileRef { mime: mime(&name).into(), path: path.to_owned(), name, size }
+}
+
 /// The kinds that a phone can show. Empty for the rest.
 fn mime(name: &str) -> &'static str {
     let extension = name.rsplit_once('.').map(|(_, extension)| extension.to_ascii_lowercase());

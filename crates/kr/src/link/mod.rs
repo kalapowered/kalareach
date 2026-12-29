@@ -15,6 +15,7 @@ mod show;
 mod stream;
 mod terminal;
 
+pub use files::file_ref;
 pub use pairing::PairNews;
 pub use show::{can_show, show_pairing};
 

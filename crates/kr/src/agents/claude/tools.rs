@@ -3,7 +3,8 @@
 //! Claude Code's tools in a person's words: a line for each, a diff for an edit.
 
 use super::text::{file_name, short, start_of};
-use kr_wire::{FileRef, RunState, What};
+use crate::link::file_ref;
+use kr_wire::{RunState, What};
 use serde_json::Value;
 
 /// The most of a diff that goes with an item or an ask.
@@ -106,12 +107,7 @@ pub fn edited(name: &str, result: &Value) -> Option<What> {
         added = content.lines().count() as u32;
         diff = change("", content);
     }
-    let file = FileRef {
-        path: path.to_owned(),
-        name: file_name(path).to_owned(),
-        size: 0,
-        mime: String::new(),
-    };
+    let file = file_ref(path);
     Some(What::Edited { file, created, added, removed, diff: start_of(&diff, DIFF) })
 }
 

@@ -44,6 +44,8 @@ class Round:
             "TERM": "xterm-256color",
             "KR_HOME": self.home,
             "ZDOTDIR": zsh,
+            # Until the holder sets it for every session.
+            "CLAUDE_CODE_PLUGIN_DIRS": os.path.join(self.home, "claude-plugin"),
         }
         self.main = None
         self.session = None
@@ -165,7 +167,7 @@ class Round:
         self.wait("Claude Code in front", lambda: self.info().get("app") == "claude", 30)
         end = time.time() + 20
         while time.time() < end:
-            if "trust this folder" in self.screen():
+            if "trustthisfolder" in "".join(self.screen().split()):
                 time.sleep(0.5)
                 self.desk("down")
                 self.desk("enter")
@@ -239,6 +241,8 @@ def deny(r):
     r.finished()
     time.sleep(1)
     check(not r.exists("denied.txt"), "denied.txt must not exist")
+    ran = [i["what"] for i in r.items() if i["what"]["is"] == "ran" and "denied" in i["what"]["title"]]
+    check(ran and ran[-1]["state"] == "stopped" and not ran[-1].get("output"), f"the line: {ran}")
 
 
 def deny_say(r):
@@ -310,17 +314,20 @@ def plan(r):
 
 
 def interrupt(r):
-    r.say("Count from 1 to 400, one number per line.")
-    r.wait("working", lambda: r.state() == "working", 15)
+    r.say("Run exactly this with Bash, in the foreground: sleep 45")
+    sleeping = lambda: any(i["what"]["is"] == "ran" and i["what"]["state"] == "running"
+                           for i in r.items())
+    r.wait("the run", sleeping, 30)
+    check(r.state() == "working", f"working, not {r.state()}")
     check(r.info().get("can_queue"), "can queue while it works")
-    time.sleep(2)
+    time.sleep(1)
     got = r.call(do="run", session=r.session, front=r.info()["front"], command="claude/stop")
     check(got["got"] == "done", f"stop: {got}")
     r.wait("idle", lambda: r.state() == "idle", 10)
 
 
 def queue(r):
-    ask = r.ask_for("Run exactly this with Bash: sleep 6 . Then reply with the word FIRST.")
+    ask = r.ask_for("Run exactly this with Bash: touch queue.txt && sleep 6 . Then reply with the word FIRST.")
     r.answer(ask, **{"is": "allow"})
     r.wait("working", lambda: r.state() == "working", 15)
     mark = r.place()
@@ -338,6 +345,9 @@ def attach(r):
     r.say("What colour is the attached picture? Answer with one word.", files=[path])
     r.wait("reply", lambda: "red" in r.said_by_claude(mark).lower(), 90)
     r.finished()
+    mine = [i["what"] for i in r.items() if i["what"]["is"] == "said" and i["place"] > mark]
+    check(mine and "[Image" not in mine[0]["text"], f"my message: {mine}")
+    check([f["name"] for f in mine[0].get("files", [])] == ["a red square.png"], f"its file: {mine}")
 
 
 def restart(r):
@@ -377,8 +387,9 @@ def quit(r):
     check(r.state() in ("idle", "finished"), r.state())
 
 
-STEPS = [start, talk, allow, deny, deny_say, desk_yes, desk_no, question, plan, interrupt, queue,
-         attach, restart, resume, quit]
+# `plan` leaves Claude Code accepting edits, so it comes after the steps that need it to ask.
+STEPS = [start, talk, allow, deny, deny_say, desk_yes, desk_no, question, interrupt, queue,
+         attach, restart, plan, resume, quit]
 
 
 def main():
@@ -399,8 +410,9 @@ def main():
             except Failed as why:
                 failed.append(step.__name__)
                 print(f"FAIL  {step.__name__}: {why}", flush=True)
+                tail = [line.rstrip() for line in r.screen().splitlines() if line.strip()][-14:]
+                print(f"      state: {r.state()}", *tail, sep="\n      ")
                 if step is start:
-                    print(r.screen()[-1500:])
                     break
                 # Clear whatever is open, so that the next step has a fair start.
                 r.desk("esc")

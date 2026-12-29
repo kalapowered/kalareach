@@ -4,7 +4,8 @@
 
 use super::text::{end_of, millis, short};
 use super::tools;
-use kr_wire::{RunState, TodoEntry, TodoState, What};
+use crate::link::file_ref;
+use kr_wire::{FileRef, RunState, TodoEntry, TodoState, What};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -35,6 +36,8 @@ pub struct Reading {
     todo_id: String,
     /// Messages that wait until Claude takes them: item id and text.
     queued: Vec<(String, String)>,
+    /// The last message of the person, which an attached picture's record comes after.
+    last: Option<(String, String, Vec<FileRef>)>,
     /// Tool calls that have begun to run, because somebody or a rule said yes.
     pub started: Vec<String>,
 }
@@ -50,7 +53,8 @@ impl Reading {
         let at = record["timestamp"].as_str().and_then(millis).unwrap_or(0);
         let id = record["uuid"].as_str().unwrap_or_default();
         match record["type"].as_str() {
-            Some("user") if record["isMeta"] != true && record["isCompactSummary"] != true => {
+            Some("user") if record["isMeta"] == true => self.attached(&record, at, &mut out),
+            Some("user") if record["isCompactSummary"] != true => {
                 self.user(&record, place, id, at, &mut out);
             }
             Some("assistant") => self.assistant(&record, id, at, &mut out),
@@ -128,11 +132,30 @@ impl Reading {
             let what = What::Note { text: "Stopped.".to_owned(), bad: false };
             return out.push(entry(id, at, what));
         }
-        let text = without_paste_tags(text);
+        let text = as_written(text);
         if self.queued.iter().any(|(_, waiting)| *waiting == text) {
             return self.delivered(&text, at, out);
         }
+        self.last = Some((id.to_owned(), text.clone(), Vec::new()));
         out.push(said(id, at, text, false));
+    }
+
+    /// Claude Code names the file of an attached picture in a record of its own.
+    fn attached(&mut self, record: &Value, at: u64, out: &mut Vec<Entry>) {
+        let Some((id, text, files)) = &mut self.last else { return };
+        let blocks = record["message"]["content"].as_array().into_iter().flatten();
+        let mut found = false;
+        for block in blocks.filter_map(|block| block["text"].as_str()) {
+            let path = block.strip_prefix("[Image: source: ").and_then(|it| it.strip_suffix(']'));
+            if let Some(path) = path {
+                files.push(file_ref(path));
+                found = true;
+            }
+        }
+        if found {
+            let what = What::Said { text: text.clone(), files: files.clone(), queued: false };
+            out.push(entry(id, at, what));
+        }
     }
 
     fn assistant(&mut self, record: &Value, id: &str, at: u64, out: &mut Vec<Entry>) {
@@ -210,10 +233,10 @@ impl Reading {
         let tool = &record["toolUseResult"];
         let failed = block["is_error"] == true;
         let text = tools::result_text(&block["content"]);
-        let stopped = failed
-            && (record["permissionDecision"]["decision"] == "reject"
-                || text.starts_with("The user doesn't want to proceed")
-                || text.starts_with("[Request interrupted"));
+        // What Claude Code tells the model about a run that was stopped or not allowed.
+        let boilerplate = text.starts_with("The user doesn't want to proceed")
+            || text.starts_with("[Request interrupted");
+        let stopped = failed && (boilerplate || record["toolDenialKind"].is_string());
         match call.name.as_str() {
             "TaskCreate" if !failed => {
                 let task = tool["task"]["id"].as_str().unwrap_or_default().to_owned();
@@ -246,7 +269,10 @@ impl Reading {
                 if tool["backgroundTaskId"].is_string() {
                     "Runs in the background".clone_into(&mut detail);
                 }
-                let (output, more) = end_of(&text, OUTPUT);
+                let (output, more) = match (stopped, boilerplate) {
+                    (true, true) => (String::new(), false),
+                    _ => end_of(text.strip_prefix("Error: ").unwrap_or(&text), OUTPUT),
+                };
                 let exit = text.strip_prefix("Exit code ").and_then(|rest| {
                     rest.split_once('\n').map_or(rest, |(code, _)| code).trim().parse().ok()
                 });
@@ -289,7 +315,7 @@ impl Reading {
         match record["operation"].as_str() {
             Some("enqueue") if !text.is_empty() && !text.starts_with('<') => {
                 let id = format!("queued:{}", record["timestamp"].as_str().unwrap_or_default());
-                let text = without_paste_tags(text);
+                let text = as_written(text);
                 out.push(said(&id, at, text.clone(), true));
                 self.queued.push((id, text));
             }
@@ -337,10 +363,25 @@ fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
     Some(&after[..after.find(close)?])
 }
 
-/// A long paste is wrapped in tags for the model. The person didn't write them.
-fn without_paste_tags(text: &str) -> String {
+/// A message without what Claude Code put into it: the tags around a long paste and the marks
+/// of attached pictures.
+fn as_written(text: &str) -> String {
     let lines = text.lines().filter(|line| {
         !line.starts_with("<pasted_content ") && !line.starts_with("</pasted_content")
     });
-    lines.collect::<Vec<_>>().join("\n").trim().to_owned()
+    let mut text = lines.collect::<Vec<_>>().join("\n");
+    let mut from = 0;
+    while let Some(start) = text[from..].find("[Image #").map(|found| from + found) {
+        let number = &text[start + "[Image #".len()..];
+        let digits = number.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && number[digits..].starts_with(']') {
+            let mut end = start + "[Image #".len() + digits + 1;
+            end += usize::from(text[end..].starts_with(' '));
+            text.replace_range(start..end, "");
+            from = start;
+        } else {
+            from = start + 1;
+        }
+    }
+    text.trim().to_owned()
 }

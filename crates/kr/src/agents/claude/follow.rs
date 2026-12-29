@@ -94,6 +94,8 @@ pub struct Follow {
     /// Tool calls of hooks, for the ones that aren't in this transcript: subagent, name, input, id.
     calls: Vec<(Option<String>, String, Value, String)>,
     open: BTreeMap<String, Open>,
+    /// A hook has arrived, so this Claude Code is connected.
+    connected: bool,
     working: Option<u64>,
     submitted: u64,
 }
@@ -110,6 +112,7 @@ impl Follow {
             outputs: BTreeMap::new(),
             calls: Vec::new(),
             open: BTreeMap::new(),
+            connected: false,
             working: None,
             submitted: 0,
         }
@@ -157,6 +160,10 @@ impl Follow {
         let Hook { id, event, reply, .. } = hook;
         let name = event["hook_event_name"].as_str().unwrap_or_default();
         let agent = event["agent_id"].as_str().map(str::to_owned);
+        if !self.connected {
+            self.connected = true;
+            self.palette();
+        }
         if agent.is_none()
             && let Some(path) = event["transcript_path"].as_str()
         {
@@ -253,6 +260,9 @@ impl Follow {
             does: Does::Run,
             order,
         };
+        if !self.connected {
+            return;
+        }
         self.cx.commands(match self.working {
             Some(_) => vec![button("claude/stop", "Stop", "Esc", 0)],
             None => vec![
@@ -383,6 +393,7 @@ impl Follow {
 
     fn restore(&mut self, blob: &[u8]) {
         let Ok(kept) = serde_json::from_slice::<Kept>(blob) else { return };
+        self.connected = kept.transcript.is_some();
         self.submitted = kept.submitted;
         if let Some(path) = kept.transcript {
             self.load(path, kept.read);
