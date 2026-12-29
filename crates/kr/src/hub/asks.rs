@@ -33,8 +33,9 @@ fn bound(what: &mut AskWhat) -> bool {
     partly
 }
 
-/// How long the agent has to take an answer before the phone hears that it didn't work.
-const TAKE: Duration = Duration::from_secs(8);
+/// How long the agent has to take an answer before the phone hears that it didn't work. Longer than
+/// an agent's own wait for its hook, so that a phone never hears "no" about what still goes through.
+const TAKE: Duration = Duration::from_secs(16);
 
 /// An answer. Call [`Reply::taken`] when the agent really has it.
 pub struct Reply {
