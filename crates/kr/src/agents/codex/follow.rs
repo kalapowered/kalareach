@@ -8,17 +8,18 @@ use super::palette::{self, Catalog};
 use super::shared::Shared;
 use super::waiting::{self, Answered, For, Waiting};
 use super::{asks, items};
+use crate::agents::claude::links::{self, Links};
 use crate::hub::Cx;
 use crate::hub::now;
 use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
 /// How often text that is being written reaches the phones.
 const FLUSH: Duration = Duration::from_millis(150);
@@ -36,9 +37,19 @@ const PLAN: &str = "plan";
 
 /// What the module's own tasks bring back.
 enum News {
-    History { thread: String, items: Vec<Value> },
+    History {
+        thread: String,
+        items: Vec<Value>,
+    },
     Catalog(Catalog),
-    Link { port: u16, url: String, up: bool },
+    Link {
+        port: u16,
+        url: String,
+        up: bool,
+    },
+    /// What listened before a command, and what listens now.
+    PortsBefore(BTreeSet<u16>),
+    Ports(BTreeSet<u16>),
 }
 
 struct Follow {
@@ -69,7 +80,11 @@ struct Follow {
     /// The server's messages that wait until the history is in.
     loading: Option<Vec<Value>>,
     catalog: Catalog,
-    links: HashSet<u16>,
+    /// The addresses that Codex or its commands named, by port.
+    links: HashMap<u16, String>,
+    /// The group of `kr codex`, under which everything that Codex runs is.
+    group: u32,
+    ports: Links,
     /// The asks that are open, by what they are for.
     asks: HashMap<String, mpsc::UnboundedSender<Answered>>,
     waiting: JoinSet<String>,
@@ -100,7 +115,9 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         quiet: None,
         loading: None,
         catalog: Catalog::default(),
-        links: HashSet::new(),
+        links: HashMap::new(),
+        group,
+        ports: Links::default(),
         asks: HashMap::new(),
         waiting: JoinSet::new(),
         tasks: JoinSet::new(),
@@ -122,6 +139,8 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         let mut writing = JoinSet::new();
         writing.spawn(writer);
         let mut lines = BufReader::new(read).lines();
+        let mut look = interval(Duration::from_secs(1));
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 line = lines.next_line() => match line {
@@ -131,6 +150,11 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
                 Some(news) = inbox.recv() => follow.news(news),
                 () = at(follow.flush) => follow.flush(),
                 () = at(follow.quiet) => follow.ask_for_the_terminal(),
+                _ = look.tick() => {
+                    if follow.ports.due() {
+                        follow.look_at_ports(News::Ports);
+                    }
+                }
                 Some(Ok(key)) = follow.waiting.join_next() => {
                     if follow.asks.get(&key).is_some_and(mpsc::UnboundedSender::is_closed) {
                         follow.asks.remove(&key);
@@ -340,7 +364,23 @@ impl Follow {
             }
             News::Link { port, url, up } => {
                 let what = What::Link { url, port, title: String::new(), up };
-                self.cx.put(format!("link-{port}"), what);
+                self.cx.put(format!("link:{port}"), what);
+            }
+            News::PortsBefore(ports) => {
+                self.ports.before(ports);
+                // The command may stay running for as long as what it started.
+                self.ports.command_ran();
+            }
+            News::Ports(ports) => {
+                for (id, mut what) in self.ports.found(&ports) {
+                    // What a command printed may say more than the port.
+                    if let What::Link { url, port, .. } = &mut what
+                        && let Some(known) = self.links.get(port)
+                    {
+                        url.clone_from(known);
+                    }
+                    self.cx.put(id, what);
+                }
             }
         }
     }
@@ -384,6 +424,9 @@ impl Follow {
                     self.started(&params["turnId"]);
                 }
                 self.doing(item);
+                if item["type"] == "commandExecution" && self.ports.command_starts() {
+                    self.look_at_ports(News::PortsBefore);
+                }
                 self.show(item, false);
                 self.keep_going(item.clone());
             }
@@ -426,6 +469,15 @@ impl Follow {
         }
         self.cx.line("Thinking");
         self.publish();
+    }
+
+    /// Lists the ports of what Codex started, away from this task, and sends them back as `news`
+    /// says. The group is that of `kr codex`, and the app server is below it.
+    fn look_at_ports(&self, news: fn(BTreeSet<u16>) -> News) {
+        let (send, group) = (self.news.clone(), self.group);
+        tokio::task::spawn_blocking(move || {
+            let _ = send.send(news(links::listening(group)));
+        });
     }
 
     fn keep_going(&mut self, item: Value) {
@@ -487,6 +539,7 @@ impl Follow {
                 }
             }
             "commandExecution" => {
+                self.ports.command_ran();
                 self.links(item["aggregatedOutput"].as_str().unwrap_or_default());
             }
             "userMessage" => {
@@ -535,9 +588,10 @@ impl Follow {
 
     fn links(&mut self, text: &str) {
         for (port, url) in items::links(text) {
-            if self.links.len() >= LINKS || !self.links.insert(port) {
+            if self.links.len() >= LINKS || self.links.contains_key(&port) {
                 continue;
             }
+            self.links.insert(port, url.clone());
             let news = self.news.clone();
             self.tasks.spawn(async move {
                 let listens = tokio::net::TcpStream::connect(("127.0.0.1", port));

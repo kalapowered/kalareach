@@ -13,7 +13,7 @@ mod catalog;
 mod drive;
 mod follow;
 mod hook;
-mod links;
+pub(crate) mod links;
 mod live;
 mod moved;
 mod palette;
