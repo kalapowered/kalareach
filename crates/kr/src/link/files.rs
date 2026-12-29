@@ -351,6 +351,9 @@ fn mime(name: &str) -> &'static str {
         Some("mp4") => "video/mp4",
         Some("mov") => "video/quicktime",
         Some("zip") => "application/zip",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("m4a") => "audio/mp4",
         _ => "",
     }
 }

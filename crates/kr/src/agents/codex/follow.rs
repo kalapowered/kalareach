@@ -9,13 +9,15 @@ use super::shared::Shared;
 use super::waiting::{self, Answered, For, Waiting};
 use super::{asks, items};
 use crate::agents::claude::links::{self, Links};
+use crate::agents::made;
 use crate::hub::Cx;
 use crate::hub::now;
 use kr_wire::{AskWhat, SessionState, TodoEntry, TodoState, What};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -69,6 +71,10 @@ struct Follow {
     state: Option<SessionState>,
     /// What Codex said last, for the line of a finished turn.
     words: String,
+    /// What the turn has written, run and shown so far, for the files that it made.
+    reply: String,
+    ran: Vec<(String, PathBuf)>,
+    shown: Vec<PathBuf>,
     /// The plan that the turn made, if it made one.
     plan: Option<String>,
     limits: Value,
@@ -107,6 +113,9 @@ pub async fn follow(cx: Cx, group: u32, shared: Arc<Shared>) {
         ended: SessionState::Idle,
         state: None,
         words: String::new(),
+        reply: String::new(),
+        ran: Vec::new(),
+        shown: Vec::new(),
         plan: None,
         limits: Value::Null,
         going: HashMap::new(),
@@ -463,6 +472,9 @@ impl Follow {
         self.since = Some(now());
         self.ended = SessionState::Idle;
         self.words.clear();
+        self.reply.clear();
+        self.ran.clear();
+        self.shown.clear();
         self.plan = None;
         if let Some(thread) = &mut self.shared.state().thread {
             thread.turn = turn.as_str().map(str::to_owned);
@@ -533,12 +545,24 @@ impl Follow {
             "agentMessage" => {
                 let text = item["text"].as_str().unwrap_or_default();
                 self.words = text.lines().next().unwrap_or_default().to_owned();
+                self.reply.push_str(text);
+                self.reply.push('\n');
                 self.links(text);
                 if item["delivery"] == "async" {
                     self.passing(item);
                 }
             }
+            "fileChange" => {
+                let changes = item["changes"].as_array().into_iter().flatten();
+                let paths = changes.filter_map(|change| change["path"].as_str());
+                self.shown.extend(paths.map(PathBuf::from));
+            }
+            "imageView" => self.shown.extend(item["path"].as_str().map(PathBuf::from)),
+            "imageGeneration" => self.shown.extend(item["savedPath"].as_str().map(PathBuf::from)),
             "commandExecution" => {
+                let folder = item["cwd"].as_str().unwrap_or(&self.folder);
+                let command = item["command"].as_str().unwrap_or_default();
+                self.ran.push((command.to_owned(), folder.into()));
                 self.ports.command_ran();
                 self.links(item["aggregatedOutput"].as_str().unwrap_or_default());
             }
@@ -620,7 +644,16 @@ impl Follow {
     }
 
     fn finished(&mut self, turn: &Value) {
-        self.since = None;
+        if let Some(since) = self.since.take() {
+            let made = made::Turn {
+                folder: self.folder.clone().into(),
+                since: UNIX_EPOCH + Duration::from_millis(since),
+                reply: std::mem::take(&mut self.reply),
+                ran: std::mem::take(&mut self.ran),
+                shown: std::mem::take(&mut self.shown),
+            };
+            made::show(&self.cx, turn["id"].as_str().unwrap_or_default(), made);
+        }
         if let Some(thread) = &mut self.shared.state().thread {
             thread.turn = None;
         }
