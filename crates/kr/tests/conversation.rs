@@ -631,6 +631,16 @@ async fn a_phone_follows_a_real_shell() {
     shell.password(first, "sekret-9").await.expect("typed");
     let second =
         wait("the next question", || shell.now().password.filter(|asked| *asked != first)).await;
+    // An app from before the password line sends it as a message: it goes nowhere, and the phone
+    // does not keep it.
+    shell.say("sekret-as-a-message", Vec::new());
+    wait("the note", || {
+        let noted = shell.items().into_iter().any(|item| {
+            matches!(item.what, What::Note { text, .. } if text.starts_with("Not sent: a password"))
+        });
+        noted.then_some(())
+    })
+    .await;
     let late = shell.password(first, "sekret-late").await.unwrap_err();
     assert!(late.to_string().starts_with("Nothing was sent"), "{late}");
     shell.password(second, "sekret").await.expect("typed");

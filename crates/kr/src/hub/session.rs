@@ -1288,10 +1288,17 @@ impl Task {
             && (self.question.open().is_some()
                 || self.asker().await.is_some_and(|asker| asker.prompt.is_some()))
         {
-            let _ = done.send(agents::no(
-                Why::NotNow,
-                "Not sent: a password is asked for here. Update KalaReach to type it.",
-            ));
+            // To a phone, a message that was refused stays with its words, to be sent again. These
+            // words must not stay, so a message counts as arrived and a note says where it went.
+            let got = match act {
+                Act::Say { .. } => {
+                    let text = "Not sent: a password is asked for here.".to_owned();
+                    self.cx.put(format!("unsent-{}", now()), What::Note { text, bad: true });
+                    Got::Done
+                }
+                _ => agents::no(Why::NotNow, "Not done: a password is asked for here."),
+            };
+            let _ = done.send(got);
             return;
         }
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
