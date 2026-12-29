@@ -24,7 +24,7 @@ struct Log(Mutex<Open>);
 
 fn open() -> std::io::Result<Open> {
     let path = paths::log();
-    let file = File::options().create(true).append(true).open(&path)?;
+    let file = system::append_private(&path)?;
     let _ = system::make_private(&path);
     Ok(Open { size: file.metadata()?.len(), file })
 }

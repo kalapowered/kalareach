@@ -209,7 +209,9 @@ fn note_search_path() {
 
 fn paths_are_private() -> anyhow::Result<()> {
     let root = paths::root();
-    std::fs::create_dir_all(&root).with_context(|| format!("Couldn't make {}.", shown(&root)))?;
+    crate::system::private_folder(&root)
+        .with_context(|| format!("Couldn't make {}.", shown(&root)))?;
+    // One that was there before may be open to others.
     crate::system::make_private(&root)?;
     Ok(())
 }

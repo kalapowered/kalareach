@@ -16,7 +16,7 @@ const PATH: &str = "path";
 
 /// Says that the folder is ours, which is what allows uninstall to delete it.
 pub fn mark() -> io::Result<()> {
-    std::fs::create_dir_all(paths::root())?;
+    crate::system::private_folder(&paths::root())?;
     File::options().create(true).append(true).open(file()).map(drop)
 }
 

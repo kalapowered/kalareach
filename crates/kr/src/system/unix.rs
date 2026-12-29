@@ -110,6 +110,18 @@ pub fn make_private(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
+/// Makes this folder, and what is missing above it, for this person alone from the first moment.
+pub fn private_folder(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// A file that is only added to, such as a log, for this person alone from the first moment.
+pub fn append_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::File::options().create(true).append(true).mode(0o600).open(path)
+}
+
 /// Moves `new` over `path` and notes the move on disk, so that a power cut can't undo it.
 pub fn replace(new: &Path, path: &Path) -> std::io::Result<()> {
     std::fs::rename(new, path)?;

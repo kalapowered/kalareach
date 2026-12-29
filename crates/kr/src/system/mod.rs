@@ -51,13 +51,14 @@ pub use terminal::{
 };
 #[cfg(unix)]
 pub use unix::{
-    Unshown, alive, folder_of, forget_typed, login_shell, make_private, member, on_its_own,
-    program, random, replace, room_for_files, sudo_asks, unshown,
+    Unshown, alive, append_private, folder_of, forget_typed, login_shell, make_private, member,
+    on_its_own, private_folder, program, random, replace, room_for_files, sudo_asks, unshown,
 };
 #[cfg(windows)]
 pub use windows::{
-    alive, ask, asked, end_with_us, environment, folder_of, forget_typed, let_go, listeners,
-    login_shell, make_private, parent_shell, program, random, replace, same_file,
+    alive, append_private, ask, asked, end_with_us, environment, folder_of, forget_typed, let_go,
+    listeners, login_shell, make_private, parent_shell, private_folder, program, random, replace,
+    same_file,
 };
 #[cfg(target_os = "linux")]
 pub use wsl::distro as wsl_distro;

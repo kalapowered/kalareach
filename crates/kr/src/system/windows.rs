@@ -398,6 +398,16 @@ pub fn forget_typed() {
     }
 }
 
+/// What is made in the person's profile is theirs from the first moment, so these two need no more
+/// than the folder has. `make_private` narrows it.
+pub fn private_folder(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
+pub fn append_private(path: &Path) -> io::Result<std::fs::File> {
+    std::fs::File::options().create(true).append(true).open(path)
+}
+
 /// Only this person, the system and administrators can read or change it, and what is made in it.
 pub fn make_private(path: &Path) -> io::Result<()> {
     let sid = sys::user_sid()?;

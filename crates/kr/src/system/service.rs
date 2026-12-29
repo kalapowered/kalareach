@@ -106,8 +106,8 @@ fn answers() -> bool {
 /// The main process on its own, so that it outlives the terminal that started it.
 #[cfg(unix)]
 fn detach() -> std::io::Result<()> {
-    std::fs::create_dir_all(paths::root())?;
-    let log = std::fs::File::options().create(true).append(true).open(paths::log())?;
+    super::private_folder(&paths::root())?;
+    let log = super::append_private(&paths::log())?;
     let mut command = Command::new(paths::this_kr());
     command.arg("main").current_dir("/").stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
     // The session of the terminal that this one happens to be in is none of its business.
@@ -133,8 +133,8 @@ pub fn replace_main() -> std::io::Result<()> {
 #[cfg(windows)]
 fn start_main(kr: &std::path::Path, args: &[&str]) -> std::io::Result<()> {
     use kr_hold::windows::spawn::{Console, Stdio, detached};
-    std::fs::create_dir_all(paths::root())?;
-    let log = std::fs::File::options().create(true).append(true).open(paths::log())?;
+    super::private_folder(&paths::root())?;
+    let log = super::append_private(&paths::log())?;
     let env: Vec<_> =
         std::env::vars_os().filter(|(name, _)| !name.eq_ignore_ascii_case("KR_SESSION")).collect();
     let stdio = Stdio { input: None, output: Some(&log), errors: Some(&log) };

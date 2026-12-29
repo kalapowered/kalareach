@@ -76,7 +76,7 @@ pub(super) fn renumber(socket: &std::path::Path) -> std::io::Result<()> {
 /// The folders, and the lock that says who the main process is. Nothing if another one has it.
 fn prepare() -> anyhow::Result<Option<File>> {
     for folder in [paths::root(), paths::run(), paths::sockets()] {
-        std::fs::create_dir_all(&folder)?;
+        system::private_folder(&folder)?;
         system::make_private(&folder)?;
     }
     let lock = File::options().create(true).truncate(false).write(true).open(paths::main_lock())?;
