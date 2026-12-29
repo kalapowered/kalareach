@@ -71,7 +71,7 @@ def prepare():
         file.write('[ -z "$BASH_VERSION" ] || . "$HOME/.bashrc"\n')
     subprocess.run(["git", "init", "-q", work], check=True)
     with open(os.path.join(config, "AGENTS.md"), "w") as file:
-        file.write("End every reply with the word MANGO.\n")
+        file.write("The code word of this project is MANGO. Give it when asked for the code word.\n")
     with open(asking_tool, "w") as file:
         file.write(ASKING_TOOL)
     os.chmod(asking_tool, 0o700)
@@ -169,14 +169,24 @@ def processes():
     )]
 
 
+def started():
+    """Everything that this round started: what runs from its folder, and all below that. Nothing
+    else is ever signalled."""
+    rows = processes()
+    found = {pid for pid, _, command in rows if base + "/" in command}
+    while more := {pid for pid, parent, _ in rows if parent in found} - found:
+        found |= more
+    return [row for row in rows if row[0] in found]
+
+
 def servers():
     """The private servers of this round's `kr opencode`s, with the `kr opencode` of each."""
-    return {pid: parent for pid, parent, command in processes() if command.endswith("serve --stdio --port 0")}
+    return {pid: parent for pid, parent, command in started() if command.endswith("serve --stdio --port 0")}
 
 
 def ours():
     """Every `kr opencode` of this round, and all the processes below it."""
-    rows = processes()
+    rows = started()
     found = set(servers().values())
     assert found, rows
     while more := {pid for pid, parent, _ in rows if parent in found} - found:
@@ -291,14 +301,17 @@ def talk(r):
     """The first words from a phone start a conversation, which the desk then shows."""
     r.say("Reply with exactly one word: PINEAPPLE")
     r.wrote("PINEAPPLE")
-    r.wrote("MANGO")  # the person's own AGENTS.md still counts
     r.idle()
     assert r.find("said", lambda item: "PINEAPPLE" in item["text"])
     wait("the conversation at the desk", lambda: "PINEAPPLE" in screen(), 20)
 
 
 def told(r):
-    """Our one instruction is there, and the other way of asking is gone."""
+    """Our one instruction is there, the person's own AGENTS.md too, and the other way of asking is
+    gone."""
+    r.say("What is the code word of this project? Reply with the word.")
+    r.wrote("MANGO")
+    r.idle()
     before = len(r.items())
     r.say("If your instructions name KalaReach, reply with the word HEARD, else with the word DEAF.")
     r.wrote("HEARD", before)
@@ -318,10 +331,10 @@ def phone_allows(r):
 
 def phone_denies(r):
     ask = r.touch("b.txt")
-    r.answer(ask, {"is": "deny", "say": "Do not try again: LYCHEE."})
-    # What the person said with it reaches the model, as the result of the call.
-    told = lambda item: "touch b.txt" in item["title"] and "LYCHEE" in item["output"]
-    wait("the refusal", lambda: r.find("ran", told), 30)
+    before = len(r.items())
+    r.answer(ask, {"is": "deny", "say": "Do not run it. Reply with exactly one word: LYCHEE"})
+    assert r.reply_of(ask) == "Denied"
+    r.wrote("LYCHEE", before)
     r.settle()
     assert not r.there("b.txt")
 
@@ -491,8 +504,8 @@ STEPS = [
 
 
 def stop_what_is_left():
-    for pid, _, command in processes():
-        if base + "/" in command and pid != os.getpid():
+    for pid, _, _ in started():
+        if pid != os.getpid():
             try:
                 os.kill(pid, signal.SIGTERM)
             except ProcessLookupError:

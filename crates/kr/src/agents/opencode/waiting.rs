@@ -82,9 +82,10 @@ impl Waiting {
     async fn send(&self, answer: &kr_wire::Answer) -> Option<String> {
         let (session, request) = (&self.session, &self.request);
         match asks::reply(&self.wanted, answer)? {
-            asks::Send::Permission(body) => {
+            asks::Send::Permission(body, say) => {
                 let path = format!("/api/session/{session}/permission/{request}/reply");
                 self.api.post(&path, &body).await.ok()?;
+                self.say(say).await?;
                 Some(asks::words(&body["decision"]))
             }
             asks::Send::Form(body) => {
@@ -95,14 +96,17 @@ impl Waiting {
             asks::Send::Dismiss(say) => {
                 let path = format!("/api/session/{session}/form/{request}");
                 self.api.delete(&path).await.ok()?;
-                let Some(say) = say.filter(|say| !say.trim().is_empty()) else {
-                    return Some("Dismissed".into());
-                };
-                let body: Value = json!({ "text": say, "delivery": "steer" });
-                let path = format!("/api/session/{session}/prompt");
-                self.api.post(&path, &body).await.ok()?;
+                self.say(say).await?;
                 Some("Dismissed".into())
             }
         }
+    }
+
+    /// Passes on what the person said with their answer.
+    async fn say(&self, words: Option<String>) -> Option<()> {
+        let Some(words) = words else { return Some(()) };
+        let body: Value = json!({ "text": words, "delivery": "steer" });
+        self.api.post(&format!("/api/session/{}/prompt", self.session), &body).await.ok()?;
+        Some(())
     }
 }

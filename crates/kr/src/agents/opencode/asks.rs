@@ -19,7 +19,8 @@ pub enum Wanted {
 
 /// An answer on its way to OpenCode.
 pub enum Send {
-    Permission(Value),
+    /// The decision, and what the person said with it.
+    Permission(Value, Option<String>),
     Form(Value),
     /// The question is dismissed, and these words go to the agent instead.
     Dismiss(Option<String>),
@@ -136,14 +137,11 @@ pub fn reply(wanted: &Wanted, answer: &Answer) -> Option<Send> {
     match (wanted, answer) {
         (Wanted::Permission, Answer::Allow { always }) => {
             let decision = if always.is_some() { "always" } else { "once" };
-            Some(Send::Permission(json!({ "decision": decision })))
+            Some(Send::Permission(json!({ "decision": decision }), None))
         }
+        // Not as the reply's own `message`, which OpenCode 2.0 drops.
         (Wanted::Permission, Answer::Deny { say }) => {
-            let mut body = json!({ "decision": "reject" });
-            if let Some(say) = say.as_deref().filter(|say| !say.trim().is_empty()) {
-                body["message"] = say.into();
-            }
-            Some(Send::Permission(body))
+            Some(Send::Permission(json!({ "decision": "reject" }), said(say)))
         }
         (Wanted::Form(keys), Answer::Replies { replies }) => {
             let mut answer = Map::new();
@@ -156,9 +154,13 @@ pub fn reply(wanted: &Wanted, answer: &Answer) -> Option<Send> {
             }
             Some(Send::Form(json!({ "answer": answer })))
         }
-        (Wanted::Form(_), Answer::Deny { say }) => Some(Send::Dismiss(say.clone())),
+        (Wanted::Form(_), Answer::Deny { say }) => Some(Send::Dismiss(said(say))),
         _ => None,
     }
+}
+
+fn said(say: &Option<String>) -> Option<String> {
+    say.as_deref().map(str::trim).filter(|say| !say.is_empty()).map(str::to_owned)
 }
 
 fn value(kind: &str, reply: &QuestionReply) -> Option<Value> {
@@ -233,7 +235,8 @@ mod tests {
         assert_eq!((title.as_str(), detail.as_str()), ("Run a command", "touch b.txt"));
         assert_eq!(always[0].name, "Always allow touch *");
         let deny = Answer::Deny { say: Some("No".into()) };
-        let Some(Send::Permission(body)) = reply(&wanted, &deny) else { panic!("no answer") };
-        assert_eq!(body, json!({ "decision": "reject", "message": "No" }));
+        let Some(Send::Permission(body, say)) = reply(&wanted, &deny) else { panic!("no answer") };
+        assert_eq!(body, json!({ "decision": "reject" }));
+        assert_eq!(say.as_deref(), Some("No"));
     }
 }
