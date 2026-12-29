@@ -386,6 +386,8 @@ struct Running {
     since: Instant,
     /// An agent or a full-screen program ran in it, so it ends without anything to report.
     interactive: bool,
+    /// The number of what was in front when it started. That one and each later one mean this line.
+    front: u64,
 }
 
 /// What a task starts with: fresh, or what an earlier main process left.
@@ -500,6 +502,7 @@ impl Task {
                     .checked_sub(Duration::from_millis(self::now().saturating_sub(since)))
                     .unwrap_or(now),
                 interactive: false,
+                front: resumed.front,
             });
             resume = resumed.over;
             left_over = resumed.startup;
@@ -727,8 +730,9 @@ impl Task {
                         live.restored = false;
                     });
                     let command_line = line.clone();
+                    let front = self.number;
                     self.command =
-                        Some(Running { line, since: Instant::now(), interactive: false });
+                        Some(Running { line, since: Instant::now(), interactive: false, front });
                     self.tries = 3;
                     self.asked_no_more();
                     self.explain_folders(command_line, false);
@@ -1391,7 +1395,20 @@ impl Task {
         self.look_in_front().await;
         let gone = program.is_some() && program != self.program;
         let taken = !over && self.over.is_some();
-        if front != number || gone || taken {
+        // Stop is for the command line, not for one program of it: a loop brings another one in
+        // front all the time, and Ctrl-C ends the line whichever of them it finds.
+        let ctrl_c = match &act {
+            Act::Press { keys } => keys == &["ctrl+c"],
+            Act::Run { command, .. } => command == "shell/stop",
+            _ => false,
+        };
+        let stops_line = ctrl_c
+            && self.over.is_none()
+            && self
+                .command
+                .as_ref()
+                .is_some_and(|line| (line.front..=self.number).contains(&front));
+        if !stops_line && (front != number || gone || taken) {
             let _ = done.send(agents::no(
                 Why::NotNow,
                 "The program changed before this arrived, so nothing was done.",
@@ -1423,7 +1440,7 @@ impl Task {
         }
         self.cx.hub.update(&self.cx.session, |live| live.restored = false);
         let mut cx = self.cx.clone();
-        cx.to = self.program.as_ref().map(|program| program.pid);
+        cx.to = self.program.as_ref().filter(|_| !stops_line).map(|program| program.pid);
         let module = self.over.as_mut().unwrap_or(&mut self.shell);
         let got = match act {
             // It answers itself, because the program may not be ready to take it yet.

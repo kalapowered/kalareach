@@ -512,6 +512,17 @@ async fn a_phone_follows_a_real_shell() {
     shell.run("true API_KEY=abc").await;
     ran("").await;
 
+    // Each part of this line is a new program in front. Stop ends the line, also with what the
+    // phone saw a program ago.
+    let line = "sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7; sleep 0.7";
+    shell.start_program(line).await;
+    let seen = shell.now().front;
+    wait("another program", || (shell.now().front > seen).then_some(())).await;
+    let (machine_id, session) = (shell.machine.clone(), shell.session.clone());
+    shell.core.press(machine_id, session, seen, vec!["ctrl+c".into()]);
+    assert_eq!(shell.done(line).await.state, RunState::Stopped);
+    shell.back().await;
+
     // The shell is followed into a folder while what it started there still runs.
     let line = "mkdir deeper && cd deeper && sleep 5";
     shell.start_program(line).await;
