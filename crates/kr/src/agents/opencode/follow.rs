@@ -331,6 +331,7 @@ impl Follow {
     /// The events start again here, so what they would have told us is read once.
     fn open(&mut self) {
         if let Some(api) = self.api.clone() {
+            self.turns.folder = self.folder();
             self.turns.reload(api);
         }
         // A look at another conversation that failed is tried again.
@@ -368,6 +369,7 @@ impl Follow {
         self.note = self.switched > 0;
         self.title = info["title"].as_str().unwrap_or_default().to_owned();
         self.directory = info["location"]["directory"].as_str().unwrap_or_default().to_owned();
+        self.turns.folder = self.folder();
         self.texts.clear();
         self.dirty.clear();
         self.calls.clear();
@@ -545,6 +547,7 @@ impl Follow {
         }
         let session = data["sessionID"].as_str().unwrap_or_default();
         let shown = self.shared.state().session.as_deref() == Some(session);
+        self.turns.folder = self.folder();
         if self.turns.event(kind, data) {
             if shown && kind.starts_with("session.execution.") {
                 match &mut self.loading {

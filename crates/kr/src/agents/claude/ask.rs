@@ -4,7 +4,7 @@
 
 use super::text::short;
 use super::tools;
-use crate::change::Files;
+use crate::change::{self, Files};
 use kr_wire::{Answer, AskWhat, Choice, Question};
 use serde_json::{Value, json};
 use std::borrow::Borrow;
@@ -65,17 +65,20 @@ pub fn what(tool: &str, input: &Value, suggestions: &Value) -> AskWhat {
     AskWhat::Permission { title, detail, why, diff, always }
 }
 
-/// The files that a tool would change.
-pub fn files(tool: &str, input: &Value) -> Files {
+/// The files that a tool would change, for one that works in the folder `from`.
+pub fn files(tool: &str, input: &Value, from: &str) -> Files {
     let key = match tool {
         "Edit" | "Write" => "file_path",
         "NotebookEdit" => "notebook_path",
         _ => return Files::default(),
     };
+    let path = input[key].as_str().map(|path| change::resolved(path, from));
     Files {
-        paths: input[key].as_str().map(str::to_owned).into_iter().collect(),
+        // One that doesn't name its file can't be placed.
+        more: path.is_none(),
+        paths: path.into_iter().collect(),
         every_place: input["replace_all"] == true,
-        more: false,
+        whole: tool == "Write",
     }
 }
 
@@ -236,14 +239,14 @@ mod tests {
     #[test]
     fn says_which_files_a_tool_would_change() {
         let input = json!({ "file_path": "/w/a", "old_string": "x", "new_string": "y", "replace_all": true });
-        let changed = files("Edit", &input);
+        let changed = files("Edit", &input, "/w");
         assert_eq!((changed.paths, changed.every_place), (vec!["/w/a".to_owned()], true));
         let input = json!({ "notebook_path": "/w/n.ipynb", "new_source": "print(1)" });
-        assert_eq!(files("NotebookEdit", &input).paths, ["/w/n.ipynb"]);
+        assert_eq!(files("NotebookEdit", &input, "/w").paths, ["/w/n.ipynb"]);
         let AskWhat::Permission { diff, .. } = what("NotebookEdit", &input, &Value::Null) else {
             panic!("not a permission")
         };
         assert_eq!(diff.as_deref(), Some("+print(1)\n"));
-        assert!(files("Bash", &json!({ "command": "ls" })).paths.is_empty());
+        assert!(files("Bash", &json!({ "command": "ls" }), "/w").paths.is_empty());
     }
 }

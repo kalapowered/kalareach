@@ -259,13 +259,15 @@ impl Cx {
     ) -> AskTicket {
         let info = self.info();
         let folder = info.as_ref().map(|info| info.folder.clone()).unwrap_or_default();
-        let see_first = change::see_first(files, &folder, &paths::home());
         let changed = match &what {
             AskWhat::Permission { diff: Some(diff), .. } if !files.paths.is_empty() => {
-                change::size(diff, files.every_place)
+                change::size(diff, files)
             }
             _ => String::new(),
         };
+        // A change with nothing to show for it can't be seen before it is allowed.
+        let nothing = !files.paths.is_empty() && changed.is_empty();
+        let see_first = nothing || change::see_first_soon(files, &folder, &paths::home());
         self.hub.ask(Ask {
             id: id.into(),
             session: self.session.clone(),

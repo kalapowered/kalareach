@@ -63,7 +63,15 @@ impl Follow {
         let suggestions = event["permission_suggestions"].clone();
         let agent = event["agent_id"].as_str().map(str::to_owned);
         let call = self.call_of(&agent, &tool, &input);
-        let what = ask::what(&tool, &input, &suggestions);
+        // In full, from where Claude Code is now: a `cd` moves it away from the session's folder.
+        let files = ask::files(&tool, &input, event["cwd"].as_str().unwrap_or_default());
+        let mut shown = input.clone();
+        for key in ["file_path", "notebook_path"] {
+            if let ([path], true) = (files.paths.as_slice(), shown[key].is_string()) {
+                shown[key] = path.as_str().into();
+            }
+        }
+        let what = ask::what(&tool, &shown, &suggestions);
         let (title, detail) = ask::headline(&what);
         // A question and its answer are one line of the conversation: the tool's own.
         let item = match &call {
@@ -82,7 +90,6 @@ impl Follow {
             reply: None,
         };
         self.cx.put(item.clone(), line);
-        let files = ask::files(&tool, &input);
         let ticket = self.cx.ask_change(id.clone(), "Claude Code", what, &files);
         let (settle, settled) = oneshot::channel();
         let open = Open {

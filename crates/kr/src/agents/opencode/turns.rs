@@ -32,6 +32,8 @@ pub struct Turns {
     shared: Arc<Shared>,
     /// Of `kr opencode`, for the ids of its asks.
     pub instance: String,
+    /// Where the conversation on the screen works.
+    pub folder: String,
     since: Option<u64>,
     ended: SessionState,
     state: Option<SessionState>,
@@ -49,6 +51,7 @@ impl Turns {
             cx,
             shared,
             instance: String::new(),
+            folder: String::new(),
             since: None,
             ended: SessionState::Idle,
             state: None,
@@ -148,7 +151,7 @@ impl Turns {
         let source = &asked["source"];
         let call = source["id"].as_str().filter(|_| source["type"] == "tool");
         let item = call.map(|call| format!("{call}/ask"));
-        self.ask(&asked["id"], session, asks::permission(asked), item);
+        self.ask(&asked["id"], session, asks::permission(asked, &self.folder), item);
     }
 
     /// `item` is the line in the conversation, for one that has a place of its own there.

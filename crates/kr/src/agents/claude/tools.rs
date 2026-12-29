@@ -119,12 +119,23 @@ pub fn edited(name: &str, result: &Value) -> Option<What> {
 /// A change that isn't made yet, as lines taken out and put in. The lines that both texts start
 /// and end with stay, so that they aren't counted or read as a change.
 pub fn change(old: &str, new: &str) -> String {
-    let old: Vec<&str> = old.lines().collect();
-    let new: Vec<&str> = new.lines().collect();
+    // A line break that comes or goes is a change too: without it two lines become one, and what
+    // was a comment can become a command. Only where both sides end with one does it say nothing.
+    let ends = |text: &str| text.is_empty() || text.ends_with('\n');
+    let both = ends(old) && ends(new);
+    let split = |text: &str| -> Vec<String> {
+        let text =
+            if both || text.is_empty() { text.strip_suffix('\n').unwrap_or(text) } else { text };
+        match text {
+            "" => Vec::new(),
+            text => text.split('\n').map(|line| line.trim_end_matches('\r').to_owned()).collect(),
+        }
+    };
+    let (old, new) = (split(old), split(new));
     let first = old.iter().zip(&new).take_while(|(old, new)| old == new).count();
     let ends = old[first..].iter().rev().zip(new[first..].iter().rev());
     let last = ends.take_while(|(old, new)| old == new).count();
-    let marked = |mark: char, lines: &[&str]| -> String {
+    let marked = |mark: char, lines: &[String]| -> String {
         lines.iter().map(|line| format!("{mark}{line}\n")).collect()
     };
     [
@@ -145,5 +156,10 @@ mod tests {
         assert_eq!(change("a\nb\nc", "a\nB\nc"), " a\n-b\n+B\n c\n");
         assert_eq!(change("a\na", "a"), " a\n-a\n");
         assert_eq!(change("", "x\ny"), "+x\n+y\n");
+        assert_eq!(change("", "x\ny\n"), "+x\n+y\n");
+        assert_eq!(change("a\r\nb\n", "a\r\nc\n"), " a\n-b\n+c\n");
+        // A line break alone comes or goes.
+        assert_eq!(change("echo no #", "echo no #\n"), " echo no #\n+\n");
+        assert_eq!(change("a\n", "a"), " a\n-\n");
     }
 }

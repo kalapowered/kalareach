@@ -2,7 +2,7 @@
 
 //! OpenCode's permissions and questions as asks, and the person's answers as what its API takes.
 
-use crate::change::Files;
+use crate::change::{Files, resolved};
 use kr_wire::{Answer, AskWhat, Choice, Question, QuestionReply};
 use serde_json::{Map, Number, Value, json};
 
@@ -25,7 +25,8 @@ pub enum Send {
     Dismiss(Option<String>),
 }
 
-pub fn permission(asked: &Value) -> (AskWhat, Wanted) {
+/// `folder` is where the conversation works, from which OpenCode names the files inside it.
+pub fn permission(asked: &Value, folder: &str) -> (AskWhat, Wanted) {
     let action = asked["action"].as_str().unwrap_or_default();
     let title = match action {
         "shell" => "Run a command",
@@ -49,11 +50,17 @@ pub fn permission(asked: &Value) -> (AskWhat, Wanted) {
     let files = asked["metadata"]["files"].as_array().into_iter().flatten();
     let diff: String = files.clone().filter_map(|file| file["patch"].as_str()).collect();
     let mut changes = Files::default();
+    let mut shown = list("resources").join("\n");
     if action == "edit" {
-        let named = files.filter_map(|file| file["file"].as_str());
-        changes.paths = list("resources").into_iter().chain(named).map(str::to_owned).collect();
+        let full = |path: &str| resolved(path, folder);
+        let resources: Vec<String> = list("resources").into_iter().map(full).collect();
+        shown = resources.join("\n");
+        let named = files.filter_map(|file| file["file"].as_str()).map(full);
+        changes.paths = resources.into_iter().chain(named).collect();
         changes.paths.sort();
         changes.paths.dedup();
+        // A change that we can't place has to be seen.
+        changes.more = changes.paths.is_empty();
     }
     let save = list("save");
     let always = match save.as_slice() {
@@ -68,7 +75,7 @@ pub fn permission(asked: &Value) -> (AskWhat, Wanted) {
     };
     let what = AskWhat::Permission {
         title,
-        detail: list("resources").join("\n"),
+        detail: shown,
         why: asked["message"].as_str().map(str::to_owned),
         diff: (!diff.is_empty()).then_some(diff),
         always,
@@ -232,14 +239,16 @@ mod tests {
         let patch = "--- a.txt\n+++ a.txt\n@@ -1 +1 @@\n-a\n+b\n";
         let asked = json!({ "action": "edit", "resources": ["a.txt"],
             "metadata": { "files": [{ "file": "a.txt", "patch": patch }] } });
-        let (_, Wanted::Permission(files)) = permission(&asked) else { panic!() };
-        assert_eq!(files.paths, ["a.txt"]);
+        let folder = std::env::temp_dir().display().to_string();
+        let (_, Wanted::Permission(files)) = permission(&asked, &folder) else { panic!() };
+        assert_eq!(files.paths, [resolved("a.txt", &folder)]);
     }
 
     #[test]
     fn asks_for_a_permission_with_what_it_would_remember() {
         let asked = json!({ "action": "shell", "resources": ["touch b.txt"], "save": ["touch *"] });
-        let (AskWhat::Permission { title, detail, always, .. }, wanted) = permission(&asked) else {
+        let (AskWhat::Permission { title, detail, always, .. }, wanted) = permission(&asked, "")
+        else {
             panic!("not a permission")
         };
         assert_eq!((title.as_str(), detail.as_str()), ("Run a command", "touch b.txt"));

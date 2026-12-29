@@ -15,7 +15,8 @@ const BODY: usize = 600;
 const CHOICE: usize = 40;
 const CUT: &str = "Only the start is shown";
 /// What an opened notification shows on a phone that is not wide, with text of the usual size:
-/// about this many rows of this many letters. The rest is cut off without a word.
+/// about this many rows of this many narrow letters (see `width`). The rest is cut off without a
+/// word.
 const ROWS: usize = 8;
 const ACROSS: usize = 32;
 /// How Codex words a yes to writing under a folder, in place of the files.
@@ -54,9 +55,11 @@ pub fn ask(machine: &Machine, ask: &Ask) -> Note {
             let body = match diff.as_deref().filter(|_| !ask.changed.is_empty()) {
                 Some(diff) => {
                     let room = |body: &str| fits(&note(body.to_owned(), allow.clone(), true));
-                    let (body, all) = changes(machine, ask, title, detail, diff, room);
-                    partly |= ask.see_first && !all;
-                    cut_ok = !ask.see_first;
+                    let (body, shows) = changes(machine, ask, title, detail, diff, room);
+                    // Whichever folder it is in, a change is allowed only where the files and
+                    // how much changes are on the screen.
+                    partly |= shows == Shows::Nothing || ask.see_first && shows != Shows::All;
+                    cut_ok = !ask.see_first && !partly;
                     body
                 }
                 // Anything else is allowed only where all of it is on the screen, and one that has
@@ -102,12 +105,36 @@ fn on_screen(body: &str) -> bool {
     body.split('\n').map(rows).sum::<usize>() <= ROWS
 }
 
+/// How many narrow letters this one is as wide as, at most. A guess on the wide side only takes
+/// Allow from a lock screen; one on the narrow side would offer it for words that are cut off.
+fn width(c: char) -> usize {
+    match c {
+        'A'..='Z' | 'm' | 'w' | '@' | '%' | '&' => 2,
+        c if c.is_ascii() => 1,
+        // Accented, Greek and Cyrillic letters, common punctuation and signs, Chinese, Japanese,
+        // Korean and emoji.
+        '\u{a1}'..='\u{58f}'
+        | '\u{2010}'..='\u{2027}'
+        | '\u{2030}'..='\u{27bf}'
+        | '\u{2e80}'..='\u{9fff}'
+        | '\u{ac00}'..='\u{d7af}'
+        | '\u{f900}'..='\u{faff}'
+        | '\u{ff00}'..='\u{ff60}'
+        | '\u{1f000}'..='\u{1faff}' => 2,
+        // There are letters as wide as six of the narrow ones.
+        _ => 6,
+    }
+}
+
+fn wide(words: &str) -> usize {
+    words.chars().map(width).sum()
+}
+
 /// The rows that a line takes, wrapped word by word as a phone wraps it.
 fn rows(line: &str) -> usize {
     let (mut rows, mut filled) = (1, 0);
     for (number, word) in line.split(' ').enumerate() {
-        // A letter outside ASCII may be twice as wide: an emoji, or one of Chinese.
-        let wide: usize = word.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+        let wide = wide(word);
         let gap = usize::from(number > 0);
         if filled > 0 && filled + gap + wide > ACROSS {
             rows += 1;
@@ -131,8 +158,19 @@ fn fits(note: &Note) -> bool {
     note.body.chars().count() <= BODY && json.len() <= MAX_NOTE
 }
 
+/// How much of a change is on the screen where its notification is opened.
+#[derive(PartialEq, Debug)]
+enum Shows {
+    All,
+    /// The files and how much changes, and that only the start is shown.
+    Start,
+    /// Not even that much.
+    Nothing,
+}
+
 /// What a change to files says: which files, how much, and as much of the change as fits. Also
-/// whether all of it is on the screen. Where it isn't, the third line says so, above what gets cut.
+/// how much of that is on the screen. Where not all is, the third line says so, above what gets
+/// cut.
 fn changes(
     machine: &Machine,
     ask: &Ask,
@@ -140,7 +178,7 @@ fn changes(
     detail: &str,
     diff: &str,
     fits: impl Fn(&str) -> bool,
-) -> (String, bool) {
+) -> (String, Shows) {
     let named = |path: &str| change::named(path, &ask.folder, &machine.home);
     let anywhere = detail.starts_with(ANYWHERE);
     let head = if anywhere {
@@ -169,9 +207,10 @@ fn changes(
         }
     }
     if fits(&whole) && on_screen(&whole) {
-        return (whole, true);
+        return (whole, Shows::All);
     }
     let mut body = format!("{head}\n{CUT}");
+    let shows = if on_screen(&body) { Shows::Start } else { Shows::Nothing };
     for line in shown.by_ref() {
         let next = format!("{body}\n{line}");
         if fits(&next) {
@@ -186,7 +225,7 @@ fn changes(
         body = part.unwrap_or(body);
         break;
     }
-    (body, false)
+    (body, shows)
 }
 
 /// A line of a change with nothing in it that hides, or that turns the text around.
@@ -237,7 +276,7 @@ fn choices(question: &Question) -> Option<Vec<NoteChoice>> {
         let name = one_line(&choice.name);
         // A name that a button would cut, or show as something else, is read in the app. So are two
         // that read the same, which a button can't tell apart.
-        if name.chars().count() > CHOICE
+        if wide(&name) > CHOICE
             || choice.name.chars().any(hides)
             || names.iter().any(|other| other.name == name)
         {
@@ -325,17 +364,6 @@ pub fn bytes(note: &Note) -> Vec<u8> {
         room /= 2;
         note.body = clip(&note.body, room);
     }
-}
-
-/// An id that only says to the phone what is replaced: made with the key that only it and we have.
-pub fn hidden(key: &str, name: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, format!("{key}\n{name}").as_bytes());
-    data_encoding::HEXLOWER.encode(&digest.as_ref()[..16])
-}
-
-/// Whether an id is one of our random ones, which says nothing about what it names.
-pub fn random(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn clip(text: &str, most: usize) -> String {
@@ -488,9 +516,14 @@ mod tests {
         assert_eq!(asks(&"ab ".repeat(90)), needs_you());
         // Fewer letters, in words that each take a row.
         assert_eq!(asks(&"abcdefghijklmnopq ".repeat(9)), needs_you());
-        // Wide letters take two places.
+        // Wide letters take more places, and the widest ones many.
         assert_eq!(asks(&"😀".repeat(100)), allowed());
         assert_eq!(asks(&"😀".repeat(140)), needs_you());
+        assert_eq!(asks(&"W".repeat(140)), needs_you());
+        assert_eq!(asks(&"\u{fdfd}".repeat(50)), needs_you());
+        // A letter that starts a new line on a phone is one that hides.
+        let pushed_down = format!("echo ok{}; rm -rf it", "\u{2028}".repeat(12));
+        assert_eq!(asks(&pushed_down), needs_you());
     }
 
     #[test]
@@ -498,7 +531,7 @@ mod tests {
         let mut long = question(4, false, true);
         long.text = "Which of these should the service keep its data in? ".repeat(10);
         for (n, choice) in long.choices.iter_mut().enumerate() {
-            choice.name = format!("{n} {}", "é".repeat(CHOICE - 2));
+            choice.name = format!("{n} {}", "😀".repeat((CHOICE - 2) / 2));
         }
         let mut note = ask(&machine(), &waiting(AskWhat::Question { questions: vec![long] }));
         note.sent = u64::MAX;
@@ -506,7 +539,7 @@ mod tests {
         let sent: Note = serde_json::from_slice(&bytes(&note)).unwrap();
         let NoteWhat::Question { choices, free: true, .. } = sent.what else { panic!("{sent:?}") };
         assert_eq!(choices.len(), 4);
-        assert!(choices.iter().all(|choice| choice.name.chars().count() == CHOICE));
+        assert!(choices.iter().all(|choice| wide(&choice.name) == CHOICE));
     }
 
     /// An ask about a change to files, as the hub hands it on.
@@ -518,7 +551,7 @@ mod tests {
             diff: Some(diff.into()),
             always: Vec::new(),
         };
-        let changed = crate::change::size(diff, false);
+        let changed = crate::change::size(diff, &Default::default());
         Ask { folder: "/Users/riley/tides".into(), see_first, changed, ..waiting(what) }
     }
 
@@ -530,6 +563,8 @@ mod tests {
         NoteWhat::NeedsYou { ask: "ask-1".into() }
     }
 
+    // These name files as they are on a Mac or Linux computer.
+    #[cfg(unix)]
     #[test]
     fn a_change_says_where_and_how_much_and_shows_the_change() {
         let diff = " <ul>\n-\t<li>low</li>\n+\t<li>high</li>\n+\t<li>low</li>\n </ul>\n";
@@ -540,21 +575,23 @@ mod tests {
         assert_eq!((note.what, note.cut_ok), (allowed(), true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_change_of_several_files_names_each_of_them() {
-        let diff =
-            "--- a.rs\n+++ a.rs\n@@ -1 +1 @@\n-a\n+b\n--- /etc/b\n+++ /etc/b\n@@ -0,0 +1 @@\n+c";
-        let note = ask(&machine(), &edit("a.rs\n/etc/b", diff, true));
+        let diff = "--- /Users/riley/tides/a.rs\n+++ /Users/riley/tides/a.rs\n@@ -1 +1 @@\n-a\n+b\n\
+                    --- /etc/b\n+++ /etc/b\n@@ -0,0 +1 @@\n+c";
+        let note = ask(&machine(), &edit("/Users/riley/tides/a.rs\n/etc/b", diff, true));
         let body = "Change: tides/a.rs, /etc/b\n2 lines added, 1 removed\n\
                     tides/a.rs:\n-a\n+b\n/etc/b:\n+c";
         assert_eq!(note.body, body);
         assert_eq!((note.what, note.cut_ok), (allowed(), false));
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_long_change_keeps_allow_inside_the_folder_and_says_that_it_is_cut() {
         let long: String = (1..=200).map(|n| format!("+line {n} of the new page\n")).collect();
-        let inside = ask(&machine(), &edit("index.html", &long, false));
+        let inside = ask(&machine(), &edit("/Users/riley/tides/index.html", &long, false));
         assert_eq!((inside.what.clone(), inside.cut_ok), (allowed(), true));
         let start =
             "Change: tides/index.html\n200 lines added\nOnly the start is shown\n+line 1 of";
@@ -603,6 +640,19 @@ mod tests {
     }
 
     #[test]
+    fn a_change_to_more_files_than_the_screen_names_has_no_allow() {
+        let names: Vec<String> = (0..10).map(|n| format!("/w/tides/src/profile{n}.tsx")).collect();
+        let diff: String = names
+            .iter()
+            .map(|name| format!("--- {name}\n+++ {name}\n@@ -0,0 +1 @@\n+x\n"))
+            .collect();
+        let mut asked = edit(&names.join("\n"), &diff, false);
+        asked.folder = "/w/tides".into();
+        let note = ask(&machine(), &asked);
+        assert_eq!((note.what, note.cut_ok), (needs_you(), false));
+    }
+
+    #[test]
     fn a_choice_that_a_button_would_cut_has_no_buttons() {
         let asks = |name: &str| {
             let mut asked = question(2, false, false);
@@ -611,6 +661,7 @@ mod tests {
         };
         assert!(matches!(asks(&"x".repeat(CHOICE)), NoteWhat::Question { .. }));
         assert_eq!(asks(&"x".repeat(CHOICE + 1)), needs_you());
+        assert_eq!(asks(&"W".repeat(CHOICE / 2 + 1)), needs_you());
         assert_eq!(asks("Keep\u{202e}it"), needs_you());
     }
 }

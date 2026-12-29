@@ -3,7 +3,7 @@
 //! What Codex waits for a person to decide: its requests as asks, and a person's answers as its
 //! replies.
 
-use crate::change::Files;
+use crate::change::{Files, resolved};
 use kr_wire::{Answer, AskWhat, Choice, Question, QuestionReply};
 use serde_json::{Map, Value, json};
 
@@ -34,7 +34,7 @@ pub fn ask(
     let why = params["reason"].as_str().filter(|why| !why.is_empty()).map(str::to_owned);
     Some(match method {
         "item/commandExecution/requestApproval" => command(params, why, folder),
-        "item/fileChange/requestApproval" => files(params, why, item),
+        "item/fileChange/requestApproval" => files(params, why, item, folder),
         "item/permissions/requestApproval" => {
             let permissions = params["permissions"].clone();
             let what = AskWhat::Permission {
@@ -67,28 +67,38 @@ pub fn ask(
     })
 }
 
-fn files(params: &Value, why: Option<String>, item: Option<&Value>) -> (AskWhat, Kind) {
+fn files(
+    params: &Value,
+    why: Option<String>,
+    item: Option<&Value>,
+    folder: &str,
+) -> (AskWhat, Kind) {
     let changes = item.map(|item| &item["changes"]).and_then(Value::as_array);
     let mut paths = Vec::new();
     let mut diffs = Vec::new();
     // A yes to writing under a folder lets through more than what is shown here.
     let mut files = Files { more: params["grantRoot"].is_string(), ..Files::default() };
     for change in changes.into_iter().flatten() {
-        let Some(path) = change["path"].as_str() else { continue };
+        // A change that we can't place has to be seen.
+        let Some(path) = change["path"].as_str() else {
+            files.more = true;
+            continue;
+        };
+        let path = resolved(path, folder);
         let kind = change["kind"]["type"].as_str().unwrap_or_default();
-        let new = change["kind"]["move_path"].as_str();
+        let new = change["kind"]["move_path"].as_str().map(|new| resolved(new, folder));
         let mut diff = super::items::diff(kind, change["diff"].as_str().unwrap_or_default());
         // A file that only moves still needs a hunk, so that its names aren't read as lines.
-        if diff.is_empty() {
-            diff = "@@ -0,0 +0,0 @@".into();
+        if !diff.starts_with("@@") && !diff.contains("\n@@") {
+            diff = format!("@@ -0,0 +0,0 @@\n{diff}");
         }
-        files.paths.push(path.to_owned());
-        files.paths.extend(new.map(str::to_owned));
-        paths.push(match new {
+        files.paths.push(path.clone());
+        files.paths.extend(new.clone());
+        paths.push(match &new {
             Some(new) => format!("{path} -> {new}"),
             None => path.to_owned(),
         });
-        diffs.push(format!("--- {path}\n+++ {}\n{diff}", new.unwrap_or(path)));
+        diffs.push(format!("--- {path}\n+++ {}\n{diff}", new.as_ref().unwrap_or(&path)));
     }
     let detail = match params["grantRoot"].as_str() {
         Some(root) => format!("Write anywhere in {root}"),
@@ -452,11 +462,11 @@ mod tests {
         let (what, kind) = ask(method, &json!({}), Some(&item), "/w").unwrap();
         let Kind::Files(files) = kind else { panic!() };
         assert_eq!(
-            (files.paths, files.more),
+            (files.paths.clone(), files.more),
             (vec!["/w/a".into(), "/w/b".into(), "/w/c".into()], false)
         );
         let AskWhat::Permission { diff: Some(diff), .. } = what else { panic!() };
-        assert_eq!(crate::change::size(&diff, false), "1 line added");
+        assert_eq!(crate::change::size(&diff, &files), "1 line added");
         let (_, kind) = ask(method, &json!({ "grantRoot": "/w" }), Some(&item), "/w").unwrap();
         assert!(matches!(kind, Kind::Files(files) if files.more));
     }
