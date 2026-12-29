@@ -77,8 +77,8 @@ import to.kala.reach.model.Go
 import to.kala.reach.model.SessionRef
 import to.kala.reach.model.Words
 import to.kala.reach.model.troubleWords
-import uniffi.kr_core.Trouble
 import uniffi.kr_core.Sending
+import uniffi.kr_core.Trouble
 import uniffi.kr_wire.FileRef
 import uniffi.kr_wire.Item
 import uniffi.kr_wire.RunState
@@ -87,6 +87,34 @@ import uniffi.kr_wire.What
 
 /** Lines of output shown before "show all". */
 private const val SHORT = 12
+
+/** How the question about a run stands, said on the run's own row. */
+enum class RunAsk { Waiting, Denied }
+
+/**
+ * The rows of a conversation, and what was asked about the runs among them. Allowing a run and the
+ * run itself are one action, so they are one row; and a question that stands in the card below
+ * ([inCard]) isn't said a second time.
+ */
+fun oneRowEach(items: List<Item>, inCard: String?): Pair<List<Item>, Map<String, RunAsk>> {
+    val runs = items.filter { it.what is What.Ran || it.what is What.Edited }.mapTo(HashSet()) { it.id }
+    val asks = HashMap<String, RunAsk>()
+    val rows = items.filter { item ->
+        val asked = item.what as? What.Asked ?: return@filter true
+        val run = item.id.removeSuffix("/ask")
+        if (run != item.id && run in runs) {
+            if (asked.reply == null) {
+                asks[run] = RunAsk.Waiting
+            } else if (asked.reply?.startsWith("Denied") == true) {
+                asks[run] = RunAsk.Denied
+            }
+            false
+        } else {
+            asked.reply != null || asked.ask != inCard
+        }
+    }
+    return rows to asks
+}
 
 @Composable
 fun ItemView(
@@ -97,6 +125,7 @@ fun ItemView(
     home: String,
     /** The folder the last command before this one ran in. */
     before: String?,
+    asked: RunAsk? = null,
 ) {
     val p = kala
     val open: (String) -> Unit = { url -> openLink(model, store.ref, url) }
@@ -113,10 +142,10 @@ fun ItemView(
                 val folder = what.folder
                 Column {
                     if (folder != null && before != null && folder != before) FolderDivider(Words.folder(folder, home))
-                    if (shell) Command(model, store, item, what) else Tool(store, item, what)
+                    if (shell) Command(model, store, item, what) else Tool(store, item, what, asked)
                 }
             }
-            is What.Edited -> Edited(model, store.ref, what)
+            is What.Edited -> Edited(model, store.ref, what, asked)
             is What.File -> FileCard(model, store.ref, what.file)
             is What.Link -> Card(
                 icon = Icons.Outlined.Language,
@@ -287,6 +316,14 @@ private fun ToolRow(
 }
 
 @Composable
+private fun AskMark(asked: RunAsk) {
+    Text(
+        stringResource(if (asked == RunAsk.Waiting) R.string.waiting else R.string.denied),
+        style = Type.footnoteStrong, color = if (asked == RunAsk.Waiting) kala.amberText else kala.danger,
+    )
+}
+
+@Composable
 private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
     val p = kala
     val res = LocalContext.current.resources
@@ -303,10 +340,10 @@ private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
 }
 
 @Composable
-private fun Tool(store: ConversationStore, item: Item, ran: What.Ran) {
+private fun Tool(store: ConversationStore, item: Item, ran: What.Ran, asked: RunAsk?) {
     ToolRow(
         Icons.Outlined.PlayCircle, ran.title, ran.detail.takeIf { it != ran.title },
-        trailing = { RunMark(ran.state, ran.exit, ran.took) },
+        trailing = { if (asked != null) AskMark(asked) else RunMark(ran.state, ran.exit, ran.took) },
         content = if (ran.output.isBlank() && !ran.more) null else {
             { Output(store, item.id, ran.output, ran.more) }
         },
@@ -392,14 +429,18 @@ private fun FolderDivider(folder: String) {
 }
 
 @Composable
-private fun Edited(model: AppModel, ref: SessionRef, edited: What.Edited) {
+private fun Edited(model: AppModel, ref: SessionRef, edited: What.Edited, asked: RunAsk?) {
     val p = kala
     ToolRow(
         Icons.Outlined.Edit,
         stringResource(if (edited.created) R.string.created else R.string.edited),
         edited.file.name,
         trailing = {
-            Text("+${edited.added} −${edited.removed}", style = Type.footnote, color = p.inkSecond)
+            if (asked != null) {
+                AskMark(asked)
+            } else {
+                Text("+${edited.added} −${edited.removed}", style = Type.footnote, color = p.inkSecond)
+            }
         },
         content = {
             Column {

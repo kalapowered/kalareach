@@ -78,8 +78,11 @@ fun ConversationPane(
     val list = rememberLazyListState()
     val shell = session.kind == SessionKind.SHELL
     var following by remember { mutableStateOf(true) }
+    val cards = model.cards(store.ref)
+    val inCard = cards.firstOrNull()?.id
+    val (rows, asks) = remember(store.items, inCard) { oneRowEach(store.items, inCard) }
     // Newest first, so that the end stays put when the keyboard or a card takes room.
-    val items = store.items.asReversed()
+    val items = rows.asReversed()
     val folders = remember(store.items) {
         // For each command, the folder the one before it ran in.
         var last: String? = null
@@ -105,7 +108,6 @@ fun ConversationPane(
     LaunchedEffect(nearTop, store.older, store.items.size) { if (nearTop) store.loadOlder() }
     LaunchedEffect(store.changes) { store.seen() }
 
-    val cards = model.cards(store.ref)
     Column(modifier) {
         Column(Modifier.weight(1f).fillMaxWidth()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -121,7 +123,7 @@ fun ConversationPane(
                     ) {
                         items(store.sending.asReversed(), key = { "sending-${it.id}" }) { SendingView(store, it) }
                         items(items, key = { it.id }, contentType = { it.what::class }) { item ->
-                            ItemView(model, store, item, shell, home, folders[item.id])
+                            ItemView(model, store, item, shell, home, folders[item.id], asks[item.id])
                         }
                         if (store.older) {
                             item("older") {
