@@ -15,7 +15,7 @@ pub struct Dialog {
     pub text: &'static str,
 }
 
-const DIALOGS: [Dialog; 8] = [
+const DIALOGS: [Dialog; 10] = [
     Dialog {
         words: &["trustthisfolder"],
         end: "entertoconfirm",
@@ -39,6 +39,18 @@ const DIALOGS: [Dialog; 8] = [
         end: "entertoconfirm",
         trust: false,
         text: "Claude Code asks about the tool servers of this folder.",
+    },
+    Dialog {
+        words: &["detectedacustomapikey"],
+        end: "entertoconfirm",
+        trust: false,
+        text: "Claude Code asks about an API key that it found.",
+    },
+    Dialog {
+        words: &["allowexternalclaude.mdfileimports"],
+        end: "entertoconfirm",
+        trust: false,
+        text: "Claude Code asks whether CLAUDE.md may read files from elsewhere.",
     },
     Dialog {
         words: &["bypasspermissionsmode", "youacceptallresponsibility"],
