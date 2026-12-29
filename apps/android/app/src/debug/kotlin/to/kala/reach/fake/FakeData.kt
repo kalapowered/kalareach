@@ -73,7 +73,7 @@ object FakeData {
         "codex" -> listOf(
             command("codex/model", "Model", "/model", "model", Does.Pick(listOf(PickChoice("a", "gpt-5.4-codex", "")), "a")),
             command("codex/review", "Review", "/review", "review"),
-            command("codex/new", "New chat", "/new", "new"),
+            command("codex/new", "New conversation", "/new", "new"),
         )
         "nano" -> listOf(
             command("nano/save", "Save", "^O", "save"),

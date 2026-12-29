@@ -62,7 +62,7 @@ enum FakeData {
             [command("codex/model", "Model", "/model", "model",
                      .pick(choices: [PickChoice(id: "a", name: "gpt-5.4-codex", detail: "")], now: "a")),
              command("codex/review", "Review", "/review", "review"),
-             command("codex/new", "New chat", "/new", "new")]
+             command("codex/new", "New conversation", "/new", "new")]
         case "nano":
             [command("nano/save", "Save", "^O", "save"), command("nano/exit", "Exit", "^X", "exit"),
              command("nano/search", "Search", "^W", "search"), command("nano/undo", "Undo", "M-U", "undo")]
