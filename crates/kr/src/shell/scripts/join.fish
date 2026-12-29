@@ -35,7 +35,9 @@ function __kr_join
     set -l answer (command mktemp 2>/dev/null)
     or return
     # The shell keeps the time: a program that hangs can't. fish has no read with a time limit.
-    $kr new --shell (status fish-path) $login >$answer 2>/dev/null &
+    # Through `head`, so that giving up closes the pipe: kr then sees that nobody waits, and ends the
+    # session that it started. Killed, it would leave one behind that no window opens.
+    $kr new --shell (status fish-path) $login 2>/dev/null | command head -n 1 >$answer &
     set -l pid $last_pid
     set -l session
     # Some two seconds for the answer, with what starting `wc` and `sleep` takes. Just after the
@@ -62,6 +64,8 @@ function __kr_join
     test (command wc -l <$answer) -gt 0; and read session <$answer
     if jobs -q $pid
         command kill $pid 2>/dev/null
+        # Or fish says so when `kr` ends, in the middle of what the person does by then.
+        disown $pid 2>/dev/null
     end
     command rm -f $answer
     test "$session" = -; and return

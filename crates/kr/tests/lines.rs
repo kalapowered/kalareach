@@ -433,7 +433,9 @@ fn a_slow_answer(home: &Home, shell: &str) {
     let (lines, was) = up_for(home, shell, 30);
     let (kr, real) = (fs::read_link(home.kr()).unwrap(), fs::canonicalize(home.kr()).unwrap());
     fs::remove_file(home.kr()).unwrap();
-    let late = format!("[ \"$1\" = new ] && sleep 4; exec {} \"$@\"", real.display());
+    // Nor does a signal end it: by then it may have started the session.
+    let wait = "[ \"$1\" = new ] && trap '' TERM && sleep 4";
+    let late = format!("{wait}; exec {} \"$@\"", real.display());
     script(&home.kr(), &late);
 
     let mut window = Window::open(home, shell);
