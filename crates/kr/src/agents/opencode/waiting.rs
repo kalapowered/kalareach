@@ -47,9 +47,10 @@ impl Waiting {
         }
         let (title, detail) = match &what {
             AskWhat::Permission { title, detail, .. } => (title.clone(), detail.clone()),
+            // A question's line in the conversation is the question, with the answer under it.
             AskWhat::Question { questions } => (
-                "OpenCode has a question".to_owned(),
                 questions.first().map(|question| question.text.clone()).unwrap_or_default(),
+                String::new(),
             ),
             AskWhat::InTerminal { text, .. } => (text.clone(), String::new()),
             AskWhat::Unknown => return,

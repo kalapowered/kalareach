@@ -205,10 +205,12 @@ fun ItemView(
                     }
                 }
             }
-            // What was asked, and under it what was answered.
+            // What was asked, and under it what was answered. A question has no detail and stands as it
+            // is; a permission has what it was asked for.
             is What.Asked -> Column {
                 Text(
-                    listOf(wanted(what.title, R.string.asked_to), what.detail).filter { it.isNotBlank() }.joinToString(" · "),
+                    if (what.detail.isBlank()) what.title
+                    else "${wanted(what.title, R.string.asked_to)} · ${what.detail}",
                     style = Type.footnote, color = p.inkThird, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
