@@ -217,8 +217,12 @@ pub fn unwrapped(line: &str) -> String {
         let posix = matches!(name.as_str(), "sh" | "bash" | "zsh" | "fish")
             && between.is_empty()
             && matches!(flag.as_str(), "-c" | "-lc");
+        // Only flags that change nothing about the script: any other stays in view.
         let power = matches!(name.as_str(), "pwsh.exe" | "powershell.exe")
-            && flag.eq_ignore_ascii_case("-command");
+            && flag.eq_ignore_ascii_case("-command")
+            && between.iter().all(|flag| {
+                flag.eq_ignore_ascii_case("-nologo") || flag.eq_ignore_ascii_case("-noprofile")
+            });
         if posix || power {
             return script.clone();
         }
@@ -361,10 +365,25 @@ mod tests {
         assert_eq!(unwrapped("git log -c"), "git log -c");
         let windows = r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command 'New-Item a.txt'"#;
         assert_eq!(unwrapped(windows), "New-Item a.txt");
+        assert_eq!(unwrapped("powershell.exe -NoProfile -Command ls"), "ls");
+        let hidden = "powershell.exe -WindowStyle Hidden -Command ls";
+        assert_eq!(unwrapped(hidden), hidden);
         // Quotes of both kinds and several lines, quoted in pieces.
         let script = "cat > e.html <<'EOF'\n<p class=\"a\">it's $HOME \\ # here</p>\nEOF";
         let line = shlex::try_join(["/bin/zsh", "-lc", script]).expect("a line");
         assert_eq!(unwrapped(&line), script);
+        // As Codex's own release of shlex writes it: one word quoted in two ways.
+        let line = r#"/bin/zsh -lc "python3 - <<'PY'
+Path(\"tides.html\").write_text(\"\"\"<"'!doctype html>
+<p class="a">
+""")
+PY'"#;
+        let script = r#"python3 - <<'PY'
+Path("tides.html").write_text("""<!doctype html>
+<p class="a">
+""")
+PY"#;
+        assert_eq!(unwrapped(line), script);
     }
 
     #[test]
