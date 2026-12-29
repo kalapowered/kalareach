@@ -21,7 +21,14 @@ enum PushHooks {
         let hex = token.map { String(format: "%02x", $0) }.joined()
         let sandbox = Bundle.main.object(forInfoDictionaryKey: "KRPushEnvironment") as? String == "development"
         let topic = Bundle.main.bundleIdentifier ?? ""
-        Task { try? await core.setPushToken(token: .apns(token: hex, sandbox: sandbox, topic: topic)) }
+        Task {
+            do {
+                try await core.setPushToken(token: .apns(token: hex, sandbox: sandbox, topic: topic))
+                Registration.shared.ended(nil)
+            } catch {
+                Registration.shared.ended(Trouble.words(error))
+            }
+        }
     }
 
     /// A button of a notification, pressed while the app was away. It returns when the machine has
@@ -117,16 +124,33 @@ enum PushHooks {
               let opened = try? openNote(sealed: sealed, keep: KeychainStore()),
               case .over(let ask) = opened.note.what
         else { return .noData }
-        let center = UNUserNotificationCenter.current()
-        let over = await center.deliveredNotifications().filter {
+        let machine = opened.note.machine
+        // By its identifier too: a notification that couldn't be opened says nothing else about itself.
+        await Delivered.remove {
             let info = $0.request.content.userInfo
             return info["outcome"] == nil
                 && ($0.request.identifier == ask
-                    || info["ask"] as? String == ask && info["machine"] as? String == opened.note.machine)
+                    || info["ask"] as? String == ask && info["machine"] as? String == machine)
         }
-        center.removeDeliveredNotifications(withIdentifiers: over.map(\.request.identifier))
-        // Removing takes a moment, and the app may be put to sleep when this returns. Asking again waits.
-        _ = await center.deliveredNotifications()
+        if let open = opened.note.open { await Delivered.keep(open, of: machine) }
         return .newData
+    }
+
+    /// Takes away what a machine that is connected doesn't ask any more, and everything that a machine
+    /// that was removed from this phone asked.
+    static func tidy(_ cards: [MachineCard]) async {
+        let known = Set(cards.map(\.machine.id))
+        // The machine's word comes before its push, so only a new notification can be ahead of it.
+        let settled = Date().addingTimeInterval(-10)
+        await Delivered.remove {
+            let info = $0.request.content.userInfo
+            guard info["outcome"] == nil, let ask = info["ask"] as? String,
+                  let machine = info["machine"] as? String
+            else { return false }
+            guard known.contains(machine) else { return true }
+            guard let card = cards.first(where: { $0.machine.id == machine }), card.link == .connected
+            else { return false }
+            return $0.date < settled && !card.asks.contains { $0.id == ask }
+        }
     }
 }

@@ -74,6 +74,7 @@ final class AppModel {
     private var starting: [SessionRef: String] = [:]
 
     @ObservationIgnored private var watch: Watch?
+    @ObservationIgnored private var tidied: [String] = []
     @ObservationIgnored private var stores: [SessionRef: ConversationStore] = [:]
 
     init(core: any CoreProtocol) {
@@ -85,6 +86,7 @@ final class AppModel {
             { [weak self] cards in
                 self?.machines = cards
                 self?.arrived()
+                self?.tidy()
             },
             over: { [weak self] machine, ask, over in self?.ended[OpenAsk.key(machine, ask)] = over }))
     }
@@ -138,6 +140,15 @@ final class AppModel {
 
     private func arrived() {
         for (ref, app) in starting where session(ref)?.app == app { starting[ref] = nil }
+    }
+
+    /// When what waits on a machine changes, the notifications that are over go.
+    private func tidy() {
+        let cards = machines
+        let waiting = cards.map { "\($0.machine.id) \($0.link == .connected) \($0.asks.map(\.id))" }
+        guard waiting != tidied else { return }
+        tidied = waiting
+        Task { await PushHooks.tidy(cards) }
     }
 
     // MARK: Conversations

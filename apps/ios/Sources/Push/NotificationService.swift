@@ -28,9 +28,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         content.threadIdentifier = note.session
         content.userInfo["machine"] = note.machine
         content.userInfo["session"] = note.session
+        content.userInfo["at"] = NSNumber(value: note.at)
         switch note.what {
         case .permission(let ask), .question(let ask, _, _, _), .needsYou(let ask):
             content.userInfo["ask"] = ask
+        case .finished:
+            // Nothing waits for the person, so it doesn't break a Focus.
+            content.interruptionLevel = .active
         default:
             break
         }
@@ -38,6 +42,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let age = Date().timeIntervalSince1970 - Double(note.at) / 1000
         nonisolated(unsafe) let ready = content
         Task {
+            if let open = note.open { await Delivered.keep(open, of: note.machine) }
             let category = PushCategories.identifier(for: note.what)
             if !category.isEmpty, age < 7 * 24 * 60 * 60 {
                 await PushCategories.register(for: note.what)
