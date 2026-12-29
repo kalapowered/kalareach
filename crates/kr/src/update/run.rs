@@ -19,10 +19,14 @@ const SPREAD: u64 = 60 * 60;
 const AGAIN: u64 = 20 * 60;
 /// Wakes this often to compare the clock, because timers stand still while a laptop sleeps.
 const TICK: Duration = Duration::from_secs(10 * 60);
+/// The longest that a new version waits for somebody who is busy with a code: `kr pair` shows one
+/// code after another for as long as it is open.
+const HOLD: Duration = Duration::from_secs(10 * 60);
 
 /// Runs in the main process for as long as it lives. It returns when another version is installed:
-/// save what the sessions need, then call [`restart`].
-pub async fn follow(updating: impl Fn(bool) + Sync) {
+/// save what the sessions need, then call [`restart`]. It doesn't return while `waiting` says that
+/// somebody is in the middle of something that a restart would break off.
+pub async fn follow(updating: impl Fn(bool) + Sync, waiting: impl Fn() -> bool + Sync) {
     // A build from source that was set up comes this way too: uninstalling ends it by its number.
     // It never looks for updates, because `look` does nothing in such a build.
     if !versions::running_installed() {
@@ -37,6 +41,10 @@ pub async fn follow(updating: impl Fn(bool) + Sync) {
     let spread = chance() % SPREAD;
     loop {
         if versions::installed().is_some_and(|installed| installed != VERSION) {
+            let since = std::time::Instant::now();
+            while waiting() && since.elapsed() < HOLD {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
             updating(true);
             return;
         }

@@ -66,7 +66,7 @@ build $v2
 build $v3
 # Its self-test passes, which runs with a KR_HOME. Its real main process dies three seconds after
 # it said that it was healthy.
-sed -i 's/^\( *\)update::healthy();/&\n\1if std::env::var_os("KR_HOME").is_none() { tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; std::process::abort() }); }/' crates/kr/src/hub/run.rs
+sed -i 's/^\( *\)update::healthy(.*);/&\n\1if std::env::var_os("KR_HOME").is_none() { tokio::spawn(async { tokio::time::sleep(std::time::Duration::from_secs(3)).await; std::process::abort() }); }/' crates/kr/src/hub/run.rs
 grep -q 'process::abort' crates/kr/src/hub/run.rs
 build $broken
 EOF
@@ -117,7 +117,17 @@ echo "  a job of two minutes runs in session \$id, and its window is closed"
 in_box 'kill -9 \$(cat /root/.kalareach/run/update.pid)'
 echo "  the main process is killed"
 
-for version in $v2 $v3; do
+# A code for a phone is showing: the new version is installed and waits for it to be done with.
+offer $v2
+in_box "nohup \$kr pair >/tmp/pair 2>&1 & echo \\\$! >/tmp/pair.pid; sleep 2"
+out=\$(in_box "\$kr update") || fail "kr update: \$out"
+sleep 5
+[ "\$(main_runs)" = "$v1" ] || fail "while a code showed the main process runs \$(main_runs), not $v1"
+in_box 'kill \$(cat /tmp/pair.pid)'
+wait_main $v2
+echo "  $v2 waited for kr pair to be closed"
+
+for version in $v3; do
     offer \$version
     out=\$(in_box "\$kr update") || fail "kr update: \$out"
     [ "\$(installed)" = "kr \$version" ] || fail "after kr update: \$(installed). \$out"

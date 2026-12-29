@@ -157,6 +157,12 @@ impl Link {
     }
 
     /// When somebody last brought a used pairing code, if that was in the last day.
+    /// Somebody at this computer is in the middle of pairing a phone or of signing in: a restart
+    /// now would break it off.
+    pub fn in_a_code(&self) -> bool {
+        self.inner.pairing.is_open() || self.inner.account.awaits_code()
+    }
+
     pub fn code_tried(&self) -> Option<u64> {
         pairing::code_tried()
     }

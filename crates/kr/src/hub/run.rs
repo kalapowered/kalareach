@@ -120,10 +120,13 @@ async fn serve() -> anyhow::Result<bool> {
     super::guard::start(hub.clone());
 
     // Early, so that a fault further down can still be fixed by an update.
-    let updating = hub.clone();
-    let mut installed = tokio::spawn(update::follow(move |on| {
-        updating.update_machine(|machine| machine.updating = on);
-    }));
+    let (updating, busy) = (hub.clone(), hub.clone());
+    let mut installed = tokio::spawn(update::follow(
+        move |on| {
+            updating.update_machine(|machine| machine.updating = on);
+        },
+        move || busy.link().is_some_and(link::Link::in_a_code),
+    ));
 
     let missing = attach::all(&hub).await;
     if !missing.is_empty() {

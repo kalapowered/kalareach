@@ -38,6 +38,8 @@ const CONNECTING: Duration = Duration::from_secs(10);
 /// The most that one removal that the account lists may be, as it is kept. One names a pairing or
 /// two on each computer of its account, which is far less.
 const LARGEST_REMOVAL: usize = 16 * 1024;
+/// How long a mailed code is waited for.
+const CODE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Kept {
@@ -50,6 +52,8 @@ pub struct Account {
     file: PathBuf,
     /// Requests of the person at this computer that are under way.
     busy: AtomicUsize,
+    /// When a code was mailed that the person hasn't typed yet.
+    mailed: Mutex<Option<Instant>>,
     changed: Notify,
     /// One look at a time.
     looks: tokio::sync::Mutex<Looks>,
@@ -74,6 +78,7 @@ impl Account {
             kept: Mutex::new(kept),
             file,
             busy: AtomicUsize::new(0),
+            mailed: Mutex::new(None),
             changed: Notify::new(),
             looks: tokio::sync::Mutex::default(),
         }
@@ -95,6 +100,15 @@ impl Account {
     /// Whether a request of a person needs the connection now.
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Relaxed) > 0
+    }
+
+    fn mailed(&self) -> MutexGuard<'_, Option<Instant>> {
+        self.mailed.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether the person is about to type a code that was mailed to them.
+    pub fn awaits_code(&self) -> bool {
+        self.mailed().is_some_and(|mailed| mailed.elapsed() < CODE)
     }
 
     fn set(&self, new: Option<Kept>) -> io::Result<()> {
@@ -147,7 +161,9 @@ impl Link {
 
     pub async fn send_code(&self, email: &str) -> Result<(), AccountError> {
         let (server, _busy) = self.server().await?;
-        server.send_code(&self.inner.key, email).await
+        server.send_code(&self.inner.key, email).await?;
+        *self.inner.account.mailed() = Some(Instant::now());
+        Ok(())
     }
 
     pub async fn sign_in(&self, email: &str, code: &str) -> Result<(), AccountError> {
@@ -157,6 +173,7 @@ impl Link {
         let mut signed = server.sign_in(&self.inner.key, email, code, "machine", &name).await?;
         // The address as the person typed it, which is what gets printed: not what the server says.
         signed.email = email.to_lowercase();
+        *self.inner.account.mailed() = None;
         let kept = Kept { signed };
         self.inner.account.set(Some(kept)).map_err(|error| {
             tracing::error!("couldn't keep the sign-in: {error}");
