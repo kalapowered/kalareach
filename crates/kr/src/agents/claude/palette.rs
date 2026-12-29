@@ -5,7 +5,7 @@
 use super::follow::{Changed, Follow, Msg};
 use super::{drive, screen};
 use crate::agents::no;
-use crate::hub::{Cx, now};
+use crate::hub::{Cx, Done, now};
 use kr_wire::{Does, Got, PaletteCommand, PickChoice, What, When, Why};
 use std::sync::Arc;
 
@@ -75,25 +75,47 @@ impl Follow {
         button("claude/mode", "Mode", "Shift+Tab", Does::Pick { choices, now }, order)
     }
 
-    pub(super) fn command(&mut self, command: &str, value: Option<&str>) -> Got {
+    pub(super) fn command(&mut self, command: &str, value: Option<&str>, done: Done) {
         let value = value.unwrap_or_default();
+        let picker = match command {
+            "claude/mode" => Some(Self::change_mode as fn(&mut Self, &str, Done)),
+            "claude/model" => Some(Self::change_model as fn(&mut Self, &str, Done)),
+            "claude/effort" => Some(Self::change_effort as fn(&mut Self, &str, Done)),
+            _ => None,
+        };
+        match (self.may_run(command), picker) {
+            (Some(why), _) => {
+                let _ = done.send(no(Why::NotNow, why));
+            }
+            (None, Some(change)) => change(self, value, done),
+            (None, None) => {
+                let _ = done.send(self.press_button(command, value));
+            }
+        }
+    }
+
+    /// Why no button can be pressed now, if something stands in its way.
+    fn may_run(&mut self, command: &str) -> Option<&'static str> {
         // Also for Stop: its key would reach another conversation, or close the list.
         if let Some(why) = self.elsewhere() {
-            return no(Why::NotNow, why);
+            Some(why)
+        } else if command == "claude/stop" {
+            None
+        } else if !self.asks.is_empty() {
+            Some("Claude Code waits for your answer first.")
+        } else if self.working.is_some() && command != "claude/mode" {
+            Some("Wait until Claude Code is done.")
+        } else {
+            None
         }
+    }
+
+    /// A button that types a command of Claude Code, or its stop key.
+    fn press_button(&mut self, command: &str, value: &str) -> Got {
         if command == "claude/stop" {
             let cx = self.cx.clone();
             tokio::spawn(async move { cx.type_in(b"\x1b").await });
             return Got::Done;
-        }
-        if !self.asks.is_empty() {
-            return no(Why::NotNow, "Claude Code waits for your answer first.");
-        }
-        if command == "claude/mode" {
-            return self.change_mode(value);
-        }
-        if self.working.is_some() {
-            return no(Why::NotNow, "Wait until Claude Code is done.");
         }
         let typed = match command {
             "claude/new" => "/clear".to_owned(),
@@ -101,8 +123,6 @@ impl Follow {
             "claude/resume" if self.past.iter().any(|one| one.id == value) => {
                 format!("/resume {value}")
             }
-            "claude/model" => return self.change_model(value),
-            "claude/effort" => return self.change_effort(value),
             _ => match command.strip_prefix("claude/cmd/") {
                 Some(name) if self.catalog.commands.iter().any(|own| own.name == name) => {
                     format!("/{name} {value}").trim_end().to_owned()
@@ -117,63 +137,77 @@ impl Follow {
         Got::Done
     }
 
-    fn change_mode(&mut self, mode: &str) -> Got {
+    fn change_mode(&mut self, mode: &str, done: Done) {
         if !screen::MODES.iter().any(|(id, ..)| *id == mode) {
-            return no(Why::Unsupported, "That mode isn't there.");
+            let _ = done.send(no(Why::Unsupported, "That mode isn't there."));
+            return;
         }
         let (screen, mode) = (self.screen.clone(), mode.to_owned());
-        self.pick("mode", move |cx, _| async move {
+        self.pick("mode", done, move |cx, _| async move {
             drive::mode(&cx, &screen, &mode).await?;
             Some(Changed::Mode(mode))
         })
     }
 
-    fn change_model(&mut self, id: &str) -> Got {
+    fn change_model(&mut self, id: &str, done: Done) {
         let Some(model) = self.catalog.models.iter().find(|model| model.id == id).cloned() else {
-            return no(Why::Unsupported, "That model isn't there.");
+            let _ = done.send(no(Why::Unsupported, "That model isn't there."));
+            return;
         };
         let screen = self.screen.clone();
-        self.pick("model", move |cx, draft| async move {
+        self.pick("model", done, move |cx, draft| async move {
             drive::model(&cx, &screen, &model.name, draft).await?;
             Some(Changed::Model { full: model.full, name: model.name })
         })
     }
 
-    fn change_effort(&mut self, level: &str) -> Got {
+    fn change_effort(&mut self, level: &str, done: Done) {
         if effort_name(level).is_none() {
-            return no(Why::Unsupported, "That effort isn't there.");
+            let _ = done.send(no(Why::Unsupported, "That effort isn't there."));
+            return;
         }
         let (screen, level) = (self.screen.clone(), level.to_owned());
-        self.pick("effort", move |cx, draft| async move {
+        self.pick("effort", done, move |cx, draft| async move {
             drive::effort(&cx, &screen, &level, draft).await?;
             Some(Changed::Effort(level))
         })
     }
 
     /// Works a picker of Claude Code away from this task, and says so if it didn't go.
-    fn pick<F>(&mut self, what: &'static str, work: impl FnOnce(Cx, bool) -> F) -> Got
+    fn pick<F>(&mut self, what: &'static str, done: Done, work: impl FnOnce(Cx, bool) -> F)
     where
         F: Future<Output = Option<Changed>> + Send + 'static,
     {
         let draft = self.draft();
         self.submitted = now();
         let work = work(self.cx.clone(), draft);
-        let (cx, me, keyboard) = (self.cx.clone(), self.me.clone(), Arc::clone(&self.keyboard));
+        let (me, keyboard) = (self.me.clone(), Arc::clone(&self.keyboard));
+        let screen = self.screen.clone();
         tokio::spawn(async move {
             let _turn = keyboard.lock().await;
-            match work.await {
+            let got = match work.await {
                 Some(changed) => {
                     if let Some(me) = me.upgrade() {
                         let _ = me.send(Msg::Changed(changed));
                     }
+                    Got::Done
                 }
                 None => {
-                    let text = format!("The {what} didn't change. Try it in Terminal.");
-                    cx.put(format!("set:{}", now()), What::Note { text, bad: true });
+                    // Shift+Tab may have stopped half way round.
+                    let at = screen::mode(&screen.rows()).filter(|_| what == "mode");
+                    let now_at = screen::MODES.iter().find(|(id, ..)| Some(*id) == at);
+                    let now_at = now_at.map_or(String::new(), |(.., name)| {
+                        format!(" It is \u{201c}{name}\u{201d} now.")
+                    });
+                    // To the phone that asked, and not into the conversation, where it would stay.
+                    no(
+                        Why::NotNow,
+                        &format!("The {what} didn't change.{now_at} Try it in Terminal."),
+                    )
                 }
-            }
+            };
+            let _ = done.send(got);
         });
-        Got::Done
     }
 
     pub(super) fn changed(&mut self, changed: Changed) {

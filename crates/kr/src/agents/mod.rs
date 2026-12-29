@@ -98,9 +98,17 @@ impl Front {
         let _ = done.send(got);
     }
 
-    /// A button of the palette.
-    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>) -> Got {
-        each!(self, module => module.run(cx, command, value).await)
+    /// A button of the palette. A module that has to work a picker answers `done` once it has.
+    pub async fn run(&mut self, cx: &Cx, command: &str, value: Option<&str>, done: Done) {
+        let got = match self {
+            Front::Claude(claude) => return claude.run(command, value, done),
+            Front::Shell(shell) => shell.run(cx, command, value).await,
+            Front::Screen(screen) => screen.run(cx, command, value).await,
+            Front::Codex(codex) => codex.run(cx, command, value).await,
+            Front::OpenCode(opencode) => opencode.run(cx, command, value).await,
+        };
+        // Whoever asked may be gone, and that is fine.
+        let _ = done.send(got);
     }
 
     /// Drags the cursor there.

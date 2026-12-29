@@ -915,7 +915,10 @@ impl Task {
             Act::Say { text, files, when } => {
                 return module.say(&cx, &text, &files, when, done).await;
             }
-            Act::Run { command, value } => module.run(&cx, &command, value.as_deref()).await,
+            // As with `Say`, it answers itself: a picker takes a moment.
+            Act::Run { command, value } => {
+                return module.run(&cx, &command, value.as_deref(), done).await;
+            }
             Act::MoveCursor { to } => module.move_cursor(&cx, &self.view, to).await,
             Act::Scroll { rows } => module.scroll(&cx, &self.view, rows).await,
             Act::Press { keys } => self.press(&keys).await,

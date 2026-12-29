@@ -55,7 +55,7 @@ pub enum Msg {
     Run {
         command: String,
         value: Option<String>,
-        done: oneshot::Sender<Got>,
+        done: Done,
     },
     Output {
         item: String,
@@ -225,7 +225,7 @@ impl Follow {
             }
             Msg::Changed(changed) => self.changed(changed),
             Msg::Run { command, value, done } => {
-                let _ = done.send(self.command(&command, value.as_deref()));
+                self.command(&command, value.as_deref(), done);
             }
             Msg::Output { item, done } => {
                 let _ = done.send(self.output(&item));

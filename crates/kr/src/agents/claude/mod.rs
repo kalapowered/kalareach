@@ -113,9 +113,13 @@ impl Claude {
         }
     }
 
-    pub async fn run(&mut self, _cx: &Cx, command: &str, value: Option<&str>) -> Got {
+    /// The follower answers once the button has worked, or says why it didn't.
+    pub fn run(&mut self, command: &str, value: Option<&str>, done: Done) {
         let (command, value) = (command.to_owned(), value.map(str::to_owned));
-        self.request(|done| Msg::Run { command, value, done }).await
+        let sent = self.follower.mail.send(Msg::Run { command, value, done });
+        if let Err(mpsc::error::SendError(Msg::Run { done, .. })) = sent {
+            let _ = done.send(gone());
+        }
     }
 
     pub async fn full_output(&mut self, _cx: &Cx, item: &str) -> Got {
