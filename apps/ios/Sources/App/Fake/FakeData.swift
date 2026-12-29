@@ -124,7 +124,7 @@ enum FakeData {
                     session("codex", "Codex", app: "codex", folder: home + "/work/api",
                             state: .working(since: ago(12 * 60)), line: "Rewriting the retry logic", kind: .agent,
                             canQueue: true),
-                    session("shell", "zsh", app: "shell", folder: home + "/Downloads", state: .idle, kind: .shell),
+                    session("shell", "zsh", app: "shell", folder: home + "/work/shop", state: .idle, kind: .shell),
                 ],
                 asks: [migration], apps: apps),
             MachineCard(
@@ -285,9 +285,9 @@ enum FakeData {
                 item(1, .said(text: "Make retries back off properly, see [errors.log].",
                               files: [file("errors.log", 9000, "text/plain")], queued: false), at: 800),
                 item(2, .plan(text: "1. Read the client\n2. Add jitter and a ceiling\n3. Run the tests")),
-                item(3, .ran(title: "Ran cargo test retry", detail: "cargo test retry", state: .failed,
-                             output: "running 3 tests\n\u{1B}[31mtest retry_gives_up ... FAILED\u{1B}[0m\n",
-                             more: false, exit: 101, took: 14_000, folder: nil)),
+                item(3, .ran(title: "Ran cargo test retry", detail: "cargo test retry", state: .good,
+                             output: "running 1 test\ntest retry_gives_up ... \u{1B}[32mok\u{1B}[0m\n",
+                             more: false, exit: 0, took: 14_000, folder: nil)),
                 item(4, .wrote(text: "Rewriting the retry logic.", writing: true)),
                 item(5, .said(text: "Keep the public API as it is.", files: [], queued: true)),
             ]
