@@ -30,6 +30,10 @@ pub fn name(path: &Path, args: &[String]) -> String {
     if let Some(known) = package(path.to_string_lossy().as_ref()) {
         return known.to_owned();
     }
+    // `kr codex` stands in for the program that it names.
+    if (first == "kr" || first == "kr.exe") && args.get(1).is_some_and(|word| word == "codex") {
+        return "codex".to_owned();
+    }
     let runtime = RUNTIMES.iter().any(|runtime| first == *runtime || *exe == **runtime);
     if runtime && let Some(script) = script(args) {
         if let Some(known) = package(script) {
@@ -91,6 +95,8 @@ mod tests {
             ("/usr/bin/python3", &["python3", "-m", "aider"], "aider"),
             ("/usr/bin/python3", &["python3", "-c", "import time"], "python3"),
             ("/opt/x/Python.app/Contents/MacOS/Python", &["/opt/x/MacOS/Python", "-q"], "python3"),
+            ("/u/.kalareach/bin/kr", &["kr", "codex", "resume"], "codex"),
+            ("/u/.kalareach/bin/kr", &["codex"], "codex"),
             ("/usr/bin/nano", &["nano", "notes.md"], "nano"),
             (r"C:\Users\u\.local\bin\claude.exe", &["claude"], "claude"),
             (
