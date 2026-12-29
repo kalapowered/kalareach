@@ -40,7 +40,8 @@ struct ItemView: View {
                     took: took, item: item.id, store: store)
             }
         case .edited(let file, let created, let added, let removed, let diff):
-            EditedLine(file: file, created: created, added: added, removed: removed, diff: diff)
+            EditedLine(
+                machine: store.ref.machine, file: file, created: created, added: added, removed: removed, diff: diff)
         case .file(let file):
             FileCard(machine: store.ref.machine, file: file)
         case .link(let url, let port, let title, let up):
@@ -555,6 +556,7 @@ private struct OutputSheet: View {
 }
 
 private struct EditedLine: View {
+    let machine: String
     let file: FileRef
     let created: Bool
     let added: UInt32
@@ -567,7 +569,6 @@ private struct EditedLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                guard !diff.isEmpty else { return }
                 withAnimation(Motion.either(Motion.quick, reduce: reduce)) { open.toggle() }
             } label: {
                 HStack(spacing: 10) {
@@ -582,24 +583,25 @@ private struct EditedLine: View {
                     }
                     .font(Type.note)
                     .monospacedDigit()
-                    if !diff.isEmpty {
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.inkThird.opacity(0.7))
-                            .rotationEffect(.degrees(open ? 90 : 0))
-                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.inkThird.opacity(0.7))
+                        .rotationEffect(.degrees(open ? 90 : 0))
                 }
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle(scale: 0.99))
-            .accessibilityHint(diff.isEmpty ? "" : (open ? "Hides the changes" : "Shows the changes"))
+            .accessibilityHint(open ? "Hides the changes" : "Shows the changes and the file")
 
             if open {
-                DiffView(diff: diff)
-                    .padding(.top, 2)
-                    .padding(.bottom, 6)
-                    .transition(.opacity)
+                VStack(alignment: .leading, spacing: Space.xs) {
+                    if !diff.isEmpty { DiffView(diff: diff) }
+                    FileCard(machine: machine, file: file, label: "Open the file")
+                }
+                .padding(.top, 2)
+                .padding(.bottom, 6)
+                .transition(.opacity)
             }
         }
     }

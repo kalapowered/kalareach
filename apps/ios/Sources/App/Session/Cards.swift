@@ -8,6 +8,8 @@ import SwiftUI
 struct FileCard: View {
     let machine: String
     let file: FileRef
+    /// Said in place of the name where the name is already shown.
+    var label: String? = nil
 
     @Environment(AppModel.self) private var model
     @State private var progress: Double?
@@ -49,7 +51,8 @@ struct FileCard: View {
                         .foregroundStyle(.sageText)
                         .frame(width: 30)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(file.name).font(Type.secondStrong).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
+                        Text(label ?? file.name)
+                            .font(Type.secondStrong).foregroundStyle(.ink).lineLimit(1).truncationMode(.middle)
                         Text(failure ?? (file.size > 0 ? Words.size(file.size) : "File"))
                             .font(Type.note)
                             .foregroundStyle(failure == nil ? Color.inkThird : Color.danger)
