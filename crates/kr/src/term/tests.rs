@@ -484,3 +484,15 @@ fn a_snapshot_inside_a_very_long_string() {
     view.output(&output);
     assert_eq!(view.text_rows()[0], "before  after  and after that");
 }
+
+#[test]
+fn only_a_mode_that_the_command_set_says_that_it_reads_lines() {
+    let mut view = View::new(SIZE, 0, "here");
+    // Left on, as fish 3 has it when it prints the mark.
+    view.output(b"\x1b[?2004h\x1b]133;C;aid=here\x07");
+    assert!(view.bracketed_paste() && !view.reads_lines());
+    view.output(b"\x1b[?2004l");
+    assert!(!view.reads_lines());
+    view.output(b"\x1b[?2004h>>> ");
+    assert!(view.reads_lines());
+}

@@ -480,7 +480,7 @@ impl Task {
         }
         self.shell.output(&self.cx, &self.view, offset, bytes, &marks);
         self.marks(&marks);
-        if self.view.full_screen() || self.view.bracketed_paste() {
+        if self.view.full_screen() || self.view.reads_lines() {
             self.opened();
         }
         let replies = self.view.replies();

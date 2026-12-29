@@ -310,7 +310,7 @@ impl Shell {
     /// A program that turns bracketed paste on while it runs reads lines itself: a shell over ssh,
     /// `sudo -s`, a REPL, an agent that we don't know. Its screen shows.
     fn show_typing(&mut self, cx: &Cx, view: &View) {
-        let reads = view.bracketed_paste() || view.full_screen();
+        let reads = view.reads_lines() || view.full_screen();
         if let Some(run) = &self.run {
             if reads {
                 run.open(cx, &self.links);
@@ -324,7 +324,7 @@ impl Shell {
         }
         if self.live.is_none()
             && self.run.is_some()
-            && view.bracketed_paste()
+            && view.reads_lines()
             && cx.info().is_some_and(|info| info.kind == SessionKind::Shell)
         {
             self.live = Some(screen::text::Sender::default());

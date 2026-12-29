@@ -48,6 +48,9 @@ pub struct Extra {
     pub keys: [Vec<u16>; 2],
     /// Between a command's start and its end.
     pub running: bool,
+    /// Bracketed paste may be on from before the command started: nothing has set it since. fish 3
+    /// turns it off just after the mark, and an ssh that was lost leaves it on.
+    paste_before: bool,
     /// The kind of string that the next byte belongs to, when that string is too long to be read
     /// again from its start.
     pub long: Option<u8>,
@@ -186,6 +189,10 @@ impl View {
                 }
                 Sequence::Osc(osc) => self.osc(&osc, &mut mark),
                 Sequence::Csi { params, last } => {
+                    let paste = |params: &[u8]| params.split(|&b| b == b';').any(|n| n == b"2004");
+                    if matches!(last, b'h' | b'l') && params.strip_prefix(b"?").is_some_and(paste) {
+                        self.extra.paste_before = false;
+                    }
                     if self.csi(&params, last) {
                         self.screens(&params, last, bytes, &mut fed, end, &mut mark);
                     }
@@ -229,7 +236,10 @@ impl View {
             if let Some(shell) = marks::shell(text) {
                 if shell.aid == Some(self.session.as_str()) {
                     match shell.mark {
-                        Mark::Started { .. } => self.extra.running = true,
+                        Mark::Started { .. } => {
+                            self.extra.running = true;
+                            self.extra.paste_before = true;
+                        }
                         Mark::Ended { .. } | Mark::Prompt => self.extra.running = false,
                         _ => {}
                     }
@@ -420,6 +430,11 @@ impl View {
 
     pub fn full_screen(&self) -> bool {
         self.emulator.alt()
+    }
+
+    /// The program that runs has turned on what a program turns on to read lines itself.
+    pub fn reads_lines(&self) -> bool {
+        self.bracketed_paste() && !self.extra.paste_before
     }
 
     pub fn bracketed_paste(&self) -> bool {
