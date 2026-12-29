@@ -103,6 +103,102 @@ async fn wait(what: &str, mut until: impl FnMut() -> bool) {
     }
 }
 
+/// A terminal view that keeps nothing over a change of width: the worst that a real one may do.
+#[derive(Default)]
+struct Cuts {
+    size: Mutex<(u16, u16)>,
+    clears: Mutex<usize>,
+    drawn: Mutex<Vec<u8>>,
+}
+
+impl TerminalScreen for Cuts {
+    fn clear(&self) {
+        *self.clears.lock().unwrap() += 1;
+        self.drawn.lock().unwrap().clear();
+    }
+    fn draw(&self, bytes: Vec<u8>) {
+        self.drawn.lock().unwrap().extend(bytes);
+    }
+    fn size(&self, size: TermSize) {
+        let mut had = self.size.lock().unwrap();
+        if had.0 != size.cols {
+            self.drawn.lock().unwrap().clear();
+        }
+        *had = (size.cols, size.rows);
+    }
+    fn link(&self, _link: MachineLink) {}
+    fn problem(&self, text: String) {
+        panic!("the terminal had a problem: {text}");
+    }
+    fn ended(&self) {}
+}
+
+impl Cuts {
+    fn shows(&self, cols: u16, wanted: &str) -> bool {
+        self.size.lock().unwrap().0 == cols && self.count(wanted) > 0
+    }
+
+    fn count(&self, wanted: &str) -> usize {
+        String::from_utf8_lossy(&self.drawn.lock().unwrap()).matches(wanted).count()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_size_keeps_every_character() {
+    let mut machine = Machine::start();
+    let folder = machine.home.join("phone").to_string_lossy().into_owned();
+    let setup = CoreSetup {
+        folder,
+        phone: "Riley's iPhone".into(),
+        system: "iOS 27.2".into(),
+        version: "0.1.0 (1)".into(),
+    };
+    let core = Core::new(setup, Arc::new(Keychain::default())).expect("a core");
+    let screen = Arc::new(Screen::default());
+    let _watch = core.watch_machines(screen.clone());
+    core.active(true);
+    let (_socket, code) = machine.show_code();
+    let id = core.pair(code.link(), screen.clone()).await.expect("paired");
+    wait("the machine", || screen.connected()).await;
+    let home = machine.home.to_string_lossy().into_owned();
+    let session = core.start(id.clone(), None, Some(home), false).await.expect("started");
+    machine.sessions.push(session.clone());
+
+    let view = Arc::new(Cuts::default());
+    let wide = TermSize { cols: 100, rows: 24 };
+    let terminal = core.terminal(id.clone(), session.clone(), wide, view.clone());
+    // A line wider than the narrow screen, and then enough lines to take it off the screen.
+    let long = "Long-2-abcdefghijklmnopqrstuvwxyz-ABCDEFGHIJKLMNOPQRSTUVWXYZ-0123456789-end";
+    terminal.type_in(format!("echo {}\n", long.replace('2', "$((1+1))")).into_bytes());
+    wait("the long line", || view.shows(100, long)).await;
+    terminal.type_in(b"seq 40; echo Done-$((1+1))\n".to_vec());
+    wait("the lines after it", || view.shows(100, "Done-2")).await;
+
+    // The session takes a phone's size when the phone types.
+    for cols in [40, 100] {
+        terminal.fits(TermSize { cols, rows: 24 });
+        terminal.type_in(b"\n".to_vec());
+        wait("every character at the new size", || view.shows(cols, long)).await;
+    }
+
+    // More rows are taken as they come, with no new screen.
+    let clears = *view.clears.lock().unwrap();
+    terminal.fits(TermSize { cols: 100, rows: 30 });
+    terminal.type_in(b"echo After-$((1+1))\n".to_vec());
+    wait("the new rows", || view.size.lock().unwrap().1 == 30 && view.shows(100, "After-2")).await;
+    assert_eq!(*view.clears.lock().unwrap(), clears);
+    assert_eq!(view.count("After-2"), 1, "typed once");
+
+    // Fewer rows may cost a view some of them, so they come with a new screen.
+    terminal.fits(TermSize { cols: 100, rows: 20 });
+    terminal.type_in(b"\n".to_vec());
+    wait("a new screen", || view.size.lock().unwrap().1 == 20 && view.shows(100, long)).await;
+    assert!(*view.clears.lock().unwrap() > clears);
+
+    core.close(id, session.clone()).await.expect("closed");
+    machine.sessions.retain(|s| s != &session);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_apps_core_does_everything_against_a_real_kr() {
     let mut machine = Machine::start();

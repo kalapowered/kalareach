@@ -100,20 +100,46 @@ private class Remote(val model: AppModel, val mods: Modifiers) : TerminalScreen 
     lateinit var emulator: TerminalEmulator
     private val filter = Osc8Filter()
 
+    // The core calls these on one thread. What a fresh screen brings is held until its bytes are
+    // here and goes in at once: the view cuts its rows when it gets narrower, and may lose some
+    // when it gets shorter.
+    private var shows = false
+    private var reset = false
+    private var cols = 0
+    private var rows = 0
+    private var next: TermSize? = null
+
     override fun clear() {
         filter.reset()
-        // A full reset (RIS): screen, scrollback and modes.
-        emulator.writeInput("\u001bc\u001b[3J".toByteArray())
+        reset = true
     }
 
     override fun draw(bytes: ByteArray) {
-        val shown = filter.filter(bytes)
+        var shown = filter.filter(bytes)
+        // A full reset (RIS): screen, scrollback and modes.
+        if (reset) shown = "\u001bc\u001b[3J".toByteArray() + shown
+        reset = false
+        next?.let(::resize)
+        next = null
         if (shown.isNotEmpty()) emulator.writeInput(shown)
+        shows = true
         if (!drawn) onMain { drawn = true }
     }
 
     override fun size(size: TermSize) {
-        // At once, so that what is drawn next wraps at the right place.
+        // More rows are taken as they come. A new width or fewer rows, once something shows, are
+        // followed by a fresh screen, and the two go in together.
+        if (shows && (size.cols.toInt() != cols || size.rows.toInt() < rows)) {
+            next = size
+        } else {
+            next = null
+            resize(size)
+        }
+    }
+
+    private fun resize(size: TermSize) {
+        cols = size.cols.toInt()
+        rows = size.rows.toInt()
         emulator.resize(size.rows.toInt(), size.cols.toInt())
         onMain { this.size = size }
     }
@@ -202,6 +228,15 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
             val size = remote.size
             val gridRows = size?.rows?.toInt() ?: rows
             val gridCols = size?.cols?.toInt() ?: cols
+            // The view would size the grid from its own layout, which is a frame behind a change of
+            // the grid or of the text size: for that frame it would narrow the grid, and what is cut
+            // off is lost. So it leaves the grid alone until its layout has caught up.
+            val shape = Triple(gridCols, gridRows, textSize)
+            var laidOut by remember { mutableStateOf<Triple<Int, Int, Float>?>(null) }
+            LaunchedEffect(shape) {
+                repeat(2) { withFrameNanos {} }
+                laidOut = shape
+            }
             val across = rememberScrollState()
             val down = rememberScrollState()
             val wide = gridCols > cols
@@ -244,6 +279,7 @@ fun TerminalPane(model: AppModel, ref: SessionRef, session: Session, commands: C
                 ) {
                     Terminal(
                         terminalEmulator = emulator,
+                        resizeSuspended = !remote.drawn || laidOut != shape,
                         // Exactly the grid: the view takes its rows and columns from its size. (Forcing
                         // them instead draws a frame around the grid.)
                         modifier = Modifier

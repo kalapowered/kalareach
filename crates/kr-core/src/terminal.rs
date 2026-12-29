@@ -15,11 +15,13 @@ use kr_net::{Frames, send, send_term};
 use kr_wire::term::Term;
 use kr_wire::{Open, Opened, TermSize, Why};
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, sleep_until, timeout};
 
 /// Under a flood the view draws this often at most, with everything that came in between.
 const DRAW: Duration = Duration::from_millis(8);
@@ -32,11 +34,17 @@ const PIECE: usize = 64 * 1024;
 /// Input that has waited this long was typed at a screen that has changed since.
 const STALE: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_secs(8);
+/// A new size is settled when no other came for this long, so a window that is being dragged is
+/// fetched once.
+const SETTLED: Duration = Duration::from_millis(150);
+/// A screen that couldn't be fetched is asked for again after this long.
+const AGAIN: Duration = Duration::from_secs(1);
 const LAPSED: &str = "Some of what you typed may not have arrived. Look before you type it again.";
 
 /// A terminal's size that a phone can hold, whatever a machine says.
 pub(crate) fn drawable(size: TermSize) -> TermSize {
-    TermSize { cols: size.cols.clamp(1, 1000), rows: size.rows.clamp(1, 500) }
+    // The machine's emulator has two columns at least.
+    TermSize { cols: size.cols.clamp(2, 1000), rows: size.rows.clamp(1, 500) }
 }
 
 /// Pasted text as a terminal may get it. Without its control characters it can't end the bracketed
@@ -47,7 +55,9 @@ pub fn safe_paste(text: String) -> String {
     text.chars().filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r')).collect()
 }
 
-/// The app's terminal view.
+/// The app's terminal view. A view may cut its rows short when it gets narrower, and lose some when
+/// it gets shorter, so once it shows something a new width or fewer rows come right before `clear`
+/// and a fresh screen. `draw` follows every `clear`.
 #[uniffi::export(with_foreign)]
 pub trait TerminalScreen: Send + Sync {
     /// Forget everything. What comes next draws the screen from the start.
@@ -64,9 +74,9 @@ pub trait TerminalScreen: Send + Sync {
 }
 
 enum Show {
-    /// Forget everything and draw this, which goes on at the offset. As one, so that a connection
-    /// that breaks in between can't leave an empty screen.
-    Fresh(Vec<u8>, u64),
+    /// Forget everything, take the size if there is a new one, and draw this, which goes on at the
+    /// offset. As one, so that a connection that breaks in between can't leave an empty screen.
+    Fresh(Option<TermSize>, Vec<u8>, u64),
     /// Output, and the offset of the byte after it.
     Draw(Vec<u8>, u64),
     Size(TermSize),
@@ -139,6 +149,11 @@ pub(crate) fn open(
                 screen: random_name(),
                 fits,
                 next: None,
+                size: None,
+                told: fits,
+                redraw: None,
+                damaged: false,
+                newest: 0,
                 number: 0,
                 unsure: VecDeque::new(),
                 lapsed: false,
@@ -197,10 +212,17 @@ fn draw(
                     std::thread::sleep(DRAW.saturating_sub(started.elapsed()));
                 }
             }
-            Show::Fresh(bytes, offset) => {
-                quiet = Quiet::default();
+            Show::Fresh(size, bytes, offset) => {
+                if let Some(size) = size {
+                    screen.size(size);
+                }
                 screen.clear();
-                next = Some(Show::Draw(bytes, offset));
+                quiet = Quiet::default();
+                // From the corner: a view may leave its cursor where it was when it forgets all.
+                let mut shown = b"\x1b[H".to_vec();
+                shown.extend(quiet.pass(&bytes));
+                screen.draw(shown);
+                drawn.send_replace(offset);
             }
             Show::Size(size) => screen.size(size),
             Show::Link(link) => screen.link(link),
@@ -227,8 +249,19 @@ struct Terminal {
     /// Stays the same over reconnects, so that the machine knows input that it already typed.
     screen: String,
     fits: TermSize,
-    /// The next byte of output that this screen needs.
+    /// The next byte of output that this screen needs. Nothing: a screen from the start.
     next: Option<u64>,
+    /// The size that the view has.
+    size: Option<TermSize>,
+    /// The size that the machine said last.
+    told: TermSize,
+    /// A new screen is wanted since then: the view can't follow the machine's size by itself.
+    redraw: Option<tokio::time::Instant>,
+    /// Output came while the view didn't have the machine's size, so what it shows may be wrong
+    /// even when the size comes back.
+    damaged: bool,
+    /// The end of the newest output that ever came. A screen's output up to here is a repeat.
+    newest: u64,
     number: u64,
     /// Input that the machine hasn't said it typed.
     unsure: VecDeque<Input>,
@@ -252,6 +285,57 @@ enum Over {
     Done,
     /// The connection is gone. Wait for the next one.
     Again,
+}
+
+/// A second stream, with the session's screen as it is now.
+struct Fetched {
+    to: SendStream,
+    from: Frames,
+    size: TermSize,
+    offset: u64,
+    bytes: Vec<u8>,
+}
+
+/// Opens a terminal's stream and reads what the machine answers.
+async fn stream(connection: &Connection, open: &Open) -> Option<(SendStream, Frames, Opened)> {
+    let (mut to, from) = connection.open_bi().await.ok()?;
+    send(&mut to, open).await.ok()?;
+    let mut from = Frames::new(from);
+    let opened = from.next::<Opened>().await.ok()??;
+    Some((to, from, opened))
+}
+
+/// Opens a second stream and reads it as far as the screen, while the first one goes on.
+async fn fetch(connection: Connection, open: Open) -> Option<Fetched> {
+    let (to, mut from, opened) = timeout(STEP, stream(&connection, &open)).await.ok()??;
+    let Opened::Terminal { size } = opened else { return None };
+    let mut size = drawable(size);
+    loop {
+        match from.term().await.ok()?? {
+            // The machine says the screen's size right before the screen.
+            Term::Size(said) => size = drawable(said),
+            Term::Snapshot { offset, bytes } => {
+                return Some(Fetched { to, from, size, offset, bytes });
+            }
+            Term::Ended => return None,
+            _ => {}
+        }
+    }
+}
+
+/// Writes frames in a task of its own: writing waits for the machine to take it, and reading and
+/// stopping must not. The stream ends once the sender is gone and all is written.
+fn writer(mut to: SendStream) -> mpsc::UnboundedSender<Term> {
+    let (out, mut frames) = mpsc::unbounded_channel::<Term>();
+    tokio::spawn(async move {
+        while let Some(frame) = frames.recv().await {
+            if send_term(&mut to, &frame).await.is_err() {
+                return;
+            }
+        }
+        let _ = to.finish();
+    });
+    out
 }
 
 impl Terminal {
@@ -360,23 +444,51 @@ impl Terminal {
         self.lapsed = false;
     }
 
+    /// Brings the view to the size that the machine has now. A view takes more rows as they come.
+    /// At another width it would cut its rows short or leave them wrapped, and with fewer rows it
+    /// may lose some, so those take a screen from the machine, which wraps and keeps them all.
+    fn follow(&mut self) {
+        let Some(view) = self.size else { return };
+        if view.cols != self.told.cols || self.told.rows < view.rows {
+            self.redraw = Some(tokio::time::Instant::now());
+        } else if !self.damaged {
+            self.redraw = None;
+            if view != self.told {
+                self.size = Some(self.told);
+                self.waiting.push_back(Show::Size(self.told));
+            }
+        }
+    }
+
+    /// Shows a screen from the machine in place of what the view has.
+    fn replace(&mut self, offset: u64, bytes: Vec<u8>) {
+        self.next = Some(offset);
+        self.newest = self.newest.max(offset);
+        self.redraw = None;
+        self.damaged = false;
+        let size = (self.size != Some(self.told)).then_some(self.told);
+        self.size = Some(self.told);
+        self.waiting.push_back(Show::Fresh(size, bytes, offset));
+    }
+
+    fn opening(&self, from: Option<u64>) -> Open {
+        let (session, screen) = (self.session.clone(), self.screen.clone());
+        Open::Terminal { session, from, size: self.fits, screen }
+    }
+
     async fn open(&mut self, connection: &Connection) -> Result<(SendStream, Frames), Over> {
-        let attempt = async {
-            let (mut to, from) = connection.open_bi().await.ok()?;
-            let open = Open::Terminal {
-                session: self.session.clone(),
-                from: self.next,
-                size: self.fits,
-                screen: self.screen.clone(),
-            };
-            send(&mut to, &open).await.ok()?;
-            let mut from = Frames::new(from);
-            let opened = from.next::<Opened>().await.ok()??;
-            Some((to, from, opened))
-        };
-        match timeout(STEP, attempt).await {
+        if self.redraw.take().is_some() {
+            self.next = None;
+        }
+        match timeout(STEP, stream(connection, &self.opening(self.next))).await {
             Ok(Some((to, from, Opened::Terminal { size }))) => {
-                self.say(Show::Size(drawable(size))).await?;
+                self.told = drawable(size);
+                if self.size.is_none() {
+                    self.size = Some(self.told);
+                    self.say(Show::Size(self.told)).await?;
+                } else if self.next.is_some_and(|next| next >= self.newest) {
+                    self.follow();
+                }
                 Ok((to, from))
             }
             Ok(Some((_, _, Opened::No { failure }))) if failure.why == Why::Gone => {
@@ -397,31 +509,57 @@ impl Terminal {
         connections: &mut watch::Receiver<Option<Connection>>,
         links: &mut watch::Receiver<MachineLink>,
     ) -> Over {
-        let (mut to, mut from) = match self.open(&connection).await {
+        let (to, mut from) = match self.open(&connection).await {
             Ok(open) => open,
             Err(over) => return over,
         };
-        // Writing waits for the machine to take it, and reading and stopping must not.
-        let (out, mut frames) = mpsc::unbounded_channel::<Term>();
-        tokio::spawn(async move {
-            while let Some(frame) = frames.recv().await {
-                if send_term(&mut to, &frame).await.is_err() {
-                    return;
-                }
-            }
-            let _ = to.finish();
-        });
+        let mut out = writer(to);
         self.check_held();
         for Input { number, bytes, .. } in &self.unsure {
             let _ = out.send(Term::Input { number: *number, bytes: bytes.clone() });
         }
         self.seen.mark_unchanged();
+        // The screen for a new width, while it is on its way.
+        let mut fetching: Option<Pin<Box<dyn Future<Output = Option<Fetched>> + Send>>> = None;
         loop {
             if self.stopped.load(Ordering::Relaxed) {
                 return Over::Done;
             }
             let room = self.show.clone();
+            // Once the sizes are settled.
+            let due = self.redraw.filter(|_| fetching.is_none()).map(|since| since + SETTLED);
             tokio::select! {
+                () = sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                    fetching = Some(Box::pin(fetch(connection.clone(), self.opening(None))));
+                }
+                fetched = async {
+                    match fetching.as_mut() {
+                        Some(fetch) => fetch.await,
+                        None => std::future::pending().await,
+                    }
+                }, if self.waiting.is_empty() => {
+                    fetching = None;
+                    // Not wanted any more: the size came back with nothing said in between, or the
+                    // first stream brought a screen of its own.
+                    if self.redraw.is_none() {
+                        continue;
+                    }
+                    let Some(new) = fetched else {
+                        // The first stream goes on, and says so if the session is over.
+                        self.redraw = self.redraw.map(|_| tokio::time::Instant::now() + AGAIN);
+                        continue;
+                    };
+                    from = new.from;
+                    out = writer(new.to);
+                    // Before the input, which is typed at this size. The machine types an input
+                    // once, whichever stream brings it.
+                    let _ = out.send(Term::Fits(self.fits));
+                    for Input { number, bytes, .. } in &self.unsure {
+                        let _ = out.send(Term::Input { number: *number, bytes: bytes.clone() });
+                    }
+                    self.told = new.size;
+                    self.replace(new.offset, new.bytes);
+                }
                 permit = room.reserve(), if !self.waiting.is_empty() => {
                     let Ok(permit) = permit else { return Over::Done };
                     if let Some(show) = self.waiting.pop_front() {
@@ -435,16 +573,25 @@ impl Terminal {
                 frame = from.term(), if self.waiting.is_empty() => match frame {
                     Ok(Some(Term::Output { offset, bytes })) => {
                         let end = offset.saturating_add(bytes.len() as u64);
+                        // What follows a new screen may repeat what came before, sizes and all.
+                        // Only the size at its end counts.
+                        let repeats = self.next.is_some_and(|next| next < self.newest);
+                        self.damaged |= end > self.newest && self.redraw.is_some();
                         self.next = Some(end);
+                        self.newest = self.newest.max(end);
                         self.waiting.push_back(Show::Draw(bytes, end));
+                        if repeats && end >= self.newest {
+                            self.follow();
+                        }
                     }
-                    Ok(Some(Term::Snapshot { offset, bytes })) => {
-                        self.next = Some(offset);
-                        self.waiting.push_back(Show::Fresh(bytes, offset));
-                    }
+                    Ok(Some(Term::Snapshot { offset, bytes })) => self.replace(offset, bytes),
                     Ok(Some(Term::Typed { number })) => self.unsure.retain(|i| i.number > number),
                     Ok(Some(Term::Size(size))) => {
-                        self.waiting.push_back(Show::Size(drawable(size)));
+                        self.told = drawable(size);
+                        // A screen from the start brings its size with it.
+                        if self.next.is_some_and(|next| next >= self.newest) {
+                            self.follow();
+                        }
                     }
                     Ok(Some(Term::Ended)) => self.waiting.push_back(Show::Ended),
                     Ok(Some(_)) => {}
