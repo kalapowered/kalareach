@@ -36,6 +36,8 @@ pub struct State {
     /// Somebody typed something that counts.
     pub typed_any: bool,
     pub closing: bool,
+    /// The thread that closes the session.
+    pub hanging: Option<std::thread::JoinHandle<()>>,
     pub ended: Option<Ended>,
 }
 
@@ -91,6 +93,7 @@ impl State {
             window_due,
             typed_any: false,
             closing: false,
+            hanging: None,
             ended: None,
         }
     }

@@ -1,0 +1,298 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
+
+//! Real holders with real shells: what a session promises, however its windows and phones behave.
+
+#![cfg(unix)]
+
+use kr_hold::proto::Msg;
+use kr_hold::{Conn, From, Sender, Start};
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const KR: &str = env!("CARGO_BIN_EXE_kr");
+const SOON: Duration = Duration::from_secs(20);
+
+/// A session with `/bin/sh` in a folder of its own, closed when dropped.
+struct Session {
+    folder: PathBuf,
+    socket: PathBuf,
+    record: Vec<u8>,
+}
+
+impl Session {
+    fn start(name: &str) -> Session {
+        Session::start_as(name, |_| {})
+    }
+
+    fn start_as(name: &str, change: impl FnOnce(&mut Start)) -> Session {
+        // Short, because a socket's path has about 100 characters at most.
+        let folder = PathBuf::from(format!("/tmp/krh-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        // A copy, so that the test can replace it under the holder's feet.
+        std::fs::copy(KR, folder.join("kr")).unwrap();
+        // Two private folders deep, as `run/s` is.
+        let socket = folder.join("run/s").join(name);
+        let env = [("PATH", "/usr/bin:/bin"), ("PS1", "$ "), ("ENV", "/dev/null")]
+            .map(|(name, value)| (name.into(), value.into()))
+            .to_vec();
+        let mut start = Start::new(name, socket.clone(), "/bin/sh".into(), folder.clone(), env);
+        start.login = false;
+        change(&mut start);
+        let session = Session { folder, socket, record: serde_json::to_vec(&start).unwrap() };
+        assert_eq!(session.hold(), "ok");
+        session
+    }
+
+    /// Runs `kr hold` with the session's record and returns what it says.
+    fn hold(&self) -> String {
+        let mut command = Command::new(self.folder.join("kr"));
+        command.arg("hold").stdin(Stdio::piped()).stdout(Stdio::piped());
+        // Another test that starts a process just now holds the copy open for a moment.
+        let mut holder = loop {
+            match command.spawn() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                holder => break holder.unwrap(),
+            }
+        };
+        holder.stdin.take().unwrap().write_all(&self.record).unwrap();
+        let mut said = String::new();
+        holder.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+        holder.wait().unwrap();
+        said.trim().to_owned()
+    }
+
+    fn attach(&self, client: &str) -> Screen {
+        let mut conn = Conn::connect(&self.socket, client, false).unwrap();
+        let sender = conn.sender().unwrap();
+        let attached = conn.attach(From::Start).unwrap();
+        Screen { conn, sender, seen: Vec::new(), next: attached.first, typed: 0, gaps: 0 }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Ok(mut holder) = Conn::connect(&self.socket, "test", false) {
+            let _ = holder.close();
+        }
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Somebody who is attached.
+struct Screen {
+    conn: Conn,
+    sender: Sender,
+    seen: Vec<u8>,
+    /// Where the next output has to start, when none may be missing.
+    next: u64,
+    /// How far the holder says its input got.
+    typed: u64,
+    /// Times that the holder said that some output was gone.
+    gaps: u32,
+}
+
+impl Screen {
+    fn type_in(&mut self, number: u64, text: &str) {
+        self.sender.input(number, text.as_bytes()).unwrap();
+    }
+
+    /// The next message, with the output collected in `seen`.
+    fn hear(&mut self) -> Msg {
+        let msg = self.conn.receive().unwrap().expect("the holder went away");
+        match &msg {
+            Msg::Output { offset, bytes } => {
+                assert_eq!(*offset, self.next, "output is missing");
+                self.next += bytes.len() as u64;
+                self.seen.extend_from_slice(bytes);
+            }
+            Msg::Typed(number) => self.typed = *number,
+            Msg::Gap(first) => (self.next, self.gaps) = (*first, self.gaps + 1),
+            _ => {}
+        }
+        msg
+    }
+
+    fn until(&mut self, text: &str) -> String {
+        let began = Instant::now();
+        loop {
+            let seen = String::from_utf8_lossy(&self.seen);
+            if seen.contains(text) {
+                return seen.into_owned();
+            }
+            assert!(began.elapsed() < SOON, "no {text:?} in {seen:?}");
+            self.hear();
+        }
+    }
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed() < SOON, "still waiting: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the process is there.
+    let there = unsafe { libc::kill(pid, 0) } == 0;
+    // A zombie is over.
+    let state = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output();
+    there && state.is_ok_and(|ps| !ps.stdout.trim_ascii_start().starts_with(b"Z"))
+}
+
+/// The number after `name=` in what a shell printed.
+fn number(text: &str, name: &str) -> i32 {
+    let at = text.rfind(&format!("{name}=")).unwrap() + name.len() + 1;
+    let digits: String = text[at..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().unwrap()
+}
+
+#[test]
+fn output_is_all_there_after_the_window_went_and_the_program_was_replaced() {
+    let session = Session::start("outlives");
+    let mut first = session.attach("first");
+    first.type_in(1, "i=0; while [ $i -lt 400 ]; do echo line$i.; i=$((i+1)); sleep 0.005; done\n");
+    first.type_in(2, "echo all''done\n");
+    first.until("line20.");
+    drop(first);
+    // Two updates while the job runs.
+    for _ in 0..2 {
+        let new = session.folder.join("kr.new");
+        std::fs::copy(KR, &new).unwrap();
+        std::fs::rename(&new, session.folder.join("kr")).unwrap();
+    }
+    // Starting it again is the same session.
+    assert_eq!(session.hold(), "there");
+
+    let mut second = session.attach("second");
+    let seen = second.until("alldone");
+    assert_eq!(second.gaps, 0);
+    let lines: Vec<&str> = seen.lines().filter(|line| line.starts_with("line")).collect();
+    let all: Vec<String> = (0..400).map(|i| format!("line{i}.")).collect();
+    assert_eq!(lines, all);
+}
+
+#[test]
+fn two_type_at_once_and_what_is_sent_twice_is_typed_once() {
+    let session = Session::start("typing");
+    let mut one = session.attach("one");
+    let mut two = session.attach("two");
+    // No echo: it would land in the middle of the answers.
+    one.type_in(1, "stty -echo; echo loop''ing; while read -r l; do echo \"got:$l.\"; done\n");
+    one.until("looping\r\n");
+    for i in 2..=40 {
+        one.type_in(i, &format!("one{i}\n"));
+        two.type_in(i, &format!("two{i}\n"));
+    }
+    while one.typed < 40 {
+        one.hear();
+    }
+    // A phone that lost its connection sends again what it isn't sure of.
+    let mut again = session.attach("one");
+    again.type_in(40, "one40\n");
+    again.type_in(41, "after\n");
+    // Lines from two screens arrive in no set order.
+    again.until("got:after.");
+    again.until("got:one40.");
+    let seen = again.until("got:two40.");
+    for i in 2..=40 {
+        for who in ["one", "two"] {
+            assert_eq!(seen.matches(&format!("got:{who}{i}.")).count(), 1, "{who}{i}: {seen}");
+        }
+    }
+    // Each is told how far its own input got.
+    while again.typed < 41 {
+        again.hear();
+    }
+}
+
+#[test]
+fn a_screen_that_reads_nothing_holds_up_nobody() {
+    let session = Session::start("stalled");
+    let mut stalled = session.attach("stalled");
+    let mut reader = Conn::connect(&session.socket, "reader", false).unwrap();
+    let mut sender = reader.sender().unwrap();
+    reader.attach(From::Start).unwrap();
+    sender.input(1, b"yes | head -c 20000000; echo end''mark\n").unwrap();
+    // The reader gets to the end at its own pace, whatever the other one does.
+    let began = Instant::now();
+    let mut tail = Vec::new();
+    while !tail.windows(7).any(|part| part == b"endmark") {
+        assert!(began.elapsed() < SOON, "the output stopped");
+        if let Msg::Output { bytes, .. } = reader.receive().unwrap().unwrap() {
+            tail.drain(..tail.len().saturating_sub(16));
+            tail.extend(bytes);
+        }
+    }
+    // The stalled one is told what is left, and goes on from there.
+    while !stalled.seen.windows(7).any(|part| part == b"endmark") {
+        stalled.seen.drain(..stalled.seen.len().saturating_sub(16));
+        stalled.hear();
+    }
+    assert!(stalled.gaps > 0, "20 MB fit nowhere");
+}
+
+#[test]
+fn closing_ends_what_runs_but_not_what_was_made_to_stay() {
+    let session = Session::start("closing");
+    let mut screen = session.attach("one");
+    // A plain job, one that only takes note of the hang-up, and one that was told to ignore it.
+    screen.type_in(1, "sleep 300 & echo plain=$!\n");
+    screen.type_in(2, "sh -c 'trap : HUP; while :; do sleep 1; done' & echo stubborn=$!\n");
+    screen.type_in(3, "nohup sleep 301 >/dev/null 2>&1 & echo stays=$!\n");
+    screen.type_in(4, "echo end''mark\n");
+    let seen = screen.until("endmark\r\n");
+    let [plain, stubborn, stays] = ["plain", "stubborn", "stays"].map(|name| number(&seen, name));
+    let info = Conn::connect(&session.socket, "look", false).unwrap().info().unwrap();
+    assert!(!info.alone);
+    // `nohup` needs a moment to do its part.
+    std::thread::sleep(Duration::from_millis(300));
+    Conn::connect(&session.socket, "close", false).unwrap().close().unwrap();
+    until("the plain job ends", || !alive(plain));
+    until("the job that only notes the hang-up ends", || !alive(stubborn));
+    until("the holder ends", || !alive(info.holder as i32) && !session.socket.exists());
+    assert!(alive(stays));
+    // SAFETY: the job that this test started.
+    unsafe { libc::kill(stays, libc::SIGKILL) };
+}
+
+#[test]
+fn the_end_of_the_shell_is_told_and_nothing_stays() {
+    let session = Session::start("ending");
+    let mut screen = session.attach("one");
+    let holder = Conn::connect(&session.socket, "look", false).unwrap().info().unwrap().holder;
+    screen.type_in(1, "echo by''e; exit 7\n");
+    let ended = loop {
+        if let Msg::Ended(ended) = screen.hear() {
+            break ended;
+        }
+    };
+    assert_eq!((ended.exit, ended.typed), (Some(7), true));
+    assert!(String::from_utf8_lossy(&screen.seen).contains("bye"));
+    drop(screen);
+    until("the holder ends", || !alive(holder as i32) && !session.socket.exists());
+}
+
+#[test]
+fn a_session_takes_the_size_of_who_types() {
+    let session = Session::start_as("sizes", |start| {
+        start.size = kr_wire::TermSize { cols: 90, rows: 30 };
+    });
+    let mut desk = session.attach("desk");
+    let mut phone = session.attach("phone");
+    desk.sender.fits(kr_wire::TermSize { cols: 120, rows: 40 }, (0, 0)).unwrap();
+    phone.sender.fits(kr_wire::TermSize { cols: 40, rows: 20 }, (0, 0)).unwrap();
+    // Looking changes nothing.
+    desk.type_in(0, "stty size; echo o''ne\n");
+    assert!(desk.until("one\r\n").contains("30 90"));
+    phone.type_in(1, "stty size; echo t''wo\n");
+    assert!(phone.until("two\r\n").contains("20 40"));
+    desk.type_in(1, "stty size; echo thr''ee\n");
+    assert!(desk.until("three\r\n").contains("40 120"));
+}

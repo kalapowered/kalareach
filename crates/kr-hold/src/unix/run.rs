@@ -15,6 +15,7 @@ use std::os::unix::net::UnixListener;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, ExitCode};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long output that a program left behind may keep coming after the shell is gone.
@@ -135,9 +136,9 @@ impl holder::Pty for System {
         super::procs::session(shell).iter().all(|process| process.pid == shell)
     }
 
-    fn hang_up(&self) {
+    fn hang_up(&self) -> Option<JoinHandle<()>> {
         let shell = self.shell;
-        let _ = holder::spawn(move || close::hang_up(shell));
+        holder::spawn(move || close::hang_up(shell)).ok()
     }
 }
 
@@ -155,6 +156,7 @@ fn accept(holder: &Arc<Holder>, listener: UnixListener) -> io::Result<()> {
             }
         }
     })
+    .map(drop)
 }
 
 /// Waits for the shell, then tells the reader through the pipe.
@@ -172,6 +174,7 @@ fn watch(holder: &Arc<Holder>, mut shell: Child, mut tell: File) -> io::Result<(
         drop(tell);
         drop(holder);
     })
+    .map(drop)
 }
 
 /// Puts everything the terminal prints into the ring, until the shell is gone.
@@ -210,6 +213,7 @@ fn read(holder: &Arc<Holder>, mut master: File, mut told: File) -> io::Result<()
         let _ = told.read_to_end(&mut ended);
         holder.end(serde_json::from_slice(&ended).unwrap_or_default());
     })
+    .map(drop)
 }
 
 /// Waits until one of them can be read or has ended. A negative descriptor is left out.

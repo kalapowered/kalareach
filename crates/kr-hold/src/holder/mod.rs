@@ -33,8 +33,9 @@ pub trait Pty: Send + Sync {
     fn front(&self) -> u32;
     /// No process but the shell has this terminal.
     fn alone(&self) -> bool;
-    /// Hangs up the way a closed window does and makes sure of it. Returns at once.
-    fn hang_up(&self);
+    /// Hangs up the way a closed window does and makes sure of it. Returns at once, with the
+    /// thread that does the making sure: the holder may not leave before it is done.
+    fn hang_up(&self) -> Option<thread::JoinHandle<()>>;
 }
 
 /// A connection to the socket.
@@ -111,7 +112,8 @@ impl Holder {
         }
         drop(state);
         self.typing.notify_all();
-        self.pty.hang_up();
+        let hanging = self.pty.hang_up();
+        self.state().hanging = hanging;
     }
 
     /// Takes one connection, with a thread for each direction.
@@ -296,6 +298,7 @@ impl Holder {
                 holder.news.notify_all();
             }
         })
+        .map(drop)
     }
 
     fn next_input(&self) -> Option<Input> {
@@ -348,6 +351,12 @@ impl Holder {
             let waited = self.life.wait_timeout(state, left.min(Duration::from_millis(100)));
             state = waited.unwrap_or_else(|poisoned| poisoned.into_inner()).0;
         }
+        // What didn't hear the hang-up is killed before we go.
+        let hanging = state.hanging.take();
+        drop(state);
+        if let Some(hanging) = hanging {
+            let _ = hanging.join();
+        }
     }
 }
 
@@ -356,6 +365,6 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
 
-pub fn spawn(run: impl FnOnce() + Send + 'static) -> io::Result<()> {
-    thread::Builder::new().stack_size(STACK).spawn(run).map(drop)
+pub fn spawn(run: impl FnOnce() + Send + 'static) -> io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new().stack_size(STACK).spawn(run)
 }
