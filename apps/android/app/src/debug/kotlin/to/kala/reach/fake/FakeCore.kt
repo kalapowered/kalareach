@@ -244,6 +244,8 @@ class FakeCore(private val context: Context, scenario: String) : CoreInterface {
         later { for (l in conversations["$machine/$session"].orEmpty()) l.ended() }
     }
 
+    override fun appearance(dark: Boolean) {}
+
     override fun appSeen(machine: String, app: String) =
         change(machine) { card -> card.copy(apps = card.apps.map { if (it.id == app) it.copy(new = false) else it }) }
 

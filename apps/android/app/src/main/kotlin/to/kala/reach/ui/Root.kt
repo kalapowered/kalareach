@@ -85,6 +85,9 @@ fun Root(model: AppModel) {
         // Two columns need height too: a phone held sideways is wide, but not a tablet.
         val window = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.let { DpSize(it.width.toDp(), it.height.toDp()) } }
         val wide = window.width >= 840.dp && window.height >= 480.dp
+        // A program that asks a terminal for its colours is told what this phone draws.
+        val dark = kala.dark
+        LaunchedEffect(dark) { model.core.appearance(dark) }
 
         LaunchedEffect(nav) {
             model.gone.collect { follow(nav, it) }

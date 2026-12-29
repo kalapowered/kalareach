@@ -363,6 +363,8 @@ private fun RunMark(state: RunState, exit: Int?, took: ULong?) {
             style = Type.footnoteStrong, color = p.danger,
         )
         RunState.STOPPED -> Text(stringResource(R.string.stopped), style = Type.footnote, color = p.inkThird)
+        // It waits for the person, so nothing spins.
+        RunState.OPEN -> Text(stringResource(R.string.open), style = Type.footnote, color = p.inkThird)
         RunState.GOOD, RunState.UNKNOWN -> Text(took?.let { Words.took(res, it) }.orEmpty(), style = Type.footnote, color = p.inkThird)
     }
 }
