@@ -32,31 +32,45 @@ jobs:
           PULL: ${{ github.event.pull_request.number }}
 
   sign:
-    if: github.event.issue.pull_request && contains(github.event.comment.body, 'and I sign it')
+    if: >-
+      github.event.issue.pull_request && github.event.comment.user.type != 'Bot'
+      && contains(github.event.comment.body, 'sign it')
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     permissions:
-      # To write the signature on the branch `cla`, and to run the failed check again.
+      # To write the signature on the branch `cla`, to answer a line that doesn't sign, and to
+      # run the agreement's check again.
       contents: write
-      pull-requests: read
+      pull-requests: write
       actions: write
+    # One of these waits for the checks of a pull request at a time.
+    concurrency:
+      group: cla-sign-${{ github.event.issue.number }}-${{ github.event.comment.user.id }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - run: scripts/cla.sh sign "$PULL" "$COMMENT"
+      - id: sign
+        run: scripts/cla.sh sign
         env:
           GH_TOKEN: ${{ github.token }}
-          PULL: ${{ github.event.issue.number }}
-          COMMENT: ${{ github.event.comment.id }}
-      - name: Run the check again, so that it turns green
+      # Only the agreement's own job runs again, never a build or a test that failed.
+      - name: Check the agreement again, so that it turns green
+        if: steps.sign.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PULL: ${{ github.event.issue.number }}
         run: |
           head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL" --jq .head.sha)
-          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow check.yml --commit "$head" --limit 1 \
-            --json databaseId --jq '.[0].databaseId')
+          run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow check.yml --commit "$head" \
+            --event pull_request --limit 1 --json databaseId --jq '.[0].databaseId')
           [ -n "$run" ] || exit 0
-          # Only a run that is over can be run again.
-          gh run watch -R "$GITHUB_REPOSITORY" "$run" >/dev/null 2>&1 || true
-          gh run rerun -R "$GITHUB_REPOSITORY" "$run" --failed || true
+          # A job runs again only when its run is over. Asked once a minute, to spare the limit.
+          for _ in $(seq 40); do
+            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status)
+            [ "$state" != completed ] || break
+            sleep 60
+          done
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=50" \
+            --jq '.jobs[] | select(.name == "cla" and .conclusion == "failure") | .id')
+          [ -z "$job" ] || gh api -X POST "repos/$GITHUB_REPOSITORY/actions/jobs/$job/rerun"
