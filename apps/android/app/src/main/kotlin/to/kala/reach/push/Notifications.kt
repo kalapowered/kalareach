@@ -222,6 +222,9 @@ object Notifications {
     fun builder(context: Context, channel: String = NEEDS) = NotificationCompat.Builder(context, channel)
         .setSmallIcon(R.drawable.ic_stat_mark)
         .setColor(context.getColor(R.color.notification))
+        // The system makes buttons of its own from addresses and links it finds in the words, and
+        // what a command mentions is nothing to tap.
+        .setAllowSystemGeneratedContextualActions(false)
 
     private fun plain(context: Context) = builder(context)
         .setContentTitle(context.getString(R.string.app_name))
@@ -245,7 +248,7 @@ object Notifications {
      * Whether a notification shows all of [text] in [lines] lines. Android cuts a longer one off without
      * a sign, and nobody should allow what they couldn't read.
      */
-    private fun shows(context: Context, text: String, lines: Int): Boolean {
+    private fun fits(context: Context, text: String, lines: Int): Boolean {
         val screen = context.resources.configuration
         // The card's width less its margins, at about 8 dp a character.
         val width = ((screen.screenWidthDp - 124) / (8 * screen.fontScale)).toInt().coerceAtLeast(1)
@@ -304,14 +307,14 @@ object Notifications {
             is NoteWhat.Permission -> {
                 b.addAction(
                     NotificationCompat.Action.Builder(0, context.getString(R.string.deny), tap(Tap.DENY).service(context)).build())
-                if (shows(context, note.body, TEXT_LINES)) b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
+                if (fits(context, note.body, TEXT_LINES)) b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
                 else openButton()
             }
             is NoteWhat.Question -> {
                 val choices = what.choices
                 // Three buttons are all a notification has; more choices get a row of their own.
                 val spare = if (what.free) 2 else 3
-                if (choices.size > 4 || !shows(context, note.body, if (choices.size > spare) ROW_LINES else TEXT_LINES)) {
+                if (choices.size > 4 || !fits(context, note.body, if (choices.size > spare) ROW_LINES else TEXT_LINES)) {
                     openButton()
                 } else {
                     if (choices.size <= spare) {
