@@ -22,6 +22,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 sys.dont_write_bytecode = True  # nothing is left in the repository
@@ -66,6 +67,22 @@ class Pairing:
 
 def right(rows):
     return sum(1 for row in rows if row["right"] and not row["miss"])
+
+
+def pictures(events, device):
+    """Takes the pictures the test asks for."""
+    taken = 0
+    while True:
+        with open(events) as file:
+            asked = [line.split()[0] for line in file if line.startswith("picture-") and line.endswith("\n")]
+        for word in asked[taken:]:
+            path = f"/tmp/kr-push-{word.removeprefix('picture-')}"
+            subprocess.run(["xcrun", "simctl", "io", device, "screenshot", "--type=png", path + ".part"],
+                           check=False, capture_output=True)
+            if os.path.exists(path + ".part"):
+                os.replace(path + ".part", path + ".png")
+        taken = len(asked)
+        time.sleep(0.2)
 
 
 def long_turn(r, device):
@@ -155,6 +172,7 @@ def main():
     r = claude_round.Round(kr)
     events = os.path.join(r.scratch, "events")
     open(events, "w").close()
+    threading.Thread(target=pictures, args=(events, device), daemon=True).start()
     runner = None
 
     def seen(name, number):

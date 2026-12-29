@@ -196,8 +196,15 @@ final class PushRound: XCTestCase {
         try? handle?.close()
     }
 
+    /// The script takes the picture from outside. XCTest's own shows a locked phone some minutes
+    /// ahead, with the clock forward and "now" turned into "5m ago".
     private func shot(_ name: String) {
-        try? XCUIScreen.main.screenshot().pngRepresentation
-            .write(to: URL(fileURLWithPath: "/tmp/kr-push-\(name).png"))
+        let file = "/tmp/kr-push-\(name).png"
+        try? FileManager.default.removeItem(atPath: file)
+        note("picture-\(name)", 0)
+        let until = Date().addingTimeInterval(15)
+        while !FileManager.default.fileExists(atPath: file), Date() < until {
+            Thread.sleep(forTimeInterval: 0.2)
+        }
     }
 }
