@@ -540,7 +540,15 @@ def plan(r):
     assert ask["what"]["title"] == "Implement this plan?", ask
     wait("the question at the desk", lambda: "Implement this plan?" in screen(), 30)
     r.answer(ask, {"is": "allow"})
-    wait("plan.txt", lambda: r.there("plan.txt"))
+
+    def written():
+        # A model may write it with a command that Codex asks about first.
+        for asked in r.main.status()["asks"]:
+            if asked["what"]["is"] == "permission" and asked["id"] != ask["id"]:
+                r.main.call(do="answer", ask=asked["id"], answer={"is": "allow"})
+        return r.there("plan.txt")
+
+    wait("plan.txt", written)
     r.idle()
     wait("the question at the desk to go", lambda: "Implement this plan?" not in screen(), 15)
 
