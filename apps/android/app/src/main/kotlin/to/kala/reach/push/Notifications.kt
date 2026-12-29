@@ -319,17 +319,6 @@ object Notifications {
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    /**
-     * Whether a notification shows all of [text] in [lines] lines. Android cuts a longer one off without
-     * a sign, and nobody should allow what they couldn't read.
-     */
-    private fun fits(context: Context, text: String, lines: Int): Boolean {
-        val screen = context.resources.configuration
-        // The card's width less its margins, at about 8 dp a character.
-        val width = ((screen.screenWidthDp - 124) / (8 * screen.fontScale)).toInt().coerceAtLeast(1)
-        return text.split('\n').sumOf { (it.length + width - 1).coerceAtLeast(width) / width } <= lines
-    }
-
     private fun build(
         context: Context,
         opened: OpenedNote,
@@ -359,6 +348,8 @@ object Notifications {
         // What waits for an answer stands by itself: in a group with older ones, its buttons are a
         // second tap away on a locked phone.
         if (what !is NoteWhat.Finished) b.setGroup("waiting.$push")
+        val screen = context.resources.configuration
+        val fit = NoteFit(screen.screenWidthDp, screen.fontScale)
         val session = note.session.ifEmpty { null }
         // Which ask a tap on it is about, so that the session shows that one first.
         val asked = askOf(note)
@@ -385,20 +376,29 @@ object Notifications {
             is NoteWhat.Permission -> {
                 b.addAction(
                     NotificationCompat.Action.Builder(0, context.getString(R.string.deny), tap(Tap.DENY).service(context)).build())
-                if (fits(context, note.body, TEXT_LINES)) b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
+                if (fit.text(note.body, TEXT_LINES)) b.addAction(guarded(context.getString(R.string.allow), tap(Tap.ALLOW)))
                 else openButton()
             }
             is NoteWhat.Question -> {
                 val choices = what.choices
                 // Three buttons are all a notification has; more choices get a row of their own.
                 val spare = if (what.free) 2 else 3
-                if (choices.size > 4 || !fits(context, note.body, if (choices.size > spare) ROW_LINES else TEXT_LINES)) {
+                val stacked = choices.size > spare
+                val labels = choices.map { it.name } +
+                    listOfNotNull(context.getString(R.string.reply).takeIf { what.free && !stacked })
+                if (choices.size > 4 || !fit.buttons(labels, stacked) ||
+                    !fit.text(note.body, if (stacked) ROW_LINES else TEXT_LINES)
+                ) {
                     openButton()
                 } else {
                     if (choices.size <= spare) {
                         for (choice in choices) b.addAction(guarded(choice.name, tap(Tap.CHOICE, choice.id, what.question)))
                     } else {
-                        val view = RemoteViews(context.packageName, R.layout.notification_choices)
+                        val view = RemoteViews(
+                            context.packageName,
+                            if (fit.pairs(choices.map { it.name })) R.layout.notification_choice_pairs
+                            else R.layout.notification_choices,
+                        )
                         view.setTextViewText(R.id.title, note.title)
                         view.setTextViewText(R.id.body, note.body)
                         listOf(R.id.c0, R.id.c1, R.id.c2, R.id.c3).forEachIndexed { i, slot ->

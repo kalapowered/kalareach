@@ -16,6 +16,7 @@ import to.kala.reach.push.Notifications
 import uniffi.kr_core.CoreInterface
 import uniffi.kr_core.OpenedNote
 import uniffi.kr_wire.Note
+import uniffi.kr_wire.NoteChoice
 import uniffi.kr_wire.NoteWhat
 import java.io.File
 
@@ -37,16 +38,21 @@ object CoreFactory {
             "new" -> model.newSession = NewSession(null)
             "licences" -> model.go(Go.Licences)
             "notify" -> model.offerNotifications = true
-            "note" -> demoNote(context, intent.getStringExtra("text") ?: "Run: npm run migrate -- --env staging")
+            "note" -> demoNote(
+                context, intent.getStringExtra("text") ?: "Run: npm run migrate -- --env staging",
+                intent.getStringExtra("choices")?.split(","),
+            )
         }
     }
 
-    /** A permission notification as a machine's push would make it. Its buttons lead nowhere. */
-    private fun demoNote(context: Context, text: String) {
+    /** A permission, or a question with [choices], as a machine's push would make it. Its buttons lead nowhere. */
+    private fun demoNote(context: Context, text: String, choices: List<String>?) {
         val title = "Claude Code on Studio Mac"
+        val ask = "ask-demo-${System.currentTimeMillis()}"
         val note = Note(
-            "studio", "claude", System.currentTimeMillis().toULong(), title,
-            text, NoteWhat.Permission("ask-demo-${System.currentTimeMillis()}"),
+            "studio", "claude", System.currentTimeMillis().toULong(), title, text,
+            if (choices == null) NoteWhat.Permission(ask)
+            else NoteWhat.Question(ask, "which", choices.map { NoteChoice(it, it) }, false),
         )
         val id = "demo ${System.currentTimeMillis()}"
         Notifications.shows(context, OpenedNote(note, "Studio Mac"), sealed = id, push = id, loud = true)
