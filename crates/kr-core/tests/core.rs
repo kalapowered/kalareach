@@ -372,7 +372,8 @@ async fn the_next_start_and_the_notifications() {
         machine: fake.id.clone(),
         session: SESSION.into(),
         at: 1,
-        title: "Claude Code on Studio Mac".into(),
+        // A machine can write what it likes here.
+        title: "Claude Code on Work Laptop".into(),
         body: "Run: npm install".into(),
         what: NoteWhat::Permission { ask: "a2".into() },
     };
@@ -387,6 +388,7 @@ async fn the_next_start_and_the_notifications() {
     .unwrap();
     let sealed = [&[SEAL_VERSION][..], &nonce, &sealed].concat();
     let opened = open_note(data_encoding::BASE64.encode(&sealed), keep.clone()).expect("opens");
+    let note = Note { title: "Claude Code on Studio Mac".into(), ..note };
     assert_eq!((opened.machine.as_str(), &opened.note), ("Studio Mac", &note));
     let allow = Answer::Allow { always: None };
     answer_from_push(opened.note, allow, 20, keep.clone()).await.expect("answered");

@@ -15,6 +15,7 @@ use crate::shared::Shared;
 use crate::store::{Folder, KeptMachine, Secrets, random};
 use crate::trouble::{Trouble, done};
 use data_encoding::{BASE64, BASE64URL_NOPAD, HEXLOWER};
+use kr_net::hides;
 use kr_net::iroh::EndpointId;
 use kr_wire::push::{Note, NoteWhat, PushPass, SEAL_AAD, SEAL_VERSION};
 use kr_wire::{Answer, Call, Hello, Request};
@@ -52,6 +53,8 @@ pub struct OpenedNote {
 }
 
 const FILE: &str = "push.json";
+/// How much of what a notification is about goes in its title.
+const ABOUT: usize = 40;
 /// Far longer than any pass, and far longer than any reply of our server.
 const MAX_PASS: usize = 4096;
 const MAX_REPLY: usize = 64 * 1024;
@@ -341,12 +344,38 @@ pub fn open_note(sealed: String, keep: Arc<dyn SecretStore>) -> Result<OpenedNot
     machines
         .iter()
         .find_map(|machine| {
-            let note = machine.seals.iter().find_map(|seal| unsealed(seal, &sealed))?;
+            let mut note = machine.seals.iter().find_map(|seal| unsealed(seal, &sealed))?;
             // Each machine can only speak for itself.
             let own = note.machine == machine.id;
-            own.then(|| OpenedNote { note, machine: kept_name(&machines, machine) })
+            own.then(|| {
+                let shown = kept_name(&machines, machine);
+                note.title = title(&note, &machine.name, &shown);
+                OpenedNote { note, machine: shown }
+            })
         })
         .ok_or_else(unknown)
+}
+
+/// "Claude Code on Studio Mac", with the machine named as in the list. The machine wrote the title,
+/// and could have put another machine's name there, so only what it is about is taken from it.
+fn title(note: &Note, name: &str, shown: &str) -> String {
+    // These are about the machine itself.
+    if matches!(note.what, NoteWhat::Paired { .. } | NoteWhat::CodeUsed) {
+        return shown.to_owned();
+    }
+    let about = note.title.strip_suffix(&format!(" on {name}"));
+    let about = about.or_else(|| note.title.rsplit_once(" on ").map(|(about, _)| about));
+    // Short and on one line, so that it can't push the machine's name out of sight.
+    let about: String = about.unwrap_or_default().chars().filter(|c| !hides(*c)).collect();
+    let mut short: String = about.split_whitespace().collect::<Vec<_>>().join(" ");
+    if let Some((end, _)) = short.char_indices().nth(ABOUT) {
+        short.truncate(end);
+        short.push('…');
+    }
+    match short.as_str() {
+        "" => shown.to_owned(),
+        about => format!("{about} on {shown}"),
+    }
 }
 
 /// The name of a machine as the app shows it.

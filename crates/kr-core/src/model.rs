@@ -111,8 +111,13 @@ pub(crate) fn told_apart<'a>(
     name: &str,
     mut all: impl Iterator<Item = (&'a str, &'a str)>,
 ) -> String {
-    let lower = name.to_lowercase();
-    if all.any(|(other, theirs)| other != id && theirs.to_lowercase() == lower) {
+    // Spaces and characters that don't show make no difference to the eye.
+    let seen = |name: &str| {
+        let shown = name.chars().filter(|c| !c.is_whitespace() && !kr_net::hides(*c));
+        shown.collect::<String>().to_lowercase()
+    };
+    let own = seen(name);
+    if all.any(|(other, theirs)| other != id && seen(theirs) == own) {
         format!("{name} ({})", id.get(..4).unwrap_or(id))
     } else {
         name.to_owned()
@@ -206,5 +211,8 @@ mod tests {
         assert_eq!(shown("aaaa1111", "Studio Mac"), "Studio Mac (aaaa)");
         assert_eq!(shown("bbbb2222", "studio mac"), "studio mac (bbbb)");
         assert_eq!(shown("cccc3333", "Server"), "Server");
+        let padded = [("aaaa1111", "Studio Mac"), ("dddd4444", "Studio  Mac\u{200b} ")];
+        let shown = told_apart("aaaa1111", "Studio Mac", padded.into_iter());
+        assert_eq!(shown, "Studio Mac (aaaa)");
     }
 }
