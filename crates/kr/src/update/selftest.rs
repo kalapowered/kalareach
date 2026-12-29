@@ -91,10 +91,13 @@ mod unix {
 
         let mut main = Command::new(std::env::current_exe()?);
         main.arg("main").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        let main = Running(main.spawn().context("no main process")?);
+        let mut main = Running(main.spawn().context("no main process")?);
         MAIN.store(main.0.id() as i32, Ordering::SeqCst);
         wait_for_main(&session).context("the main process doesn't find the session")?;
-        window(&session).context("the window doesn't work")
+        window(&session).context("the window doesn't work")?;
+        // The window talks to the holder, so it works without one: the main process has to have stayed.
+        ensure!(main.0.try_wait()?.is_none() && answers(), "the main process didn't stay");
+        Ok(())
     }
 
     /// A test that hangs ends itself. A holder is a process of its own, so nobody else would.
@@ -110,6 +113,15 @@ mod unix {
             eprintln!("not done within {ALL:?}");
             std::process::exit(1);
         });
+    }
+
+    /// Whether the main process says anything at all.
+    fn answers() -> bool {
+        let reply = Main::connect().and_then(|mut main| {
+            main.send(&ToMain::Status)?;
+            main.recv()
+        });
+        matches!(reply, Ok(FromMain::Status { .. }))
     }
 
     fn wait_for_main(session: &str) -> anyhow::Result<()> {
