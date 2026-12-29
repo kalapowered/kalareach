@@ -122,3 +122,15 @@ extension Attachment {
     /// How it appears inside the text.
     var token: String { "[\(name)]" }
 }
+
+extension MachineCard {
+    /// This phone was removed there, so nothing that it last showed counts any more.
+    var gone: Bool { if case .removed = link { true } else { false } }
+    /// What it shows can be acted on now.
+    var live: Bool {
+        switch link {
+        case .connected, .connecting: true
+        default: false
+        }
+    }
+}

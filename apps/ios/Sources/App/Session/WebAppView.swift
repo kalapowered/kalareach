@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
 // A web app that runs on the machine, shown here. The core carries its port to this phone while the
-// page is open.
+// page is open. The view stays on that app: any other page opens in the browser.
 
 import SwiftUI
 import WebKit
@@ -14,15 +14,14 @@ struct WebAppView: View {
 
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var page = WebPage()
+    @State private var page: WebPage?
     @State private var app: WebApp?
-    @State private var home: URL?
     @State private var failure: String?
 
     var body: some View {
         NavigationStack {
             Group {
-                if home != nil {
+                if let page {
                     WebView(page)
                 } else if let failure {
                     VStack(spacing: Space.m) {
@@ -37,8 +36,8 @@ struct WebAppView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.ground)
-            .navigationTitle(page.title.isEmpty ? shownAddress : page.title)
-            .navigationSubtitle(page.title.isEmpty ? "" : shownAddress)
+            .navigationTitle(title.isEmpty ? shownAddress : title)
+            .navigationSubtitle(title.isEmpty ? "" : shownAddress)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -46,17 +45,17 @@ struct WebAppView: View {
                 }
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button("Back", systemImage: "chevron.left") {
-                        if let previous = page.backForwardList.backList.last { page.load(previous) }
+                        if let previous = page?.backForwardList.backList.last { page?.load(previous) }
                     }
-                    .disabled(page.backForwardList.backList.isEmpty)
-                    Button("Reload", systemImage: "arrow.clockwise") { _ = page.reload() }
-                        .disabled(home == nil)
+                    .disabled(page?.backForwardList.backList.isEmpty != false)
+                    Button("Reload", systemImage: "arrow.clockwise") { _ = page?.reload() }
+                        .disabled(page == nil)
                     Spacer()
                     // Safari reaches it too, as long as this screen keeps the port open.
                     Button("Open in Safari", systemImage: "safari") {
-                        if let url = page.url ?? home { UIApplication.shared.open(url) }
+                        if let url = page?.url { UIApplication.shared.open(url) }
                     }
-                    .disabled(home == nil)
+                    .disabled(page?.url == nil)
                 }
             }
         }
@@ -64,9 +63,11 @@ struct WebAppView: View {
         .onDisappear { app?.stop() }
     }
 
+    private var title: String { page?.title ?? "" }
+
     private var shownAddress: String {
         let url = URL(string: address)
-        let path = page.url?.path() ?? url?.path() ?? ""
+        let path = page?.url?.path() ?? url?.path() ?? ""
         return "\(url?.host() ?? "localhost"):\(port)\(path == "/" ? "" : path)"
     }
 
@@ -82,10 +83,27 @@ struct WebAppView: View {
             if let path = URL(string: address)?.path(), path != "/", !path.isEmpty {
                 local.append(path: path)
             }
-            home = local
+            let page = WebPage(navigationDecider: StayOnTheApp(home: local))
             _ = page.load(URLRequest(url: local))
+            self.page = page
         } catch {
             failure = Trouble.words(error)
         }
+    }
+}
+
+private struct StayOnTheApp: WebPage.NavigationDeciding {
+    let home: URL
+
+    func decidePolicy(
+        for action: WebPage.NavigationAction, preferences: inout WebPage.NavigationPreferences
+    ) async -> WKNavigationActionPolicy {
+        // What a page embeds in itself is its own business.
+        guard action.target?.isMainFrame != false, let url = action.request.url,
+              url.scheme == "http" || url.scheme == "https",
+              url.host() != home.host() || url.port != home.port
+        else { return .allow }
+        await UIApplication.shared.open(url)
+        return .cancel
     }
 }

@@ -19,6 +19,10 @@ struct HomeView: View {
             }
             .background(Color.ground)
             .toolbar(.hidden, for: .navigationBar)
+            // What scrolls up goes under the clock, not through it.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Color.clear.frame(height: 0).background(Color.ground, ignoresSafeAreaEdges: .top)
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(spacing: Space.xs) {
                     ProblemLine()
@@ -40,6 +44,8 @@ struct HomeView: View {
 /// The wordmark and the page's name, which scroll away with the page.
 struct PageTitle: View {
     let title: String
+    /// Less where the list around it already has a margin.
+    var margin = Space.page
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
@@ -47,7 +53,7 @@ struct PageTitle: View {
             Text(title).font(Type.pageTitle).accessibilityAddTraits(.isHeader)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Space.page)
+        .padding(.horizontal, margin)
         .padding(.top, Space.xs)
     }
 }
@@ -100,7 +106,8 @@ private struct HomeBar: View {
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: symbol).font(.system(size: 17, weight: .medium)).frame(height: 20)
-                Text(title).font(.caption2.weight(.semibold))
+                // With very large text the words would be cut off.
+                if !type.isAccessibilitySize { Text(title).font(.caption2.weight(.semibold)) }
             }
             .foregroundStyle(on ? Color.sageText : Color.inkSecond)
             .frame(width: 84, height: 50)
@@ -108,6 +115,7 @@ private struct HomeBar: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PressStyle())
+        .accessibilityLabel(title)
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .accessibilityIdentifier("tab-\(title.lowercased())")
     }

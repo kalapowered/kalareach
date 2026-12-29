@@ -6,6 +6,7 @@ import SwiftUI
 
 struct WelcomeView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var type
     @State private var windows = false
     @State private var copied = false
 
@@ -44,31 +45,37 @@ struct WelcomeView: View {
                 .padding(.horizontal, Space.page)
                 .padding(.top, Space.xl)
                 .padding(.bottom, Space.m)
+
+                // With very large text the buttons would cover the steps, so they follow them.
+                if type.isAccessibilitySize { ways }
             }
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 0) {
-                Button {
-                    model.pairing = PairingRequest(start: .camera)
-                } label: {
-                    Label("Scan the code", systemImage: "viewfinder")
-                }
-                .buttonStyle(.primary)
-                .accessibilityIdentifier("scan")
-                Button("Type the code") { model.pairing = PairingRequest(start: .typing) }
-                    .buttonStyle(.plainLink)
-                    .accessibilityIdentifier("type-code")
-            }
-            .frame(maxWidth: 520)
-            .padding(.horizontal, Space.page)
-            .padding(.top, Space.xs)
-            .padding(.bottom, Space.xxs)
-            .frame(maxWidth: .infinity)
-            .background(Color.ground.ignoresSafeArea())
+            if !type.isAccessibilitySize { ways.background(Color.ground.ignoresSafeArea()) }
         }
+    }
+
+    private var ways: some View {
+        VStack(spacing: 0) {
+            Button {
+                model.pairing = PairingRequest(start: .camera)
+            } label: {
+                Label("Scan the code", systemImage: "viewfinder")
+            }
+            .buttonStyle(.primary)
+            .accessibilityIdentifier("scan")
+            Button("Type the code") { model.pairing = PairingRequest(start: .typing) }
+                .buttonStyle(.plainLink)
+                .accessibilityIdentifier("type-code")
+        }
+        .frame(maxWidth: 520)
+        .padding(.horizontal, Space.page)
+        .padding(.top, Space.xs)
+        .padding(.bottom, Space.xxs)
+        .frame(maxWidth: .infinity)
     }
 
     private func step(_ number: Int, _ title: String, @ViewBuilder content: () -> some View) -> some View {

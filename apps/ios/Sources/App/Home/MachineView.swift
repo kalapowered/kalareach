@@ -36,13 +36,17 @@ struct MachineView: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: Space.xxs) {
-                    LinkLine(card: card)
-                    Text("\(card.machine.system), kr \(card.machine.version)")
-                        .font(Type.note)
-                        .foregroundStyle(.inkThird)
+                    if case .connected = card.link {
+                        Text(card.machine.updating ? "\(card.machine.system), updating" : card.machine.system)
+                            .font(Type.note)
+                            .foregroundStyle(.inkThird)
+                    } else {
+                        LinkLine(card: card)
+                    }
                 }
+                // In line with the title above.
                 .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                .listRowInsets(EdgeInsets())
             }
 
             if asleep(card) {
@@ -54,7 +58,7 @@ struct MachineView: View {
                 }
             }
 
-            if !card.sessions.isEmpty {
+            if !card.sessions.isEmpty, !card.gone {
                 Section(asleep(card) ? "Last time it had" : "Running") {
                     ForEach(card.sessions) { session in
                         Button {
@@ -99,6 +103,10 @@ struct MachineView: View {
             }
 
             Section {
+                DisclosureGroup("Details") {
+                    LabeledContent("System", value: card.machine.system)
+                    LabeledContent("kr", value: card.machine.version)
+                }
                 Button("Remove \(card.machine.name)", role: .destructive) { removing = true }
                     .accessibilityIdentifier("remove-machine")
             }
@@ -116,8 +124,17 @@ struct MachineView: View {
                     .padding(.horizontal, Space.page)
                     .padding(.bottom, Space.xs)
                     .accessibilityIdentifier("new-session-here")
+                } else if card.gone {
+                    Button("Pair again") { model.pairing = PairingRequest(start: .camera) }
+                        .buttonStyle(.primary)
+                        .padding(.horizontal, Space.page)
+                        .padding(.bottom, Space.xs)
                 }
             }
+            .padding(.top, Space.xs)
+            .background(
+                LinearGradient(colors: [Color.ground.opacity(0), Color.ground], startPoint: .top, endPoint: .center)
+                    .ignoresSafeArea())
         }
         .task(id: card.link.isConnected) { await loadPhones() }
         .alert("Rename this machine", isPresented: $renaming) {

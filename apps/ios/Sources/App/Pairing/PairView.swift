@@ -18,10 +18,12 @@ struct PairView: View {
     @State private var failure: String?
     @State private var camera = AVCaptureDevice.authorizationStatus(for: .video)
     @State private var odd = false
+    /// The code was typed, so the screen stays as it was while it connects.
+    @State private var byHand = false
     @FocusState private var focused: Bool
 
     private var busy: Bool { step != nil && failure == nil }
-    private var typing: Bool { focused || link != nil }
+    private var typing: Bool { focused || byHand || link != nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,7 +50,7 @@ struct PairView: View {
                             .tint(Color.sageFill)
                             .disabled(busy)
                         }
-                        if typing, Scanner.hasCamera {
+                        if focused, Scanner.hasCamera {
                             Button("Scan instead") { focused = false }
                                 .buttonStyle(.plainLink)
                         }
@@ -150,7 +152,7 @@ struct PairView: View {
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
             .onChange(of: typed) { _, new in clean(new) }
-            .onSubmit { if typed.count == 8 { pair(typed) } }
+            .onSubmit { if typed.count == 8 { pairTyped() } }
     }
 
     /// The digits, so that a code is typed without switching keyboards. No code has a zero.
@@ -204,6 +206,7 @@ struct PairView: View {
                         self.failure = nil
                         step = nil
                         typed = ""
+                        byHand = false
                         focused = link == nil
                     }
                     .buttonStyle(.plainLink)
@@ -251,7 +254,12 @@ struct PairView: View {
         }
         let letters = String(text.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }.prefix(8))
         if letters != new { typed = letters; return }
-        if letters.count == 8, step == nil { pair(letters) }
+        if letters.count == 8, step == nil { pairTyped() }
+    }
+
+    private func pairTyped() {
+        byHand = true
+        pair(typed)
     }
 
     private func found(_ text: String) {
@@ -299,14 +307,8 @@ struct PairView: View {
     private func finish() {
         model.tab = .machines
         model.path = []
+        model.justPaired = true
         dismiss()
-        Task {
-            // Once, and only after the first computer is paired.
-            if await Notifications.status() == .notDetermined {
-                try? await Task.sleep(for: .milliseconds(600))
-                model.offerNotifications = true
-            }
-        }
     }
 }
 

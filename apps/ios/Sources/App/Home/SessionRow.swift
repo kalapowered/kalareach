@@ -94,6 +94,6 @@ struct SessionRow: View {
     }
 
     private var lastWords: String {
-        session.line.split(separator: "\n").last.map(String.init) ?? ""
+        session.line.split(separator: "\n").last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
     }
 }

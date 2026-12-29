@@ -48,6 +48,8 @@ final class AppModel {
     var newSession: NewSessionRequest?
     /// Set after the first machine is paired, if the system has never been asked.
     var offerNotifications = false
+    /// From a pairing that worked until this screen has been looked after.
+    var justPaired = false
     /// A line that tells what went wrong with the last action.
     var problem: String?
 
@@ -87,12 +89,14 @@ final class AppModel {
 
     /// Every session in the order of the first screen, for moving from one to the next.
     var allSessions: [SessionRef] {
-        machines.flatMap { card in card.sessions.map { SessionRef(machine: card.machine.id, session: $0.id) } }
+        machines.filter { !$0.gone }.flatMap { card in
+            card.sessions.map { SessionRef(machine: card.machine.id, session: $0.id) }
+        }
     }
 
     /// Every ask that waits, the one that has waited longest first.
     var openAsks: [OpenAsk] {
-        machines.flatMap { card in
+        machines.filter(\.live).flatMap { card in
             card.asks.filter { !withdrawn.contains($0.id) }.map { ask in
                 OpenAsk(machine: card.machine, session: card.sessions.first { $0.id == ask.session }, ask: ask)
             }
@@ -173,6 +177,13 @@ final class AppModel {
     }
 
     /// Opened from a `kalareach:` link. The person confirms before anything happens.
+    /// Once, and only after a computer is paired.
+    func offerNotificationsIfNeverAsked() async {
+        guard justPaired else { return }
+        if await Notifications.status() == .notDetermined { offerNotifications = true }
+        justPaired = false
+    }
+
     func open(url: URL) {
         guard url.scheme == Brand.pairScheme else { return }
         pairing = PairingRequest(start: .link(url.absoluteString))

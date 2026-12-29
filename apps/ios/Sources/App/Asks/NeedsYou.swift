@@ -14,6 +14,7 @@ final class NeedsYouPresenter {
     func update(model: AppModel, active: Bool) {
         // Never in front of pairing or typing, and not for what the session on screen already shows.
         guard active, sheet == nil, model.pairing == nil, !model.typing,
+              !model.justPaired, !model.offerNotifications,
               model.asksToShow.contains(where: { $0.ref != model.onScreen }), let top = Self.top()
         else { return }
         let host = UIHostingController(rootView: AnyView(EmptyView()))

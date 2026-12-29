@@ -24,7 +24,13 @@ struct Composer: View {
 
     private var placeholder: String {
         guard let session else { return "Message" }
-        return session.isAgent ? "Message \(session.displayName)" : "Type a command"
+        if session.isAgent { return "Message \(session.displayName)" }
+        // While a program has the screen or a command runs, what is typed goes to it.
+        if let screen = store.screen {
+            return "Type into \(screen.title.isEmpty ? session.displayName : screen.title)"
+        }
+        if case .working = session.state { return "Type into \(session.displayName)" }
+        return "Type a command"
     }
 
     var body: some View {

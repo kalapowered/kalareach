@@ -11,7 +11,7 @@ struct SettingsView: View {
 
     var body: some View {
         List {
-            PageTitle(title: "Settings")
+            PageTitle(title: "Settings", margin: Space.page - Space.m)
                 .listRowInsets(EdgeInsets())
                 .listRowBackground(Color.ground)
                 .listSectionSeparator(.hidden)
@@ -69,6 +69,9 @@ struct SettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        // The title stands where the other page's title does.
+        .contentMargins(.horizontal, Space.m, for: .scrollContent)
+        .contentMargins(.top, 0, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .background(Color.ground)
         .task(id: phase) { await check() }

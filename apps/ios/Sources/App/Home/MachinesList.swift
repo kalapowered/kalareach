@@ -30,7 +30,7 @@ struct MachinesList: View {
                 MachineHeader(card: card)
                     .plainRow(top: Space.l, bottom: Space.xxs)
 
-                let parts = split(card)
+                let parts: (shown: [Session], folded: [Session]) = card.gone ? ([], []) : split(card)
                 ForEach(parts.shown) { session in row(card, session) }
                 if !parts.folded.isEmpty {
                     let open = unfolded.contains(card.machine.id)
@@ -122,7 +122,7 @@ struct MachinesList: View {
     /// "1 needs you, 2 working", or nothing.
     private var summary: String? {
         let waiting = Set(model.openAsks.map(\.ref))
-        let needs = model.machines.flatMap { card in
+        let needs = model.machines.filter(\.live).flatMap { card in
             card.sessions.filter {
                 $0.signal == .needsYou || waiting.contains(SessionRef(machine: card.machine.id, session: $0.id))
             }

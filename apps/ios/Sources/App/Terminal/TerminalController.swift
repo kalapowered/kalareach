@@ -36,6 +36,8 @@ final class TerminalController {
         view.inputAccessoryView = nil
         view.keyboardAppearance = .default
         view.allowMouseReporting = true
+        // A blinking cursor is motion that never stops.
+        view.getTerminal().setCursorStyle(.steadyBlock)
         view.accessibilityIdentifier = "terminal"
     }
 
@@ -64,6 +66,7 @@ final class TerminalController {
 
     fileprivate func clear() {
         draw(Data("\u{1B}c".utf8))
+        view.getTerminal().setCursorStyle(.steadyBlock)
     }
 
     fileprivate func sized(_ new: TermSize) {

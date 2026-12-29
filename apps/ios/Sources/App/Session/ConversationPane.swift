@@ -113,6 +113,8 @@ private struct ItemList: View {
     /// Something arrived while the person was reading further up.
     @State private var unread = false
     @State private var loadingOlder = false
+    /// Only the person can leave the end. What grows by itself never counts.
+    @State private var scrolling = false
 
     var body: some View {
         ScrollView {
@@ -150,16 +152,19 @@ private struct ItemList: View {
         // The end stays in view as things grow, but only for somebody who is at the end.
         .defaultScrollAnchor(atEnd ? .bottom : .top, for: .sizeChanges)
         .scrollDismissesKeyboard(.interactively)
+        .onScrollPhaseChange { _, phase in
+            scrolling = phase == .tracking || phase == .interacting || phase == .decelerating
+        }
         .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentSize.height + geometry.contentInsets.bottom
-                - geometry.contentOffset.y - geometry.containerSize.height
+            // The visible rectangle reaches under the bottom stack, whose height is the inset.
+            geometry.contentSize.height + geometry.contentInsets.bottom - geometry.visibleRect.maxY
         } action: { _, below in
             // Two thresholds: the command row that folds away changes this distance by itself.
             if below < 8, !atEnd {
                 atEnd = true
                 unread = false
                 store.seen()
-            } else if below > 120, atEnd {
+            } else if below > 120, atEnd, scrolling {
                 atEnd = false
             }
         }
@@ -168,7 +173,10 @@ private struct ItemList: View {
         }
         .onChange(of: store.sending.count) { old, new in
             // What the person just sent is always brought into view.
-            if new > old { toEnd(animated: true) }
+            guard new > old else { return }
+            atEnd = true
+            unread = false
+            toEnd(animated: true)
         }
         .onAppear {
             atEnd = true

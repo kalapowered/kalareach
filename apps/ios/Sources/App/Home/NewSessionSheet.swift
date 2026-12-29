@@ -62,7 +62,7 @@ struct NewSessionSheet: View {
 
     private var machines: some View {
         VStack(spacing: Space.xs) {
-            SectionTitle("Computer")
+            SectionTitle("Machine")
             ScrollView(.horizontal) {
                 HStack(spacing: Space.xs) {
                     ForEach(model.machines) { card in
@@ -78,7 +78,7 @@ struct NewSessionSheet: View {
                         } action: {
                             machine = card.machine.id
                         }
-                        .disabled(card.link == .removed)
+                        .disabled(card.gone || card.link == .updateApp)
                     }
                 }
             }

@@ -1,26 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH AdditionRef-KalaReach-Plugin-Exception
 
-// Every screen and state, with the fake core, in light and in dark, with a picture of each.
+// Every screen and state, with the fake core, with a picture of each. Set the simulator to light or
+// dark first and give the runner the same word in KR_LOOK, so that the pictures carry it.
 
 import XCTest
 
 @MainActor
 class Screens: XCTestCase {
     var app = XCUIApplication()
-    private var look = "light"
+    private let look = ProcessInfo.processInfo.environment["KR_LOOK"] ?? "light"
 
     override func setUp() async throws {
         continueAfterFailure = true
-    }
-
-    /// Runs one part of the tour twice.
-    func bothLooks(_ work: () throws -> Void) rethrows {
-        for (appearance, name) in [(XCUIDevice.Appearance.light, "light"), (.dark, "dark")] {
-            XCUIDevice.shared.appearance = appearance
-            look = name
-            try work()
-        }
-        XCUIDevice.shared.appearance = .light
     }
 
     func open(_ scenario: String, extra: [String] = []) {
@@ -32,7 +23,7 @@ class Screens: XCTestCase {
 
     func shot(_ name: String) {
         // Let springs settle before the picture.
-        Thread.sleep(forTimeInterval: 0.7)
+        Thread.sleep(forTimeInterval: 1)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = "\(name)-\(look)"
         attachment.lifetime = .keepAlways
@@ -68,163 +59,153 @@ class Screens: XCTestCase {
     // MARK: The tour
 
     func testFirstOpenAndPairing() {
-        bothLooks {
-            open("empty")
-            XCTAssertTrue(exists("scan"))
-            shot("01-welcome")
-            tap("scan")
-            shot("02-pair")
-            tap("code-field")
-            app.typeText("abc")
-            tap("digit-2")
-            shot("03-code")
-            app.typeText("defg")
-            shot("04-pairing")
-            XCTAssertTrue(exists("allow-notifications", timeout: 10))
-            shot("05-notifications")
-            tap("not-now")
-            XCTAssertTrue(app.staticTexts["Riley's Mac mini"].waitForExistence(timeout: 6))
-            shot("06-paired")
-        }
+        open("empty")
+        XCTAssertTrue(exists("scan"))
+        shot("01-welcome")
+        tap("scan")
+        shot("02-pair")
+        tap("code-field")
+        app.typeText("abc")
+        tap("digit-2")
+        shot("03-code")
+        app.typeText("defg")
+        shot("04-pairing")
+        XCTAssertTrue(exists("allow-notifications", timeout: 10))
+        shot("05-notifications")
+        tap("not-now")
+        XCTAssertTrue(app.staticTexts["Riley's Mac mini"].waitForExistence(timeout: 6))
+        shot("06-paired")
     }
 
     func testNeedsYouAndMachines() {
-        bothLooks {
-            open("demo")
-            XCTAssertTrue(exists("ask-card"))
-            shot("10-needs-you")
-            tap("more-answers")
-            shot("11-needs-you-more")
-            app.tap()
-            notNow()
-            shot("12-machines")
-            tap("machine-Studio Mac")
-            shot("13-machine")
-            app.navigationBars.buttons.firstMatch.tap()
-            app.swipeUp()
-            shot("14-machines-below")
-            tap("machine-MacBook Air")
-            shot("15-machine-asleep")
-            app.navigationBars.buttons.firstMatch.tap()
-            tap("tab-settings")
-            shot("16-settings")
-            tap("tab-machines")
-            tap("new-session")
-            XCTAssertTrue(exists("start"))
-            shot("17-new-session")
-        }
+        open("demo")
+        XCTAssertTrue(exists("ask-card"))
+        shot("10-needs-you")
+        tap("more-answers")
+        shot("11-needs-you-more")
+        app.tap()
+        notNow()
+        shot("12-machines")
+        tap("machine-Studio Mac")
+        shot("13-machine")
+        app.navigationBars.buttons.firstMatch.tap()
+        app.swipeUp()
+        shot("14-machines-below")
+        tap("machine-MacBook Air")
+        shot("15-machine-asleep")
+        app.navigationBars.buttons.firstMatch.tap()
+        tap("tab-settings")
+        shot("16-settings")
+        tap("tab-machines")
+        tap("new-session")
+        XCTAssertTrue(exists("start"))
+        shot("17-new-session")
     }
 
     func testClaudeSession() {
-        bothLooks {
-            open("demo")
-            notNow()
-            tap("session-claude")
-            XCTAssertTrue(exists("ask-card"))
-            shot("20-conversation-waiting")
-            app.swipeDown()
-            shot("21-conversation-back")
-            app.swipeDown()
-            app.swipeDown()
-            shot("22-conversation-top")
-            tap("to-end")
-            tap("allow")
-            shot("23-allowed")
-            XCTAssertTrue(exists("stop"))
-            shot("24-working")
-            tap("message-field")
-            app.typeText("Keep the old totals too")
-            shot("25-two-buttons")
-            tap("send-queue")
-            shot("26-sent")
-            tap("all-commands")
-            shot("27-palette")
-        }
+        open("demo")
+        notNow()
+        tap("session-claude")
+        XCTAssertTrue(exists("ask-card"))
+        shot("20-conversation-waiting")
+        app.swipeDown()
+        shot("21-conversation-back")
+        app.swipeDown()
+        app.swipeDown()
+        shot("22-conversation-top")
+        tap("to-end")
+        tap("allow")
+        shot("23-allowed")
+        XCTAssertTrue(exists("stop"))
+        shot("24-working")
+        tap("message-field")
+        app.typeText("Keep the old totals too")
+        shot("25-two-buttons")
+        tap("send-queue")
+        shot("26-sent")
+        tap("all-commands")
+        shot("27-palette")
     }
 
     func testTerminal() {
-        bothLooks {
-            open("demo")
-            notNow()
-            tap("session-shell")
-            shot("30-shell")
-            tap("show-all")
-            shot("31-shell-output")
-            button("Close")
-            tap("pane-terminal")
-            XCTAssertTrue(exists("terminal"))
-            shot("32-terminal")
-            tap("terminal")
-            app.typeText("ls\n")
-            shot("33-terminal-keyboard")
-        }
+        open("demo")
+        notNow()
+        tap("session-shell")
+        shot("30-shell")
+        tap("show-all")
+        shot("31-shell-output")
+        button("Close")
+        tap("pane-terminal")
+        XCTAssertTrue(exists("terminal"))
+        shot("32-terminal")
+        tap("terminal")
+        // The terminal is not a text field to the test runner, so press the keys themselves.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+        app.keys["l"].tap()
+        app.keys["s"].tap()
+        shot("33-terminal-keyboard")
     }
 
     func testOtherSessions() {
-        bothLooks {
-            open("demo")
-            notNow()
-            tap("session-codex")
-            shot("40-codex")
-            tap("session-title")
-            shot("41-title-menu")
-            open("question")
-            shot("42-question-sheet")
-            notNow()
-            tap("session-release")
-            shot("43-question")
-            open("nano")
-            tap("session-nano")
-            XCTAssertTrue(exists("screen-text"))
-            shot("44-nano")
-        }
+        open("demo")
+        notNow()
+        tap("session-codex")
+        shot("40-codex")
+        tap("session-title")
+        shot("41-title-menu")
+        open("question")
+        shot("42-question-sheet")
+        notNow()
+        tap("session-release")
+        shot("43-question")
+        open("nano")
+        tap("session-nano")
+        XCTAssertTrue(exists("screen-text"))
+        shot("44-nano")
     }
 
     func testCards() {
-        bothLooks {
-            open("demo")
-            notNow()
-            tap("session-claude")
-            app.swipeDown()
-            if exists("web-card", timeout: 3) {
-                tap("web-card")
-                shot("50-web")
-                button("Close")
-            }
-            tap("file-discount-flow.png")
-            Thread.sleep(forTimeInterval: 1.5)
-            shot("51-quicklook")
+        open("demo")
+        notNow()
+        tap("session-claude")
+        app.swipeDown()
+        if exists("web-card", timeout: 3) {
+            tap("web-card")
+            Thread.sleep(forTimeInterval: 4)
+            shot("50-web")
+            button("Close")
         }
+        tap("file-discount-flow.png")
+        Thread.sleep(forTimeInterval: 4)
+        shot("51-quicklook")
     }
 
     func testStates() {
-        bothLooks {
-            open("nothing")
-            shot("60-nothing-runs")
-            open("connecting")
-            notNow()
-            shot("61-connecting")
-            open("removed")
-            shot("62-removed-and-old")
-            open("many")
-            notNow()
-            shot("63-many")
-            open("long")
-            notNow()
-            shot("64-long-names")
-            tap("session-claude")
-            shot("65-long-title")
-            open("quiet")
-            shot("66-working-row")
-            open("faster")
-            tap("allow")
-            XCTAssertTrue(exists("already-answered"))
-            shot("67-somebody-faster")
-            open("errors")
-            tap("allow")
-            XCTAssertTrue(exists("answer-failed"))
-            shot("68-answer-failed")
-        }
+        open("nothing")
+        shot("60-nothing-runs")
+        open("connecting")
+        notNow()
+        shot("61-connecting")
+        open("removed")
+        shot("62-removed-and-old")
+        open("many")
+        notNow()
+        shot("63-many")
+        open("long")
+        notNow()
+        shot("64-long-names")
+        tap("session-claude")
+        shot("65-long-title")
+        open("quiet")
+        shot("66-working-row")
+        open("faster")
+        tap("allow")
+        XCTAssertTrue(exists("already-answered"))
+        shot("67-somebody-faster")
+        open("errors")
+        tap("allow")
+        XCTAssertTrue(exists("answer-failed"))
+        shot("68-answer-failed")
     }
 
     func testLargeText() {

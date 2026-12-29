@@ -17,7 +17,10 @@ struct RootView: View {
             }
         }
         .environment(model)
-        .fullScreenCover(item: $model.pairing) { request in
+        // The next sheet can only come up once this one has gone.
+        .fullScreenCover(item: $model.pairing, onDismiss: {
+            Task { await model.offerNotificationsIfNeverAsked() }
+        }) { request in
             PairView(request: request).environment(model).tint(Color.sageText)
         }
         .sheet(item: $model.newSession) { request in
@@ -34,6 +37,8 @@ struct RootView: View {
             if phase == .active { showAsks() }
         }
         .onChange(of: model.pairing) { _, _ in showAsks() }
+        .onChange(of: model.justPaired) { _, _ in showAsks() }
+        .onChange(of: model.offerNotifications) { _, _ in showAsks() }
         .onChange(of: model.typing) { _, _ in showAsks() }
         .onChange(of: model.onScreen) { _, _ in showAsks() }
     }
