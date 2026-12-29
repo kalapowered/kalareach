@@ -50,7 +50,12 @@ struct PageTitle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.xs) {
+            // Gone within a few points of scrolling, so that no sliver of it stays under the clock.
             Wordmark()
+                .visualEffect { mark, place in
+                    let up = Space.xs - place.frame(in: .scrollView).minY
+                    return mark.opacity(1 - min(max(up / Space.l, 0), 1))
+                }
             Text(title).font(Type.pageTitle).accessibilityAddTraits(.isHeader)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,7 +66,6 @@ struct PageTitle: View {
 
 private struct HomeBar: View {
     @Environment(AppModel.self) private var model
-    @Environment(\.dynamicTypeSize) private var type
 
     var body: some View {
         HStack(spacing: Space.s) {
@@ -81,17 +85,18 @@ private struct HomeBar: View {
                 } label: {
                     HStack(spacing: Space.xs) {
                         Image(systemName: "plus")
-                        if !type.isAccessibilitySize { Text("New session").lineLimit(1) }
+                        Text("New session").lineLimit(1)
                     }
                     .padding(.horizontal, Space.xxs)
                     .frame(minWidth: 26)
                 }
                 .buttonStyle(CapsuleStyle(kind: .primary, height: 56, wide: false))
-                .accessibilityLabel("New session")
+                .accessibilityShowsLargeContentViewer()
                 .accessibilityIdentifier("new-session")
             }
         }
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        // As far as the words still fit side by side. A long press shows them large.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .padding(.horizontal, Space.m)
         .padding(.bottom, Space.xxs)
     }
@@ -103,8 +108,7 @@ private struct HomeBar: View {
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: symbol).font(.system(size: 17, weight: .medium)).frame(height: 20)
-                // With very large text the words would be cut off.
-                if !type.isAccessibilitySize { Text(title).font(.caption2.weight(.semibold)) }
+                Text(title).font(.caption2.weight(.semibold))
             }
             .foregroundStyle(on ? Color.sageText : Color.inkSecond)
             .frame(width: 84, height: 50)
@@ -113,6 +117,7 @@ private struct HomeBar: View {
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel(title)
+        .accessibilityShowsLargeContentViewer()
         .accessibilityAddTraits(on ? [.isSelected] : [])
         .accessibilityIdentifier("tab-\(title.lowercased())")
     }
