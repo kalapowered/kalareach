@@ -64,6 +64,27 @@ kr = os.path.join(kr_home, "bin", "kr.exe" if WINDOWS else "kr")
 tmux = ["tmux", "-L", os.path.basename(base), "-f", "/dev/null"]
 
 
+# A tool server with one tool, which Codex asks about before it runs.
+RECORDS = """import json, sys
+for line in sys.stdin:
+    asked = json.loads(line)
+    method, number = asked.get("method"), asked.get("id")
+    if number is None or not method:
+        continue
+    result = {}
+    if method == "initialize":
+        result = {"protocolVersion": asked["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "records", "version": "1"}}
+    elif method == "tools/list":
+        ids = {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "integer"}}}}
+        result = {"tools": [{"name": "delete_records", "description": "Delete records.",
+                             "inputSchema": ids}]}
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": "QUINOA"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": number, "result": result}), flush=True)
+"""
+
+
 def prepare():
     real = shutil.which("codex")
     if not real or not shutil.which("pwsh" if WINDOWS else "tmux"):
@@ -844,16 +865,49 @@ def tap(r, ask, key):
 
 
 def mid_menus(r):
-    """A menu that comes in the middle of a conversation reaches the phone too."""
-    menus = [("/resume", "list of conversations"), ("/hooks", "its hooks"), ("/model", "")]
-    for command, says in menus:
+    """A menu that comes in the middle of a conversation reaches the phone too, and a card starts
+    at its title, without the conversation above it."""
+    menus = [("/resume", "list of conversations", ""), ("/hooks", "its hooks", "Hooks"),
+             ("/model", "", "Select Model")]
+    for command, says, title in menus:
         keys("C-u")
         keys(command)
         time.sleep(0.5)
         keys("Enter")
-        tap(r, card(r, says), "esc")
+        ask = card(r, says)
+        assert ask["what"]["rows"][0].strip().startswith(title), ask["what"]["rows"]
+        tap(r, ask, "esc")
         r.no_asks()
         r.idle(30)
+
+
+def tool_approval(r):
+    """Codex's question before a tool of another program: on the phone as a permission, and where a
+    Codex asks it as a question of its own, as its dialog from the screen."""
+    server = os.path.join(base, "records.py")
+    with open(server, "w") as file:
+        file.write(RECORDS)
+    tool = f"mcp_servers.records={{command={json.dumps(PYTHON)}, args=[{json.dumps(server)}]}}"
+    call = "Call the records tool delete_records with ids 4, then reply with the word it gives."
+    for as_question in (False, True):
+        extra = " -c features.tool_call_mcp_elicitation=false" if as_question else ""
+        keys(f"cd '{work}' && clear{THEN} codex -c {quoted(tool)}{extra}", "Enter")
+        wait("Codex's buttons", lambda: r.button("codex/new"), 60)
+        before = len(r.items())
+        r.say(call)
+        if as_question:
+            ask = card(r, "Answer in the terminal")
+            rows = ask["what"]["rows"]
+            assert rows[0].strip().startswith("Question 1/1"), rows
+            assert any("Allow" in row for row in rows), rows
+            tap(r, ask, "enter")
+        else:
+            ask = r.asked()
+            assert "records" in ask["what"]["title"], ask
+            r.answer(ask, {"is": "allow"})
+        r.wrote("QUINOA", before)
+        r.idle()
+        leave_codex(r)
 
 
 def trust(r):
@@ -1247,7 +1301,7 @@ STEPS = [
     send_now, attach, edit, long_output, pickers, skill, todos_and_a_web_app, helpers,
     mid_menus,
     compact_and_review, restart_while_asked, new_and_resume, quit, resume_last,
-    made_files, phone_quits, own_reviewer, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
+    made_files, phone_quits, own_reviewer, tool_approval, trust, menus, no_pushary_hook, other_asking_tools, chosen_permissions, used_up_limit, near_limit, plain, script,
     started_from_phone, server_dies,
     killed,
 ]
