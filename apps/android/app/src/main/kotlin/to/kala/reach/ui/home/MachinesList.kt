@@ -211,7 +211,7 @@ private fun Paired(model: AppModel, card: MachineCard) {
         app?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),
         enabled = card.link == MachineLink.Connected && model.starting == null,
         busy = model.starting == id,
-        onStart = { model.startSession(id, app?.id, model.prefs.lastFolder(id), false) },
+        onStart = { model.startSession(id, app?.id, model.prefs.lastFolder(id)) },
         onLater = { model.welcome = false },
     )
 }
@@ -226,7 +226,7 @@ private fun NewApp(model: AppModel, card: MachineCard, app: InstalledApp) {
         enabled = model.starting == null,
         busy = model.starting == id,
         // The offer goes once it was taken up, so a start that failed can be tried again.
-        onStart = { model.startSession(id, app.id, model.prefs.lastFolder(id), false) { model.core.appSeen(id, app.id) } },
+        onStart = { model.startSession(id, app.id, model.prefs.lastFolder(id)) { model.core.appSeen(id, app.id) } },
         onLater = { model.core.appSeen(id, app.id) },
     )
 }

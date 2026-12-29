@@ -373,11 +373,13 @@ class AppModel(
         private set
 
     /** [started] is called once the machine has started it. */
-    fun startSession(machine: String, app: String?, folder: String?, window: Boolean, started: () -> Unit = {}) {
+    fun startSession(machine: String, app: String?, folder: String?, started: () -> Unit = {}) {
         if (starting != null) return
         starting = machine
         // The sheet that asked, if one did. What comes of this moves nobody who has gone on since.
         val asked = newSession
+        // A window opens there too if that was chosen and the computer can show one.
+        val window = prefs.openWindow && card(machine)?.machine?.canShowWindows == true
         scope.launch {
             try {
                 val session = core.start(machine, app, folder, window)

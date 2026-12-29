@@ -132,7 +132,7 @@ fun NewSessionSheet(model: AppModel, request: NewSession) {
                     chosen?.let { stringResource(R.string.start_named, it.name) } ?: stringResource(R.string.new_terminal),
                     {
                         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        model.startSession(id, chosen?.id, folder, window)
+                        model.startSession(id, chosen?.id, folder)
                     },
                     Modifier.fillMaxWidth().padding(horizontal = Space.page, vertical = Space.s).testTag("start"),
                     enabled = model.starting == null && card.link == MachineLink.Connected,
